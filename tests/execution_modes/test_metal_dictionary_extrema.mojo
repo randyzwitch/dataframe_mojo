@@ -88,9 +88,10 @@ def test_dictionary_extrema_signed_endpoints_nulls_aliases_and_independent_spans
                     var expected = query.collect(engine="cpu")
                     for wrap in [False, True]:
                         var observation = ArcPointer(DeviceObservation())
-                        query._plan._device_observation = observation
+                        var forced = query.copy()
+                        forced._plan._device_observation = observation
                         var result = execute_dictionary_group(
-                            query, matched.value(), wrap
+                            forced, matched.value(), wrap
                         )
                         assert_true(result[0].equals(expected))
                         assert_true(observation[].completed_launches.load() > 0)
