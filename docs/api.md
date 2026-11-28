@@ -520,6 +520,12 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def to_dummies(self, column: String, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
 - `def to_dummies(self, columns: List[String], *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
   One-hot encode `columns`: each is replaced, in its position, by one UInt8 column per distinct value, holding 1 where the row has that value and 0 elsewhere. The new columns are named `{column}{separator}{value}` and come in byte order of those names (so 10 sorts before 2); a null value gets a `{column}{separator}null` column. Other columns are kept as they are; an empty `columns` list changes nothing.
+- `def transpose(self, *, include_header: Bool = False, header_name: String = "column") -> Self`
+  Rows become columns: input row r is output column `column_{r}`, whose cell c is input column c's cell r.
+- `def transpose(self, column_names: List[String], *, include_header: Bool = False, header_name: String = "column") -> Self`
+  `transpose` with the output columns named by `column_names`, one name per input row.
+- `def transpose(self, column_names: String, *, include_header: Bool = False, header_name: String = "column") -> Self`
+  `transpose` with the output columns named by the values of the String column `column_names`, which must hold no nulls and is not transposed itself.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
