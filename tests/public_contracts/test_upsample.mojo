@@ -71,7 +71,9 @@ def test_upsample_fills_the_grid() raises:
             [True, False, False, True, True],
         )
         var filled = grouped.with_columns([col("v").forward_fill()])
-        assert_ints(filled, "v", [1, 1, 1, 2, 3], [True, True, True, True, True])
+        assert_ints(
+            filled, "v", [1, 1, 1, 2, 3], [True, True, True, True, True]
+        )
 
 
 def test_upsample_steps_and_rows() raises:
@@ -203,11 +205,7 @@ def test_upsample_errors() raises:
         ).upsample("t", every="1d")
     with assert_raises(contains="all null"):
         _ = DataFrame(
-            [
-                Series("t", Column[Int64]([0], [False])).with_dtype(
-                    DataType.DATE
-                )
-            ]
+            [Series("t", Column[Int64]([0], [False])).with_dtype(DataType.DATE)]
         ).upsample("t", every="1d")
     with assert_raises(contains="time column"):
         _ = DataFrame([Series("t", Column[Int16]([1, 2]))]).upsample(

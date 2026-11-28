@@ -102,10 +102,7 @@ def check_upsample(
     else:
         raise Error(
             "upsample needs a Date, Datetime, Int32, Int64, UInt32 or UInt64"
-            " time column; "
-            + time_column
-            + " is "
-            + dtype.name()
+            " time column; " + time_column + " is " + dtype.name()
         )
     var seen = List[String]()
     for name in group_by:
