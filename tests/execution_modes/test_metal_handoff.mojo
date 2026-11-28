@@ -710,6 +710,50 @@ def test_explaining_cold_metal_preserves_startup_for_the_first_collect() raises:
 
 
 # requires: metal
+def test_forced_metal_warms_only_the_shape_on_the_shared_context() raises:
+    _ = require_metal()
+    from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from dataframe_metal.accelerator.gpu.query_scope import (
+        Scope,
+        shared_service,
+    )
+    from dataframe_metal.metal import MetalRuntime
+
+    if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
+        return
+    var frame = _columns(100_000, False)
+    var plan = frame.lazy().filter(col("i") > 0).select(col("i").sum())
+    var other = frame.lazy().select(col("i").sum())
+    var expected = plan.collect(engine="cpu")
+    for first_forced in [True, False]:
+        var path = (
+            "build/test-handoff-forced-warm-"
+            + String(Int(first_forced))
+            + ".json"
+        )
+        _calibrate(path, 50.0, 0.1, plan, startup_ns=5_000_000)
+        var configured = ScopedEnvironment(
+            "DATAFRAME_HANDOFF_CALIBRATION", path
+        )
+        if not first_forced:
+            _ = other.collect(accelerator=MetalRuntime())
+            assert_false("; on metal:0" in plan.explain(engine="auto"))
+            # This execution must use a private context while the shared
+            # context is leased. Returning the lease cannot warm this shape.
+            var lease = Scope(service=shared_service())
+            _ = lease.context()
+            assert_true(
+                plan.collect(accelerator=MetalRuntime()).equals(expected)
+            )
+            lease.mark_success()
+            _ = lease^
+            assert_false("; on metal:0" in plan.explain(engine="auto"))
+        assert_true(plan.collect(accelerator=MetalRuntime()).equals(expected))
+        assert_true("; on metal:0" in plan.explain(engine="auto"))
+        _ = configured^
+
+
+# requires: metal
 def test_startup_payback_uses_the_resident_cpu_executor() raises:
     _ = require_metal()
     from dataframe_metal.accelerator.gpu.identity import runtime_build_id

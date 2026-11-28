@@ -500,6 +500,26 @@ struct Scope(Copyable):
                     if self._state[].completed_launches.compare_exchange(
                         previous, submitted
                     ):
+                        var generation = Int64(-1)
+                        if (
+                            self.uses_cached_context()
+                            and self._state[]
+                            .service.value()
+                            .same_service(shared_service())
+                        ):
+                            generation = Int64(
+                                self._state[]
+                                .service.value()
+                                .cached_generations()
+                            )
+                        var first = Int64(0)
+                        if (
+                            not observed.value()[].context_generation.compare_exchange(
+                                first, generation
+                            )
+                            and first != generation
+                        ):
+                            observed.value()[].context_generation.store(-1)
                         _ = observed.value()[].completed_launches.fetch_add(
                             submitted - previous
                         )

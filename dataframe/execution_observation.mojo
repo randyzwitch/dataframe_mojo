@@ -10,6 +10,8 @@ struct DeviceObservation(Movable):
     var reason: String
     var launches: Atomic[Int64]
     var completed_launches: Atomic[Int64]
+    # Zero until a launch completes, negative for private or mixed contexts.
+    var context_generation: Atomic[Int64]
     var upload_bytes: Atomic[Int64]
     var download_bytes: Atomic[Int64]
     var waits: Atomic[Int64]
@@ -27,6 +29,7 @@ struct DeviceObservation(Movable):
         self.reason = ""
         self.launches = Atomic[Int64](0)
         self.completed_launches = Atomic[Int64](0)
+        self.context_generation = Atomic[Int64](0)
         self.upload_bytes = Atomic[Int64](0)
         self.download_bytes = Atomic[Int64](0)
         self.waits = Atomic[Int64](0)
