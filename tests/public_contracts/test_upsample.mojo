@@ -30,7 +30,7 @@ def assert_days(frame: DataFrame, expected: List[Int64]) raises:
     assert_equal(t.dtype(), DataType.DATE)
     assert_equal(len(t), len(expected))
     for r in range(len(expected)):
-        assert_equal(t.get(r).int64(), expected[r])
+        assert_equal(t.get(r).to_physical(), expected[r])
 
 
 def assert_ints(
@@ -110,7 +110,7 @@ def test_upsample_steps_and_rows() raises:
         ]
     ).upsample("t", every="1h")
     assert_equal(stamps.height(), 3)
-    assert_equal(stamps.item(2, "t").int64(), 2 * hour)
+    assert_equal(stamps.item(2, "t").to_physical(), 2 * hour)
     assert_ints(stamps, "v", [1, 0, 0], [True, False, False])
     # Integer time columns step in index units.
     var steps = DataFrame(
@@ -120,7 +120,8 @@ def test_upsample_steps_and_rows() raises:
         ]
     ).upsample("t", every="2i")
     assert_equal(steps.column("t").dtype(), DataType.INT32)
-    assert_ints(steps, "t", [1, 3, 5], [True, True, True])
+    for r in range(3):
+        assert_equal(steps.item(r, "t").int32(), Int32(2 * r + 1))
     assert_ints(steps, "v", [1, 2, 0], [True, True, False])
 
 
@@ -139,7 +140,7 @@ def test_upsample_time_zone_steps_fixed_hours() raises:
     ).upsample("t", every="1h")
     assert_equal(frame.height(), 5)
     for r in range(5):
-        assert_equal(frame.item(r, "t").int64(), start + Int64(r) * hour)
+        assert_equal(frame.item(r, "t").to_physical(), start + Int64(r) * hour)
 
 
 def test_upsample_groups_sorted_within_each() raises:
@@ -182,7 +183,7 @@ def test_upsample_groups_sorted_within_each() raises:
         for j in range(0, span, 37):
             var r = g * span + j
             assert_equal(up.item(r, "k").int64(), Int64(g))
-            assert_equal(up.item(r, "t").int64(), JAN1 + Int64(j))
+            assert_equal(up.item(r, "t").to_physical(), JAN1 + Int64(j))
             if j % 2 == 0:
                 assert_equal(up.item(r, "v").int64(), Int64((j // 2) * 40 + g))
             else:
@@ -240,7 +241,7 @@ def test_upsample_lazy() raises:
         .upsample("t", every="1d", group_by="g")
         .with_columns([col("v").forward_fill()])
     )
-    assert_equal(plan.collect_schema(), ["t", "g", "v"])
+    assert_equal(plan.collect_schema(), ["t: date", "g: string", "v: int64"])
     assert_true("UPSAMPLE t every 1d by g" in plan.explain())
     var lazy = plan.collect()
     assert_equal(lazy.columns(), eager.columns())
