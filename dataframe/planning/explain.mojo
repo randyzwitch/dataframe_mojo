@@ -18,6 +18,7 @@ from dataframe.planning.model import (
     CONCAT,
     EXPLODE,
     FILL_NULL_STRATEGY,
+    UPSAMPLE,
     FILTER,
     GATHER,
     GATHER_EVERY,
@@ -116,6 +117,10 @@ def plan_label(self: QueryContext, index: Int) -> String:
         )
     elif node.kind == FILL_NULL_STRATEGY:
         label = "FILL_NULL strategy=" + node.text
+    elif node.kind == UPSAMPLE:
+        label = "UPSAMPLE " + node.upsample_time() + " every " + node.text
+        if len(node.names) > 1:
+            label += " by " + _joined(node.upsample_groups())
     elif node.kind == UNIQUE:
         label = "UNIQUE " + _joined(node.names)
     elif node.kind == PIVOT:

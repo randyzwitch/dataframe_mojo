@@ -75,6 +75,9 @@ comptime GATHER = 41
 comptime GATHER_EVERY = 47
 # Insert the right input's one column at offset in the left schema.
 comptime INSERT_COLUMN = 48
+# One row per step of a regular time grid (DataFrame.upsample): `names`
+# holds the time column then the group keys, `text` the step.
+comptime UPSAMPLE = 49
 # Grouping sets feed each input chunk into a separate table per set. Keys
 # omitted by a set become typed nulls in its output.
 comptime GROUPING_SETS = 43
@@ -253,6 +256,12 @@ struct PlanNode(Copyable, Deinitable, Movable):
 
     def fill_limit(self) -> Int:
         return self.length
+
+    def upsample_time(self) -> ref[self.names[0]] String:
+        return self.names[0]
+
+    def upsample_groups(self) -> List[String]:
+        return List[String](self.names[1:])
 
     def window_batch_size(self) -> Int:
         return self.length
@@ -438,6 +447,8 @@ struct PlanNode(Copyable, Deinitable, Movable):
             return len(self.flags) == 1
         if self.kind == ROW_INDEX:
             return len(self.names) == 1
+        if self.kind == UPSAMPLE:
+            return len(self.names) >= 1
         if self.kind == PIVOT:
             return self.offset >= 0 and len(self.names) == self.offset + 2
         if self.kind == UNPIVOT:

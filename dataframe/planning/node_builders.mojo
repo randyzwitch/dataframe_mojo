@@ -38,6 +38,7 @@ from dataframe.planning.model import (
     GROUP_BY_DYNAMIC,
     ROLLING,
     FILL_NULL_STRATEGY,
+    UPSAMPLE,
 )
 from dataframe.dtype import DataType
 from dataframe.expr import Expr
@@ -391,6 +392,24 @@ def _fill_null_strategy_node(
 ) -> PlanNode:
     var node = _plan_node(
         FILL_NULL_STRATEGY, left=left, text=strategy, length=limit, names=subset
+    )
+    debug_assert(node.payload_layout_valid(), "invalid plan payload layout")
+    return node^
+
+
+def _upsample_node(
+    time_column: String,
+    every: String,
+    group_by: List[String],
+    maintain_order: Bool,
+    left: Int = -1,
+) -> PlanNode:
+    var node = _plan_node(
+        UPSAMPLE,
+        left=left,
+        text=every,
+        names=List[String]([time_column]) + group_by.copy(),
+        maintain_order=maintain_order,
     )
     debug_assert(node.payload_layout_valid(), "invalid plan payload layout")
     return node^

@@ -104,6 +104,7 @@ from dataframe.planning.model import (
     DROP,
     EXPLODE,
     FILL_NULL_STRATEGY,
+    UPSAMPLE,
     FILTER,
     GATHER_EVERY,
     GROUP_BY_DYNAMIC,
@@ -638,6 +639,7 @@ def _row_order_step(kind: Int) -> Bool:
         or kind == GATHER_EVERY
         or kind == INSERT_COLUMN
         or kind == FILL_NULL_STRATEGY
+        or kind == UPSAMPLE
     )
 
 

@@ -20,6 +20,10 @@ its own place, so the work splits by rows:
   column's rows into place.
 - a fill by strategy evaluates each filled column's expression, a column
   a task.
+- upsample maps each output row to the input row at its grid time (or to
+  none, for a new row) on the calling thread, then gathers the columns
+  other than the time and group keys as reverse and shift do; the time
+  column is the grid and each key column repeats its group's value.
 """
 from std.collections import Optional
 from std.memory import ArcPointer
@@ -43,9 +47,11 @@ from dataframe.planning.model import (
     ROW_INDEX,
     SHIFT,
     TAIL,
+    UPSAMPLE,
 )
 from dataframe.series import Series
 from dataframe.storage.column import Column
+from dataframe.time.upsample import upsampled_rows, upsampled_time
 
 # The round that ran last.
 comptime _START = 0
@@ -65,6 +71,7 @@ def row_order_node(kind: Int) -> Bool:
         or kind == GATHER_EVERY
         or kind == ROW_INDEX
         or kind == FILL_NULL_STRATEGY
+        or kind == UPSAMPLE
     )
 
 
@@ -114,6 +121,9 @@ struct RowOrderSink(Movable, Rounds):
     # A fill's expressions and their columns.
     var fills: List[Expr]
     var filled: List[Series]
+    # An upsample's output times and each output row's group row.
+    var times: List[Int64]
+    var key_rows: List[Int]
     var result: DataFrame
 
     def __init__(out self, var input: DataFrame, node: PlanNode) raises:
@@ -130,6 +140,8 @@ struct RowOrderSink(Movable, Rounds):
         self.index = List[Int64]()
         self.fills = List[Expr]()
         self.filled = List[Series]()
+        self.times = List[Int64]()
+        self.key_rows = List[Int]()
         self.result = DataFrame(List[Series]())
 
     def next_round(mut self) raises -> Int:
@@ -141,11 +153,8 @@ struct RowOrderSink(Movable, Rounds):
             var tasks = self.gather[0].next_round()
             if tasks > 0:
                 return tasks
-            self.result = DataFrame(
-                self.gather[0].take_result(), height=self.rows
-            )
+            self._gathered(self.gather[0].take_result())
             _ = self.gather.pop()
-            self.stage = _DONE
             return 0
         if self.stage == _INDEX:
             self._indexed()
@@ -204,6 +213,22 @@ struct RowOrderSink(Movable, Rounds):
             )
             self.stage = _FILL
             return round_width(len(self.fills))
+        if kind == UPSAMPLE:
+            var time = self.node.upsample_time()
+            var groups = self.node.upsample_groups()
+            var mapped = upsampled_rows(
+                self.input, time, self.node.text, groups
+            )
+            for column in self.input._columns:
+                if column.name() != time and column.name() not in groups:
+                    self.gathered.append(column.copy())
+            self.or_null = True
+            self.rows = len(mapped.order)
+            self.order = mapped.order^
+            self.times = mapped.times^
+            self.key_rows = mapped.key_rows^
+            self.stage = _ROWS
+            return self._gather_rows()
         # The rows gathered: reverse, shift or gather_every.
         self.gathered = self.input._columns.copy()
         var rows = height
@@ -307,9 +332,33 @@ struct RowOrderSink(Movable, Rounds):
                 columns.append(column.take_or_null(self.order))
             else:
                 columns.append(column.take(self.order))
-        self.result = DataFrame(columns^, height=height)
-        self.stage = _DONE
+        self._gathered(columns^)
         return 0
+
+    def _gathered(mut self, var columns: List[Series]) raises:
+        """The result, from the gathered columns."""
+        self.stage = _DONE
+        if self.node.kind != UPSAMPLE:
+            self.result = DataFrame(columns^, height=self.rows)
+            return
+        # The gathered columns are those other than the time and keys,
+        # in input order; those two are made here.
+        var time = self.node.upsample_time()
+        var groups = self.node.upsample_groups()
+        var out = List[Series](capacity=self.input.width())
+        var next = 0
+        for column in self.input._columns:
+            if column.name() == time:
+                var times = List[Int64]()
+                swap(times, self.times)
+                out.append(upsampled_time(column, times^))
+            elif column.name() in groups:
+                out.append(column.take(self.key_rows))
+            else:
+                out.append(columns[next].copy())
+                next += 1
+        self.key_rows = List[Int]()
+        self.result = DataFrame(out^, height=self.rows)
 
     def _indexed(mut self) raises:
         var columns = List[Series](capacity=self.input.width() + 1)
