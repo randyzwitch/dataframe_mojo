@@ -503,10 +503,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
 - `def join(self, right: Self, *, how: String, suffix: String = "_right") -> Self`
   Cross join: every left row paired with every right row, in an unspecified order.
-- `def join(self, right: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
+- `def join(self, right: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
   Hash join on key columns of any dtype; null keys never match.
-- `def join(self, right: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
-- `def join(self, right: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
+- `def join(self, right: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+- `def join(self, right: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
 - `def select_exprs(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   Evaluate against the original frame. Scalar-only output has one row.
 - `def with_columns(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
@@ -1054,6 +1054,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Int64 positions in stable sorted order, relative to each group.
 - `def reverse(self) -> Self`
   Reverse value order, independently within each aggregation group.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Self`
+  One row per element of a list expression, in order. An empty list gives no row (one null row with empty_as_null), and a null list one null row (none without keep_nulls).
 - `def unique(self, maintain_order: Bool = False) -> Self`
   Distinct values, including one null; optionally keep first appearance.
 - `def unique_counts(self) -> Self`
@@ -1483,7 +1485,7 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
-  This plan's rows followed by `other`'s (SQL UNION ALL), as one plan: both inputs are optimized with the rest of it, and a column selection above reaches both scans. The inputs must have the same column names and types; `other`'s columns are taken in this plan's order. SQL UNION is `concat` followed by `unique`.
+  This plan's rows followed by `other`'s (SQL UNION ALL), as one plan: both inputs are optimized with the rest of it, and a column selection above reaches both scans. The inputs must have the same column names; a numeric column typed differently in the two takes the type that holds both, as in `concat`, and other types must match. `other`'s columns are taken in this plan's order. SQL UNION is `concat` followed by `unique`.
 - `def sum(self) -> Self`
   Sum each numeric column; unsupported columns are null.
 - `def mean(self) -> Self`
@@ -1578,11 +1580,11 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
 - `def join(self, other: Self, *, how: String, suffix: String = "_right") -> Self`
   Cross join: every row of this plan paired with every row of `other`, in an unspecified order; see DataFrame.join(right, how="cross").
-- `def join(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
-  Join with another lazy plan on paired keys: left_on[i] matches right_on[i], as in DataFrame.join. Projection and predicate pushdown see both key lists, so each input reads only its own keys and the columns used above the join.
-- `def join(self, other: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
+- `def join(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+  Join with another lazy plan on paired keys: left_on[i] matches right_on[i], as in DataFrame.join. Projection and predicate pushdown see both key lists, so each input reads only its own keys and the columns used above the join. `validate` ("m:m", "1:m", "m:1" or "1:1") checks keys are unique as DataFrame.join does; an unknown name raises when the plan runs.
+- `def join(self, other: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
   Join with another lazy plan on keys named alike on both sides; see DataFrame.join.
-- `def join(self, other: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True) -> Self`
+- `def join(self, other: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
 - `def sink_parquet(self, path: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), batch_size: Int = Int(65536), optimize: Bool = True)`
   Execute the query into an atomic Parquet output, rows in the query's order.
 - `def sink_csv(self, path: String, *, has_header: Bool = True, separator: String = ",", quote_style: String = "necessary", null_value: String = "", line_terminator: String = "\n", buffer_size: Int = Int(65536), batch_size: Int = Int(65536), optimize: Bool = True)`
@@ -1743,6 +1745,10 @@ Expressions on list columns. A null list gives a null result.
   The elements of each list for which predicate, written with `element()`, is true.
 - `def agg(self, expr: Expr) -> Expr`
   Like eval, but an aggregation gives its value itself rather than a one-element list.
+- `def to_struct(self, fields: List[String]) -> Expr`
+  A struct with one field per name holding each list's element at that position; null where the list is shorter, and a null struct for a null list.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Expr`
+  One row per element; see Expr.explode.
 - `def set_union(self, other: Expr) -> Expr`
   The distinct elements of each list and other's list in the same row: this list's in order, then other's that it lacks. A null list on either side gives null; a null element is one value.
 - `def set_intersection(self, other: Expr) -> Expr`
