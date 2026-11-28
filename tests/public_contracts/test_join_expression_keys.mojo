@@ -157,3 +157,48 @@ def test_expression_keys_with_validate_filters_and_taken_names() raises:
     assert_equal(filtered.column("s (key)").get(0).int64(), 3)
     with assert_raises(contains="same nonzero number"):
         _ = a.join(b, left_on=lkey, right_on=[col("s"), col("y")])
+
+
+def test_computed_keys_of_different_numeric_types_promote() raises:
+    """A computed Int32 key matches an Int64 or Float64 key on value: the
+    pair is cast to one type below the join, as for key columns."""
+    var c = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2, 3])),
+            Series("x", Column[Int64]([10, 20, 30])),
+        ]
+    )
+    var d = DataFrame(
+        [
+            Series("k", Column[Int64]([2, 4, 7])),
+            Series("f", Column[Float64]([4.0, 6.0, 9.0])),
+        ]
+    )
+    for threads in ["1", "8"]:
+        var workers = ScopedEnvironment("DATAFRAME_THREADS", threads)
+        for lazy in [False, True]:
+            var ints = (
+                c.lazy()
+                .join(d.lazy(), left_on=[col("k") * 2], right_on=[col("k")])
+                .collect() if lazy else c.join(
+                    d, left_on=[col("k") * 2], right_on=[col("k")]
+                )
+            )
+            assert_equal(ints.height(), 2)
+            assert_equal(ints.columns(), ["k", "x", "k_right", "f"])
+            assert_equal(ints.column("k").dtype().name(), "int32")
+            var floats = (
+                c.lazy()
+                .join(
+                    d.lazy(),
+                    left_on=[col("k") + 3],
+                    right_on=[col("f")],
+                    how="left",
+                )
+                .collect() if lazy else c.join(
+                    d, left_on=[col("k") + 3], right_on=[col("f")], how="left"
+                )
+            )
+            assert_equal(floats.height(), 3)
+            assert_equal(floats.sort(["x"]).column("k_right").get(0).int64(), 2)
+        _ = workers^
