@@ -2943,7 +2943,7 @@ struct DataFrame(Copyable, Sized, Writable):
         var names = List[String](capacity=self._height)
         for r in range(self._height):
             names.append("column_" + String(r))
-        return self._transposed(self, names^, include_header, header_name)
+        return self._transposed(self, names, include_header, header_name)
 
     def transpose(
         self,
@@ -2990,7 +2990,7 @@ struct DataFrame(Copyable, Sized, Writable):
         for r in range(self._height):
             names.append(source.get(r).string())
         return self._transposed(
-            self.drop([column_names]), names^, include_header, header_name
+            self.drop([column_names]), names, include_header, header_name
         )
 
     @staticmethod
@@ -3037,7 +3037,7 @@ struct DataFrame(Copyable, Sized, Writable):
                 column.copy()
             )
             inputs.append(typed.rechunk())
-        var stacked = Series()
+        var stacked = Series("", Column[Int64](List[Int64]()))
         if not _fixed_width(inputs[0]):
             var parts = List[Self](capacity=len(inputs))
             for column in inputs:
