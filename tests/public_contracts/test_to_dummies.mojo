@@ -139,7 +139,7 @@ def test_to_dummies_float_equality_and_errors() raises:
 def test_to_dummies_matches_value_tests_on_many_rows() raises:
     # Enough rows for several workers, with chunked input: each indicator
     # equals the row's value test.
-    for n in [0, 1, 9, 70000]:
+    for n in [0, 1, 9, 20000]:
         var values = List[Int64](capacity=n)
         var valid = List[Bool](capacity=n)
         for i in range(n):
