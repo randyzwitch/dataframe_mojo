@@ -93,7 +93,9 @@ def test_to_dummies_options() raises:
     assert_indicator(both, "s:c", [4])
     assert_equal(frame.to_dummies(List[String]()).columns(), frame.columns())
     var listed_twice = frame.to_dummies(["b", "b"])
-    assert_equal(listed_twice.columns(), ["a", "s", "b_false", "b_null", "b_true"])
+    assert_equal(
+        listed_twice.columns(), ["a", "s", "b_false", "b_null", "b_true"]
+    )
     # A column of nulls alone keeps its null column under drop_first.
     var nulls = DataFrame(
         [Series("n", Column[Int64]([0, 0], [False, False]))]
@@ -178,15 +180,19 @@ def test_to_dummies_matches_value_tests_on_many_rows() raises:
                         names[y] = t
             names.append("i")
             assert_equal(actual.columns(), names)
-            for name in expected:
-                var column = actual.column(name)
-                assert_equal(column.dtype(), DataType.UINT8)
+            for v in range(14):
+                var name = "k_null" if v == 13 else "k_" + String(v)
+                if name not in expected:
+                    continue
+                var bits = List[UInt8](capacity=n)
                 for i in range(n):
-                    var hit: Bool
-                    if name == "k_null":
-                        hit = not valid[i]
-                    else:
-                        hit = valid[i] and "k_" + String(values[i]) == name
-                    assert_equal(
-                        column.get(i).uint8(), UInt8(1) if hit else UInt8(0)
+                    var hit = (not valid[i]) if v == 13 else (
+                        valid[i] and Int(values[i]) == v
                     )
+                    bits.append(UInt8(1) if hit else UInt8(0))
+                assert_true(
+                    actual.column(name).equals(
+                        Series(name, Column[UInt8](bits^))
+                    ),
+                    name,
+                )
