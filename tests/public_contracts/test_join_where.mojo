@@ -200,6 +200,25 @@ def test_equalities_use_the_hash_join_and_filter_the_rest() raises:
         [col("user") == col("user_right"), col("user") == col("start")],
         "repeated key",
     )
+    # Keys of two number types: the hash join casts them to one type.
+    var narrow = events.with_column(
+        _ints("user", 400, 14, 9).cast(DataType.INT32)
+    )
+    _check(
+        narrow,
+        sessions,
+        [col("user") == col("user_right"), col("ts") >= col("start")],
+        "promoted key",
+    )
+    var as_float = sessions.with_column(
+        _ints("user", 60, 16, 9).cast(DataType.FLOAT64)
+    )
+    _check(
+        events,
+        as_float,
+        [col("user") == col("user_right")],
+        "int and float key",
+    )
     # Float equality keys stay in the filter too: NaN matches nothing.
     var a = DataFrame([_floats("f", 200, 19, 20), _row_ids("i", 200)])
     var b = DataFrame([_floats("f", 150, 20, 20), _row_ids("j", 150)])

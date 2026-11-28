@@ -1791,8 +1791,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
-            plan_align_join_keys(plan._plan)
             plan_lower_join_where(plan._plan)
+            plan_align_join_keys(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
             shared = plan._share_subplans(True, batch_size)
@@ -2203,8 +2203,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
-            plan_align_join_keys(plan._plan)
             plan_lower_join_where(plan._plan)
+            plan_align_join_keys(plan._plan)
         var out = String()
         if engine != "cpu":
             out = backend.describe()
@@ -2285,8 +2285,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
-            plan_align_join_keys(plan._plan)
             plan_lower_join_where(plan._plan)
+            plan_align_join_keys(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
             shared = plan._share_subplans(streaming, batch_size)
@@ -3088,8 +3088,8 @@ def _collect_placed[
         plan_unique_as_aggregate(plan._plan)
         plan_lower_whole_input_filters(plan._plan)
         plan_lower_right_joins(plan._plan)
-        plan_align_join_keys(plan._plan)
         plan_lower_join_where(plan._plan)
+        plan_align_join_keys(plan._plan)
     var solved = _solve_devices(
         plan,
         backend,

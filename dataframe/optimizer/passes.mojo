@@ -152,6 +152,8 @@ def plan_optimized(self: QueryContext) raises -> QueryContext:
         plan_filter_shared_subplans(plan)
         plan_push_predicates(plan)
         plan_lower_join_where(plan)
+        # A lowered join's keys of two number types take one type.
+        plan_align_join_keys(plan)
         plan_push_slices(plan)
         plan_fuse_top_k(plan)
         plan_eliminate_common_subexpressions(plan)

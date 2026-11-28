@@ -5,7 +5,8 @@ cross join under a filter. Pairing every row with every row and then
 filtering does work quadratic in the inputs, so the filter's comparisons
 of a left expression with a right one choose a join instead:
 
-- Equalities of a left and a right column of one type: a hash join on
+- Equalities of a left and a right column of one type, or of two number
+  types (which the join's key alignment casts to one type): a hash join on
   them, keeping both sides' columns as the cross join does. A float pair
   also stays in the filter: the hash table matches NaN with NaN (and -0.0
   with 0.0), while the comparison matches NaN with nothing.
@@ -50,6 +51,7 @@ from dataframe.joins.range_join import (
     range_key_type,
 )
 from dataframe.planning.context import QueryContext
+from dataframe.promotion import common_type
 from dataframe.planning.expression_inputs import _references
 from dataframe.planning.graph import plan_reorder
 from dataframe.planning.model import FILTER, JOIN, PlanNode
@@ -233,11 +235,18 @@ def _lower(mut self: QueryContext, f: Int, c: Int) raises -> Bool:
         if not ltype or not rtype:
             continue
         if op < 0:
+            # Columns of one type, or numbers of two, which the join gives
+            # one type (a cast below it) before comparing.
+            var key_type = Optional[DataType]()
+            if ltype.value() == rtype.value():
+                key_type = ltype.value()
+            elif ltype.value().is_numeric() and rtype.value().is_numeric():
+                key_type = common_type(ltype.value(), rtype.value())
             if (
                 _plain_column(a)
                 and _plain_column(rb)
-                and ltype.value() == rtype.value()
-                and not ltype.value().is_nested()
+                and key_type
+                and not key_type.value().is_nested()
             ):
                 equal.append(
                     _Comparison(
@@ -245,7 +254,7 @@ def _lower(mut self: QueryContext, f: Int, c: Int) raises -> Bool:
                         rb.copy(),
                         op,
                         p,
-                        ltype.value().is_float(),
+                        key_type.value().is_float(),
                         False,
                     )
                 )
