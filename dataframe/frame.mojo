@@ -44,7 +44,7 @@ from .expr import (
     UNTYPED,
 )
 from .binding import bind, BoundExpr, ROWS, AGGREGATE
-from .promotion import promoted_operands
+from .promotion import common_type, promoted_operands
 from dataframe.execution import WindowLayouts, evaluate
 from dataframe.kernels.sampling import sample_size, sample_indices
 from dataframe.kernels.mask_filter import filter_columns
@@ -69,6 +69,8 @@ from .join_type import (
     JOIN_INNER,
     join_code,
     join_type,
+    check_join_validate,
+    join_validate_code,
 )
 from dataframe.storage.nested import ListColumn, StructColumn
 from .trace import trace_path
@@ -93,7 +95,6 @@ from dataframe.kernels.transpose import (
     fixed_width as _fixed_width,
     transpose_columns,
 )
-from .promotion import promoted_operands
 from dataframe.kernels.binary import validity
 from .selectors import expand, expand_all
 from dataframe.planning.expression_inputs import _references
@@ -1877,6 +1878,7 @@ struct DataFrame(Copyable, Sized, Writable):
         how: String = "inner",
         suffix: String = "_right",
         coalesce: Bool = True,
+        validate: String = "m:m",
     ) raises -> Self:
         return self.join(
             right,
@@ -1885,6 +1887,7 @@ struct DataFrame(Copyable, Sized, Writable):
             how=how,
             suffix=suffix,
             coalesce=coalesce,
+            validate=validate,
         )
 
     def join(
@@ -1894,6 +1897,7 @@ struct DataFrame(Copyable, Sized, Writable):
         how: String = "inner",
         suffix: String = "_right",
         coalesce: Bool = True,
+        validate: String = "m:m",
     ) raises -> Self:
         return self.join(
             right,
@@ -1902,6 +1906,7 @@ struct DataFrame(Copyable, Sized, Writable):
             how=how,
             suffix=suffix,
             coalesce=coalesce,
+            validate=validate,
         )
 
     def join(
@@ -1913,6 +1918,7 @@ struct DataFrame(Copyable, Sized, Writable):
         how: String = "inner",
         suffix: String = "_right",
         coalesce: Bool = True,
+        validate: String = "m:m",
     ) raises -> Self:
         """Hash join on key columns of any dtype; null keys never match.
 
@@ -1930,6 +1936,14 @@ struct DataFrame(Copyable, Sized, Writable):
         Semi and anti joins output left columns only, so the flag does not
         apply to them.
 
+        validate checks that join keys are unique where the join expects
+        them to be: "1:m" the left input's, "m:1" the right input's, "1:1"
+        both, and the default "m:m" checks nothing. A repeated key raises an
+        error naming it. Rows with a null key never match, so they never
+        count as repeats. It applies to inner, left, right and full joins.
+        The right input's check comes free from the hash table the join
+        builds over it; checking the left input builds a table of its keys.
+
         Runs as the lazy plan's join does: a plan of one join over the two
         frames, executed through the same pipelines as `LazyFrame.collect`
         (the right frame built into a hash table, the left probing it a
@@ -1944,6 +1958,7 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error(
                 "Join requires the same nonzero number of left and right keys"
             )
+        check_join_validate(join_validate_code(validate), code)
         return (
             self.lazy()
             .join(
@@ -1953,6 +1968,48 @@ struct DataFrame(Copyable, Sized, Writable):
                 how=how,
                 suffix=suffix,
                 coalesce=coalesce,
+                validate=validate,
+            )
+            ._collect(optimize=False, streaming=True, batch_size=65536)
+        )
+
+    def join(
+        self,
+        right: Self,
+        *,
+        left_on: List[Expr],
+        right_on: List[Expr],
+        how: String = "inner",
+        suffix: String = "_right",
+        coalesce: Bool = True,
+        validate: String = "m:m",
+    ) raises -> Self:
+        """Join on key expressions, as
+        `left.join(right, left_on=[col("email").str().to_lowercase()],
+        right_on=[col("email").str().to_lowercase()])`: left_on[i],
+        computed over this frame's rows, matches right_on[i], computed over
+        `right`'s. Each key is computed once per side and the output keeps
+        the inputs' columns, not the computed keys. When any key is more
+        than a plain column, both sides' columns are all kept (the keys do
+        not coalesce, so `coalesce` applies only to keys that are all
+        plain columns); see `join` on key names for the rest.
+        """
+        var code = join_type(how)
+        if code == JOIN_CROSS:
+            raise Error(
+                "A cross join takes no keys; use join(right, how='cross')"
+            )
+        check_join_validate(join_validate_code(validate), code)
+        return (
+            self.lazy()
+            .join(
+                right.lazy(),
+                left_on=left_on,
+                right_on=right_on,
+                how=how,
+                suffix=suffix,
+                coalesce=coalesce,
+                validate=validate,
             )
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
@@ -1967,10 +2024,12 @@ struct DataFrame(Copyable, Sized, Writable):
         suffix: String = "_right",
         coalesce: Bool = True,
         keep_order: Bool = True,
+        validate: Int = 0,
     ) raises -> Self:
         """`keep_order=False` lets an inner join emit its pairs in whatever
         order its probe produced them, for a caller whose consumers ignore
-        row order (a lazy plan feeding an aggregation)."""
+        row order (a lazy plan feeding an aggregation). `validate`: the
+        join's validate bits (see join_type)."""
         if how == JOIN_CROSS:
             raise Error(
                 "A cross join takes no keys; use join(right, how='cross')"
@@ -1988,6 +2047,7 @@ struct DataFrame(Copyable, Sized, Writable):
             suffix=suffix,
             coalesce=coalesce,
             keep_order=keep_order,
+            validate=validate,
         )
 
     def join(
@@ -2883,8 +2943,9 @@ struct DataFrame(Copyable, Sized, Writable):
 
         Every column must hold one type. Numeric columns of different
         types are converted to the common type that holds all of their
-        values first (Int32 and Float64 give Float64); any other mix
-        (strings with numbers, booleans with numbers, two decimal scales)
+        values first, as concat does (Int32 and Float64 give Float64, two
+        decimals the decimal that holds both); any other mix (strings
+        with numbers, booleans with numbers, UInt64 with a signed integer)
         raises, so cast the columns to one type first.
 
         With `include_header`, a first String column named `header_name`
@@ -2967,7 +3028,7 @@ struct DataFrame(Copyable, Sized, Writable):
             if dtype == DataType.NULL:
                 dtype = other
                 continue
-            var promoted = promoted_operands(dtype, other, arithmetic=False)
+            var promoted = common_type(dtype, other)
             if not promoted:
                 raise Error(
                     "transpose needs columns of one type; found "
@@ -2976,7 +3037,7 @@ struct DataFrame(Copyable, Sized, Writable):
                     + other.name()
                     + " (cast the columns to one type first)"
                 )
-            dtype = promoted.value()[0]
+            dtype = promoted.value()
         # One type, contiguous; the stacked column (input columns one
         # after another) is only built for types read through a gather.
         var inputs = List[Series](capacity=frame.width())
@@ -3725,23 +3786,79 @@ def _shared_dictionaries(
     return out^
 
 
+def _concat_exact(frames: List[DataFrame]) raises -> DataFrame:
+    """A vertical concat whose frames must also share column types, for
+    reading several files as one table: a column typed differently in two
+    files is a schema mismatch to report, as a multi-file scan does, not
+    a reason to widen it."""
+    if len(frames) > 0:
+        var first = frames[0].schema()
+        for f in range(1, len(frames)):
+            var schema = frames[f].schema()
+            for c in range(min(len(schema), len(first))):
+                # Categoricals with their own dictionaries are moved onto
+                # one by `concat`; any other type difference is a mismatch.
+                if (
+                    schema[c].name == first[c].name
+                    and schema[c].dtype != first[c].dtype
+                    and not (
+                        schema[c].dtype.is_categorical()
+                        and first[c].dtype.is_categorical()
+                    )
+                ):
+                    raise Error(
+                        "concat vertical: frame "
+                        + String(f)
+                        + " column "
+                        + String(c)
+                        + " is "
+                        + schema[c].name
+                        + ":"
+                        + schema[c].dtype.name()
+                        + ", expected "
+                        + first[c].name
+                        + ":"
+                        + first[c].dtype.name()
+                    )
+    return concat(frames)
+
+
 def concat(
     frames: List[DataFrame], how: String = "vertical"
 ) raises -> DataFrame:
     """Combine frames: 'vertical', 'diagonal', or 'horizontal'.
 
-    Vertical requires identical names, order, and dtypes. Diagonal unions
-    columns by name in first-seen order and fills missing columns with nulls;
-    shared names must share a dtype. Horizontal requires equal heights and
+    Vertical requires identical names and order. Diagonal unions columns by
+    name in first-seen order and fills missing columns with nulls. A column
+    whose numeric type differs between frames takes the type that holds
+    every frame's values (Int32 and UInt32 stack as Int64, Int64 and
+    Float32 as Float32, `decimal[10,2]` and Int64 as `decimal[21,2]`);
+    other types must match. 'vertical_relaxed' and 'diagonal_relaxed' are
+    the same as 'vertical' and 'diagonal'. Horizontal requires equal heights and
     unique names. All inputs are validated before any column is built.
     Categorical columns with different dictionaries are first moved onto
     the union of them.
     """
+    if how == "vertical_relaxed" or how == "diagonal_relaxed":
+        return concat(frames, String(how[byte = 0 : how.find("_")]))
     var shared = _shared_dictionaries(frames, how)
     if len(shared) == 0:
         raise Error("concat requires at least one dataframe")
     if how == "vertical":
         var first = shared[0].schema()
+        # The type each column stacks as: numeric types that differ
+        # between frames widen to one that holds them all.
+        var targets = List[DataType](capacity=len(first))
+        for field in first:
+            targets.append(field.dtype)
+        for f in range(1, len(shared)):
+            var schema = shared[f].schema()
+            for c in range(min(len(schema), len(first))):
+                if schema[c].name != first[c].name:
+                    continue
+                var found = common_type(targets[c], schema[c].dtype)
+                if found:
+                    targets[c] = found.value()
         var height = 0
         for f in range(len(shared)):
             var schema = shared[f].schema()
@@ -3755,9 +3872,8 @@ def concat(
                     + String(len(first))
                 )
             for c in range(len(first)):
-                if (
-                    schema[c].name != first[c].name
-                    or schema[c].dtype != first[c].dtype
+                if schema[c].name != first[c].name or not common_type(
+                    targets[c], schema[c].dtype
                 ):
                     raise Error(
                         "concat vertical: frame "
@@ -3780,7 +3896,10 @@ def concat(
         for c in range(len(first)):
             var parts = List[Series](capacity=len(shared))
             for frame in shared:
-                parts.append(frame._columns[c].copy())
+                if frame._columns[c].dtype() != targets[c]:
+                    parts.append(frame._columns[c].cast(targets[c]))
+                else:
+                    parts.append(frame._columns[c].copy())
             columns.append(Series._from_chunks(parts))
         return DataFrame(columns^, height=height)
     if how == "diagonal":
@@ -3791,7 +3910,11 @@ def concat(
                 if field.name not in dtypes:
                     dtypes[field.name] = field.dtype
                     names.append(field.name)
-                elif dtypes[field.name] != field.dtype:
+                    continue
+                var found = common_type(dtypes[field.name], field.dtype)
+                if found:
+                    dtypes[field.name] = found.value()
+                else:
                     raise Error(
                         "concat diagonal: column "
                         + field.name

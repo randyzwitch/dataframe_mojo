@@ -7,6 +7,7 @@ from dataframe.categorical import decode
 from dataframe.dtype import CategoricalDictionary
 from dataframe.storage.string import StringCodes
 from dataframe_metal.metal import MetalRuntime
+from dataframe_metal.dictionary_pair_reduce import _combine_dictionary_stripes
 from dataframe_metal.dictionary_group import (
     plan_dictionary_group,
     execute_dictionary_group,
@@ -333,3 +334,375 @@ def test_sparse_dictionary_sum_all_null_tuple_and_highest_packed_code() raises:
         assert_true(result[0].item(1, "a").is_null())
         assert_true(result[0].item(1, "b").is_null())
         assert_equal(result[0].item(1, "total").int64(), Int64(-1))
+
+
+# requires: metal
+def test_single_dictionary_sum_combines_full_width_addends_without_overflow() raises:
+    comptime if METAL_TARGET:
+        var keys = List[UInt32](length=129, fill=0)
+        var valid = List[Bool](length=129, fill=True)
+        var values = List[Int64](capacity=129)
+        for row in range(128):
+            values.append(Int64.MAX if row < 64 else -Int64.MAX)
+        values.append(17)
+        var key = _coded_key("key", ["hot"], keys^, valid^)
+        var frame = DataFrame([key^, Series("v", Column[Int64](values^))])
+        var plan = (
+            frame.lazy()
+            .group_by("key", maintain_order=True)
+            .agg([col("v").sum(min_count=1).alias("total")])
+        )
+        var result = plan.collect(accelerator=MetalRuntime())
+        assert_true(result.equals(plan.collect(engine="cpu")))
+        assert_equal(
+            result.column("total").numeric[DType.int64]().value(0), Int64(17)
+        )
+
+
+def test_dictionary_stripe_sampling_respects_keys_nulls_and_dispatch_boundaries() raises:
+    var unique = List[Int32]()
+    var local = List[Int32]()
+    var striped = List[Int32]()
+    var hot = List[Int32]()
+    for i in range(1024):
+        unique.append(Int32(i))
+        local.append(Int32(i // 32))
+        striped.append(Int32(i % 32))
+        hot.append(1)
+    var full: List[Int] = [1024]
+    assert_false(
+        _combine_dictionary_stripes(Series("key", Column[Int32](unique^)), full)
+    )
+    assert_false(
+        _combine_dictionary_stripes(Series("key", Column[Int32](local^)), full)
+    )
+    var stripes = Series("key", Column[Int32](striped^))
+    assert_true(_combine_dictionary_stripes(stripes, full))
+    assert_false(
+        _combine_dictionary_stripes(stripes, List[Int](length=32, fill=32))
+    )
+    var nulls = Series(
+        "key", Column[Int32](hot^, List[Bool](length=1024, fill=False))
+    )
+    assert_true(_combine_dictionary_stripes(nulls, full))
+    assert_false(_combine_dictionary_stripes(nulls.slice(0, 12), [12]))
+
+
+# requires: metal
+def test_single_dictionary_batches_offset_spans_for_direct_and_striped_keys() raises:
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe.expr import SUM
+    from dataframe_metal.dictionary_pair_reduce import execute_dictionary_sum
+    from dataframe_metal.multi_plan import ReductionOutput
+
+    comptime if METAL_TARGET:
+        for striped in [False, True]:
+            var keys = List[Series]()
+            var start = 0
+            for length in [193, 257, 79]:
+                var data = List[Int32]()
+                var valid = List[Bool]()
+                var pad = 3 + start % 5
+                for i in range(pad + length):
+                    var row = start + i - pad
+                    var key = Int32(row % 4 if striped else row % 197)
+                    # Discover a fresh group in each of the second span and odd tail.
+                    if row == 135 or row == 200 or row == 450:
+                        key = Int32(row + 200)
+                    data.append(key)
+                    valid.append(row % 17 != 4)
+                keys.append(
+                    Series("k", Column[Int32](data^, valid^)).slice(pad, length)
+                )
+                start += length
+            var values = List[Series]()
+            start = 0
+            for length in [135, 65, 329]:
+                var data = List[Int64]()
+                var valid = List[Bool]()
+                var pad = 5 + start % 3
+                for i in range(pad + length):
+                    var row = start + i - pad
+                    data.append(Int64(row % 13 - 6) * (Int64(1) << 34))
+                    valid.append(row % 11 != 1)
+                values.append(
+                    Series("v", Column[Int64](data^, valid^)).slice(pad, length)
+                )
+                start += length
+            var key = Series._from_chunks(keys^)
+            var lengths: List[Int] = [135, 58, 7, 250, 79]
+            assert_equal(_combine_dictionary_stripes(key, lengths), striped)
+            var frame = DataFrame([key^, Series._from_chunks(values^)])
+            var expected = (
+                frame.lazy()
+                .group_by("k", maintain_order=True)
+                .agg([col("v").sum(min_count=1).alias("total")])
+                .collect(engine="cpu")
+            )
+            var obs = ArcPointer(DeviceObservation())
+            var actual = execute_dictionary_sum[True](
+                frame, ReductionOutput(0, "total", SUM, 1), obs, 651, 0, True
+            )
+            assert_true(actual[0].equals(expected))
+            assert_equal(obs[].completed_launches.load(), Int64(3))
+
+
+def test_metal_dictionary_counts_and_fused_sums() raises:
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.calibration import shape_key
+
+    var k = _coded_key(
+        "key",
+        ["a", "b"],
+        [1, 1, 0, 1, 0, 0],
+        [True, False, True, True, False, True],
+    )
+    var other = _coded_key(
+        "other",
+        ["x", "y"],
+        [0, 1, 0, 0, 1, 0],
+        [True, True, False, True, True, False],
+    )
+    var a = Series(
+        "a",
+        Column[Int32](
+            [7, 1, 4, -2, 9, 4], [True, False, True, True, False, True]
+        ),
+    )
+    var b = Series(
+        "b",
+        Column[Int64](
+            [4, 8, -6, 9, 1, -3], [False, True, True, False, True, True]
+        ),
+    )
+    var nan = Float32(0) / Float32(0)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([k.slice(1, 2), k.slice(0, 4)]),
+            Series._from_chunks([other.slice(1, 2), other.slice(0, 4)]),
+            Series._from_chunks([a.slice(0, 3), a.slice(3, 3)]),
+            b^,
+            Series(
+                "f",
+                Column[Float32](
+                    [nan, 0, 2, 3, 4, 5], [True, False, True, True, False, True]
+                ),
+            ),
+            Series("note", Column[String](["a", "b", "c", "d", "e", "f"])),
+        ]
+    )
+    var both: List[String] = ["key", "other"]
+    for n in [1, 2]:
+        var keys = List[String]()
+        for i in range(n):
+            keys.append(both[i].copy())
+        var plan = (
+            frame.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(
+                [
+                    col("a").len().alias("rows"),
+                    col("key").count().alias("nonnull_keys"),
+                    col("a").sum(min_count=2).alias("a_sum"),
+                    col("b").count().alias("nonnull_b"),
+                    col("b").sum(min_count=1).alias("b_sum"),
+                    col("f").count().alias("points"),
+                ]
+            )
+        )
+        if n == 2:
+            var key_counts = (
+                frame.lazy()
+                .group_by(keys, maintain_order=True)
+                .agg(
+                    [
+                        col("key").count().alias("l"),
+                        col("other").count().alias("r"),
+                        col("a").sum(),
+                        col("b").sum(),
+                        col("f").count(),
+                    ]
+                )
+            )
+            assert_true(Bool(plan_dictionary_group(key_counts)))
+            comptime if METAL_TARGET:
+                assert_true(
+                    key_counts.collect(accelerator=MetalRuntime()).equals(
+                        key_counts.collect(engine="cpu")
+                    )
+                )
+        var unsupported = frame.lazy().group_by(keys).agg([col("note").count()])
+        assert_false(Bool(plan_dictionary_group(unsupported)))
+        var length = (
+            frame.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(
+                [
+                    col("note").len().alias("rows"),
+                ]
+            )
+        )
+        var key_length = (
+            frame.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(
+                [
+                    col("key").len().alias("other_alias"),
+                ]
+            )
+        )
+        assert_equal(
+            shape_key(key_length, region_key(key_length)),
+            shape_key(length, region_key(length)),
+        )
+        for query in [plan.copy(), length.copy()]:
+            var matched = plan_dictionary_group(query)
+            assert_true(Bool(matched))
+            comptime if METAL_TARGET:
+                var expected = query.collect(engine="cpu")
+                var obs = ArcPointer(DeviceObservation())
+                var forced = query.copy()
+                forced._plan._device_observation = obs
+                var result = execute_dictionary_group(
+                    forced, matched.value(), True
+                )
+                assert_true(result[0].equals(expected))
+                assert_true(obs[].completed_launches.load() > 0)
+
+    comptime if METAL_TARGET:
+        from std.testing import assert_raises
+
+        var k2 = _coded_key("k", ["a"], [0, 0], [True, True])
+        var overflow = (
+            DataFrame(
+                [
+                    k2^,
+                    Series("v", Column[Int64]([Int64.MAX, 1])),
+                ]
+            )
+            .lazy()
+            .group_by("k")
+            .agg(
+                [
+                    col("v").count().alias("n"),
+                    col("v").sum().alias("total"),
+                ]
+            )
+        )
+        with assert_raises(contains="int64 expression sum overflow"):
+            _ = execute_dictionary_group(
+                overflow, plan_dictionary_group(overflow).value(), True
+            )
+        var empty = (
+            DataFrame(
+                [
+                    _coded_key("k", ["a"], List[UInt32](), List[Bool]()),
+                    Series("v", Column[Int32](List[Int32]())),
+                ]
+            )
+            .lazy()
+            .group_by("k")
+            .agg(
+                [
+                    col("v").len().alias("rows"),
+                    col("v").sum().alias("total"),
+                ]
+            )
+        )
+        var empty_match = plan_dictionary_group(empty)
+        assert_true(Bool(empty_match))
+        assert_true(
+            String(":code_spans[]") in shape_key(empty, region_key(empty))
+        )
+        var empty_result = execute_dictionary_group(
+            empty, empty_match.value(), True
+        )
+        assert_true(empty_result[0].equals(empty.collect(engine="cpu")))
+
+
+def test_dictionary_fused_sparse_state_projection() raises:
+    from dataframe.execution_observation import DeviceObservation
+
+    var labels = List[String]()
+    for i in range(300):
+        labels.append("label" + String(i))
+    var A = _coded_key(
+        "left",
+        labels,
+        [0, 1, 0, 0, 1, 0],
+        [True, True, False, True, True, False],
+    )
+    var B = _coded_key(
+        "right",
+        labels,
+        [1, 0, 0, 1, 0, 0],
+        [True, False, False, True, False, False],
+    )
+    var frame = DataFrame(
+        [
+            A^,
+            B^,
+            Series(
+                "v",
+                Column[Int64](
+                    [Int64.MAX, 2, 3, -Int64.MAX, -1, 9],
+                    [True, True, False, True, True, False],
+                ),
+            ),
+            Series(
+                "f",
+                Column[Float32](
+                    [0, 1, 2, 3, 4, 5], [True, True, False, False, False, False]
+                ),
+            ),
+            Series("w", Column[Int32]([1, 2, 3, 4, 5, 6])),
+            Series("x", Column[Int32]([2, 3, 4, 5, 6, 7])),
+            Series("y", Column[Int32]([0, 0, 1, 1, 2, 2])),
+        ]
+    )
+    var keys: List[String] = ["left", "right"]
+    var query = (
+        frame.lazy()
+        .group_by(keys, maintain_order=True)
+        .agg(
+            [
+                col("v").sum(min_count=1).alias("net"),
+                col("v").sum(min_count=3).alias("enough"),
+                col("w").sum().alias("w_sum"),
+                col("x").count().alias("x_n"),
+                col("f").count().alias("f_n"),
+                col("left").count().alias("a_n"),
+                col("right").count().alias("b_n"),
+                col("y").len().alias("rows"),
+            ]
+        )
+    )
+    var excess = (
+        frame.lazy()
+        .group_by(keys)
+        .agg(
+            [
+                col("v").sum(),
+                col("f").count(),
+                col("w").sum(),
+                col("x").count(),
+                col("y").sum(),
+            ]
+        )
+    )
+    assert_false(Bool(plan_dictionary_group(excess)))
+    var matched = plan_dictionary_group(query)
+    assert_true(Bool(matched))
+    assert_false(matched.value().dense_dictionary(frame.height()))
+    comptime if METAL_TARGET:
+        var expected = query.collect(engine="cpu")
+        for wrap in [False, True]:
+            var observation = ArcPointer(DeviceObservation())
+            query._plan._device_observation = observation
+            var result = execute_dictionary_group(query, matched.value(), wrap)
+            assert_true(result[0].equals(expected))
+            assert_equal(observation[].completed_launches.load(), Int64(1))
+            if wrap:
+                assert_equal(observation[].upload_bytes.load(), Int64(0))
+                assert_equal(observation[].download_bytes.load(), Int64(0))
