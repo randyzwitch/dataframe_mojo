@@ -43,7 +43,10 @@ run in CI.
 
 The generator follows our typing rules, so an error from our side is a
 finding. It mixes integer widths in arithmetic, comparisons and `when`
-branches (including typed nulls of another width), which promote. Where we differ from Polars on purpose
+branches (including typed nulls of another width), which promote; UInt64
+beside a signed type gives Int128 columns, which come back from the driver
+as `decimal[38,0]` (Arrow has no 128-bit integer) and are compared as
+Int128. Where we differ from Polars on purpose
 the oracle is adjusted, or the error is allowed:
 
 - Float comparisons follow IEEE (NaN compares false, `NaN != NaN`); Polars

@@ -49,7 +49,7 @@ comptime _UNTYPED_FLOAT = 101
 # Numeric storage types. Dispatch loops over this list at compile time, so
 # each iteration sees a concrete Scalar[D] with arithmetic, ordering, and
 # hashing; adding a numeric type means extending this list and DataType.
-comptime NUMERIC_DTYPES: Array[DType, 10] = [
+comptime NUMERIC_DTYPES: Array[DType, 11] = [
     DType.int64,
     DType.float64,
     DType.int8,
@@ -60,6 +60,7 @@ comptime NUMERIC_DTYPES: Array[DType, 10] = [
     DType.uint32,
     DType.uint64,
     DType.float32,
+    DType.int128,
 ]
 
 # Time units for datetime and duration, kept in DataType._unit.
@@ -196,8 +197,8 @@ def _decimal_storage(unit: Int) -> DType:
 struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     """A logical column type.
 
-    Numeric: INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64,
-    FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+    Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
+    UINT64, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
     (nanoseconds since midnight), and datetime(unit, time_zone) /
     duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
     holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -444,6 +445,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     comptime UINT16 = DataType(DType.uint16)
     comptime UINT32 = DataType(DType.uint32)
     comptime UINT64 = DataType(DType.uint64)
+    comptime INT128 = DataType(DType.int128)
     comptime FLOAT32 = DataType(DType.float32)
     comptime UNTYPED_INT = DataType(_UNTYPED_INT, 0)
     comptime UNTYPED_FLOAT = DataType(_UNTYPED_FLOAT, 0)
@@ -561,8 +563,6 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.BINARY
         if name == "categorical" or name == "cat":
             return DataType.CATEGORICAL
-        if name == "int128":
-            return DataType.of(DType.int128)
         comptime for i in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[i]
             if name == String(D):
@@ -825,8 +825,6 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return 1
         if self.is_decimal():
             return self.decimal_width()
-        if self._storage == DType.int128:
-            return 128
         # A runtime DType cannot report its width in Mojo 1.2; match it
         # against the comptime list, whose members can.
         comptime for i in range(len(NUMERIC_DTYPES)):
@@ -851,12 +849,12 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     def product_type(self) -> DataType:
         """The result type of product and cum_prod: INT64 for Bool and
         integers up to 32 bits, which would soon overflow their own width;
-        retain Int64, UInt64, and floating types. Decimal products use
+        retain Int64, Int128, UInt64, and floating types. Decimal products use
         FLOAT64 because the product's scale may exceed the input scale."""
         if self.is_decimal():
             return DataType.FLOAT64
         if self == DataType.BOOL or (
-            self.is_integer() and self != DataType.UINT64
+            self.is_integer() and self.bit_width() <= 32
         ):
             return DataType.INT64
         return self

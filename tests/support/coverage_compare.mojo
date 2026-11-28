@@ -42,6 +42,7 @@ def assert_value(actual: AnyValue, expected: AnyValue) raises:
         DType.uint64,
         DType.float32,
         DType.float64,
+        DType.int128,
     )
     comptime for index in range(len(numeric_types)):
         comptime D = numeric_types[index]

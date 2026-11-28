@@ -41,19 +41,22 @@ def parse_integer[D: DType](text: StringSlice) raises -> Scalar[D]:
         index = 1
     if index == len(bytes):
         raise Error("integer sign without digits")
-    var high = Scalar[D].MAX.cast[DType.uint64]()
+    # Magnitudes accumulate unsigned at the type's width: 64 bits, or 128
+    # for the 128-bit integers.
+    comptime U = DType.uint128 if size_of[Scalar[D]]() == 16 else DType.uint64
+    var high = Scalar[D].MAX.cast[U]()
     var limit = high
     comptime if D.is_signed():
-        limit = high + UInt64(negative)
+        limit = high + Scalar[U](Int(negative))
     else:
         if negative:
             limit = 0
-    var magnitude = UInt64(0)
+    var magnitude = Scalar[U](0)
     while index < len(bytes):
         var byte = bytes[index]
         if byte < 48 or byte > 57:
             raise Error("non-decimal integer byte")
-        var digit = UInt64(byte - 48)
+        var digit = Scalar[U](Int(byte - 48))
         if magnitude > (limit - min(digit, limit)) // 10 or (
             digit > limit - magnitude * 10
         ):
@@ -62,7 +65,7 @@ def parse_integer[D: DType](text: StringSlice) raises -> Scalar[D]:
         index += 1
     comptime if D.is_signed():
         if negative:
-            return (-magnitude.cast[DType.int64]()).cast[D]()
+            return (Scalar[U](0) - magnitude).cast[D]()
     return magnitude.cast[D]()
 
 

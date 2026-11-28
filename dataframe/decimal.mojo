@@ -1,4 +1,5 @@
 """Fixed-point decimal128 parsing, formatting, and arithmetic helpers."""
+from dataframe.checked import wide_add
 from .dtype import DataType
 
 
@@ -99,6 +100,24 @@ def check_limit(value: Int128, limit: Int128, dtype: DataType) raises -> Int128:
             "value exceeds decimal precision " + String(dtype.precision())
         )
     return value
+
+
+def add_total(
+    total: Int128, value: Int128, limit: Int128, dtype: DataType
+) raises -> Int128:
+    """`total + value` for a 128-bit state of `dtype`: an error when the
+    sum leaves 128 bits, and for a decimal also when it leaves the
+    precision whose bound `limit` is."""
+    var sum = wide_add(total, value)
+    if dtype.is_decimal():
+        if sum[1]:
+            raise Error(
+                "value exceeds decimal precision " + String(dtype.precision())
+            )
+        return check_limit(sum[0], limit, dtype)
+    if sum[1]:
+        raise Error("int128 sum overflow")
+    return sum[0]
 
 
 def parse_decimal(text: StringSlice, dtype: DataType) raises -> Int128:

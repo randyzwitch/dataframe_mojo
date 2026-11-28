@@ -71,9 +71,11 @@ sees the same types):
   enough digits for its type (Int64 as `decimal[19,0]`, UInt8 as
   `decimal[3,0]`), then follows the decimal rules: `decimal[10,2] + Int64` is
   `decimal[22,2]`. A decimal with a float computes in the float type.
-- UInt64 beside a signed integer would need 128-bit integers and raises; cast
-  one operand. Strings, booleans, temporal types and categoricals never
-  promote: mixing them with another type raises.
+- UInt64 beside a signed integer computes in Int128, the type that holds
+  both (`Int64 + UInt64` is Int128), for arithmetic and comparisons alike.
+  Int128 beside any other integer is Int128.
+- Strings, booleans, temporal types and categoricals never promote: mixing
+  them with another type raises.
 
 Promotion happens before the operation, so overflow is checked at the
 promoted width: `Int64 + UInt32` raises on Int64 overflow, while `Int8 +

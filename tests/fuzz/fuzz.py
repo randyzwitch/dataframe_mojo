@@ -60,6 +60,9 @@ ALLOWED_ERRORS = ["overflow"]
 # (as a DataType.parse name) and the Polars side.
 
 INTS = ["int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"]
+# Integer types that arise only from expressions (UInt64 beside a signed
+# type promotes to Int128); the file formats tables go through have none.
+WIDE_INTS = ["int128"]
 FLOATS = ["float32", "float64"]
 SCALAR_TYPES = INTS + FLOATS + [
     "bool",
@@ -82,6 +85,7 @@ def pl_dtype(spec):
         "uint16": pl.UInt16,
         "uint32": pl.UInt32,
         "uint64": pl.UInt64,
+        "int128": pl.Int128,
         "float32": pl.Float32,
         "float64": pl.Float64,
         "bool": pl.Boolean,
@@ -102,7 +106,7 @@ def spec_of(dtype):
     build expressions on it."""
     if dtype == pl.Categorical:
         return "categorical"
-    for s in SCALAR_TYPES + NESTED_TYPES:
+    for s in SCALAR_TYPES + WIDE_INTS + NESTED_TYPES:
         if s == "categorical":
             continue
         if dtype == pl_dtype(s):
@@ -123,7 +127,7 @@ def spec_of(dtype):
 
 
 def is_int(s):
-    return s in INTS
+    return s in INTS or s in WIDE_INTS
 
 
 def is_float(s):
@@ -135,7 +139,7 @@ def is_numeric(s):
 
 
 def is_signed(s):
-    return s in ("int8", "int16", "int32", "int64")
+    return s in ("int8", "int16", "int32", "int64", "int128")
 
 
 def _bits(s):
@@ -151,8 +155,8 @@ def _holds(wide, narrow):
 def int_promotion(a, b, arithmetic):
     """Our type for two integer specs combined (docs/expressions.md): the
     one that holds the other; otherwise Int64 for arithmetic and the
-    narrowest signed type holding both for comparisons and branches. None
-    for UInt64 beside a signed type, which raises here."""
+    narrowest signed type holding both for comparisons and branches; Int128
+    for UInt64 beside a signed type."""
     if _holds(a, b):
         return a
     if _holds(b, a):
@@ -160,7 +164,7 @@ def int_promotion(a, b, arithmetic):
     unsigned = a if not is_signed(a) else b
     signed = b if unsigned == a else a
     if _bits(unsigned) >= 64:
-        return None
+        return "int128"
     if arithmetic:
         return "int64"
     bits = max(_bits(signed), 2 * _bits(unsigned))
@@ -184,11 +188,11 @@ def promotable_with(schema, t, arithmetic):
 
 
 def is_orderable(s):
-    return s in SCALAR_TYPES
+    return s in SCALAR_TYPES or s in WIDE_INTS
 
 
 def is_key(s):
-    return s in SCALAR_TYPES and s != "float32"
+    return (s in SCALAR_TYPES or s in WIDE_INTS) and s != "float32"
 
 
 # ---------------------------------------------------------------------------
@@ -1802,6 +1806,16 @@ def compare(expected, got, ordered, sort_keys=None):
     """None when equal, else a short description of the first difference."""
     if expected.columns != got.columns:
         return f"columns differ: expected {expected.columns}, got {got.columns}"
+    # Arrow has no 128-bit integer: our Int128 results arrive as
+    # decimal[38,0], which holds the same values.
+    wide = [
+        pl.col(n).cast(pl.Int128)
+        for n in expected.columns
+        if expected.schema[n] == pl.Int128
+        and got.schema[n] == pl.Decimal(38, 0)
+    ]
+    if wide:
+        got = got.with_columns(wide)
     for name in expected.columns:
         ce, cg = dtype_class(expected.schema[name]), dtype_class(got.schema[name])
         if ce != cg and {ce, cg} != {"float", "decimal"} and not (ce == "null" or cg == "null"):

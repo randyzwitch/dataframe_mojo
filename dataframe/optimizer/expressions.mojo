@@ -332,7 +332,7 @@ def _column_free(expr: Expr, root: Int) -> Bool:
 
 def _literal_node(value: Series) raises -> Optional[Node]:
     """A one-row result as a typed literal node: integers, temporal values
-    and decimals as `LIT_INT` (a 128-bit decimal's high word in `text2`),
+    and decimals as `LIT_INT` (a 128-bit value's high word in `text2`),
     floats as `LIT_FLOAT`, Booleans, strings and nulls as theirs. None for
     anything else (a list, a struct, a categorical)."""
     if len(value) != 1:
@@ -376,8 +376,6 @@ def _literal_node(value: Series) raises -> Optional[Node]:
     if dtype.is_categorical() or dtype.is_nested():
         return None
     if value._data.isa[Column[Int128]]():
-        if not dtype.is_decimal():
-            return None
         var raw = value._data[Column[Int128]]._get(0)
         var low = Int64(UInt64(UInt128(raw) & UInt128(0xFFFFFFFFFFFFFFFF)))
         var high = Int64(raw >> 64)

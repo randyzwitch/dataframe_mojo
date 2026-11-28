@@ -253,19 +253,21 @@ def _layout(storage: Storage) -> _Layout:
     validity bitmap's end are left out."""
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
-        if storage.isa[Column[Scalar[D]]]():
-            ref column = storage[Column[Scalar[D]]]
-            var rows = column._facts[].last(len(column._data[]))
-            var has_bits = len(column._bits[]) > 0
-            if has_bits:
-                rows = min(rows, 8 * len(column._bits[]))
-            return _Layout(
-                d,
-                column._facts[].first(),
-                rows,
-                Int(column._bits.ptr()) if has_bits else 0,
-                has_bits,
-            )
+        # 128-bit values take the wide kind below.
+        comptime if D != DType.int128:
+            if storage.isa[Column[Scalar[D]]]():
+                ref column = storage[Column[Scalar[D]]]
+                var rows = column._facts[].last(len(column._data[]))
+                var has_bits = len(column._bits[]) > 0
+                if has_bits:
+                    rows = min(rows, 8 * len(column._bits[]))
+                return _Layout(
+                    d,
+                    column._facts[].first(),
+                    rows,
+                    Int(column._bits.ptr()) if has_bits else 0,
+                    has_bits,
+                )
     if storage.isa[Column[Int128]]():
         ref column = storage[Column[Int128]]
         var rows = column._facts[].last(len(column._data[]))
@@ -354,21 +356,22 @@ def _vectors(
     var out = List[BaseStatistics](capacity=last - first)
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
-        if layout.kind == d:
-            ref column = storage[Column[Scalar[D]]]
-            var values = column._data[].unsafe_ptr()
-            var bits = column._bits[].unsafe_ptr()
-            for v in range(first, last):
-                out.append(
-                    _numeric_vector[D](
-                        values,
-                        bits,
-                        layout.has_bits,
-                        max(v * STATISTICS_VECTOR_SIZE, layout.first),
-                        min((v + 1) * STATISTICS_VECTOR_SIZE, layout.rows),
+        comptime if D != DType.int128:
+            if layout.kind == d:
+                ref column = storage[Column[Scalar[D]]]
+                var values = column._data[].unsafe_ptr()
+                var bits = column._bits[].unsafe_ptr()
+                for v in range(first, last):
+                    out.append(
+                        _numeric_vector[D](
+                            values,
+                            bits,
+                            layout.has_bits,
+                            max(v * STATISTICS_VECTOR_SIZE, layout.first),
+                            min((v + 1) * STATISTICS_VECTOR_SIZE, layout.rows),
+                        )
                     )
-                )
-            return out^
+                return out^
     if layout.kind == _KIND_WIDE:
         ref column = storage[Column[Int128]]
         var values = column._data[].unsafe_ptr()

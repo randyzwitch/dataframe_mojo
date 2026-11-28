@@ -13,6 +13,10 @@ different things:
   operation computes in Int64, which leaves room for the result of the
   narrow operands and keeps every such mix on one well-tested width.
 
+UInt64 beside a signed integer needs 65 bits, so both rules give Int128.
+UInt128 beside a signed integer has no integer type that holds both, so both
+rules give Float64, the one type with the range of both (inexact above 2**53).
+
 Integers mixed with floats compute in the float type (Float32 stays Float32,
 since the float operand already decides the precision). Integers mixed with
 decimals become decimals of scale 0 with enough digits for every value of the
@@ -48,11 +52,8 @@ def _integer_decimal(dtype: DataType) raises -> DataType:
 
 
 def _promotable(dtype: DataType) -> Bool:
-    """Integer, float and decimal types up to 64-bit integers (Int128 is
-    not an arithmetic type)."""
-    if dtype.is_integer():
-        return dtype.bit_width() <= 64
-    return dtype.is_float() or dtype.is_decimal()
+    """Integer, float and decimal types."""
+    return dtype.is_integer() or dtype.is_float() or dtype.is_decimal()
 
 
 def _holds(wide: DataType, narrow: DataType) -> Bool:
@@ -71,23 +72,27 @@ def _signed(bits: Int) -> DataType:
         return DataType.INT16
     if bits <= 32:
         return DataType.INT32
-    return DataType.INT64
+    if bits <= 64:
+        return DataType.INT64
+    return DataType.INT128
 
 
 def _integer_type(
     left: DataType, right: DataType, arithmetic: Bool
-) -> Optional[DataType]:
+) -> DataType:
     if _holds(left, right):
         return left
     if _holds(right, left):
         return right
     # One side is signed and the other unsigned, and neither holds the
     # other. The common type is the narrowest signed type wider than the
-    # unsigned side; arithmetic computes in Int64.
+    # unsigned side; arithmetic computes in Int64 when that is enough.
     var unsigned = left if left.is_unsigned() else right
+    if unsigned.bit_width() >= 128:
+        # No integer type holds UInt128 and negative values.
+        return DataType.FLOAT64
     if unsigned.bit_width() >= 64:
-        # UInt64 beside a signed type needs 128 bits.
-        return None
+        return DataType.INT128
     if arithmetic:
         return DataType.INT64
     var signed = right if left.is_unsigned() else left
@@ -102,8 +107,7 @@ def promoted_operands(
     the decimal rules combine as they are, or a non-numeric operand).
 
     `arithmetic` picks the arithmetic type over the common type for two
-    integers. Raises when both are numeric but no supported type holds both,
-    which is UInt64 beside a signed integer.
+    integers.
     """
     if left == right or not _promotable(left) or not _promotable(right):
         return None
@@ -118,35 +122,19 @@ def promoted_operands(
         return Optional((left, _integer_decimal(right)))
     if right.is_decimal():
         return Optional((_integer_decimal(left), right))
-    var found = _integer_type(left, right, arithmetic)
-    if not found:
-        raise Error(
-            "no common type holds both "
-            + left.name()
-            + " and "
-            + right.name()
-            + " (it would need 128-bit integers); cast one operand"
-        )
-    var common = found.value()
+    var common = _integer_type(left, right, arithmetic)
     return Optional((common, common))
 
 
 def common_type(left: DataType, right: DataType) raises -> Optional[DataType]:
     """The one type that holds every value of `left` and of `right`, for
     columns stacked or matched across inputs: `left` when they are equal,
-    the common numeric type when both are numeric, and None otherwise
-    (including UInt64 beside a signed integer)."""
+    the common numeric type when both are numeric, and None otherwise."""
     if left == right:
         return left
     if left.is_decimal() and right.is_decimal():
         return common_decimal(left, right)
     if not _promotable(left) or not _promotable(right):
-        return None
-    if (
-        left.is_integer()
-        and right.is_integer()
-        and not _integer_type(left, right, False)
-    ):
         return None
     var pair = promoted_operands(left, right, False).value()
     if pair[0].is_decimal() and pair[1].is_decimal():

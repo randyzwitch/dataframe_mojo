@@ -1,4 +1,5 @@
 """Shared signed Int64 arithmetic; callers supply their error vocabulary."""
+from std.sys.intrinsics import llvm_intrinsic, _RegisterPackType
 
 
 @always_inline
@@ -31,3 +32,32 @@ def mul[message: StaticString](a: Int64, b: Int64) raises -> Int64:
     var magnitude = left * right
     var result = UInt64(0) - magnitude if negative else magnitude
     return result.cast[DType.int64]()
+
+
+# 128-bit integers have no wider type to compute in, so their checks use the
+# processor's overflow flag through the compiler's checked-arithmetic
+# operations.
+
+
+@always_inline
+def wide_add[D: DType](a: Scalar[D], b: Scalar[D]) -> Tuple[Scalar[D], Bool]:
+    """`a + b` for a 128-bit `D` and whether it overflowed."""
+    comptime name = "llvm.sadd.with.overflow" if D.is_signed() else "llvm.uadd.with.overflow"
+    var r = llvm_intrinsic[name, _RegisterPackType[Scalar[D], Bool]](a, b)
+    return (r[0], r[1])
+
+
+@always_inline
+def wide_sub[D: DType](a: Scalar[D], b: Scalar[D]) -> Tuple[Scalar[D], Bool]:
+    """`a - b` for a 128-bit `D` and whether it overflowed."""
+    comptime name = "llvm.ssub.with.overflow" if D.is_signed() else "llvm.usub.with.overflow"
+    var r = llvm_intrinsic[name, _RegisterPackType[Scalar[D], Bool]](a, b)
+    return (r[0], r[1])
+
+
+@always_inline
+def wide_mul[D: DType](a: Scalar[D], b: Scalar[D]) -> Tuple[Scalar[D], Bool]:
+    """`a * b` for a 128-bit `D` and whether it overflowed."""
+    comptime name = "llvm.smul.with.overflow" if D.is_signed() else "llvm.umul.with.overflow"
+    var r = llvm_intrinsic[name, _RegisterPackType[Scalar[D], Bool]](a, b)
+    return (r[0], r[1])

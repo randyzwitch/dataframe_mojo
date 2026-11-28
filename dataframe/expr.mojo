@@ -866,6 +866,18 @@ struct Node(Copyable):
     var dtypes: List[Optional[DataType]]
 
 
+def literal_int128(node: Node) -> Int128:
+    """An integer literal's value: its `integer`, or for a 128-bit value
+    that low word with the signed high word in `text2`."""
+    if node.text2.byte_length() == 0:
+        return Int128(node.integer)
+    try:
+        var high = Int64(atol(node.text2))
+        return (Int128(high) << 64) | Int128(node.integer.cast[DType.uint64]())
+    except:
+        return Int128(node.integer)
+
+
 def _parse_dtype(name: String) -> Optional[DataType]:
     try:
         return DataType.parse(name)
@@ -1338,7 +1350,7 @@ struct Expr(Copyable):
             kind = node.text
             if any_integer:
                 integers += ","
-            integers += String(node.integer)
+            integers += String(literal_int128(node))
             any_integer = True
         if only_integers and any_integer:
             var nodes = self._nodes.copy()
@@ -3197,6 +3209,22 @@ def _numeric_lit[D: DType](value: Scalar[D]) -> Expr:
             ],
             "literal",
         )
+    elif D == DType.int128:
+        # 128-bit values keep their low word in `integer` and their signed
+        # high word in `text2`, as wide decimal literals do.
+        var wide = rebind[Int128](value)
+        return Expr(
+            [
+                _node(
+                    LIT_INT,
+                    integer=wide.cast[DType.int64](),
+                    text=String(D),
+                    text2=String((wide >> 64).cast[DType.int64]()),
+                    dtypes=[Optional(DataType.of(D))],
+                )
+            ],
+            "literal",
+        )
     else:
         return Expr(
             [
@@ -3241,6 +3269,10 @@ def lit(value: UInt32) -> Expr:
 
 
 def lit(value: UInt64) -> Expr:
+    return _numeric_lit(value)
+
+
+def lit(value: Int128) -> Expr:
     return _numeric_lit(value)
 
 

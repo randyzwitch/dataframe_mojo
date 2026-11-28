@@ -373,7 +373,10 @@ def _numeric_format(dtype: DType) -> String:
         return "L"
     if dtype == DType.float32:
         return "f"
-    return "g"
+    if dtype == DType.float64:
+        return "g"
+    # Arrow has no 128-bit integer type.
+    return ""
 
 
 def _dictionary_values(dtype: DataType) raises -> Series:
@@ -407,6 +410,10 @@ def _format(dtype: DataType) raises -> String:
         # decimal128 has no width suffix; decimal32 and decimal64 do.
         var width = dtype.decimal_width()
         return format if width == 128 else format + "," + String(width)
+    if dtype == DataType.INT128:
+        # Arrow has no 128-bit integer; a decimal of scale 0 has the same
+        # 16-byte layout and holds the values readers can represent.
+        return "d:38,0"
     if dtype.is_numeric():
         return _numeric_format(dtype.storage().value())
     if dtype == DataType.BOOL:

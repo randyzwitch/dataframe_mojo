@@ -209,7 +209,9 @@ def _numeric_literal(node: Node) raises -> Series:
             return Series("", Column[Int64]([node.integer]))
         return Series("", Column[Float64]([node.floating]))
     var dtype = node.dtypes[0].value()
-    if dtype.is_decimal() and dtype.decimal_width() == 128:
+    if dtype == DataType.INT128 or (
+        dtype.is_decimal() and dtype.decimal_width() == 128
+    ):
         # Internal bound decimal literals carry the low word in integer and
         # the signed high word in text2, without floating conversion.
         var high = Int64(atol(node.text2)) if node.text2 else (
@@ -2393,7 +2395,7 @@ def _shifted_int_sum(
     var result = bound.dtypes[node.left]
     if result.is_decimal() or not result.is_integer():
         return False
-    if result == DataType.UINT64:
+    if result == DataType.UINT64 or result.bit_width() == 128:
         return False
     var low = Int64.MIN
     var high = Int64.MAX
@@ -2902,10 +2904,12 @@ def _direct_numeric_part(
         return True
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        if part._data.isa[Column[Scalar[D]]]():
-            return _direct_numeric_column[D](
-                reducer, part._data[Column[Scalar[D]]], op, start, end
-            )
+        # 128-bit integers keep the reducer's 128-bit states.
+        comptime if D != DType.int128:
+            if part._data.isa[Column[Scalar[D]]]():
+                return _direct_numeric_column[D](
+                    reducer, part._data[Column[Scalar[D]]], op, start, end
+                )
     return False
 
 

@@ -130,6 +130,8 @@ def _read_source(
             values.ints[i] = parse_integer[DType.uint64](text).cast[
                 DType.int128
             ]()
+        elif target == DataType.INT128:
+            values.ints[i] = parse_integer[DType.int128](text)
         else:
             values.ints[i] = parse_integer[DType.int64](text).cast[
                 DType.int128
@@ -490,10 +492,8 @@ struct _ChunkParseJob[D: DType](Job):
                     out.unsafe_offset(row)[] = parse_float64(text).cast[
                         Self.D
                     ]()
-                elif Self.D == DType.uint64:
-                    out.unsafe_offset(row)[] = rebind[Scalar[Self.D]](
-                        parse_integer[DType.uint64](text)
-                    )
+                elif Self.D == DType.uint64 or Self.D == DType.int128:
+                    out.unsafe_offset(row)[] = parse_integer[Self.D](text)
                 else:
                     out.unsafe_offset(row)[] = _to_integer[Self.D](
                         parse_integer[DType.int64](text).cast[DType.int128]()
@@ -756,10 +756,8 @@ struct _ParseJob[D: DType](Job):
             try:
                 comptime if Self.D.is_floating_point():
                     out.unsafe_offset(i)[] = parse_float64(text).cast[Self.D]()
-                elif Self.D == DType.uint64:
-                    out.unsafe_offset(i)[] = rebind[Scalar[Self.D]](
-                        parse_integer[DType.uint64](text)
-                    )
+                elif Self.D == DType.uint64 or Self.D == DType.int128:
+                    out.unsafe_offset(i)[] = parse_integer[Self.D](text)
                 else:
                     out.unsafe_offset(i)[] = _to_integer[Self.D](
                         parse_integer[DType.int64](text).cast[DType.int128]()

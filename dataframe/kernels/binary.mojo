@@ -1,5 +1,8 @@
 """Batch kernels: operation/dtype dispatch occurs outside element loops."""
 from dataframe.checked import (
+    wide_add,
+    wide_mul,
+    wide_sub,
     add as _int64_add,
     sub as _int64_sub,
     mul as _int64_mul,
@@ -12,6 +15,7 @@ from std.sys import size_of
 from std.sys.info import simd_width_of
 from std.memory import pack_bits
 from dataframe.kernels.float_ops import arithmetic, compare
+from dataframe.text.parse import parse_integer
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import (
@@ -447,6 +451,8 @@ def _int_binary[
         else:
             r = 0 if b == -1 else a % b
         return rebind[Scalar[D]](r)
+    elif size_of[Scalar[D]]() == 16:
+        return _int128_binary[op, D](x, y)
     else:
         comptime W = _wide_type(D)
         var a = x.cast[W]()
@@ -480,6 +486,60 @@ def _int_binary[
                 if remaining > 0:
                     factor = _narrow[D, W](factor * factor, "pow").cast[W]()
             return result.cast[D]()
+
+
+def _int128_binary[
+    op: Int, D: DType
+](x: Scalar[D], y: Scalar[D]) raises -> Scalar[D]:
+    """Checked + - * ** // % for a 128-bit integer, which has no wider
+    type: the operations report overflow themselves."""
+    comptime if op == ADD:
+        var r = wide_add(x, y)
+        if r[1]:
+            raise Error(String(D) + " addition overflow")
+        return r[0]
+    elif op == SUB:
+        var r = wide_sub(x, y)
+        if r[1]:
+            raise Error(String(D) + " subtraction overflow")
+        return r[0]
+    elif op == MUL:
+        var r = wide_mul(x, y)
+        if r[1]:
+            raise Error(String(D) + " multiplication overflow")
+        return r[0]
+    elif op == FLOORDIV:
+        comptime if D.is_signed():
+            if y == -1:
+                if x == Scalar[D].MIN:
+                    raise Error(String(D) + " floor division overflow")
+                return -x
+        return x // y
+    elif op == MOD:
+        comptime if D.is_signed():
+            if y == -1:
+                return 0
+        return x % y
+    else:
+        comptime if D.is_signed():
+            if y < 0:
+                raise Error(String(D) + " pow requires a nonnegative exponent")
+        var result = Scalar[D](1)
+        var factor = x
+        var remaining = y
+        while remaining > 0:
+            if remaining & 1 == 1:
+                var r = wide_mul(result, factor)
+                if r[1]:
+                    raise Error(String(D) + " pow overflow")
+                result = r[0]
+            remaining >>= 1
+            if remaining > 0:
+                var f = wide_mul(factor, factor)
+                if f[1]:
+                    raise Error(String(D) + " pow overflow")
+                factor = f[0]
+        return result
 
 
 @always_inline
@@ -3848,17 +3908,25 @@ def choose(selected: List[Bool], then: Series, other: Series) raises -> Series:
     return Series("", out^.finish())
 
 
+def _listed_integers(text: String) raises -> List[Int128]:
+    """The comma-separated decimal integers of an `is_in` list. Each fits
+    128 bits; a UInt64 value is listed by its Int64 bit pattern, which
+    converts back to the same bits."""
+    var parts = text.split(",")
+    var wanted = List[Int128](capacity=len(parts))
+    for part in parts:
+        wanted.append(parse_integer[DType.int128](part))
+    return wanted^
+
+
 @no_inline
 def _chunk_integer_is_in[
     D: DType
 ](input: Series, text: String) raises -> Series:
-    var parts = text.split(",")
-    var wanted = List[Int64](capacity=len(parts))
-    for part in parts:
-        wanted.append(Int64(atol(part)))
+    var wanted = _listed_integers(text)
     var targets = List[Scalar[D]](capacity=len(wanted))
     for value in wanted:
-        targets.append(Scalar[D](value))
+        targets.append(value.cast[D]())
     var count = len(targets)
     var table = targets.unsafe_ptr()
     var packed = List[UInt8](length=(len(input) + 7) // 8, fill=0)
@@ -3918,10 +3986,7 @@ def integer_is_in(input: Series, text: String) raises -> Series:
     # Logical/private physical-storage routes retain their existing adapter,
     # parsing order and admission. Only plain integer chunks use the new path.
     var column_input = input.rechunk() if input.is_chunked() else input.copy()
-    var parts = text.split(",")
-    var wanted = List[Int64](capacity=len(parts))
-    for part in parts:
-        wanted.append(Int64(atol(part)))
+    var wanted = _listed_integers(text)
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral():
@@ -3930,7 +3995,7 @@ def integer_is_in(input: Series, text: String) raises -> Series:
                 var n = len(column)
                 var targets = List[Scalar[D]](capacity=len(wanted))
                 for w in wanted:
-                    targets.append(Scalar[D](w))
+                    targets.append(w.cast[D]())
                 var count = len(targets)
                 var table = targets.unsafe_ptr()
                 var packed = List[UInt8](length=(n + 7) // 8, fill=0)

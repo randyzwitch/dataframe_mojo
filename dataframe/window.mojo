@@ -63,6 +63,7 @@ from .expr import (
     SEP,
 )
 from dataframe.kernels.binary import checked_add, validity
+from dataframe.checked import wide_add
 from dataframe.storage.string import StringColumn
 from dataframe.storage.nested import StructColumn
 from dataframe.text.parse import parse_float64
@@ -131,7 +132,8 @@ def _is_narrow(dtype: DataType) -> Bool:
         dtype.is_numeric()
         and not dtype.is_decimal()
         and dtype != DataType.INT64
-        and (dtype != DataType.FLOAT64)
+        and dtype != DataType.FLOAT64
+        and dtype.bit_width() < 128
     )
 
 
@@ -268,6 +270,14 @@ def window_op(node: Node, input: Series, ids: List[Int]) raises -> Series:
             or op_code == ROLLING_VAR
         ):
             return window_op(node, _as_float(input), ids)
+    if (
+        op_code == ROLLING_MEAN
+        or op_code == ROLLING_STD
+        or op_code == ROLLING_VAR
+    ) and input.dtype() == DataType.INT128:
+        # 128-bit integers have no wider integer for these; their moments
+        # are Float64, as narrower integers' are.
+        return window_op(node, input.cast(DataType.FLOAT64), ids)
     if (op_code == ROLLING_STD or op_code == ROLLING_VAR) and _is_narrow(
         input.dtype()
     ):
@@ -633,6 +643,10 @@ def _running(
         return _running_values[DType.uint64](
             op, input, input._data[Column[UInt64]], ids, groups, reverse
         )
+    if op == CUM_SUM and input.dtype() == DataType.INT128:
+        return _running_values[DType.int128](
+            op, input, input._data[Column[Int128]], ids, groups, reverse
+        )
     if input._data.isa[Column[Int64]]():
         var result = _running_values[DType.int64](
             op, input, input._data[Column[Int64]], ids, groups, reverse
@@ -710,6 +724,11 @@ def _running_values[
                 if value > Scalar[D].MAX - current:
                     raise Error("uint64 window sum overflow")
                 current += value
+            elif D == DType.int128:
+                var total = wide_add(current, value)
+                if total[1]:
+                    raise Error("int128 window sum overflow")
+                current = total[0]
             else:
                 current += value
         elif not started[unsafe_offset=g]:
