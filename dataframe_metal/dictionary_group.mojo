@@ -38,7 +38,9 @@ struct DictionaryGroup(Copyable, Movable):
         for name in self.inputs:
             if name not in self.keys:
                 names.append(name.copy())
+        var sizes = List[Int]()
         for labels in self.dictionaries:
+            sizes.append(len(labels.dictionary()[]))
             identity += ":labels" + String(len(labels.dictionary()[]))
         for expr in region._plan._nodes[1].exprs:
             ref leaf = expr._nodes[0]
@@ -59,7 +61,9 @@ struct DictionaryGroup(Copyable, Movable):
         var codes = List[Series]()
         for key in self.keys:
             codes.append(_signed_group_codes(frame.column(key)))
-        identity += sample_group_tuples(DataFrame(codes^), self.keys).key()
+        identity += sample_group_tuples(
+            DataFrame(codes^), self.keys, sizes
+        ).key()
         return identity^
 
 

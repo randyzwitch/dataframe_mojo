@@ -95,12 +95,13 @@ struct GroupSample(Copyable, Movable):
 
 
 def _extend_sample[
-    D: DType
+    D: DType, bounded: Bool = False
 ](
     source: Series,
     positions: List[Int],
     mut codes: List[Int],
     mut nulls: List[Bool],
+    labels: Int = 0,
 ) raises -> Int:
     # A pair of the previous tuple's code and the next signed integer identifies
     # a new tuple exactly. Complementing the nonnegative prefix marks a null at
@@ -131,20 +132,28 @@ def _extend_sample[
                     column.constant_value() if constant else column._get(row)
                 )
             else:
-                prefix = ~prefix
                 nulls[at] = True
-            var key = (prefix, value)
-            var code = seen.get(key, -1)
-            if code < 0:
-                code = len(seen)
-                seen[key] = code
-            codes[at] = code
+            comptime if bounded:
+                if present and (value < 0 or value >= labels):
+                    return -1
+                codes[at] = prefix * (labels + 1) + (
+                    Int(value) if present else labels
+                )
+            else:
+                var key = (prefix if present else ~prefix, value)
+                var code = seen.get(key, -1)
+                if code < 0:
+                    code = len(seen)
+                    seen[key] = code
+                codes[at] = code
             at += 1
     return len(seen)
 
 
 def sample_group_tuples(
-    frame: DataFrame, keys: List[String]
+    frame: DataFrame,
+    keys: List[String],
+    dictionary_sizes: List[Int] = List[Int](),
 ) raises -> GroupSample:
     var population = frame.height()
     var samples = min(4096, population)
@@ -169,25 +178,60 @@ def sample_group_tuples(
         sort(positions)
     var codes = List[Int](length=samples, fill=0)
     var has_null = List[Bool](length=samples, fill=False)
+    # Bounded dictionary codes can index a histogram directly. Limit its
+    # size to the sample itself, and reserve a different ordinal for null.
+    var domain = Int(
+        len(dictionary_sizes) > 0 and len(dictionary_sizes) == len(keys)
+    )
+    for i in range(len(dictionary_sizes)):
+        var labels = dictionary_sizes[i]
+        if (
+            not domain
+            or labels < 0
+            or labels >= samples
+            or columns[i].dtype() != DataType.INT32
+            or domain > samples // (labels + 1)
+        ):
+            domain = 0
+            break
+        domain *= labels + 1
+    if domain:
+        for i in range(len(columns)):
+            if (
+                _extend_sample[DType.int32, True](
+                    columns[i], positions, codes, has_null, dictionary_sizes[i]
+                )
+                < 0
+            ):
+                # Out-of-domain inputs keep the general sampler's identity.
+                domain = 0
+                codes = List[Int](length=samples, fill=0)
+                has_null = List[Bool](length=samples, fill=False)
+                break
     var distinct = Int(samples > 0)
-    for column in columns:
-        if column.dtype() == DataType.INT32:
-            distinct = _extend_sample[DType.int32](
-                column, positions, codes, has_null
-            )
-        elif column.dtype() == DataType.INT64:
-            distinct = _extend_sample[DType.int64](
-                column, positions, codes, has_null
-            )
-        else:
-            raise Error("Grouped Metal samples require integer keys")
-    var counts = List[Int](length=distinct, fill=0)
+    if not domain:
+        for column in columns:
+            if column.dtype() == DataType.INT32:
+                distinct = _extend_sample[DType.int32](
+                    column, positions, codes, has_null
+                )
+            elif column.dtype() == DataType.INT64:
+                distinct = _extend_sample[DType.int64](
+                    column, positions, codes, has_null
+                )
+            else:
+                raise Error("Grouped Metal samples require integer keys")
+    var counts = List[Int](length=domain if domain else distinct, fill=0)
     var hottest = 0
     var nulls = 0
     for i in range(samples):
         counts[codes[i]] += 1
         hottest = max(hottest, counts[codes[i]])
         nulls += Int(has_null[i])
+    if domain:
+        distinct = 0
+        for count in counts:
+            distinct += Int(count != 0)
     return GroupSample(distinct, hottest, nulls, samples, population)
 
 
