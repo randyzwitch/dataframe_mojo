@@ -335,7 +335,15 @@ def ieee_compare(op, a, b, a_float):
     if not a_float:
         return base
     nan = a.is_nan() | b.is_nan()
-    return pl.when(nan).then(pl.lit(op == "ne")).otherwise(base)
+    # A null operand gives null, NaN or not (`True | null` is True, so the
+    # NaN test alone would decide NaN against null).
+    return (
+        pl.when(a.is_null() | b.is_null())
+        .then(pl.lit(None, dtype=pl.Boolean))
+        .when(nan)
+        .then(pl.lit(op == "ne"))
+        .otherwise(base)
+    )
 
 
 def to_pl_expr(e, types):
