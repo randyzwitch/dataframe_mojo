@@ -2990,8 +2990,7 @@ struct DataFrame(Copyable, Sized, Writable):
             for column in inputs:
                 parts.append(Self([column.renamed("value")]))
             stacked = concat(parts, "vertical")._columns[0].rechunk()
-        for column in transpose_columns(inputs, stacked, names):
-            output.append(column.copy())
+        output.extend(transpose_columns(inputs, stacked, names))
         return Self(output^, height=frame.width())
 
     def cast(
