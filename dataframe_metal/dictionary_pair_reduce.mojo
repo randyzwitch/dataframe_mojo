@@ -6,6 +6,7 @@ from std.time import perf_counter_ns
 from std.random.philox import Random
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.execution_observation import DeviceObservation
+from dataframe.expr import MAX, MIN, SUM
 from .accelerator.faults import data_fault
 from .accelerator.gpu.dictionary_pair import (
     PAIR_WORDS,
@@ -139,20 +140,34 @@ def _finish_dictionary[
                 ref item = plan.outputs[i]
                 var count = rows
                 var total = Int128(0)
+                var minimum = Int64(0)
+                var maximum = Int64(0)
                 if item.field >= 0:
                     var at = offset + plan.offsets[item.field]
                     count = Int(state[at]) if plan.needs_count[
                         item.field
                     ] else 0
-                    if plan.needs_sum[item.field]:
-                        total = _read_sum(
-                            state, at + Int(plan.needs_count[item.field])
-                        )
+                    at += Int(plan.needs_count[item.field])
+                    if item.op == SUM:
+                        total = _read_sum(state, at)
+                    elif item.op == MIN or item.op == MAX:
+                        at += 3 * Int(plan.needs_sum[item.field])
+                        if item.op == MIN:
+                            minimum = Int64(
+                                bitcast[DType.int32](~state[at] ^ 0x80000000)
+                            )
+                        else:
+                            at += Int(plan.needs_min[item.field])
+                            maximum = Int64(
+                                bitcast[DType.int32](state[at] ^ 0x80000000)
+                            )
                 elif item.field == -2 and a == left_labels:
                     count = 0
                 elif item.field == -3 and b == right_labels:
                     count = 0
-                fields[i].append(total, 0, count, 0, 0, 0, 0, rows)
+                fields[i].append(
+                    total, 0, count, minimum, maximum, count, 0, rows
+                )
         else:
             sums.append(
                 _read_sum(state, offset + 2),
@@ -345,6 +360,8 @@ def execute_dictionary_sum[
                     (UInt64(plan.offsets[field]) << 8)
                     | (UInt64(plan.needs_sum[field]) << 3)
                     | (UInt64(plan.needs_count[field]) << 4)
+                    | (UInt64(plan.needs_min[field]) << 5)
+                    | (UInt64(plan.needs_max[field]) << 6)
                 )
             while len(bindings) < 4:
                 bindings.append(0)

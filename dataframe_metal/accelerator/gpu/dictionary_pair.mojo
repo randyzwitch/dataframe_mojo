@@ -412,11 +412,24 @@ def _update_dictionary_field(
     var count = Bool(descriptor & 16)
     if count:
         _ = Atomic[UInt32].fetch_add(field, UInt32(1))
-    if descriptor & 8:
+    var needs_sum = Bool(descriptor & 8)
+    if needs_sum:
         atomic_add_signed96(
             field.unsafe_offset(Int(count)),
             read_integer(value, UInt32(descriptor & 3), row),
         )
+    if descriptor & (32 | 64):
+        # Signed order becomes unsigned order after flipping the sign bit.
+        # Complement the key for MIN so both zero-initialized slots use max.
+        var ordered = value.unsafe_bitcast[UInt32]()[
+            unsafe_offset=row
+        ] ^ UInt32(0x80000000)
+        var pos = Int(count) + 3 * Int(needs_sum)
+        if descriptor & 32:
+            _ = Atomic[UInt32].max(field.unsafe_offset(pos), ~ordered)
+            pos += 1
+        if descriptor & 64:
+            _ = Atomic[UInt32].max(field.unsafe_offset(pos), ordered)
 
 
 def dictionary_fused[
