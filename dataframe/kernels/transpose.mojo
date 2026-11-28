@@ -132,7 +132,7 @@ def transpose_columns(
     if height == 0:
         return output^
     for _ in range(height):
-        output.append(Series())
+        output.append(Series("", Column[Int64](List[Int64]())))
     var workers = worker_count(height * len(inputs))
     workers = min(workers, height)
     var bounds = partitions(height, workers, 1)
