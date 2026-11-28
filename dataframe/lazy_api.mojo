@@ -129,6 +129,7 @@ from dataframe.optimizer.expressions import (
 from dataframe.optimizer.partial_aggregates import (
     plan_push_partial_aggregates,
 )
+from dataframe.optimizer.join_where import plan_lower_join_where
 from dataframe.optimizer.passes import (
     plan_align_join_keys,
     plan_align_union_inputs,
@@ -1723,6 +1724,31 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             suffix=suffix,
         )
 
+    def join_where(
+        self, other: Self, predicates: List[Expr], suffix: String = "_right"
+    ) raises -> Self:
+        """Inner join on arbitrary predicates over both inputs' columns, as
+        `events.join_where(sessions, [col("ts") >= col("start"),
+        col("ts") < col("end")])`: every pair of a left and a right row for
+        which all predicates hold. Predicates name right columns as the
+        output does: a right name the left side also has carries `suffix`.
+        The output is every left column, then every right column, in an
+        unspecified row order.
+
+        It plans as a cross join under a filter, which planning lowers:
+        equalities of a left and a right column become a hash join; failing
+        that, up to two inequalities (<, <=, >, >=) of number or temporal
+        expressions become an inequality join, which finds matches from
+        sorted keys (a range join when both bound one key of a side, else a
+        two-key join) instead of pairing every row; the other predicates
+        filter the joined rows."""
+        if len(predicates) == 0:
+            raise Error("join_where requires at least one predicate")
+        var predicate = predicates[0].copy()
+        for k in range(1, len(predicates)):
+            predicate = predicate & predicates[k]
+        return self.join(other, how="cross", suffix=suffix).filter(predicate)
+
     def sink_parquet(
         self,
         path: String,
@@ -1805,6 +1831,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
+            plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
@@ -2216,6 +2243,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
+            plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
         var out = String()
         if engine != "cpu":
@@ -2297,6 +2325,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
+            plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
@@ -3099,6 +3128,7 @@ def _collect_placed[
         plan_unique_as_aggregate(plan._plan)
         plan_lower_whole_input_filters(plan._plan)
         plan_lower_right_joins(plan._plan)
+        plan_lower_join_where(plan._plan)
         plan_align_join_keys(plan._plan)
     var solved = _solve_devices(
         plan,
