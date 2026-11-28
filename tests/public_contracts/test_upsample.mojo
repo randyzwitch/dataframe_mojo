@@ -226,6 +226,14 @@ def test_upsample_errors() raises:
         _ = frame.upsample("t", every="1d", group_by=["t"])
     with assert_raises(contains="Unknown column"):
         _ = frame.upsample("t", every="1d", group_by=["missing"])
+    # Without groups the time column comes first; with groups the order
+    # is kept.
+    var later = frame.select(["v", "t", "g"])
+    assert_equal(later.upsample("t", every="1d").columns(), ["t", "v", "g"])
+    assert_equal(
+        later.upsample("t", every="1d", group_by="g").columns(),
+        ["v", "t", "g"],
+    )
     var empty = frame.clear().upsample("t", every="1d")
     assert_equal(empty.columns(), ["t", "g", "v"])
     assert_equal(empty.height(), 0)

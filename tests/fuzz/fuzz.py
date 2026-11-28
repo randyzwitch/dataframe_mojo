@@ -1262,7 +1262,9 @@ class PlanGen:
             plan = ("with_columns", plan, ("list",) + tuple(reduced))
         return (
             "to_dummies", plan, ("list",) + tuple(names),
-            r.choice(["_", "_", ":"]), r.random() < 0.3, r.random() < 0.3,
+            # Which value is first depends on the row order.
+            r.choice(["_", "_", ":"]), ordered and r.random() < 0.3,
+            r.random() < 0.3,
         ), ordered
 
     def transpose_step(self, plan, schema, ordered):

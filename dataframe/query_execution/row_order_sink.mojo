@@ -347,11 +347,21 @@ struct RowOrderSink(Movable, Rounds):
         var groups = self.node.upsample_groups()
         var out = List[Series](capacity=self.input.width())
         var next = 0
+        if len(groups) == 0:
+            # Without groups the time column leads, as the grid it is.
+            var times = List[Int64]()
+            swap(times, self.times)
+            out.append(
+                upsampled_time(
+                    self.input._columns[self.input._index(time)], times^
+                )
+            )
         for column in self.input._columns:
             if column.name() == time:
-                var times = List[Int64]()
-                swap(times, self.times)
-                out.append(upsampled_time(column, times^))
+                if len(groups) > 0:
+                    var times = List[Int64]()
+                    swap(times, self.times)
+                    out.append(upsampled_time(column, times^))
             elif column.name() in groups:
                 out.append(column.take(self.key_rows))
             else:

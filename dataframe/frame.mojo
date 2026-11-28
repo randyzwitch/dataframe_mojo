@@ -669,7 +669,8 @@ struct DataFrame(Copyable, Sized, Writable):
         must be sorted ascending within each group, which is checked;
         leading nulls are left out. A Date column steps by whole days.
         Groups come out in order of first appearance, each in time order,
-        so `maintain_order` is always met.
+        so `maintain_order` is always met. Columns keep their order, except
+        that without `group_by` the time column comes first.
 
         Runs as the lazy plan's upsample does: a plan of one upsample over
         this frame, whose sink maps the output rows to input rows and
