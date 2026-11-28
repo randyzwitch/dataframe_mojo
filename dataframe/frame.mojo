@@ -88,7 +88,10 @@ from dataframe.kernels.hashing import (
 from .groups import GroupIndices
 from dataframe.kernels.top_k import top_k_mask
 from dataframe.kernels.dummies import indicator_columns
-from dataframe.kernels.transpose import fixed_width as _fixed_width, transpose_columns
+from dataframe.kernels.transpose import (
+    fixed_width as _fixed_width,
+    transpose_columns,
+)
 from .promotion import promoted_operands
 from dataframe.kernels.binary import validity
 from .selectors import expand, expand_all
@@ -2962,9 +2965,7 @@ struct DataFrame(Copyable, Sized, Writable):
                 + String(self._height)
                 + " rows"
             )
-        return self._transposed(
-            self, column_names, include_header, header_name
-        )
+        return self._transposed(self, column_names, include_header, header_name)
 
     def transpose(
         self,
@@ -3043,8 +3044,7 @@ struct DataFrame(Copyable, Sized, Writable):
             for column in inputs:
                 parts.append(Self([column.renamed("value")]))
             stacked = concat(parts, "vertical")._columns[0].rechunk()
-        for column in transpose_columns(inputs, stacked, names):
-            output.append(column.copy())
+        output.extend(transpose_columns(inputs, stacked, names))
         return Self(output^, height=frame.width())
 
     def cast(

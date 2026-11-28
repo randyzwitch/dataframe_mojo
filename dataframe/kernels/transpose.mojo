@@ -20,16 +20,14 @@ struct _FixedTransposeJob[D: DType](Job):
 
     var inputs: Int
     var names: Int
-    var output: Int
+    var output: List[Series]
     var first: Int
     var last: Int
 
-    def __init__(
-        out self, inputs: Int, names: Int, output: Int, first: Int, last: Int
-    ):
+    def __init__(out self, inputs: Int, names: Int, first: Int, last: Int):
         self.inputs = inputs
         self.names = names
-        self.output = output
+        self.output = List[Series](capacity=last - first)
         self.first = first
         self.last = last
 
@@ -39,9 +37,6 @@ struct _FixedTransposeJob[D: DType](Job):
         )[]
         ref names = Pointer[List[String], MutAnyOrigin](
             unsafe_from_address=self.names
-        )[]
-        ref output = Pointer[List[Series], MutAnyOrigin](
-            unsafe_from_address=self.output
         )[]
         var width = len(inputs)
         var dtype = inputs[0].dtype()
@@ -57,13 +52,17 @@ struct _FixedTransposeJob[D: DType](Job):
                 var valid = List[Bool](unsafe_uninit_length=width)
                 for c in range(width):
                     valid[c] = inputs[c]._data[Column[Scalar[Self.D]]]._valid(r)
-                output[r] = Series(
+                var column = Series(
                     names[r], Column[Scalar[Self.D]](values^, valid)
-                ).with_dtype(dtype)
+                )
+                if column.dtype() != dtype:
+                    column = column.with_dtype(dtype)
+                self.output.append(column^)
             else:
-                output[r] = Series(
-                    names[r], Column[Scalar[Self.D]](values^)
-                ).with_dtype(dtype)
+                var column = Series(names[r], Column[Scalar[Self.D]](values^))
+                if column.dtype() != dtype:
+                    column = column.with_dtype(dtype)
+                self.output.append(column^)
 
 
 struct _GatherTransposeJob(Job):
@@ -71,7 +70,7 @@ struct _GatherTransposeJob(Job):
 
     var stacked: Int
     var names: Int
-    var output: Int
+    var output: List[Series]
     var width: Int
     var height: Int
     var first: Int
@@ -81,7 +80,6 @@ struct _GatherTransposeJob(Job):
         out self,
         stacked: Int,
         names: Int,
-        output: Int,
         width: Int,
         height: Int,
         first: Int,
@@ -89,7 +87,7 @@ struct _GatherTransposeJob(Job):
     ):
         self.stacked = stacked
         self.names = names
-        self.output = output
+        self.output = List[Series](capacity=last - first)
         self.width = width
         self.height = height
         self.first = first
@@ -102,14 +100,11 @@ struct _GatherTransposeJob(Job):
         ref names = Pointer[List[String], MutAnyOrigin](
             unsafe_from_address=self.names
         )[]
-        ref output = Pointer[List[Series], MutAnyOrigin](
-            unsafe_from_address=self.output
-        )[]
         var rows = List[Int](length=self.width, fill=0)
         for r in range(self.first, self.last):
             for c in range(self.width):
                 rows[c] = c * self.height + r
-            output[r] = stacked.take(rows).renamed(names[r])
+            self.output.append(stacked.take(rows).renamed(names[r]))
 
 
 def fixed_width(column: Series) -> Bool:
@@ -131,10 +126,7 @@ def transpose_columns(
     var output = List[Series](capacity=height)
     if height == 0:
         return output^
-    for _ in range(height):
-        output.append(Series("", Column[Int64](List[Int64]())))
-    var workers = worker_count(height * len(inputs))
-    workers = min(workers, height)
+    var workers = min(worker_count(height * len(inputs)), height)
     var bounds = partitions(height, workers, 1)
     comptime for D in SCALAR_DTYPES:
         if inputs[0]._data.isa[Column[Scalar[D]]]():
@@ -145,12 +137,15 @@ def transpose_columns(
                         _FixedTransposeJob[D](
                             Int(Pointer(to=inputs)),
                             Int(Pointer(to=names)),
-                            Int(Pointer(to=output)),
                             bounds[w],
                             bounds[w + 1],
                         )
                     )
             run_jobs(jobs)
+            for w in range(len(jobs)):
+                var part = List[Series]()
+                swap(part, jobs[w].output)
+                output.extend(part^)
             return output^
     var jobs = List[_GatherTransposeJob](capacity=workers)
     for w in range(workers):
@@ -159,7 +154,6 @@ def transpose_columns(
                 _GatherTransposeJob(
                     Int(Pointer(to=stacked)),
                     Int(Pointer(to=names)),
-                    Int(Pointer(to=output)),
                     len(inputs),
                     height,
                     bounds[w],
@@ -167,4 +161,8 @@ def transpose_columns(
                 )
             )
     run_jobs(jobs)
+    for w in range(len(jobs)):
+        var part = List[Series]()
+        swap(part, jobs[w].output)
+        output.extend(part^)
     return output^

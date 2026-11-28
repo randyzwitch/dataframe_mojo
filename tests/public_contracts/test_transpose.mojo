@@ -152,7 +152,9 @@ def test_transpose_shapes() raises:
         [
             Series("a", Column[Int64](a^)),
             Series("b", Column[Int64](b^)),
-            Series("t", StringColumn(labels)).cast(DataType.INT64, strict=False),
+            Series("t", StringColumn(labels)).cast(
+                DataType.INT64, strict=False
+            ),
         ]
     )
     var wide = tall.transpose()
