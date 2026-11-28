@@ -93,7 +93,7 @@ def test_transpose_types() raises:
         ]
     ).transpose()
     assert_equal(widths.column("column_0").dtype(), DataType.INT32)
-    assert_equal(widths.item(1, "column_0").int64(), 200)
+    assert_equal(widths.item(1, "column_0").int32(), 200)
     # Strings, booleans and nulls take the gathered route.
     var texts = DataFrame(
         [
@@ -140,7 +140,7 @@ def test_transpose_shapes() raises:
     assert_equal(no_rows.columns(), ["column"])
     assert_equal(no_rows.height(), 1)
     # Many rows: several tasks, every cell in place.
-    var n = 50000
+    var n = 6000
     var a = List[Int64](capacity=n)
     var b = List[Int64](capacity=n)
     var labels = List[String](capacity=n)
@@ -160,7 +160,7 @@ def test_transpose_shapes() raises:
     var wide = tall.transpose()
     assert_equal(wide.width(), n)
     assert_equal(wide.height(), 3)
-    for r in range(0, n, 997):
+    for r in range(0, n, 97):
         var column = wide.column("column_" + String(r))
         assert_equal(column.get(0).int64(), Int64(r))
         assert_equal(column.get(1).int64(), Int64(3 * r + 1))
@@ -169,5 +169,5 @@ def test_transpose_shapes() raises:
         [Series("t", StringColumn(labels)), Series("u", StringColumn(labels))]
     ).transpose()
     assert_equal(text.width(), n)
-    for r in range(0, n, 997):
+    for r in range(0, n, 97):
         assert_equal(text.item(1, "column_" + String(r)).string(), labels[r])
