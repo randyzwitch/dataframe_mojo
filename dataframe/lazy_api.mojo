@@ -2700,6 +2700,7 @@ struct _DevicePlacement(Movable):
     var supported: List[List[Bool]]
     var compare_cpu_modes: Bool
     var materialized_cpu: Bool
+    var priced_resident: Bool
 
 
 def _price_unit[
@@ -2804,6 +2805,7 @@ def _solve_devices[
             for c in units[p].children:
                 wanted[c] = True
     plan_pipeline_estimates(context, units, wanted)
+    var priced_resident = compare_cpu_modes and True in supported[0]
     for d in range(len(devices)):
         var model = backend.transfer_model(devices[d].ordinal)
         problem.transfers[d + 1] = model.copy()
@@ -2817,7 +2819,7 @@ def _solve_devices[
         problem.working_bytes[p] = unit.working_bytes
         var rows = unit.features.input_rows
         var cpu = cpu_costs.get(unit.key)
-        if cpu and rows >= 0 and not compare_cpu_modes:
+        if cpu and rows >= 0 and not priced_resident:
             problem.run_ns[p][
                 _PLACE_CPU
             ] = cpu.value().fixed_ns + cpu.value().row_ns * Float64(rows)
@@ -2835,7 +2837,7 @@ def _solve_devices[
                 problem.run_ns[p],
             )
     var placement: Placement
-    if compare_cpu_modes and wanted[0] and units[0].key in cpu_costs:
+    if priced_resident:
         # This is the full pipeline over its existing input. Its retained bytes
         # and residence are already known, and no child can replace the frame.
         # Give the provider those exact facts on its one request to price it.
@@ -2863,6 +2865,7 @@ def _solve_devices[
         supported^,
         compare_cpu_modes,
         materialized_cpu,
+        priced_resident,
     )
 
 
@@ -2979,9 +2982,8 @@ def _decide_at_start[
     collect_request: Bool = False,
     known_support: List[Bool] = List[Bool](),
 ) raises -> Placement:
-    """Re-solve the remaining plan with unit `p`'s exact inputs. Its
-    children have run, so their costs are spent and their results are its
-    sources."""
+    """Place the remaining plan with the current unit's known inputs. Any
+    children have run, so their costs are spent and their results are sources."""
     materialized_cpu = False
     var labels = List[String]()
     labels.append("cpu")
@@ -3135,7 +3137,7 @@ def _collect_placed[
     var problem = solved.problem.copy()
     var cpu_costs = Dict[
         String, LinearCost
-    ]() if solved.compare_cpu_modes else load_costs("cpu")
+    ]() if solved.priced_resident else load_costs("cpu")
     var labels = List[String]()
     labels.append("cpu")
     for device in solved.devices:
@@ -3158,7 +3160,7 @@ def _collect_placed[
             # where they live, with finished units' costs spent and
             # started devices' start-up paid.
             var planned = device
-            if not solved.compare_cpu_modes:
+            if not solved.priced_resident:
                 var revised = _decide_at_start(
                     backend,
                     solved.devices,
