@@ -88,6 +88,8 @@ from dataframe.kernels.hashing import (
 from .groups import GroupIndices
 from dataframe.kernels.top_k import top_k_mask
 from dataframe.kernels.dummies import indicator_columns
+from dataframe.kernels.transpose import fixed_width as _fixed_width, transpose_columns
+from .promotion import promoted_operands
 from dataframe.kernels.binary import validity
 from .selectors import expand, expand_all
 from dataframe.planning.expression_inputs import _references
@@ -2868,6 +2870,128 @@ struct DataFrame(Copyable, Sized, Writable):
             ):
                 out.append(dummy.copy())
         return Self(out^, height=self._height)
+
+    def transpose(
+        self, *, include_header: Bool = False, header_name: String = "column"
+    ) raises -> Self:
+        """Rows become columns: input row r is output column `column_{r}`,
+        whose cell c is input column c's cell r.
+
+        Every column must hold one type. Numeric columns of different
+        types are converted to the common type that holds all of their
+        values first (Int32 and Float64 give Float64); any other mix
+        (strings with numbers, booleans with numbers, two decimal scales)
+        raises, so cast the columns to one type first.
+
+        With `include_header`, a first String column named `header_name`
+        holds the input column names. The output's schema depends on the
+        input's height, so there is no lazy form."""
+        var names = List[String](capacity=self._height)
+        for r in range(self._height):
+            names.append("column_" + String(r))
+        return self._transposed(self, names^, include_header, header_name)
+
+    def transpose(
+        self,
+        column_names: List[String],
+        *,
+        include_header: Bool = False,
+        header_name: String = "column",
+    ) raises -> Self:
+        """`transpose` with the output columns named by `column_names`, one
+        name per input row."""
+        if len(column_names) != self._height:
+            raise Error(
+                "transpose: column_names has "
+                + String(len(column_names))
+                + " names for "
+                + String(self._height)
+                + " rows"
+            )
+        return self._transposed(
+            self, column_names, include_header, header_name
+        )
+
+    def transpose(
+        self,
+        column_names: String,
+        *,
+        include_header: Bool = False,
+        header_name: String = "column",
+    ) raises -> Self:
+        """`transpose` with the output columns named by the values of the
+        String column `column_names`, which must hold no nulls and is not
+        transposed itself."""
+        var source = self._columns[self._index(column_names)].copy()
+        if source.dtype() != DataType.STRING:
+            raise Error(
+                "transpose: column_names column must be String; "
+                + column_names
+                + " is "
+                + source.dtype().name()
+            )
+        if source.null_count() > 0:
+            raise Error("transpose: column_names column holds nulls")
+        var names = List[String](capacity=self._height)
+        for r in range(self._height):
+            names.append(source.get(r).string())
+        return self._transposed(
+            self.drop([column_names]), names^, include_header, header_name
+        )
+
+    @staticmethod
+    def _transposed(
+        frame: Self,
+        names: List[String],
+        include_header: Bool,
+        header_name: String,
+    ) raises -> Self:
+        var output = List[Series](capacity=len(names) + 1)
+        if include_header:
+            for name in names:
+                if name == header_name:
+                    raise Error(
+                        "transpose: header_name is also an output column name: "
+                        + name
+                    )
+            output.append(Series(header_name, StringColumn(frame.columns())))
+        if frame.width() == 0:
+            return Self(output^, height=0)
+        var dtype = frame._columns[0].dtype()
+        for column in frame._columns:
+            var other = column.dtype()
+            if other == dtype or other == DataType.NULL:
+                continue
+            if dtype == DataType.NULL:
+                dtype = other
+                continue
+            var promoted = promoted_operands(dtype, other, arithmetic=False)
+            if not promoted:
+                raise Error(
+                    "transpose needs columns of one type; found "
+                    + dtype.name()
+                    + " and "
+                    + other.name()
+                    + " (cast the columns to one type first)"
+                )
+            dtype = promoted.value()[0]
+        # One type, contiguous; the stacked column (input columns one
+        # after another) is only built for types read through a gather.
+        var inputs = List[Series](capacity=frame.width())
+        for column in frame._columns:
+            var typed = column.cast(dtype) if column.dtype() != dtype else (
+                column.copy()
+            )
+            inputs.append(typed.rechunk())
+        var stacked = Series()
+        if not _fixed_width(inputs[0]):
+            var parts = List[Self](capacity=len(inputs))
+            for column in inputs:
+                parts.append(Self([column.renamed("value")]))
+            stacked = concat(parts, "vertical")._columns[0].rechunk()
+        for column in transpose_columns(inputs, stacked, names):
+            output.append(column.copy())
+        return Self(output^, height=frame.width())
 
     def cast(
         self, dtypes: Dict[String, String], *, strict: Bool = True
