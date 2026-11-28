@@ -47,6 +47,8 @@ MAX_ROWS = 600_000
 # What a Polars run can fail with: a panic (raised for some invalid
 # requests, such as an unsorted time window index) is not an Exception.
 ORACLE_FAILURES = (Exception, pl.exceptions.PanicException)
+# The error both engines raise when a join's validate finds repeated keys.
+VALIDATION_ERROR = "join keys did not fulfill"
 ATOL = 1e-8
 
 # Our errors that are documented choices rather than bugs: integer
@@ -134,6 +136,51 @@ def is_numeric(s):
 
 def is_signed(s):
     return s in ("int8", "int16", "int32", "int64")
+
+
+def _bits(s):
+    return int(s.lstrip("uint"))
+
+
+def _holds(wide, narrow):
+    if is_signed(wide) == is_signed(narrow):
+        return _bits(wide) >= _bits(narrow)
+    return is_signed(wide) and _bits(wide) > _bits(narrow)
+
+
+def int_promotion(a, b, arithmetic):
+    """Our type for two integer specs combined (docs/expressions.md): the
+    one that holds the other; otherwise Int64 for arithmetic and the
+    narrowest signed type holding both for comparisons and branches. None
+    for UInt64 beside a signed type, which raises here."""
+    if _holds(a, b):
+        return a
+    if _holds(b, a):
+        return b
+    unsigned = a if not is_signed(a) else b
+    signed = b if unsigned == a else a
+    if _bits(unsigned) >= 64:
+        return None
+    if arithmetic:
+        return "int64"
+    bits = max(_bits(signed), 2 * _bits(unsigned))
+    return "int%d" % max(8, 1 << (bits - 1).bit_length())
+
+
+def promotable_with(schema, t, arithmetic):
+    """Columns an expression of spec t may meet: the same type, or for
+    integers any integer type that promotes with it."""
+    out = []
+    for k, v in schema.items():
+        if v is None:
+            continue
+        if v == t:
+            out.append((k, t))
+        elif is_int(t) and is_int(v):
+            p = int_promotion(t, v, arithmetic)
+            if p is not None:
+                out.append((k, p))
+    return out
 
 
 def is_orderable(s):
@@ -310,9 +357,7 @@ def to_pl_expr(e, types):
     if op == "null":
         return pl.lit(None, dtype=pl_dtype(e[1]))
     if op == "len":
-        # Counts are Int64 here (README); typed alike, later steps that
-        # read them build the same types on both sides.
-        return pl.len().cast(pl.Int64)
+        return pl.len()
     if op == "alias":
         return E(1).alias(e[2])
     if op == "cast":
@@ -366,13 +411,12 @@ def to_pl_expr(e, types):
         "min": lambda a: a.min(),
         "max": lambda a: a.max(),
         "median": lambda a: a.median(),
-        # Counts are Int64 here (README): cast so later steps type alike.
-        "count": lambda a: a.count().cast(pl.Int64),
-        "null_count": lambda a: a.null_count().cast(pl.Int64),
-        "n_unique": lambda a: a.n_unique().cast(pl.Int64),
+        "count": lambda a: a.count(),
+        "null_count": lambda a: a.null_count(),
+        "n_unique": lambda a: a.n_unique(),
         "first": lambda a: a.first(),
         "last": lambda a: a.last(),
-        "elen": lambda a: a.len().cast(pl.Int64),
+        "elen": lambda a: a.len(),
         "any": lambda a: a.any(),
         "all": lambda a: a.all(),
         # The first row holding the extreme. Polars' own arg_min/arg_max
@@ -621,6 +665,8 @@ def to_pl_plan(p, srcs):
         kw = {}
         if how not in ("semi", "anti"):
             kw["coalesce"] = p[6]
+        if len(p) > 7 and p[7] != "m:m":
+            kw["validate"] = p[7]
         return lf.join(
             right, left_on=list(p[3][1:]), right_on=list(p[4][1:]), how=how, **kw
         )
@@ -680,9 +726,9 @@ def to_pl_plan(p, srcs):
 
 
 # ---------------------------------------------------------------------------
-# Random expressions and plans. The generator keeps operand types equal
-# (our engine has no implicit numeric promotion) and only uses
-# order-dependent operations where the input order is defined.
+# Random expressions and plans. The generator mixes integer widths, which
+# promote (docs/expressions.md), keeps other operand types equal, and only
+# uses order-dependent operations where the input order is defined.
 
 
 class Gen:
@@ -736,8 +782,9 @@ class Gen:
         if choice == 0:
             return ("add", e, self.small_int(t)), t
         if choice == 1:
-            same = [k for k in cs if self.schema[k] == t]
-            return (r.choice(["add", "sub", "mul"]), e, ("col", r.choice(same))), t
+            # Integers of different widths promote (docs/expressions.md).
+            k, p = r.choice(promotable_with(self.schema, t, True))
+            return (r.choice(["add", "sub", "mul"]), e, ("col", k)), p
         if choice == 2 and is_int(t):
             return (r.choice(["floordiv", "mod"]), e, r.choice([2, 3, 0, 7])), t
         if choice == 3:
@@ -759,6 +806,14 @@ class Gen:
                 other = self.numeric(depth + 1)
                 if other is not None and other[1] == t:
                     return ("when", p, e, other[0]), t
+                if other is not None and is_int(t) and is_int(other[1]):
+                    common = int_promotion(t, other[1], False)
+                    if common is not None:
+                        return ("when", p, e, other[0]), common
+                if is_int(t) and r.random() < 0.5:
+                    # A typed null of another integer width.
+                    n = r.choice([s for s in INTS if int_promotion(t, s, False)])
+                    return ("when", p, e, ("null", n)), int_promotion(t, n, False)
                 return ("when", p, e, ("null", t)), t
         if choice == 9:
             target = r.choice(["int64", "float64", "int32"])
@@ -823,8 +878,8 @@ class Gen:
             if n is None:
                 return None
             e, t = n
-            same = [k for k in self.cols(is_numeric) if self.schema[k] == t]
-            if t in self.schema.values() and same:
+            same = [k for k, _ in promotable_with(self.schema, t, False)]
+            if same:
                 return (r.choice(["lt", "gt", "eq", "le"]), e, ("col", r.choice(same)))
             return ("gt", e, 0 if is_int(t) else 0.0)
         if choice == 4:
@@ -1152,6 +1207,13 @@ class PlanGen:
                     used_r.add(b)
                 if len(chosen) >= r.choice([1, 1, 2, 3]):
                     break
+            # validate: Polars checks inner, left and full joins only, and
+            # counts repeated null keys of a full join as repeats.
+            validate = "m:m"
+            if how in ("inner", "left") and (
+                r.random() < 0.3 or "join_validate" in focus
+            ):
+                validate = r.choice(["1:1", "1:m", "m:1"])
             return (
                 "join",
                 plan,
@@ -1160,6 +1222,7 @@ class PlanGen:
                 ("list",) + tuple(b for _, b in chosen),
                 how,
                 r.random() < 0.8,
+                validate,
             ), False
         if kind == "sort":
             cand = [n for n in names if is_orderable(schema[n])]
@@ -1755,10 +1818,14 @@ def evaluate(case, work, threads_list=(1, 8)):
         shutil.rmtree(work)
     paths = write_inputs(case, work / "in")
     srcs = oracle_sources(case, paths)
+    expected_error = None
     try:
         expected = to_pl_plan(case["plan"], srcs).collect(engine=ORACLE_ENGINE)
     except ORACLE_FAILURES as exc:
-        return [("oracle-error", "-", 0, str(exc)[:300])], None
+        if VALIDATION_ERROR not in str(exc):
+            return [("oracle-error", "-", 0, str(exc)[:300])], None
+        # A join's validate found repeated keys: every mode must raise it.
+        expected, expected_error = None, str(exc)
     case_file = work / "case.sexp"
     case_file.write_text(case_sexp(case, paths))
     failures = []
@@ -1766,11 +1833,32 @@ def evaluate(case, work, threads_list=(1, 8)):
         results = run_driver(case_file, work / f"out{threads}", threads)
         for mode in MODES:
             kind, payload = results.get(mode, ("crash", "no result"))
+            if expected_error is not None:
+                if kind == "ok":
+                    failures.append(("mismatch", mode, threads, "no validate error: " + expected_error[:200]))
+                elif kind != "error" or VALIDATION_ERROR not in payload:
+                    failures.append((kind, mode, threads, payload.strip()[:500]))
+                continue
             if kind == "ok":
                 diff = compare(expected, payload, case["ordered"], final_sort_keys(case["plan"]))
                 if diff:
                     failures.append(("mismatch", mode, threads, diff))
             elif kind == "error":
+                # Polars' lazy engine skips a join's validate check when an
+                # input turns out empty (its eager join checks); here the
+                # check always runs.
+                if VALIDATION_ERROR in payload and expected.height == 0:
+                    continue
+                # Polars pushes a filter above a validated join into its
+                # inputs before the check; the eager and unoptimized modes
+                # here check the inputs as written. Their validation error
+                # is allowed when the optimized mode matched.
+                if (
+                    VALIDATION_ERROR in payload
+                    and mode in ("eager", "lazy_noopt")
+                    and results.get("lazy", ("", ""))[0] == "ok"
+                ):
+                    continue
                 if not allowed_error(payload):
                     failures.append(("error", mode, threads, payload.strip()[:500]))
             else:
@@ -1896,6 +1984,8 @@ def plan_variants(p):
                         yield p[:pos] + (item[:j] + (v,) + item[j + 1 :],) + p[pos + 1 :]
     if op == "join" and p[5] != "inner":
         yield p[:5] + ("inner",) + p[6:]
+    if op == "join" and len(p) > 7 and p[7] != "m:m":
+        yield p[:7] + ("m:m",)
     if op in ("group_by",) and p[3]:
         yield p[:3] + (False,) + p[4:]
 

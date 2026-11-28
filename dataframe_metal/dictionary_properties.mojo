@@ -10,6 +10,8 @@ from .group_properties import sample_group_tuples
 
 def dictionary_layout(source: Series) raises -> String:
     """Measure the same code and validity windows that wrapped execution uses."""
+    if not len(source):
+        return ":code_spans[]"
     var codes = _signed_group_codes(source)
     var spans = coalesced_native_chunks[DType.int32](codes)
     var layout = String(":code_spans[")
@@ -27,7 +29,7 @@ def dictionary_stripe_key(
     if frame.height() <= SIMD_WIDTH:
         return ":kernel=direct"
     var codes = _signed_group_codes(frame.column(plan.keys[0]))
-    var values = frame.column(plan.value)
+    var values = frame.column(plan.inputs[0])
     var lengths = List[Int]()
     if not codes.is_chunked() and not values.is_chunked():
         lengths.append(frame.height())
