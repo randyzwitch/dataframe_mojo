@@ -34,6 +34,8 @@ from dataframe import (
     LazyFrame,
     col,
     concat,
+    concat_list,
+    element,
     len as row_len,
     lit,
     null,
@@ -172,6 +174,13 @@ struct Tree(Movable):
         var out = List[String]()
         for k in range(1, self.nkids(i)):
             out.append(self.text(self.kid(i, k)))
+        return out^
+
+    def floats(self, i: Int) -> List[Float64]:
+        """The float atoms of a `(list ...)` node."""
+        var out = List[Float64]()
+        for k in range(1, self.nkids(i)):
+            out.append(self.nodes[self.kid(i, k)].fval)
         return out^
 
     def flags(self, i: Int) -> List[Bool]:
@@ -431,8 +440,207 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).interpolate(t.text(t.kid(i, 2)))
     if op == "interpolate_by":
         return ea(t, i, 1).interpolate_by(ea(t, i, 2))
+    if op == "rolling_agg":
+        # (rolling_agg EXPR FN WINDOW MIN_SAMPLES CENTER (list WEIGHTS))
+        var kind = t.text(t.kid(i, 2))
+        var w = t.int(t.kid(i, 3))
+        var ms = t.int(t.kid(i, 4))
+        var center = t.flag(t.kid(i, 5))
+        var weights = t.floats(t.kid(i, 6))
+        var x = ea(t, i, 1)
+        if kind == "sum":
+            return x.rolling_sum(w, ms, center=center, weights=weights)
+        if kind == "mean":
+            return x.rolling_mean(w, ms, center=center, weights=weights)
+        if kind == "min":
+            return x.rolling_min(w, ms, center=center, weights=weights)
+        if kind == "max":
+            return x.rolling_max(w, ms, center=center, weights=weights)
+        if kind == "std":
+            return x.rolling_std(w, ms, center=center, weights=weights)
+        return x.rolling_var(w, ms, center=center, weights=weights)
+    if op == "rolling_quantile":
+        return ea(t, i, 1).rolling_quantile(
+            t.nodes[t.kid(i, 2)].fval,
+            t.text(t.kid(i, 3)),
+            t.int(t.kid(i, 4)),
+            t.int(t.kid(i, 5)),
+            center=t.flag(t.kid(i, 6)),
+            weights=t.floats(t.kid(i, 7)),
+        )
+    if op == "rolling_median":
+        return ea(t, i, 1).rolling_median(
+            t.int(t.kid(i, 2)),
+            t.int(t.kid(i, 3)),
+            center=t.flag(t.kid(i, 4)),
+            weights=t.floats(t.kid(i, 5)),
+        )
+    if op == "ewm":
+        # (ewm EXPR FN ALPHA ADJUST BIAS MIN_SAMPLES IGNORE_NULLS)
+        var kind = t.text(t.kid(i, 2))
+        var a = t.nodes[t.kid(i, 3)].fval
+        var adjust = t.flag(t.kid(i, 4))
+        var bias = t.flag(t.kid(i, 5))
+        var ms = t.int(t.kid(i, 6))
+        var ignore = t.flag(t.kid(i, 7))
+        var x = ea(t, i, 1)
+        if kind == "mean":
+            return x.ewm_mean(
+                alpha=a, adjust=adjust, min_samples=ms, ignore_nulls=ignore
+            )
+        if kind == "var":
+            return x.ewm_var(
+                alpha=a,
+                adjust=adjust,
+                bias=bias,
+                min_samples=ms,
+                ignore_nulls=ignore,
+            )
+        if kind == "std":
+            return x.ewm_std(
+                alpha=a,
+                adjust=adjust,
+                bias=bias,
+                min_samples=ms,
+                ignore_nulls=ignore,
+            )
+        return x.ewm_sum(alpha=a, min_samples=ms, ignore_nulls=ignore)
+    if op == "ewm_by":
+        # (ewm_by EXPR BY FN HALF_LIFE)
+        if t.text(t.kid(i, 3)) == "mean":
+            return ea(t, i, 1).ewm_mean_by(ea(t, i, 2), t.text(t.kid(i, 4)))
+        return ea(t, i, 1).ewm_sum_by(ea(t, i, 2), t.text(t.kid(i, 4)))
+    if op == "rolling_agg_by":
+        # (rolling_agg_by EXPR BY FN PERIOD CLOSED MIN_SAMPLES)
+        var kind = t.text(t.kid(i, 3))
+        var by = ea(t, i, 2)
+        var period = t.text(t.kid(i, 4))
+        var closed = t.text(t.kid(i, 5))
+        var ms = t.int(t.kid(i, 6))
+        var x = ea(t, i, 1)
+        if kind == "sum":
+            return x.rolling_sum_by(by, period, closed, ms)
+        if kind == "mean":
+            return x.rolling_mean_by(by, period, closed, ms)
+        if kind == "min":
+            return x.rolling_min_by(by, period, closed, ms)
+        if kind == "max":
+            return x.rolling_max_by(by, period, closed, ms)
+        if kind == "std":
+            return x.rolling_std_by(by, period, closed, ms)
+        return x.rolling_var_by(by, period, closed, ms)
+    if op == "rolling_quantile_by":
+        # (rolling_quantile_by EXPR BY PERIOD Q METHOD CLOSED MIN_SAMPLES)
+        return ea(t, i, 1).rolling_quantile_by(
+            ea(t, i, 2),
+            t.text(t.kid(i, 3)),
+            t.nodes[t.kid(i, 4)].fval,
+            t.text(t.kid(i, 5)),
+            t.text(t.kid(i, 6)),
+            t.int(t.kid(i, 7)),
+        )
     if op == "list.get":
         return ea(t, i, 1).list().get(t.int(t.kid(i, 2)))
+    if op == "list.median":
+        return ea(t, i, 1).list().median()
+    if op == "list.std":
+        return ea(t, i, 1).list().std(t.int(t.kid(i, 2)))
+    if op == "list.var":
+        return ea(t, i, 1).list().var(t.int(t.kid(i, 2)))
+    if op == "list.arg_min":
+        return ea(t, i, 1).list().arg_min()
+    if op == "list.arg_max":
+        return ea(t, i, 1).list().arg_max()
+    if op == "list.count_matches" or op == "list.contains":
+        var item: Expr
+        var kid = t.kid(i, 2)
+        if t.nodes[kid].tag == STR:
+            item = lit(t.text(kid))
+        else:
+            item = lit(Int64(t.int(kid)))
+        if op == "list.count_matches":
+            return ea(t, i, 1).list().count_matches(item)
+        return ea(t, i, 1).list().contains(item)
+    if op == "list.explode":
+        return (
+            ea(t, i, 1)
+            .list()
+            .explode(
+                empty_as_null=t.flag(t.kid(i, 2)),
+                keep_nulls=t.flag(t.kid(i, 3)),
+            )
+        )
+    if op == "list.to_struct":
+        var names = List[String]()
+        for f in range(t.int(t.kid(i, 2))):
+            names.append("f" + String(f))
+        return ea(t, i, 1).list().to_struct(names)
+    if op == "list.eval":
+        var body = t.text(t.kid(i, 2))
+        var el = element()
+        if body == "gt":
+            return ea(t, i, 1).list().filter(el > 0)
+        if body == "mul2":
+            return ea(t, i, 1).list().eval(el * 2)
+        if body == "cum_sum":
+            return ea(t, i, 1).list().eval(el.cum_sum())
+        if body == "rank":
+            return ea(t, i, 1).list().eval(el.rank("dense"))
+        return ea(t, i, 1).list().eval(el - el.min())
+    if op == "list.agg":
+        var body = t.text(t.kid(i, 2))
+        var el = element()
+        if body == "sum":
+            return ea(t, i, 1).list().agg(el.sum())
+        if body == "max":
+            return ea(t, i, 1).list().agg(el.max())
+        if body == "null_count":
+            return ea(t, i, 1).list().agg(el.null_count())
+        return ea(t, i, 1).list().agg(el.n_unique())
+    if op == "list.set_union":
+        return ea(t, i, 1).list().set_union(ea(t, i, 2))
+    if op == "list.set_intersection":
+        return ea(t, i, 1).list().set_intersection(ea(t, i, 2))
+    if op == "list.set_difference":
+        return ea(t, i, 1).list().set_difference(ea(t, i, 2))
+    if op == "list.set_symmetric_difference":
+        return ea(t, i, 1).list().set_symmetric_difference(ea(t, i, 2))
+    if op == "list.n_unique":
+        return ea(t, i, 1).list().n_unique()
+    if op == "list.unique":
+        return ea(t, i, 1).list().unique(t.flag(t.kid(i, 2)))
+    if op == "list.sort":
+        return ea(t, i, 1).list().sort(t.flag(t.kid(i, 2)), t.flag(t.kid(i, 3)))
+    if op == "list.reverse":
+        return ea(t, i, 1).list().reverse()
+    if op == "list.slice":
+        return ea(t, i, 1).list().slice(t.int(t.kid(i, 2)), t.int(t.kid(i, 3)))
+    if op == "list.head":
+        return ea(t, i, 1).list().head(t.int(t.kid(i, 2)))
+    if op == "list.tail":
+        return ea(t, i, 1).list().tail(t.int(t.kid(i, 2)))
+    if op == "list.gather":
+        return (
+            ea(t, i, 1)
+            .list()
+            .gather([t.int(t.kid(i, 2)), t.int(t.kid(i, 3))], null_on_oob=True)
+        )
+    if op == "list.gather_every":
+        return (
+            ea(t, i, 1)
+            .list()
+            .gather_every(t.int(t.kid(i, 2)), t.int(t.kid(i, 3)))
+        )
+    if op == "list.drop_nulls":
+        return ea(t, i, 1).list().drop_nulls()
+    if op == "list.shift":
+        return ea(t, i, 1).list().shift(t.int(t.kid(i, 2)))
+    if op == "list.diff":
+        return ea(t, i, 1).list().diff(t.int(t.kid(i, 2)))
+    if op == "list.concat":
+        return ea(t, i, 1).list().concat(ea(t, i, 2))
+    if op == "concat_list":
+        return concat_list([ea(t, i, 1), ea(t, i, 2)])
     if op == "field":
         return ea(t, i, 1).field(t.text(t.kid(i, 2)))
     raise Error("fuzz driver: unknown expression " + op)

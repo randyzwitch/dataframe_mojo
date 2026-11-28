@@ -169,7 +169,7 @@ def by_dtype(dtypes: List[String]) -> Expr
 
 ## `coalesce`
 
-First non-null value per row, left to right; dtypes must match.
+First non-null value per row, left to right. Numeric inputs of different types promote to the type that holds all of them; other types must match.
 
 ```mojo
 def coalesce(exprs: List[Expr]) -> Expr
@@ -251,6 +251,14 @@ def concat(frames: List[DataFrame], how: String = "vertical") -> DataFrame
 
 ```mojo
 def concat(frames: List[LazyFrame], how: String = "vertical") -> LazyFrame
+```
+
+## `concat_list`
+
+One list per row: the elements of every expression's list, in order. A non-list expression adds its value as one element, and any null list makes the row null.
+
+```mojo
+def concat_list(exprs: List[Expr]) -> Expr
 ```
 
 ## `concat_str`
@@ -779,6 +787,14 @@ Fixed elapsed duration; calendar days are exactly 24 hours.
 def duration(weeks: Expr = Int(0), days: Expr = Int(0), hours: Expr = Int(0), minutes: Expr = Int(0), seconds: Expr = Int(0), milliseconds: Expr = Int(0), microseconds: Expr = Int(0), nanoseconds: Expr = Int(0), time_unit: String = "us") -> Expr
 ```
 
+## `element`
+
+The current element inside `list().eval`, `filter` or `agg`.
+
+```mojo
+def element() -> Expr
+```
+
 ## `exclude`
 
 Every column except the listed ones, in schema order.
@@ -880,7 +896,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def ne_missing(self, other: String) -> Self`
   Null-safe inequality with a string literal; see the Expr overload.
 - `def fill_null(self, value: Self) -> Self`
-  Replace nulls with value; the dtypes must match.
+  Replace nulls with value. Numeric types of the two sides promote to the type that holds both; other types must match.
 - `def fill_null(self, value: String) -> Self`
 - `def is_in(self, values: List[Self]) -> Self`
   True when equal to any value; null input stays null.
@@ -1024,6 +1040,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Int64 positions in stable sorted order, relative to each group.
 - `def reverse(self) -> Self`
   Reverse value order, independently within each aggregation group.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Self`
+  One row per element of a list expression, in order. An empty list gives no row (one null row with empty_as_null), and a null list one null row (none without keep_nulls).
 - `def unique(self, maintain_order: Bool = False) -> Self`
   Distinct values, including one null; optionally keep first appearance.
 - `def unique_counts(self) -> Self`
@@ -1096,15 +1114,22 @@ A flat, topologically ordered tree; composition never evaluates data.
   Relative change from the value n rows earlier, as Float64.
 - `def rank(self, method: String = "average", descending: Bool = False) -> Self`
   Rank non-null values: average, min, max, dense, or ordinal.
-- `def rolling_sum(self, window_size: Int, min_samples: Int = Int(-1)) -> Self`
-  Sum over the current row and the window_size - 1 rows before it.
-- `def rolling_mean(self, window_size: Int, min_samples: Int = Int(-1)) -> Self`
-- `def rolling_min(self, window_size: Int, min_samples: Int = Int(-1)) -> Self`
-- `def rolling_max(self, window_size: Int, min_samples: Int = Int(-1)) -> Self`
-- `def rolling_std(self, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1)) -> Self`
-  Rolling std with stable sliding moments and count minus ddof.
-- `def rolling_var(self, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1)) -> Self`
-  Rolling var with stable sliding moments and count minus ddof.
+- `def rolling_sum(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Sum over the current row and the window_size - 1 rows before it (center=True: the window_size rows around it, the extra row of an even window before it).
+- `def rolling_mean(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Mean over the window (see rolling_sum), as Float64; with weights, the weighted sum over the sum of the weights.
+- `def rolling_min(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Least value of the window (see rolling_sum); with weights, the least weighted value, as Float64 (Float32 stays Float32).
+- `def rolling_max(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Greatest value of the window (see rolling_min).
+- `def rolling_std(self, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Rolling std with stable sliding moments and count minus ddof. With weights, the square root of the weighted mean squared deviation from the weighted mean (ddof does not apply).
+- `def rolling_var(self, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Rolling var with stable sliding moments and count minus ddof; weights as for rolling_std.
+- `def rolling_median(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Median of the current row and the window_size - 1 rows before it, as Float64 (Float32 stays Float32, a decimal keeps its type).
+- `def rolling_quantile(self, quantile: Float64, interpolation: String = "nearest", window_size: Int = Int(2), min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  Quantile of the current row and the window_size - 1 rows before it. Interpolation: nearest, lower, higher, midpoint, linear or equiprobable; types, nulls, center and weights as in rolling_median. A weighted quantile treats each value as spanning its weight.
 - `def rolling_sum_by(self, by: Self, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
   Rolling sum over a Date/Datetime duration window (any row order).
 - `def rolling_sum_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
@@ -1129,6 +1154,28 @@ A flat, topologically ordered tree; composition never evaluates data.
   Rolling var over a Date/Datetime duration window (any row order).
 - `def rolling_var_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1), ddof: Int = Int(1)) -> Self`
   Rolling var over a Date/Datetime duration window (any row order).
+- `def rolling_median_by(self, by: Self, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
+  Rolling median over a Date/Datetime duration window (any row order); types as in rolling_median.
+- `def rolling_median_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
+  Rolling median over a Date/Datetime duration window (any row order); types as in rolling_median.
+- `def rolling_quantile_by(self, by: Self, window_size: String, quantile: Float64, interpolation: String = "nearest", closed: String = "right", min_samples: Int = Int(1)) -> Self`
+  Rolling quantile over a Date/Datetime duration window (any row order); interpolation and types as in rolling_quantile.
+- `def rolling_quantile_by(self, by: String, window_size: String, quantile: Float64, interpolation: String = "nearest", closed: String = "right", min_samples: Int = Int(1)) -> Self`
+  Rolling quantile over a Date/Datetime duration window (any row order); interpolation and types as in rolling_quantile.
+- `def ewm_mean(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  Exponentially weighted mean. Give exactly one of com (alpha = 1 / (1 + com)), span (2 / (span + 1)), half_life (1 - exp(-ln 2 / half_life)) or alpha. adjust weighs the values as an infinite series cut at the first one; without it each new value enters with weight alpha. A null row stays null and, unless ignore_nulls, ages the earlier values one step; rows before min_samples values are null. Float64 (Float32 stays Float32).
+- `def ewm_var(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  Exponentially weighted variance (see ewm_mean); without bias it is corrected by the weights' effective sample size, and null until that correction is defined.
+- `def ewm_std(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  Square root of ewm_var.
+- `def ewm_sum(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  Exponentially weighted sum: each row adds its value to (1 - alpha) times the sum before it (see ewm_mean for the options).
+- `def ewm_mean_by(self, by: Self, half_life: String) -> Self`
+  Exponentially weighted mean over a Date/Datetime index (any row order): between consecutive rows in time order the earlier result decays by 0.5^(elapsed / half_life). half_life is a fixed duration (no months). A row with a null value or time stays null.
+- `def ewm_mean_by(self, by: String, half_life: String) -> Self`
+- `def ewm_sum_by(self, by: Self, half_life: String) -> Self`
+  Exponentially weighted sum over a Date/Datetime index: the earlier sum decays by 0.5^(elapsed / half_life) and each row adds its value (see ewm_mean_by).
+- `def ewm_sum_by(self, by: String, half_life: String) -> Self`
 - `def forward_fill(self, limit: Int = Int(-1)) -> Self`
   Fill nulls with the last valid value, at most limit rows ahead (-1 means unlimited).
 - `def backward_fill(self, limit: Int = Int(-1)) -> Self`
@@ -1640,8 +1687,14 @@ Expressions on list columns. A null list gives a null result.
   Element at index (negative counts from the end); null when out of range.
 - `def first(self) -> Expr`
 - `def last(self) -> Expr`
+- `def contains(self, item: Expr) -> Expr`
+  Whether each list holds the row's value of item, for any element type; a null item matches a null element. Numbers of different types compare by value; a bare literal takes the element type.
+- `def contains(self, value: Bool) -> Expr`
+  Whether a Bool list holds the value.
 - `def contains(self, value: Float64) -> Expr`
   Whether a float list holds the value.
+- `def contains(self, value: Int) -> Expr`
+  Whether a numeric list holds the value; the bare literal takes the element type.
 - `def contains(self, value: Int64) -> Expr`
   Whether an integer list holds the value.
 - `def contains(self, value: String) -> Expr`
@@ -1652,10 +1705,73 @@ Expressions on list columns. A null list gives a null result.
 - `def min(self) -> Expr`
 - `def max(self) -> Expr`
 - `def mean(self) -> Expr`
+- `def median(self) -> Expr`
+  The median of each list's valid elements as Float64; null when there are none.
+- `def std(self, ddof: Int = Int(1)) -> Expr`
+  The standard deviation of each list's valid elements as Float64; null when there are no more than ddof of them.
+- `def var(self, ddof: Int = Int(1)) -> Expr`
+  The variance of each list's valid elements as Float64; null when there are no more than ddof of them.
+- `def any(self) -> Expr`
+  Whether any valid element of a Bool list is true (false for an empty list).
+- `def all(self) -> Expr`
+  Whether every valid element of a Bool list is true (true for an empty list).
+- `def arg_min(self) -> Expr`
+  The position of each list's smallest valid element (the first on ties) as UInt32; null when there is none.
+- `def arg_max(self) -> Expr`
+  The position of each list's largest valid element (the first on ties; a number before NaN) as UInt32; null when there is none.
+- `def count_matches(self, item: Expr) -> Expr`
+  How many elements of each list equal the row's value of item, as UInt32; a null item counts null elements.
+- `def count_matches(self, value: String) -> Expr`
+- `def eval(self, expr: Expr) -> Expr`
+  Evaluate expr over each list's elements, named by `element()`, giving a list per row. An aggregation gives a one-element list; a window (rank, cum_sum, shift, ...) runs within each list.
+- `def filter(self, predicate: Expr) -> Expr`
+  The elements of each list for which predicate, written with `element()`, is true.
+- `def agg(self, expr: Expr) -> Expr`
+  Like eval, but an aggregation gives its value itself rather than a one-element list.
+- `def to_struct(self, fields: List[String]) -> Expr`
+  A struct with one field per name holding each list's element at that position; null where the list is shorter, and a null struct for a null list.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Expr`
+  One row per element; see Expr.explode.
+- `def set_union(self, other: Expr) -> Expr`
+  The distinct elements of each list and other's list in the same row: this list's in order, then other's that it lacks. A null list on either side gives null; a null element is one value.
+- `def set_intersection(self, other: Expr) -> Expr`
+  The distinct elements of each list that other's list also holds, in this list's order.
+- `def set_difference(self, other: Expr) -> Expr`
+  The distinct elements of each list that other's list lacks, in this list's order.
+- `def set_symmetric_difference(self, other: Expr) -> Expr`
+  The distinct elements in exactly one of the two lists: this list's first, then other's.
+- `def unique(self, maintain_order: Bool = False) -> Expr`
+  The distinct elements of each list, one null at most. The order is unspecified unless maintain_order, which keeps each value's first position.
+- `def n_unique(self) -> Expr`
+  Distinct elements per list as Int64, a null element counting as one value.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr`
+  Sort each list's elements. NaN is the largest value; nulls go first unless nulls_last.
+- `def reverse(self) -> Expr`
+  Each list's elements in reverse order.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Expr`
+  The elements from offset (negative counts from the end) for length elements, or to the end when length is -1. Ranges past either end are cut short.
+- `def head(self, n: Int = Int(5)) -> Expr`
+  The first n elements of each list.
+- `def tail(self, n: Int = Int(5)) -> Expr`
+  The last n elements of each list.
+- `def gather(self, indices: List[Int], null_on_oob: Bool = False) -> Expr`
+  The elements at the given positions of each list (negative counts from the end). A position outside a list raises, or gives a null element with null_on_oob.
+- `def gather_every(self, n: Int, offset: Int = Int(0)) -> Expr`
+  Every nth element of each list, starting at position offset.
+- `def drop_nulls(self) -> Expr`
+  Each list without its null elements.
+- `def shift(self, n: Int = Int(1)) -> Expr`
+  Move each list's elements n positions later (earlier when n is negative); vacated positions are null.
+- `def diff(self, n: Int = Int(1)) -> Expr`
+  Each element minus the one n positions earlier in its list (later when n is negative); null where there is none. Unsigned elements give the signed type of twice the width (Int64 for UInt64).
+- `def concat(self, other: Expr) -> Expr`
+  Each list followed by other's list in the same row. A non-list other adds its value as one element; a null list gives null.
+- `def concat(self, other: List[Expr]) -> Expr`
+  Each list followed by every expression's value, in order.
 
 ## `lit`
 
-A typed scalar literal; there is no implicit numeric promotion.
+A typed scalar literal; it keeps its type, and mixed numeric operands promote as described in docs/expressions.md.
 
 ```mojo
 def lit(value: AnyValue) -> Expr

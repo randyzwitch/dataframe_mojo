@@ -11,6 +11,8 @@ from dataframe.expr import (
     LIST_JOIN,
     LIST_LEN,
     LIST_MEAN,
+    LIST_MEDIAN,
+    LIST_HAS,
     LIST_MIN,
     LIST_SUM,
     STR_EXTRACT_ALL,
@@ -18,7 +20,10 @@ from dataframe.expr import (
     STR_SPLIT,
     STRUCT_FIELD,
     Node,
+    is_list_transform,
 )
+from dataframe.kernels.list_transforms import list_transform
+from dataframe.kernels.list_reductions import list_reduce
 from dataframe.storage.nested import ListColumn, StructColumn
 from regex_mojo import Regex
 from dataframe.text.regex_adapter import (
@@ -81,6 +86,10 @@ def nested_op(
     if node.op == STRUCT_FIELD:
         return _struct_field(input, node.text)
     var lists = input.list_column()
+    if is_list_transform(node.op):
+        if node.op >= LIST_MEDIAN and node.op <= LIST_HAS:
+            return list_reduce(node, lists)
+        return list_transform(node, lists)
     if node.op == LIST_LEN:
         var lengths = lists.lengths()
         return Series("", Column[Int64](lengths^, lists.validity()))

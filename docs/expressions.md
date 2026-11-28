@@ -19,9 +19,12 @@ Bare values work wherever an expression is expected: `col("x") > 0`,
 `col("x") * 2.5`, `1 + col("x")`, `col("k") == "a"`, `col("k").is_in(["a",
 "b"])`, `col("x").fill_null(0)`, `when(c).then(1).otherwise(0)`. Bare numbers
 are *untyped*: an integer adopts the numeric dtype of the operand it meets
-(range-checked, so `col("u8") + 300` is a bind error), and becomes a float
-next to a float column; a float adopts Float32 or Float64 and is an error next
-to an integer column. Adoption follows arithmetic between untyped values
+when it fits, and becomes a float next to a float column; a float adopts
+Float32 or Float64. In arithmetic, comparisons, `fill_null` and
+`then`/`otherwise` branches, an integer that does not fit (`col("u8") + 300`), a float next to an integer column, and any number
+next to a decimal take their own type instead and promote (see the rules
+below the binding notes).
+Adoption follows arithmetic between untyped values
 (`col("x") * (2 + 3)`), and an untyped expression on its own is Int64 or
 Float64. `lit(...)` fixes a type and never adopts. Two Mojo limits: a string
 or number on the *left* of `==` does not compile (write `col("k") == "a"`),
@@ -45,13 +48,40 @@ The reduction table's "same" and "input type" refer to this decoded input.
 Direct table operations such as filtering, sorting, taking rows, and joining
 retain categorical metadata under their own contracts.
 
-Operands must have matching dtypes; there is no implicit promotion or index
-alignment (`cast` mixed widths explicitly). Nulls propagate through every
-operator below; NaN is distinct from null. Numeric types are Int8, Int16,
-Int32, Int64, UInt8, UInt16, UInt32, UInt64 ("integers") and Float32, Float64
-("floats"). Integer arithmetic checks overflow per valid element at the
-operand's width and raises (`int8 addition overflow`); widths below 64 bits
-and UInt64 compute in 128 bits and range-check the result.
+There is no index alignment. Nulls propagate through every operator below;
+NaN is distinct from null. Numeric types are Int8, Int16, Int32, Int64, UInt8,
+UInt16, UInt32, UInt64 ("integers"), Float32, Float64 ("floats") and decimals.
+Integer arithmetic checks overflow per valid element at the operand's width
+and raises (`int8 addition overflow`); widths below 64 bits and UInt64 compute
+in 128 bits and range-check the result.
+
+Numeric operands of different types promote before the operation, with
+DuckDB's result types (the binder inserts the casts, so every execution path
+sees the same types):
+
+- Arithmetic (`+ - * / // % **`) on two integers computes in the type that
+  holds every value of the other operand when there is one (`Int16 + UInt8`
+  is Int16); otherwise, for a signed and an unsigned type where neither
+  holds the other, in Int64 (`Int8 + UInt8` and `Int32 + UInt32` are Int64).
+- Comparisons use the narrowest type that holds both (`Int8` against
+  `UInt8` compares in Int16), so `-1 < UInt8(255)` is true.
+- An integer with a float computes in the float type: `Int64 + Float32` is
+  Float32. Float32 with Float64 is Float64.
+- A decimal with an integer treats the integer as a decimal of scale 0 with
+  enough digits for its type (Int64 as `decimal[19,0]`, UInt8 as
+  `decimal[3,0]`), then follows the decimal rules: `decimal[10,2] + Int64` is
+  `decimal[22,2]`. A decimal with a float computes in the float type.
+- UInt64 beside a signed integer would need 128-bit integers and raises; cast
+  one operand. Strings, booleans, temporal types and categoricals never
+  promote: mixing them with another type raises.
+
+Promotion happens before the operation, so overflow is checked at the
+promoted width: `Int64 + UInt32` raises on Int64 overflow, while `Int8 +
+UInt8` computes in Int64 and cannot overflow. A bare literal takes the other
+operand's type when it fits (`col("u8") + 1` stays UInt8). An integer literal
+that does not fit is Int32 (Int64 when it needs more), and a float literal
+beside an integer or decimal is Float64; promotion then applies, so
+`col("u8") + 300` is Int32 and `col("i") + 0.5` is Float64.
 
 | Operation | Operands | Result | Notes |
 |---|---|---|---|
@@ -91,8 +121,8 @@ trigonometric and hyperbolic functions and `arctan2` call the platform's IEEE
 Float64. `sqrt`, `exp`, `log`, and `pow` use
 Mojo's `std.math`, whose results can differ from the correctly rounded value by
 about 1e-12 relative; tests compare them with a tolerance. Binder errors name
-the operator and dtypes, for example `/ requires matching dtypes, found int64
-and float64; use typed literals`.
+the operator and dtypes, for example `+ requires matching dtypes, found int64
+and bool; use typed literals`.
 
 Decimal arithmetic determines result types from the operand precision and scale: `+`, `-`, `*`, and `/`
 return precision 38 with the larger operand scale. Multiplication and division
@@ -142,6 +172,10 @@ row-valued. See the Narwhals order-dependence notes cited above.
 | `diff(n=1)`, `pct_change(n=1)` | `x - x.shift(n)`; `pct_change` is Float64 | null when either side is null |
 | `rank(method="average", descending=False)` | `average` Float64; `min`, `max`, `dense`, `ordinal` Int64 | nulls get null; ranks start at 1; `ordinal` breaks ties by row order; NaN is the largest value, so it ranks after numbers ascending and before them descending |
 | `rolling_sum/mean/min/max(window_size, min_samples=window_size)` | sum/min/max same dtype, mean Float64 | the window is the current row and the `window_size - 1` before it; nulls are skipped; fewer than `min_samples` valid values give null; a window holding NaN gives NaN for `rolling_min` and `rolling_max` |
+| `rolling_median(window_size, min_samples=window_size)`, `rolling_quantile(quantile, interpolation="nearest", window_size=2, min_samples=window_size)` | Float64; Float32 stays Float32 and a decimal keeps its type (interpolated values truncate toward zero to its scale) | as `rolling_sum`; NaN sorts above every number. Interpolation: `nearest`, `lower`, `higher`, `midpoint`, `linear` or `equiprobable`; a median is the linear 0.5 quantile |
+| `center=True`, `weights=[...]` (keyword arguments of the fixed-size `rolling_*` functions) | `weights` give Float64 (Float32 stays Float32 for sum, min, max, median and quantile; mean, std and var stay Float64) | `center` puts the window around the row, the extra row of an even window before it; `weights` (window_size of them) multiply each value by its position's weight: weighted sum, least/greatest weighted value, sum over the weights' sum for a mean, weighted mean squared deviation for var/std (ddof does not apply), and a quantile with each value spanning its weight. Nulls are skipped with their weights. Weights must not sum to zero except for sum, min and max |
+| `ewm_mean`, `ewm_var`, `ewm_std`, `ewm_sum` (keywords `com`, `span`, `half_life` or `alpha`, exactly one; `adjust=True`, `bias=False`, `min_samples=1`, `ignore_nulls=False`) | Float64; Float32 stays Float32 | exponentially weighted over the rows so far; a null row stays null and, unless `ignore_nulls`, ages the earlier values one step; rows before `min_samples` values are null; an unbiased variance is null until it is defined |
+| `ewm_mean_by(by, half_life)`, `ewm_sum_by(by, half_life)` | as `ewm_mean` | over a Date/Datetime index in any row order: the earlier result decays by 0.5^(elapsed / half_life); `half_life` is a fixed duration (no months); a null value or time gives null |
 | `forward_fill(limit=-1)`, `backward_fill(limit=-1)` | same dtype | fill from the nearest valid value at most `limit` rows away |
 | `interpolate(method="linear"|"nearest")` | Float64 for linear, input dtype for nearest | fills only interior nulls; nearest ties choose the following value |
 | `interpolate_by(by)` | Float64 | linear interpolation at the numeric `by` coordinates |
@@ -154,8 +188,12 @@ order: aggregates broadcast back to their partition's rows
 (`col("x").sum().over("k")`), and window operations restart in each partition
 (`col("x").cum_sum().over("k")`). Inside `group_by(...).agg(...)`, window
 operations likewise run per group, so `col("x").cum_sum().max()` is each
-group's running peak. Rolling min/max are O(n x window); other kernels are
-linear apart from `rank`, which sorts each partition.
+group's running peak. Rolling sums and means slide a running total; rolling
+min/max/std/var read each window from a segment tree (O(log n) a row); a
+rolling median or quantile sorts each partition once and keeps the window
+as a set of ranks, so a row entering or leaving it and each quantile cost
+O(log n). Other kernels are linear apart from `rank`, which sorts each
+partition.
 
 `over(partition_by, order_by="time", descending=False, nulls_last=False)`
 sorts within each partition before evaluating the expression, then scatters
@@ -399,10 +437,14 @@ propagate nulls. Mojo cannot overload `and`/`or`/`not`, so use the operators.
 `is_not_nan`, `is_finite`, and `is_infinite` require Float64 and propagate
 nulls.
 
-`fill_null(value)` replaces nulls with a matching-dtype value or column;
+`fill_null(value)` replaces nulls with a value or column; numeric types
+promote to the type that holds both (`Int8` filled from `UInt8` is Int16,
+`decimal[10,2]` filled from Int64 is `decimal[21,2]`), and other types must
+match;
 `fill_nan(value)` replaces valid NaNs in Float64 input. `coalesce([a, b, ...])`
-takes the first non-null value per row. `is_in([values])` is true when the input
-equals any candidate; a null candidate never matches, a null input stays null,
+takes the first non-null value per row, promoting the same way. `is_in([values])`
+is true when the input equals any candidate, comparing integers of different
+types by value; a null candidate never matches, a null input stays null,
 and an empty list yields false. `is_between(lower, upper, closed="both")`
 accepts `both`, `left`, `right`, or `none` and combines the two comparisons with
 Kleene AND, so a null bound yields null unless the other side is false.
@@ -677,8 +719,10 @@ on the CPU.
 first branch whose predicate is true. Predicates must be Bool; a null predicate
 is not true and falls through to the next branch. Without `otherwise`, unmatched
 rows are null. A chain without `otherwise` converts implicitly to `Expr`, and
-`.alias()` works at either stage. Every branch must have the same dtype: there
-is no promotion, so use typed literals or `null(dtype)`. The result is named
+`.alias()` works at either stage. Numeric branches of different types promote
+to the type that holds every branch (`Int64` with `null(DataType.UINT32)` is
+Int64, `Int8` with `UInt8` is Int16, `decimal[10,2]` with Int64 is
+`decimal[21,2]`); other branch types must match. The result is named
 after the first `then` value. Scalars and aggregates broadcast as elsewhere; an
 all-scalar chain is scalar, and conditions on aggregates work inside `agg`.
 

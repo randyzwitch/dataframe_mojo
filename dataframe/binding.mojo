@@ -117,6 +117,13 @@ from .expr import (
     is_rolling_by,
     ROLLING_MEAN,
     ROLLING_MAX,
+    ROLLING_MIN,
+    ROLLING_QUANTILE,
+    ROLLING_QUANTILE_BY,
+    rolling_options,
+    is_fixed_rolling,
+    EWM,
+    EWM_BY,
     FORWARD_FILL,
     BACKWARD_FILL,
     INTERPOLATE,
@@ -198,6 +205,8 @@ from .expr import (
     IMPLODE,
     STRUCT_PACK,
     node_children,
+    _set_node_children,
+    _node,
     struct_pack_names,
     HORIZONTAL,
     HORIZONTAL_ARGS,
@@ -212,6 +221,27 @@ from .expr import (
     LIST_JOIN,
     LIST_SUM,
     LIST_MEAN,
+    LIST_CONCAT,
+    LIST_DIFF,
+    LIST_N_UNIQUE,
+    LIST_MEDIAN,
+    LIST_STD,
+    LIST_VAR,
+    LIST_ANY,
+    LIST_ALL,
+    LIST_ARG_MIN,
+    LIST_ARG_MAX,
+    LIST_COUNT_MATCHES,
+    LIST_HAS,
+    is_list_transform,
+    is_list_set,
+    LIST_EVAL,
+    LIST_TO_STRUCT,
+    EXPR_EXPLODE,
+    LIST_EVAL_AGG,
+    LIST_EVAL_FILTER,
+    ELEMENT,
+    decode_nodes,
     is_conditional,
     is_logical,
     is_binary,
@@ -251,6 +281,13 @@ from dataframe.kernels.replace import values_dtype, replace_supertype
 from .series import Series
 from .dtype import DataType, NUMERIC_DTYPES
 from .decimal import common_decimal, decimal_add_type, decimal_mul_type
+from .promotion import promoted_operands
+from dataframe.kernels.list_reductions import list_match_check
+from dataframe.kernels.list_transforms import (
+    list_concat_inner,
+    list_diff_inner,
+    list_op_name,
+)
 from dataframe.kernels.horizontal import (
     horizontal_input,
     horizontal_result,
@@ -357,6 +394,8 @@ def _check_pattern(node: Node) raises -> Optional[Regex]:
 
 
 def op_name(op: Int) -> String:
+    if is_list_transform(op) or (op >= LIST_LEN and op <= LIST_MEAN):
+        return list_op_name(op)
     if op == IS_DUPLICATED:
         return "is_duplicated"
     if op == IS_UNIQUE:
@@ -549,6 +588,104 @@ def op_name(op: Int) -> String:
 
 def _numeric(dtype: DataType) -> Bool:
     return dtype.is_numeric()
+
+
+def _weighted_rolling_type(
+    node: Node, input: DataType
+) raises -> Optional[DataType]:
+    """The type of a fixed rolling window with weights, after checking
+    them (None without weights): Float64, Float32 for a sum, extreme or
+    quantile of Float32, as the products of values and weights are."""
+    var options = rolling_options(node)
+    if len(options.weights) == 0:
+        return None
+    if not _numeric(input):
+        raise Error(
+            "weighted rolling windows require a numeric expression, found "
+            + input.name()
+        )
+    if len(options.weights) != Int(node.integer):
+        raise Error("weights must hold window_size values")
+    var total = Float64(0)
+    for w in options.weights:
+        total += w
+    if (
+        total == 0
+        and node.op != ROLLING_SUM
+        and (node.op != ROLLING_MIN and node.op != ROLLING_MAX)
+    ):
+        raise Error("weights must not sum to zero")
+    var keeps = (
+        node.op == ROLLING_SUM
+        or node.op == ROLLING_MIN
+        or node.op == ROLLING_MAX
+        or node.op == ROLLING_QUANTILE
+    )
+    if keeps and input == DataType.FLOAT32:
+        return DataType.FLOAT32
+    return DataType.FLOAT64
+
+
+def _ewm_type(
+    node: Node,
+    input: DataType,
+    types: List[DataType],
+    shapes: List[Int],
+    i: Int,
+) raises -> DataType:
+    """The type of an exponentially weighted function of `input`, after
+    checking its options: Float32 stays Float32, other numbers give
+    Float64."""
+    from dataframe.time.windows import ewm_half_life
+
+    if not _numeric(input):
+        raise Error(
+            "ewm functions require a numeric expression, found " + input.name()
+        )
+    if node.op == EWM:
+        if node.text2 != "":
+            raise Error(node.text2)
+        if node.integer < 0:
+            raise Error("min_samples must be nonnegative")
+    else:
+        if node.right < 0 or node.right >= i or shapes[node.right] != ROWS:
+            raise Error("ewm_*_by requires a row-valued by expression")
+        var index = types[node.right]
+        if not (index.is_date() or index.is_datetime()):
+            raise Error("ewm_*_by requires a Date or Datetime index")
+        _ = ewm_half_life(node.text, index)
+    return DataType.FLOAT32 if input == DataType.FLOAT32 else DataType.FLOAT64
+
+
+def _rolling_quantile_type(node: Node, input: DataType) raises -> DataType:
+    """The type of a rolling quantile of `input`, after checking its
+    options: Float32 and decimals keep their type (a quantile lies among
+    the values, and interpolation stays at their precision), other numbers
+    give Float64."""
+    if not _numeric(input):
+        raise Error(
+            "rolling_quantile requires a numeric expression, found "
+            + input.name()
+        )
+    var options = rolling_options(node)
+    if not (options.quantile >= 0 and options.quantile <= 1):
+        raise Error("quantile must be between 0 and 1")
+    var method = options.method
+    if (
+        method != "linear"
+        and method != "nearest"
+        and method != "lower"
+        and method != "higher"
+        and method != "midpoint"
+        and method != "equiprobable"
+    ):
+        raise Error(
+            "interpolation must be nearest, lower, higher, midpoint, linear"
+            " or equiprobable"
+        )
+    if input == DataType.FLOAT32 or input.is_decimal():
+        return input
+    return DataType.FLOAT64
 
 
 def temporal_result(
@@ -1313,8 +1450,164 @@ def _replace_dtype(
     return result
 
 
+def _adoptable(
+    nodes: List[Node], types: List[DataType], root: Int, target: DataType
+) -> Bool:
+    """Whether every untyped literal under `root` can take `target`."""
+    if root < 0 or not types[root].is_untyped():
+        return True
+    ref node = nodes[root]
+    if (node.op == LIT_INT or node.op == LIT_FLOAT) and node.text == UNTYPED:
+        try:
+            _check_adoption(node, target)
+        except:
+            return False
+        return True
+    return (
+        _adoptable(nodes, types, node.left, target)
+        and _adoptable(nodes, types, node.right, target)
+        and _adoptable(nodes, types, node.extra, target)
+    )
+
+
+def _adopt_beside(
+    mut nodes: List[Node],
+    mut types: List[DataType],
+    root: Int,
+    other: DataType,
+) raises:
+    """Type the untyped operand at `root` for an operation with a typed
+    `other` operand. A literal that fits takes `other`'s type, so
+    `col("u8") + 1` stays UInt8. Beside a number it cannot take exactly (an
+    integer out of range, a float beside an integer, or any literal beside
+    a decimal, whose stored integers are scaled), it takes a type of its
+    own: Float64 for a float, Int32 for an integer that fits it and Int64
+    otherwise. Promotion then combines the two types."""
+    var target = _target(other)
+    if other.is_decimal() or (
+        other.is_numeric() and not _adoptable(nodes, types, root, target)
+    ):
+        if types[root] == DataType.UNTYPED_FLOAT:
+            target = DataType.FLOAT64
+        elif _adoptable(nodes, types, root, DataType.INT32):
+            target = DataType.INT32
+        else:
+            target = DataType.INT64
+    _adopt(nodes, types, root, target)
+
+
+def _promotes(op: Int) -> Int:
+    """How a binary operation promotes mixed numeric operands: 1 for the
+    arithmetic type, 0 for the common type (comparisons, and fill values,
+    whose result is one of the two inputs), -1 for no promotion."""
+    if (
+        op == ADD
+        or op == SUB
+        or op == MUL
+        or op == DIV
+        or op == FLOORDIV
+        or op == MOD
+        or op == POW
+    ):
+        return 1
+    if (
+        is_comparison(op)
+        or op == EQ_MISSING
+        or op == NE_MISSING
+        or op == FILL_NULL
+    ):
+        return 0
+    return -1
+
+
+def _values_within(text: String, dtype: DataType) -> Optional[String]:
+    """The comma-separated integers of `text` that integer type `dtype`
+    holds, or None when it holds none of them."""
+    var low = Int128(0)
+    var high = Int128(0)
+    comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime D = NUMERIC_DTYPES[k]
+        comptime if D.is_integral():
+            if dtype == DataType.of(D):
+                low = Scalar[D].MIN.cast[DType.int128]()
+                high = Scalar[D].MAX.cast[DType.int128]()
+    var kept = String()
+    for part in text.split(","):
+        var value: Int128
+        try:
+            value = Int128(atol(part))
+        except:
+            continue
+        if value < low or value > high:
+            continue
+        if kept.byte_length() > 0:
+            kept += ","
+        kept += part
+    if kept.byte_length() == 0:
+        return None
+    return kept^
+
+
+@fieldwise_init
+struct _Cast(Copyable):
+    """A conversion of one operand of node `parent` to `target`; `slot` is
+    0, 1 or 2 for its left, right or extra input."""
+
+    var parent: Int
+    var slot: Int
+    var target: DataType
+
+
+def _with_casts(nodes: List[Node], casts: List[_Cast]) -> List[Node]:
+    """`nodes` with a cast node inserted before each parent named in
+    `casts`, between it and the operand it converts. Order stays
+    topological: each cast follows its input and precedes its parent."""
+    var out = List[Node](capacity=len(nodes) + len(casts))
+    var moved = List[Int](capacity=len(nodes))
+    for k in range(len(nodes)):
+        var node = nodes[k].copy()
+        var children = node_children(node)
+        for j in range(len(children)):
+            children[j] = moved[children[j]]
+        _set_node_children(node, children)
+        for c in casts:
+            if c.parent != k:
+                continue
+            var input = node.left if c.slot == 0 else (
+                node.right if c.slot == 1 else node.extra
+            )
+            out.append(
+                _node(
+                    CAST,
+                    input,
+                    text=c.target.name(),
+                    integer=1,
+                    dtypes=[Optional(c.target)],
+                )
+            )
+            var at = len(out) - 1
+            if c.slot == 0:
+                node.left = at
+            elif c.slot == 1:
+                node.right = at
+            else:
+                node.extra = at
+        moved.append(len(out))
+        out.append(node^)
+    return out^
+
+
 def bind(
     expr: Expr, columns: List[Series], fuse: Bool = True
+) raises -> BoundExpr:
+    """Resolve types and shapes of `expr` over `columns`. Operands of mixed
+    numeric types get explicit casts to their promoted types, so every
+    kernel sees matching operand types."""
+    return _bind(expr, columns, fuse, True)
+
+
+def _bind(
+    expr: Expr, columns: List[Series], fuse: Bool, promote: Bool
 ) raises -> BoundExpr:
     if len(expr._nodes) == 0:
         raise Error("An expression must contain at least one node")
@@ -1323,6 +1616,7 @@ def bind(
     var aggregated = List[Bool]()
     var sources = List[Int]()
     var regexes = Dict[Int, Regex]()
+    var casts = List[_Cast]()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
     for i in range(len(nodes)):
@@ -1437,6 +1731,13 @@ def bind(
                 if not types[node.right].is_integer():
                     raise Error("Expression gather requires integer indices")
                 has_aggregate = has_aggregate or aggregated[node.right]
+            elif node.op == EXPR_EXPLODE:
+                if not dtype.is_list():
+                    raise Error(
+                        "explode requires a list expression, found "
+                        + dtype.name()
+                    )
+                dtype = dtype.inner()
             elif node.op == EXPR_SLICE:
                 if node.min_count < -1 or (
                     node.text != "" and node.min_count < 0
@@ -1521,9 +1822,9 @@ def bind(
                     " branches yet"
                 )
             if then_type.is_untyped() and not else_type.is_untyped():
-                _adopt(nodes, types, node.right, _target(else_type))
+                _adopt_beside(nodes, types, node.right, else_type)
             elif else_type.is_untyped() and not then_type.is_untyped():
-                _adopt(nodes, types, node.extra, _target(then_type))
+                _adopt_beside(nodes, types, node.extra, then_type)
             else:
                 var joined = _join_untyped(
                     then_type, else_type
@@ -1537,25 +1838,31 @@ def bind(
                     + types[node.left].name()
                 )
             dtype = types[node.right]
-            if (
-                node.extra >= 0
-                and dtype.is_decimal()
-                and types[node.extra].is_decimal()
-            ):
-                dtype = common_decimal(dtype, types[node.extra])
+            var else_dtype = types[node.extra] if node.extra >= 0 else dtype
+            if node.extra >= 0:
+                # Numeric branches of different types take the type that
+                # holds both, so every row's value is exact.
+                var operands = promoted_operands(dtype, else_dtype, False)
+                if operands:
+                    var pair = operands.value()
+                    if pair[0] != dtype:
+                        casts.append(_Cast(i, 1, pair[0]))
+                    if pair[1] != else_dtype:
+                        casts.append(_Cast(i, 2, pair[1]))
+                    dtype = pair[0]
+                    else_dtype = pair[1]
+            if dtype.is_decimal() and else_dtype.is_decimal():
+                dtype = common_decimal(dtype, else_dtype)
             var children = List[Int]()
             children.append(node.left)
             children.append(node.right)
             if node.extra >= 0:
-                if types[node.extra] != dtype and not (
-                    dtype.is_decimal() and types[node.extra].is_decimal()
+                if else_dtype != dtype and not (
+                    dtype.is_decimal() and else_dtype.is_decimal()
                 ):
                     raise Error(
                         "when/then/otherwise branches require matching dtypes,"
-                        " found "
-                        + dtype.name()
-                        + " and "
-                        + types[node.extra].name()
+                        " found " + dtype.name() + " and " + else_dtype.name()
                     )
                 children.append(node.extra)
             for child in children:
@@ -1665,6 +1972,8 @@ def bind(
                     raise Error("min_samples and ddof must be nonnegative")
                 if node.op == ROLLING_SUM_BY:
                     dtype = input.sum_type()
+                elif node.op == ROLLING_QUANTILE_BY:
+                    dtype = _rolling_quantile_type(node, input)
                 elif node.op != ROLLING_MIN_BY and node.op != ROLLING_MAX_BY:
                     dtype = DataType.FLOAT64
             elif node.op == CUM_SUM and input == DataType.BOOL:
@@ -1695,6 +2004,10 @@ def bind(
                         + input.name()
                     )
                 dtype = DataType.FLOAT64
+            elif node.op == ROLLING_QUANTILE:
+                dtype = _rolling_quantile_type(node, input)
+            elif node.op == EWM or node.op == EWM_BY:
+                dtype = _ewm_type(node, input, types, shapes, i)
             elif node.op == CUM_COUNT:
                 dtype = DataType.INT64
             elif node.op == RANK:
@@ -1717,11 +2030,16 @@ def bind(
                 (node.op >= ROLLING_SUM and node.op <= ROLLING_MAX)
                 or node.op == ROLLING_STD
                 or node.op == ROLLING_VAR
+                or node.op == ROLLING_QUANTILE
             ):
                 if node.integer < 1:
                     raise Error("window_size must be at least 1")
                 if node.floating < -1:
                     raise Error("min_samples must be nonnegative")
+            if is_fixed_rolling(node.op):
+                var weighted = _weighted_rolling_type(node, input)
+                if weighted:
+                    dtype = weighted.value()
             if (
                 node.op == FORWARD_FILL or node.op == BACKWARD_FILL
             ) and node.integer < -1:
@@ -1731,7 +2049,9 @@ def bind(
             ) and node.min_count < 0:
                 raise Error("ddof must be nonnegative")
             if (
-                node.op == ROLLING_STD or node.op == ROLLING_VAR
+                node.op == ROLLING_STD
+                or node.op == ROLLING_VAR
+                or node.op == ROLLING_QUANTILE
             ) and node.floating > Float64(node.integer):
                 raise Error("min_samples cannot exceed window_size")
             shape = ROWS
@@ -1807,15 +2127,40 @@ def bind(
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid is_in input")
             var wanted = node.dtypes[0].value()
-            if types[node.left] != wanted:
-                # The same rule and message as the `==` it stands for.
-                raise Error(
-                    "eq requires matching dtypes, found "
-                    + types[node.left].name()
-                    + " and "
-                    + wanted.name()
-                    + "; use typed literals"
-                )
+            var input = types[node.left]
+            if input != wanted:
+                # The same rule as the `==` it stands for: integers of
+                # different types compare by value.
+                var operands = promoted_operands(input, wanted, False)
+                if not operands:
+                    raise Error(
+                        "eq requires matching dtypes, found "
+                        + input.name()
+                        + " and "
+                        + wanted.name()
+                        + "; use typed literals"
+                    )
+                if not input.is_integer():
+                    raise Error(
+                        "is_in with "
+                        + wanted.name()
+                        + " values on a "
+                        + input.name()
+                        + " expression needs values of its type"
+                    )
+                var kept = _values_within(node.text, input)
+                if kept:
+                    # A listed value outside the input's range can never
+                    # equal a row, so the rest are tested at the input's
+                    # own type and the input is read as it is.
+                    nodes[i].text = kept.value()
+                    nodes[i].dtypes = [Optional(input)]
+                else:
+                    # No listed value fits the input's type: widen the
+                    # input to the common type, which holds every value.
+                    var common = operands.value()[0]
+                    nodes[i].dtypes = [Optional(common)]
+                    casts.append(_Cast(i, 0, common))
             dtype = DataType.BOOL
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
@@ -1973,6 +2318,116 @@ def bind(
                 if regex:
                     regexes[i] = regex.take()
                 dtype = DataType.list(DataType.STRING)
+            elif node.op == LIST_CONCAT or is_list_set(node.op):
+                # A bare literal takes its default type, as in a list
+                # literal, rather than the other side's element type.
+                var operands = List[Int]()
+                operands.append(node.left)
+                if node.right >= 0:
+                    if node.right >= i:
+                        raise Error("Invalid list.concat input")
+                    operands.append(node.right)
+                var inner = DataType.NULL
+                var first = True
+                for k in range(len(operands)):
+                    _default(nodes, types, operands[k])
+                    var item = types[operands[k]]
+                    var element = item.inner() if item.is_list() else item
+                    inner = element if first else list_concat_inner(
+                        inner, element
+                    )
+                    first = False
+                dtype = DataType.list(inner)
+            elif is_list_transform(node.op):
+                if not input.is_list():
+                    raise Error(
+                        list_op_name(node.op)
+                        + " requires a list expression, found "
+                        + input.name()
+                    )
+                var inner = input.inner()
+                if node.op == LIST_TO_STRUCT:
+                    var names = split_names(node.text)
+                    if node.text.byte_length() == 0:
+                        raise Error("list.to_struct needs field names")
+                    dtype = DataType.struct(
+                        names, List[DataType](length=len(names), fill=inner)
+                    )
+                elif node.op == LIST_EVAL:
+                    var body = bind(
+                        Expr(decode_nodes(node.text), ELEMENT),
+                        [Series.full_null(ELEMENT, inner, 0)],
+                    )
+                    var root = len(body.dtypes) - 1
+                    var result = body.dtypes[root]
+                    if node.integer == LIST_EVAL_FILTER:
+                        if result != DataType.BOOL:
+                            raise Error(
+                                "list.filter needs a Bool predicate, found "
+                                + result.name()
+                            )
+                        dtype = input
+                    elif (
+                        node.integer == LIST_EVAL_AGG
+                        and body.shapes[root] != ROWS
+                    ):
+                        dtype = result
+                    else:
+                        dtype = DataType.list(result)
+                elif node.op == LIST_COUNT_MATCHES or node.op == LIST_HAS:
+                    if node.right < 0 or node.right >= i:
+                        raise Error(
+                            "Invalid " + list_op_name(node.op) + " input"
+                        )
+                    # A bare literal takes the element type.
+                    _adopt(nodes, types, node.right, _target(inner))
+                    _default(nodes, types, node.right)
+                    list_match_check(node.op, inner, types[node.right])
+                    dtype = (
+                        DataType.BOOL if node.op
+                        == LIST_HAS else DataType.UINT32
+                    )
+                elif (
+                    node.op == LIST_MEDIAN
+                    or node.op == LIST_STD
+                    or node.op == LIST_VAR
+                ):
+                    if inner.is_categorical() or not inner.is_numeric():
+                        raise Error(
+                            list_op_name(node.op)
+                            + " needs a numeric list, found "
+                            + input.name()
+                        )
+                    if node.min_count < 0:
+                        raise Error("ddof must be nonnegative")
+                    dtype = DataType.FLOAT64
+                elif node.op == LIST_ANY or node.op == LIST_ALL:
+                    if inner != DataType.BOOL:
+                        raise Error(
+                            list_op_name(node.op)
+                            + " needs a Bool list, found "
+                            + input.name()
+                        )
+                    dtype = DataType.BOOL
+                elif node.op == LIST_ARG_MIN or node.op == LIST_ARG_MAX:
+                    if inner.is_categorical() or not (
+                        inner.is_numeric()
+                        or inner.is_temporal()
+                        or inner == DataType.STRING
+                        or inner == DataType.BINARY
+                    ):
+                        raise Error(
+                            list_op_name(node.op)
+                            + " needs a numeric, temporal or string list,"
+                            " found " + input.name()
+                        )
+                    dtype = DataType.UINT32
+                elif node.op == LIST_N_UNIQUE:
+                    dtype = DataType.INT64
+                elif node.op == LIST_DIFF:
+                    dtype = DataType.list(list_diff_inner(input.inner()))
+                else:
+                    dtype = input
             elif node.op == STRUCT_FIELD:
                 if not input.is_struct():
                     raise Error(
@@ -2037,6 +2492,12 @@ def bind(
                     dtype = inner.sum_type() if node.op == LIST_SUM else inner
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
+            if is_list_transform(node.op) and node.right >= 0:
+                has_aggregate = has_aggregate or aggregated[node.right]
+                if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
+                    shape = ROWS
+                elif has_aggregate:
+                    shape = AGGREGATE
         elif is_unary(node.op):
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid unary expression input")
@@ -2096,10 +2557,17 @@ def bind(
                         node.op, types[node.left], types[node.right]
                     )
             else:
+                var promotes = _promotes(node.op)
                 if left.is_untyped():
-                    _adopt(nodes, types, node.left, _target(right))
+                    if promotes >= 0:
+                        _adopt_beside(nodes, types, node.left, right)
+                    else:
+                        _adopt(nodes, types, node.left, _target(right))
                 elif right.is_untyped():
-                    _adopt(nodes, types, node.right, _target(left))
+                    if promotes >= 0:
+                        _adopt_beside(nodes, types, node.right, left)
+                    else:
+                        _adopt(nodes, types, node.right, _target(left))
                 # A string literal compared with binary stands for its
                 # UTF-8 bytes; both share one storage layout.
                 if (
@@ -2113,9 +2581,31 @@ def bind(
                         right.is_binary() and nodes[node.left].op == LIT_STRING
                     ):
                         types[node.left] = DataType.BINARY
-                dtype = _binary_dtype(
-                    node.op, types[node.left], types[node.right]
-                )
+                var operands = Optional[Tuple[DataType, DataType]](None)
+                if (
+                    node.op == DIV
+                    and types[node.left].is_integer()
+                    and types[node.right].is_integer()
+                    and types[node.left] != types[node.right]
+                ):
+                    # Integer division yields Float64 whatever the widths,
+                    # so mixed integers divide as Float64 directly.
+                    operands = Optional((DataType.FLOAT64, DataType.FLOAT64))
+                elif promotes >= 0:
+                    operands = promoted_operands(
+                        types[node.left], types[node.right], promotes == 1
+                    )
+                if operands:
+                    var pair = operands.value()
+                    if pair[0] != types[node.left]:
+                        casts.append(_Cast(i, 0, pair[0]))
+                    if pair[1] != types[node.right]:
+                        casts.append(_Cast(i, 1, pair[1]))
+                    dtype = _binary_dtype(node.op, pair[0], pair[1])
+                else:
+                    dtype = _binary_dtype(
+                        node.op, types[node.left], types[node.right]
+                    )
             has_aggregate = aggregated[node.left] or aggregated[node.right]
             if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                 shape = ROWS
@@ -2127,6 +2617,14 @@ def bind(
         shapes.append(shape)
         aggregated.append(has_aggregate)
         sources.append(source)
+    if len(casts) > 0:
+        # Bind again with the casts in place, so the bound expression,
+        # its types and every kernel that runs it agree.
+        if not promote:
+            raise Error("Operand promotion did not settle")
+        return _bind(
+            Expr(_with_casts(nodes, casts), expr._name), columns, fuse, False
+        )
     # A standalone untyped result takes its default type.
     _default(nodes, types, len(nodes) - 1)
     var resolved = Expr(nodes^, expr._name)

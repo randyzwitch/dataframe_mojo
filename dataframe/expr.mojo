@@ -1,6 +1,7 @@
 """Immutable-by-convention expression IR. No data access or execution here."""
 from std.collections import Dict, Optional
 from std.memory import bitcast
+from std.math import isnan, exp, log
 from .dtype import DataType
 from .value import AnyValue
 
@@ -307,6 +308,25 @@ comptime ROLLING_MIN_BY = 177
 comptime ROLLING_MAX_BY = 178
 comptime ROLLING_STD_BY = 179
 comptime ROLLING_VAR_BY = 180
+# Order statistics of sliding windows. ROLLING_QUANTILE is a fixed window
+# (integer: window size, floating: min_samples); ROLLING_QUANTILE_BY a
+# duration window like the *_by ops above (text: duration). Both keep the
+# closed side, the quantile and its interpolation in `text2`
+# (`pack_rolling_options`). A median is the 0.5 quantile, interpolated
+# linearly.
+comptime ROLLING_QUANTILE = 340
+comptime ROLLING_QUANTILE_BY = 341
+# Exponentially weighted functions. EWM: text is the function (mean, var,
+# std, sum), floating alpha (NaN when the smoothing options were not one
+# valid choice; text2 then holds the error), integer min_samples, and
+# min_count the flags EWM_ADJUST, EWM_BIAS and EWM_IGNORE_NULLS. EWM_BY:
+# left the values, right the time index, text the half-life, text2 the
+# function (mean or sum).
+comptime EWM = 342
+comptime EWM_BY = 343
+comptime EWM_ADJUST = 1
+comptime EWM_BIAS = 2
+comptime EWM_IGNORE_NULLS = 4
 
 # String functions that need no regular expressions (#798), unary on a
 # string input (text_functions.mojo). `text` holds a literal, or several
@@ -392,6 +412,61 @@ comptime EXPR_ARG_SORT = 302
 comptime EXPR_REVERSE = 303
 comptime ROW_LEN = 304
 comptime INT_RANGE = 305
+# One row per list element (a sequence); integer bit 0: an empty list gives
+# one null row, bit 1: a null list gives one null row.
+comptime EXPR_EXPLODE = 306
+
+# List element transforms (list_transforms.mojo). Each reads one list input
+# in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
+# as a one-element list per row.
+# LIST_UNIQUE: integer 1 keeps first-occurrence order.
+comptime LIST_UNIQUE = 310
+comptime LIST_N_UNIQUE = 311
+# LIST_SORT: integer bit 0 descending, bit 1 nulls last.
+comptime LIST_SORT = 312
+comptime LIST_REVERSE = 313
+# LIST_SLICE: integer the offset (negative counts from the end), min_count
+# the length (-1: to the end).
+comptime LIST_SLICE = 314
+# LIST_GATHER: text the SEP-joined positions, integer 1 makes an out of
+# range position null instead of an error.
+comptime LIST_GATHER = 315
+# LIST_GATHER_EVERY: integer the step, min_count the first position.
+comptime LIST_GATHER_EVERY = 316
+comptime LIST_DROP_NULLS = 317
+# LIST_SHIFT and LIST_DIFF: integer the number of positions.
+comptime LIST_SHIFT = 318
+comptime LIST_DIFF = 319
+comptime LIST_CONCAT = 320
+# List reductions: one value per row from that row's elements. LIST_STD
+# and LIST_VAR: min_count is ddof. LIST_COUNT_MATCHES and LIST_HAS (contains
+# with an expression) read the value in `right`, one per row.
+comptime LIST_MEDIAN = 321
+comptime LIST_STD = 322
+comptime LIST_VAR = 323
+comptime LIST_ANY = 324
+comptime LIST_ALL = 325
+comptime LIST_ARG_MIN = 326
+comptime LIST_ARG_MAX = 327
+comptime LIST_COUNT_MATCHES = 328
+comptime LIST_HAS = 329
+# Set operations between the list in `left` and the one in `right`.
+comptime LIST_SET_UNION = 330
+comptime LIST_SET_INTERSECTION = 331
+comptime LIST_SET_DIFFERENCE = 332
+comptime LIST_SET_SYMMETRIC_DIFFERENCE = 333
+# An expression over each list's elements, which `element()` names. text
+# holds the expression's nodes (`encode_nodes`); integer is the mode: 0
+# eval (a list per row), 1 filter (the elements meeting a predicate), 2
+# agg (a value per row when the expression aggregates).
+comptime LIST_EVAL = 334
+comptime LIST_EVAL_FILTER = 1
+comptime LIST_EVAL_AGG = 2
+# The column name `element()` refers to inside a list expression.
+comptime ELEMENT = ""
+# A struct of the first elements of each list; text holds the SEP-joined
+# field names.
+comptime LIST_TO_STRUCT = 335
 
 # Row-wise reductions across expressions (#221): sum_horizontal and the
 # rest. HORIZONTAL's left is its one input, or a tree of HORIZONTAL_ARGS
@@ -439,8 +514,87 @@ def horizontal_inputs(nodes: List[Node], index: Int) -> List[Int]:
     return inputs^
 
 
+def is_fixed_rolling(op: Int) -> Bool:
+    """Whether op is a rolling window of a fixed number of rows."""
+    return (
+        (op >= ROLLING_SUM and op <= ROLLING_MAX)
+        or op == ROLLING_STD
+        or op == ROLLING_VAR
+        or op == ROLLING_QUANTILE
+    )
+
+
 def is_rolling_by(op: Int) -> Bool:
-    return op >= ROLLING_SUM_BY and op <= ROLLING_VAR_BY
+    return (
+        op >= ROLLING_SUM_BY and op <= ROLLING_VAR_BY
+    ) or op == ROLLING_QUANTILE_BY
+
+
+struct RollingOptions(Copyable, Movable):
+    """The options a rolling node keeps in `text2`: the closed side of a
+    duration window ("" for a fixed window), then `key=value` items for
+    the options set (`q`: the quantile as its Float64 bits, `m`: the
+    interpolation, `c`: a centered window, `w`: the weights as Float64
+    bits joined by commas). A fixed window with none of them keeps an
+    empty `text2`."""
+
+    var closed: String
+    var quantile: Float64
+    var method: String
+    var center: Bool
+    var weights: List[Float64]
+
+    def __init__(out self):
+        self.closed = ""
+        self.quantile = 0.5
+        self.method = ""
+        self.center = False
+        self.weights = List[Float64]()
+
+
+def _float_bits(value: Float64) -> String:
+    return String(Int64(bitcast[DType.int64, 1](SIMD[DType.float64, 1](value))))
+
+
+def _bits_float(text: String) raises -> Float64:
+    return Float64(
+        bitcast[DType.float64, 1](SIMD[DType.int64, 1](Int64(atol(text))))
+    )
+
+
+def pack_rolling_options(options: RollingOptions) -> String:
+    var text = options.closed
+    if options.method != "":
+        text += SEP + "q=" + _float_bits(options.quantile)
+        text += SEP + "m=" + options.method
+    if options.center:
+        text += SEP + "c=1"
+    if len(options.weights) > 0:
+        text += SEP + "w="
+        for k in range(len(options.weights)):
+            if k > 0:
+                text += ","
+            text += _float_bits(options.weights[k])
+    return text^
+
+
+def rolling_options(node: Node) raises -> RollingOptions:
+    """The options `pack_rolling_options` stored in `node.text2`."""
+    var options = RollingOptions()
+    var parts = node.text2.split(SEP)
+    options.closed = String(parts[0])
+    for k in range(1, len(parts)):
+        var item = String(parts[k])
+        if item.startswith("q="):
+            options.quantile = _bits_float(String(item[byte=2:]))
+        elif item.startswith("m="):
+            options.method = String(item[byte=2:])
+        elif item.startswith("c="):
+            options.center = True
+        elif item.startswith("w="):
+            for weight in String(item[byte=2:]).split(","):
+                options.weights.append(_bits_float(String(weight)))
+    return options^
 
 
 def is_binary(op: Int) -> Bool:
@@ -533,6 +687,7 @@ def is_sequence(op: Int) -> Bool:
         is_drop(op)
         or (op >= EXPR_FILTER and op <= EXPR_REVERSE)
         or op == INT_RANGE
+        or op == EXPR_EXPLODE
     )
 
 
@@ -551,6 +706,7 @@ def changes_length(expr: Expr) -> Bool:
             EXPR_BOTTOM_K,
             EXPR_TOP_K_BY,
             EXPR_BOTTOM_K_BY,
+            EXPR_EXPLODE,
         ]
         if node.op == OVER and (node.integer & OVER_EXPLODE) != 0:
             changed = True
@@ -577,6 +733,10 @@ def is_window(op: Int) -> Bool:
     return (
         (op >= CUM_SUM and op <= CUM_PROD and op != OVER)
         or (op >= ROLLING_STD and op <= ROLLING_VAR_BY)
+        or op == ROLLING_QUANTILE
+        or op == ROLLING_QUANTILE_BY
+        or op == EWM
+        or op == EWM_BY
         or is_distinct_flag(op)
         or is_sequence(op)
     )
@@ -586,9 +746,21 @@ def is_nested_op(op: Int) -> Bool:
     """Whether op is str.split, a .list operation, or struct field access."""
     return (
         (op >= STR_SPLIT and op <= STRUCT_FIELD)
+        or is_list_transform(op)
         or op == STR_EXTRACT_ALL
         or op == STR_EXTRACT_GROUPS
     )
+
+
+def is_list_transform(op: Int) -> Bool:
+    """Whether op builds each row's result from that row's list elements
+    (list_transforms.mojo)."""
+    return op >= LIST_UNIQUE and op <= LIST_TO_STRUCT
+
+
+def is_list_set(op: Int) -> Bool:
+    """Whether op is a set operation between two lists."""
+    return op >= LIST_SET_UNION and op <= LIST_SET_SYMMETRIC_DIFFERENCE
 
 
 def is_conditional(op: Int) -> Bool:
@@ -1111,7 +1283,8 @@ struct Expr(Copyable):
         return self._unary(IS_INFINITE)
 
     def fill_null(self, value: Self) -> Self:
-        """Replace nulls with value; the dtypes must match."""
+        """Replace nulls with value. Numeric types of the two sides promote
+        to the type that holds both; other types must match."""
         return self._binary(value, FILL_NULL)
 
     def fill_nan(self, value: Self) -> Self:
@@ -1564,6 +1737,16 @@ struct Expr(Copyable):
         """Reverse value order, independently within each aggregation group."""
         return self._window(EXPR_REVERSE)
 
+    def explode(
+        self, *, empty_as_null: Bool = False, keep_nulls: Bool = True
+    ) -> Self:
+        """One row per element of a list expression, in order. An empty
+        list gives no row (one null row with empty_as_null), and a null
+        list one null row (none without keep_nulls)."""
+        return self._window(
+            EXPR_EXPLODE, Int64(empty_as_null) | (Int64(keep_nulls) << 1)
+        )
+
     def unique(self, maintain_order: Bool = False) -> Self:
         """Distinct values, including one null; optionally keep first appearance."""
         return self._window(EXPR_UNIQUE, Int64(maintain_order))
@@ -1894,50 +2077,174 @@ struct Expr(Copyable):
         """
         return self._window(RANK, reverse=descending, text=method)
 
-    def rolling_sum(self, window_size: Int, min_samples: Int = -1) -> Self:
-        """Sum over the current row and the window_size - 1 rows before it.
+    def _rolling(
+        self,
+        op: Int,
+        window_size: Int,
+        min_samples: Int,
+        center: Bool,
+        weights: List[Float64],
+        ddof: Int = 0,
+        quantile: Float64 = 0.5,
+        method: String = "",
+    ) -> Self:
+        var result = self._window(
+            op, Int64(window_size), floating=Float64(min_samples)
+        )
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.min_count = ddof
+        var options = RollingOptions()
+        options.quantile = quantile
+        options.method = method
+        options.center = center
+        options.weights = weights.copy()
+        node.text2 = pack_rolling_options(options)
+        return result^
+
+    def rolling_sum(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Sum over the current row and the window_size - 1 rows before it
+        (center=True: the window_size rows around it, the extra row of an
+        even window before it).
 
         Nulls are skipped; fewer than min_samples valid values (default
-        window_size) give null.
+        window_size) give null. `weights` (window_size of them) multiply
+        the values by their position in the window, and the result is
+        Float64 (Float32 stays Float32).
         """
-        return self._window(
-            ROLLING_SUM, Int64(window_size), floating=Float64(min_samples)
+        return self._rolling(
+            ROLLING_SUM, window_size, min_samples, center, weights
         )
 
-    def rolling_mean(self, window_size: Int, min_samples: Int = -1) -> Self:
-        return self._window(
-            ROLLING_MEAN, Int64(window_size), floating=Float64(min_samples)
+    def rolling_mean(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Mean over the window (see rolling_sum), as Float64; with
+        weights, the weighted sum over the sum of the weights."""
+        return self._rolling(
+            ROLLING_MEAN, window_size, min_samples, center, weights
         )
 
-    def rolling_min(self, window_size: Int, min_samples: Int = -1) -> Self:
-        return self._window(
-            ROLLING_MIN, Int64(window_size), floating=Float64(min_samples)
+    def rolling_min(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Least value of the window (see rolling_sum); with weights, the
+        least weighted value, as Float64 (Float32 stays Float32)."""
+        return self._rolling(
+            ROLLING_MIN, window_size, min_samples, center, weights
         )
 
-    def rolling_max(self, window_size: Int, min_samples: Int = -1) -> Self:
-        return self._window(
-            ROLLING_MAX, Int64(window_size), floating=Float64(min_samples)
+    def rolling_max(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Greatest value of the window (see rolling_min)."""
+        return self._rolling(
+            ROLLING_MAX, window_size, min_samples, center, weights
         )
 
     def rolling_std(
-        self, window_size: Int, min_samples: Int = -1, ddof: Int = 1
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        ddof: Int = 1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
     ) -> Self:
-        """Rolling std with stable sliding moments and count minus ddof."""
-        var result = self._window(
-            ROLLING_STD, Int64(window_size), floating=Float64(min_samples)
+        """Rolling std with stable sliding moments and count minus ddof.
+        With weights, the square root of the weighted mean squared
+        deviation from the weighted mean (ddof does not apply)."""
+        return self._rolling(
+            ROLLING_STD, window_size, min_samples, center, weights, ddof
         )
-        result._nodes[len(result._nodes) - 1].min_count = ddof
-        return result^
 
     def rolling_var(
-        self, window_size: Int, min_samples: Int = -1, ddof: Int = 1
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        ddof: Int = 1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
     ) -> Self:
-        """Rolling var with stable sliding moments and count minus ddof."""
-        var result = self._window(
-            ROLLING_VAR, Int64(window_size), floating=Float64(min_samples)
+        """Rolling var with stable sliding moments and count minus ddof;
+        weights as for rolling_std."""
+        return self._rolling(
+            ROLLING_VAR, window_size, min_samples, center, weights, ddof
         )
-        result._nodes[len(result._nodes) - 1].min_count = ddof
-        return result^
+
+    def rolling_median(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Median of the current row and the window_size - 1 rows before
+        it, as Float64 (Float32 stays Float32, a decimal keeps its type).
+
+        Nulls are skipped; fewer than min_samples valid values (default
+        window_size) give null. NaN sorts above every number. center and
+        weights as for rolling_sum; a weighted median is Float64 (Float32
+        stays Float32).
+        """
+        return self.rolling_quantile(
+            0.5,
+            "linear",
+            window_size,
+            min_samples,
+            center=center,
+            weights=weights,
+        )
+
+    def rolling_quantile(
+        self,
+        quantile: Float64,
+        interpolation: String = "nearest",
+        window_size: Int = 2,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) -> Self:
+        """Quantile of the current row and the window_size - 1 rows before
+        it. Interpolation: nearest, lower, higher, midpoint, linear or
+        equiprobable; types, nulls, center and weights as in
+        rolling_median. A weighted quantile treats each value as spanning
+        its weight.
+        """
+        return self._rolling(
+            ROLLING_QUANTILE,
+            window_size,
+            min_samples,
+            center,
+            weights,
+            0,
+            quantile,
+            interpolation,
+        )
 
     def _rolling_by(
         self,
@@ -2103,6 +2410,270 @@ struct Expr(Copyable):
         return self._rolling_by(
             col(by), ROLLING_VAR_BY, window_size, closed, min_samples, ddof
         )
+
+    def rolling_median_by(
+        self,
+        by: Self,
+        window_size: String,
+        closed: String = "right",
+        min_samples: Int = 1,
+    ) -> Self:
+        """Rolling median over a Date/Datetime duration window (any row
+        order); types as in rolling_median."""
+        return self.rolling_quantile_by(
+            by, window_size, 0.5, "linear", closed, min_samples
+        )
+
+    def rolling_median_by(
+        self,
+        by: String,
+        window_size: String,
+        closed: String = "right",
+        min_samples: Int = 1,
+    ) -> Self:
+        """Rolling median over a Date/Datetime duration window (any row
+        order); types as in rolling_median."""
+        return self.rolling_quantile_by(
+            col(by), window_size, 0.5, "linear", closed, min_samples
+        )
+
+    def rolling_quantile_by(
+        self,
+        by: Self,
+        window_size: String,
+        quantile: Float64,
+        interpolation: String = "nearest",
+        closed: String = "right",
+        min_samples: Int = 1,
+    ) -> Self:
+        """Rolling quantile over a Date/Datetime duration window (any row
+        order); interpolation and types as in rolling_quantile."""
+        var result = self._rolling_by(
+            by, ROLLING_QUANTILE_BY, window_size, closed, min_samples, 0
+        )
+        var options = RollingOptions()
+        options.closed = closed
+        options.quantile = quantile
+        options.method = interpolation
+        result._nodes[len(result._nodes) - 1].text2 = pack_rolling_options(
+            options
+        )
+        return result^
+
+    def rolling_quantile_by(
+        self,
+        by: String,
+        window_size: String,
+        quantile: Float64,
+        interpolation: String = "nearest",
+        closed: String = "right",
+        min_samples: Int = 1,
+    ) -> Self:
+        """Rolling quantile over a Date/Datetime duration window (any row
+        order); interpolation and types as in rolling_quantile."""
+        return self.rolling_quantile_by(
+            col(by),
+            window_size,
+            quantile,
+            interpolation,
+            closed,
+            min_samples,
+        )
+
+    def _ewm(
+        self,
+        function: String,
+        com: Float64,
+        span: Float64,
+        half_life: Float64,
+        alpha: Float64,
+        adjust: Bool,
+        bias: Bool,
+        min_samples: Int,
+        ignore_nulls: Bool,
+    ) -> Self:
+        """An EWM node; alpha from the one smoothing option given (NaN and
+        the reason in text2 otherwise, raised when bound)."""
+        var given = 0
+        var smoothing = Float64(FloatLiteral.nan)
+        var problem = String("")
+        if not isnan(com):
+            given += 1
+            smoothing = 1 / (1 + com)
+            if not com >= 0:
+                problem = "ewm requires com >= 0"
+        if not isnan(span):
+            given += 1
+            smoothing = 2 / (span + 1)
+            if not span >= 1:
+                problem = "ewm requires span >= 1"
+        if not isnan(half_life):
+            given += 1
+            smoothing = 1 - exp(-log(Float64(2)) / half_life)
+            if not half_life > 0:
+                problem = "ewm requires half_life > 0"
+        if not isnan(alpha):
+            given += 1
+            smoothing = alpha
+            if not (alpha > 0 and alpha <= 1):
+                problem = "ewm requires 0 < alpha <= 1"
+        if given != 1:
+            problem = "ewm needs exactly one of com, span, half_life or alpha"
+        if problem != "":
+            smoothing = Float64(FloatLiteral.nan)
+        var flags = 0
+        if adjust:
+            flags |= EWM_ADJUST
+        if bias:
+            flags |= EWM_BIAS
+        if ignore_nulls:
+            flags |= EWM_IGNORE_NULLS
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                EWM,
+                len(nodes) - 1,
+                text=function,
+                integer=Int64(min_samples),
+                floating=smoothing,
+                min_count=flags,
+                text2=problem,
+            )
+        )
+        return Self(nodes^, self._name)
+
+    def ewm_mean(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        adjust: Bool = True,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) -> Self:
+        """Exponentially weighted mean. Give exactly one of com (alpha = 1 /
+        (1 + com)), span (2 / (span + 1)), half_life (1 - exp(-ln 2 /
+        half_life)) or alpha. adjust weighs the values as an infinite
+        series cut at the first one; without it each new value enters with
+        weight alpha. A null row stays null and, unless ignore_nulls, ages
+        the earlier values one step; rows before min_samples values are
+        null. Float64 (Float32 stays Float32)."""
+        return self._ewm(
+            "mean",
+            com,
+            span,
+            half_life,
+            alpha,
+            adjust,
+            False,
+            min_samples,
+            ignore_nulls,
+        )
+
+    def ewm_var(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        adjust: Bool = True,
+        bias: Bool = False,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) -> Self:
+        """Exponentially weighted variance (see ewm_mean); without bias it
+        is corrected by the weights' effective sample size, and null until
+        that correction is defined."""
+        return self._ewm(
+            "var",
+            com,
+            span,
+            half_life,
+            alpha,
+            adjust,
+            bias,
+            min_samples,
+            ignore_nulls,
+        )
+
+    def ewm_std(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        adjust: Bool = True,
+        bias: Bool = False,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) -> Self:
+        """Square root of ewm_var."""
+        return self._ewm(
+            "std",
+            com,
+            span,
+            half_life,
+            alpha,
+            adjust,
+            bias,
+            min_samples,
+            ignore_nulls,
+        )
+
+    def ewm_sum(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) -> Self:
+        """Exponentially weighted sum: each row adds its value to (1 -
+        alpha) times the sum before it (see ewm_mean for the options)."""
+        return self._ewm(
+            "sum",
+            com,
+            span,
+            half_life,
+            alpha,
+            True,
+            False,
+            min_samples,
+            ignore_nulls,
+        )
+
+    def ewm_mean_by(self, by: Self, half_life: String) -> Self:
+        """Exponentially weighted mean over a Date/Datetime index (any row
+        order): between consecutive rows in time order the earlier result
+        decays by 0.5^(elapsed / half_life). half_life is a fixed duration
+        (no months). A row with a null value or time stays null."""
+        var result = self._binary(by, EWM_BY)
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.text = half_life
+        node.text2 = "mean"
+        return result^
+
+    def ewm_mean_by(self, by: String, half_life: String) -> Self:
+        return self.ewm_mean_by(col(by), half_life)
+
+    def ewm_sum_by(self, by: Self, half_life: String) -> Self:
+        """Exponentially weighted sum over a Date/Datetime index: the
+        earlier sum decays by 0.5^(elapsed / half_life) and each row adds
+        its value (see ewm_mean_by)."""
+        var result = self._binary(by, EWM_BY)
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.text = half_life
+        node.text2 = "sum"
+        return result^
+
+    def ewm_sum_by(self, by: String, half_life: String) -> Self:
+        return self.ewm_sum_by(col(by), half_life)
 
     def forward_fill(self, limit: Int = -1) -> Self:
         """Fill nulls with the last valid value, at most limit rows ahead
@@ -2601,7 +3172,8 @@ def last() -> Expr:
 
 
 def lit(value: Int64) -> Expr:
-    """A typed scalar literal; there is no implicit numeric promotion."""
+    """A typed scalar literal; it keeps its type, and mixed numeric operands
+    promote as described in docs/expressions.md."""
     return Expr([_node(LIT_INT, integer=value)], "literal")
 
 
@@ -2834,7 +3406,9 @@ def all_horizontal(exprs: List[Expr]) raises -> Expr:
 
 
 def coalesce(exprs: List[Expr]) raises -> Expr:
-    """First non-null value per row, left to right; dtypes must match."""
+    """First non-null value per row, left to right. Numeric inputs of
+    different types promote to the type that holds all of them; other types
+    must match."""
     if len(exprs) == 0:
         raise Error("coalesce requires at least one expression")
     var result = exprs[0].copy()
@@ -3301,11 +3875,26 @@ struct ListNamespace(Copyable):
 
     def contains(self, value: String) -> Expr:
         """Whether a string list holds the value."""
-        return self._op(LIST_CONTAINS, text=value, min_count=0)
+        return self.contains(lit(value))
+
+    def contains(self, item: Expr) -> Expr:
+        """Whether each list holds the row's value of item, for any element
+        type; a null item matches a null element. Numbers of different
+        types compare by value; a bare literal takes the element type."""
+        return self._binary(item, LIST_HAS)
+
+    def contains(self, value: Bool) -> Expr:
+        """Whether a Bool list holds the value."""
+        return self.contains(lit(value))
+
+    def contains(self, value: Int) -> Expr:
+        """Whether a numeric list holds the value; the bare literal takes the
+        element type."""
+        return self._binary(Expr(value), LIST_HAS)
 
     def contains(self, value: Int64) -> Expr:
         """Whether an integer list holds the value."""
-        return self._op(LIST_CONTAINS, integer=value, min_count=1)
+        return self.contains(lit(value))
 
     def contains(self, value: Float64) -> Expr:
         """Whether a float list holds the value."""
@@ -3326,6 +3915,232 @@ struct ListNamespace(Copyable):
 
     def mean(self) -> Expr:
         return self._op(LIST_MEAN)
+
+    def median(self) -> Expr:
+        """The median of each list's valid elements as Float64; null when
+        there are none."""
+        return self._op(LIST_MEDIAN)
+
+    def std(self, ddof: Int = 1) -> Expr:
+        """The standard deviation of each list's valid elements as Float64;
+        null when there are no more than ddof of them."""
+        return self._op(LIST_STD, min_count=ddof)
+
+    def var(self, ddof: Int = 1) -> Expr:
+        """The variance of each list's valid elements as Float64; null when
+        there are no more than ddof of them."""
+        return self._op(LIST_VAR, min_count=ddof)
+
+    def any(self) -> Expr:
+        """Whether any valid element of a Bool list is true (false for an
+        empty list)."""
+        return self._op(LIST_ANY)
+
+    def all(self) -> Expr:
+        """Whether every valid element of a Bool list is true (true for an
+        empty list)."""
+        return self._op(LIST_ALL)
+
+    def arg_min(self) -> Expr:
+        """The position of each list's smallest valid element (the first
+        on ties) as UInt32; null when there is none."""
+        return self._op(LIST_ARG_MIN)
+
+    def arg_max(self) -> Expr:
+        """The position of each list's largest valid element (the first on
+        ties; a number before NaN) as UInt32; null when there is none."""
+        return self._op(LIST_ARG_MAX)
+
+    def count_matches(self, item: Expr) -> Expr:
+        """How many elements of each list equal the row's value of item, as
+        UInt32; a null item counts null elements."""
+        return self._binary(item, LIST_COUNT_MATCHES)
+
+    def count_matches(self, value: String) -> Expr:
+        return self.count_matches(lit(value))
+
+    def eval(self, expr: Expr) -> Expr:
+        """Evaluate expr over each list's elements, named by `element()`,
+        giving a list per row. An aggregation gives a one-element list;
+        a window (rank, cum_sum, shift, ...) runs within each list."""
+        return self._op(LIST_EVAL, text=encode_nodes(expr._nodes))
+
+    def _element_reduction(self, expr: Expr) -> Optional[Expr]:
+        """The list reduction `element().<reduction>()` names, when there
+        is one, so it runs as that reduction rather than per row group."""
+        if len(expr._nodes) != 2:
+            return None
+        ref leaf = expr._nodes[0]
+        ref top = expr._nodes[1]
+        if leaf.op != COL or leaf.text != ELEMENT or top.left != 0:
+            return None
+        if top.right >= 0 or top.extra >= 0:
+            return None
+        if top.op == SUM and top.min_count == 0:
+            return self.sum()
+        if top.op == MEAN:
+            return self.mean()
+        if top.op == MIN:
+            return self.min()
+        if top.op == MAX:
+            return self.max()
+        if top.op == MEDIAN:
+            return self.median()
+        if top.op == STD:
+            return self.std(Int(top.integer))
+        if top.op == VAR:
+            return self.var(Int(top.integer))
+        if top.op == N_UNIQUE and top.integer == 0:
+            return self.n_unique()
+        if top.op == LEN:
+            return self.len()
+        return None
+
+    def filter(self, predicate: Expr) -> Expr:
+        """The elements of each list for which predicate, written with
+        `element()`, is true."""
+        return self._op(
+            LIST_EVAL,
+            text=encode_nodes(predicate._nodes),
+            integer=LIST_EVAL_FILTER,
+        )
+
+    def agg(self, expr: Expr) -> Expr:
+        """Like eval, but an aggregation gives its value itself rather than
+        a one-element list."""
+        var direct = self._element_reduction(expr)
+        if direct:
+            return direct.take()
+        return self._op(
+            LIST_EVAL, text=encode_nodes(expr._nodes), integer=LIST_EVAL_AGG
+        )
+
+    def to_struct(self, fields: List[String]) -> Expr:
+        """A struct with one field per name holding each list's element at
+        that position; null where the list is shorter, and a null struct
+        for a null list."""
+        return self._op(LIST_TO_STRUCT, text=_joined(fields))
+
+    def explode(
+        self, *, empty_as_null: Bool = False, keep_nulls: Bool = True
+    ) -> Expr:
+        """One row per element; see Expr.explode."""
+        return self._expr.explode(
+            empty_as_null=empty_as_null, keep_nulls=keep_nulls
+        )
+
+    def set_union(self, other: Expr) -> Expr:
+        """The distinct elements of each list and other's list in the same
+        row: this list's in order, then other's that it lacks. A null list
+        on either side gives null; a null element is one value."""
+        return self._binary(other, LIST_SET_UNION)
+
+    def set_intersection(self, other: Expr) -> Expr:
+        """The distinct elements of each list that other's list also holds,
+        in this list's order."""
+        return self._binary(other, LIST_SET_INTERSECTION)
+
+    def set_difference(self, other: Expr) -> Expr:
+        """The distinct elements of each list that other's list lacks, in
+        this list's order."""
+        return self._binary(other, LIST_SET_DIFFERENCE)
+
+    def set_symmetric_difference(self, other: Expr) -> Expr:
+        """The distinct elements in exactly one of the two lists: this
+        list's first, then other's."""
+        return self._binary(other, LIST_SET_SYMMETRIC_DIFFERENCE)
+
+    def _binary(self, item: Expr, op: Int) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, item._nodes, offset)
+        nodes.append(_node(op, offset - 1, len(nodes) - 1))
+        return Expr(nodes^, self._expr._name)
+
+    def unique(self, maintain_order: Bool = False) -> Expr:
+        """The distinct elements of each list, one null at most. The order
+        is unspecified unless maintain_order, which keeps each value's
+        first position."""
+        return self._op(LIST_UNIQUE, integer=Int64(maintain_order))
+
+    def n_unique(self) -> Expr:
+        """Distinct elements per list as Int64, a null element counting as
+        one value."""
+        return self._op(LIST_N_UNIQUE)
+
+    def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr:
+        """Sort each list's elements. NaN is the largest value; nulls go
+        first unless nulls_last."""
+        return self._op(
+            LIST_SORT, integer=Int64(descending) | (Int64(nulls_last) << 1)
+        )
+
+    def reverse(self) -> Expr:
+        """Each list's elements in reverse order."""
+        return self._op(LIST_REVERSE)
+
+    def slice(self, offset: Int, length: Int = -1) -> Expr:
+        """The elements from offset (negative counts from the end) for
+        length elements, or to the end when length is -1. Ranges past
+        either end are cut short."""
+        return self._op(LIST_SLICE, integer=Int64(offset), min_count=length)
+
+    def head(self, n: Int = 5) -> Expr:
+        """The first n elements of each list."""
+        return self.slice(0, n)
+
+    def tail(self, n: Int = 5) -> Expr:
+        """The last n elements of each list."""
+        return self.slice(-n, n)
+
+    def gather(self, indices: List[Int], null_on_oob: Bool = False) -> Expr:
+        """The elements at the given positions of each list (negative counts
+        from the end). A position outside a list raises, or gives a null
+        element with null_on_oob."""
+        var encoded = List[String](capacity=len(indices))
+        for index in indices:
+            encoded.append(String(index))
+        return self._op(
+            LIST_GATHER,
+            text=_joined(encoded),
+            integer=Int64(null_on_oob),
+            min_count=len(indices),
+        )
+
+    def gather_every(self, n: Int, offset: Int = 0) -> Expr:
+        """Every nth element of each list, starting at position offset."""
+        return self._op(LIST_GATHER_EVERY, integer=Int64(n), min_count=offset)
+
+    def drop_nulls(self) -> Expr:
+        """Each list without its null elements."""
+        return self._op(LIST_DROP_NULLS)
+
+    def shift(self, n: Int = 1) -> Expr:
+        """Move each list's elements n positions later (earlier when n is
+        negative); vacated positions are null."""
+        return self._op(LIST_SHIFT, integer=Int64(n))
+
+    def diff(self, n: Int = 1) -> Expr:
+        """Each element minus the one n positions earlier in its list (later
+        when n is negative); null where there is none. Unsigned elements
+        give the signed type of twice the width (Int64 for UInt64)."""
+        return self._op(LIST_DIFF, integer=Int64(n))
+
+    def concat(self, other: Expr) -> Expr:
+        """Each list followed by other's list in the same row. A non-list
+        other adds its value as one element; a null list gives null."""
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, other._nodes, offset)
+        nodes.append(_node(LIST_CONCAT, offset - 1, len(nodes) - 1))
+        return Expr(nodes^, self._expr._name)
+
+    def concat(self, other: List[Expr]) raises -> Expr:
+        """Each list followed by every expression's value, in order."""
+        var result = self._expr.copy()
+        for item in other:
+            result = result.list().concat(item)
+        return result^
 
 
 def arctan2(y: Expr, x: Expr) -> Expr:
@@ -3363,6 +4178,82 @@ def concat_str(
         result = Expr(nodes^, result._name)
     if ignore_nulls:
         return result.fill_null(lit(""))
+    return result^
+
+
+def element() -> Expr:
+    """The current element inside `list().eval`, `filter` or `agg`."""
+    return col(ELEMENT)
+
+
+def encode_nodes(nodes: List[Node]) -> String:
+    """Nodes as one String, every field kept (floats by their bits), so an
+    expression can ride inside another node; `decode_nodes` reverses it."""
+    var items = List[String](capacity=len(nodes))
+    for node in nodes:
+        var fields = List[String]()
+        fields.append(String(node.op))
+        fields.append(String(node.left))
+        fields.append(String(node.right))
+        fields.append(node.text)
+        fields.append(String(node.integer))
+        fields.append(String(bitcast[DType.int64](node.floating)))
+        fields.append(String(node.min_count))
+        fields.append(String(node.extra))
+        fields.append(node.text2)
+        var dtypes = List[String]()
+        for dtype in node.dtypes:
+            # "!" marks a name that did not parse.
+            dtypes.append(dtype.value().name() if dtype else "!")
+        fields.append(join_names(dtypes))
+        items.append(join_names(fields))
+    return join_names(items)
+
+
+def decode_nodes(text: String) raises -> List[Node]:
+    var nodes = List[Node]()
+    for item in split_names(text):
+        var fields = split_names(item)
+        if len(fields) != 10:
+            raise Error("Malformed encoded expression")
+        var dtypes = List[Optional[DataType]]()
+        if fields[9].byte_length() > 0:
+            for name in split_names(fields[9]):
+                if name == "!":
+                    dtypes.append(None)
+                else:
+                    dtypes.append(DataType.parse(name))
+        nodes.append(
+            _node(
+                Int(fields[0]),
+                Int(fields[1]),
+                Int(fields[2]),
+                text=fields[3],
+                integer=Int64(Int(fields[4])),
+                floating=bitcast[DType.float64](Int64(Int(fields[5]))),
+                min_count=Int(fields[6]),
+                extra=Int(fields[7]),
+                text2=fields[8],
+                dtypes=dtypes,
+            )
+        )
+    return nodes^
+
+
+def concat_list(exprs: List[Expr]) raises -> Expr:
+    """One list per row: the elements of every expression's list, in order.
+    A non-list expression adds its value as one element, and any null list
+    makes the row null."""
+    if len(exprs) == 0:
+        raise Error("concat_list requires at least one expression")
+    var result = exprs[0].copy()
+    if len(exprs) == 1:
+        # One operand still has to come out as a list.
+        var nodes = result._nodes.copy()
+        nodes.append(_node(LIST_CONCAT, len(nodes) - 1))
+        return Expr(nodes^, result._name)
+    for i in range(1, len(exprs)):
+        result = result.list().concat(exprs[i])
     return result^
 
 
