@@ -95,7 +95,6 @@ from dataframe.kernels.transpose import (
     fixed_width as _fixed_width,
     transpose_columns,
 )
-from .promotion import promoted_operands
 from dataframe.kernels.binary import validity
 from .selectors import expand, expand_all
 from dataframe.planning.expression_inputs import _references
@@ -2029,6 +2028,47 @@ struct DataFrame(Copyable, Sized, Writable):
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
 
+    def join(
+        self,
+        right: Self,
+        *,
+        left_on: List[Expr],
+        right_on: List[Expr],
+        how: String = "inner",
+        suffix: String = "_right",
+        coalesce: Bool = True,
+        validate: String = "m:m",
+    ) raises -> Self:
+        """Join on key expressions, as
+        `left.join(right, left_on=[col("email").str().to_lowercase()],
+        right_on=[col("email").str().to_lowercase()])`: left_on[i],
+        computed over this frame's rows, matches right_on[i], computed over
+        `right`'s. Each key is computed once per side and the output keeps
+        the inputs' columns, not the computed keys. When any key is more
+        than a plain column, both sides' columns are all kept (the keys do
+        not coalesce, so `coalesce` applies only to keys that are all
+        plain columns); see `join` on key names for the rest.
+        """
+        var code = join_type(how)
+        if code == JOIN_CROSS:
+            raise Error(
+                "A cross join takes no keys; use join(right, how='cross')"
+            )
+        check_join_validate(join_validate_code(validate), code)
+        return (
+            self.lazy()
+            .join(
+                right.lazy(),
+                left_on=left_on,
+                right_on=right_on,
+                how=how,
+                suffix=suffix,
+                coalesce=coalesce,
+                validate=validate,
+            )
+            ._collect(optimize=False, streaming=True, batch_size=65536)
+        )
+
     def _join_impl(
         self,
         right: Self,
@@ -2958,8 +2998,9 @@ struct DataFrame(Copyable, Sized, Writable):
 
         Every column must hold one type. Numeric columns of different
         types are converted to the common type that holds all of their
-        values first (Int32 and Float64 give Float64); any other mix
-        (strings with numbers, booleans with numbers, two decimal scales)
+        values first, as concat does (Int32 and Float64 give Float64, two
+        decimals the decimal that holds both); any other mix (strings
+        with numbers, booleans with numbers, UInt64 with a signed integer)
         raises, so cast the columns to one type first.
 
         With `include_header`, a first String column named `header_name`
@@ -3042,7 +3083,7 @@ struct DataFrame(Copyable, Sized, Writable):
             if dtype == DataType.NULL:
                 dtype = other
                 continue
-            var promoted = promoted_operands(dtype, other, arithmetic=False)
+            var promoted = common_type(dtype, other)
             if not promoted:
                 raise Error(
                     "transpose needs columns of one type; found "
@@ -3051,7 +3092,7 @@ struct DataFrame(Copyable, Sized, Writable):
                     + other.name()
                     + " (cast the columns to one type first)"
                 )
-            dtype = promoted.value()[0]
+            dtype = promoted.value()
         # One type, contiguous; the stacked column (input columns one
         # after another) is only built for types read through a gather.
         var inputs = List[Series](capacity=frame.width())
