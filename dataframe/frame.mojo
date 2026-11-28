@@ -87,6 +87,7 @@ from dataframe.kernels.hashing import (
 )
 from .groups import GroupIndices
 from dataframe.kernels.top_k import top_k_mask
+from dataframe.kernels.dummies import indicator_columns
 from dataframe.kernels.binary import validity
 from .selectors import expand, expand_all
 from dataframe.planning.expression_inputs import _references
@@ -2797,6 +2798,76 @@ struct DataFrame(Copyable, Sized, Writable):
                 picks.append(matrix[r * n_cols + k])
             output.append(aggregated.take_or_null(picks).renamed(label))
         return Self(output^, height=n_rows)
+
+    def to_dummies(
+        self,
+        *,
+        separator: String = "_",
+        drop_first: Bool = False,
+        drop_nulls: Bool = False,
+    ) raises -> Self:
+        """`to_dummies` of every column."""
+        return self.to_dummies(
+            self.columns(),
+            separator=separator,
+            drop_first=drop_first,
+            drop_nulls=drop_nulls,
+        )
+
+    def to_dummies(
+        self,
+        column: String,
+        *,
+        separator: String = "_",
+        drop_first: Bool = False,
+        drop_nulls: Bool = False,
+    ) raises -> Self:
+        return self.to_dummies(
+            [column],
+            separator=separator,
+            drop_first=drop_first,
+            drop_nulls=drop_nulls,
+        )
+
+    def to_dummies(
+        self,
+        columns: List[String],
+        *,
+        separator: String = "_",
+        drop_first: Bool = False,
+        drop_nulls: Bool = False,
+    ) raises -> Self:
+        """One-hot encode `columns`: each is replaced, in its position, by
+        one UInt8 column per distinct value, holding 1 where the row has
+        that value and 0 elsewhere. The new columns are named
+        `{column}{separator}{value}` and come in byte order of those names
+        (so 10 sorts before 2); a null value gets a `{column}{separator}null`
+        column. Other columns are kept as they are; an empty `columns`
+        list changes nothing.
+
+        `drop_first` leaves out the column of each encoded column's first
+        non-null value in row order, which removes the redundant column of
+        a full encoding (useful for linear models); `drop_nulls` leaves out
+        the null column. A new name equal to another column's raises.
+
+        Equality is as for grouping: every NaN is one value and -0.0 equals
+        0.0 (named after the first occurring of them). The schema depends
+        on the values, so there is no lazy form; the output of a lazy query
+        can be collected and encoded."""
+        var encoded = Dict[String, Bool]()
+        for name in columns:
+            _ = self._index(name)
+            encoded[name] = True
+        var out = List[Series]()
+        for column in self._columns:
+            if column.name() not in encoded:
+                out.append(column.copy())
+                continue
+            for dummy in indicator_columns(
+                column, separator, drop_first, drop_nulls
+            ):
+                out.append(dummy.copy())
+        return Self(out^, height=self._height)
 
     def cast(
         self, dtypes: Dict[String, String], *, strict: Bool = True

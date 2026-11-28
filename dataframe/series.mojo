@@ -1392,6 +1392,19 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         (which also satisfies maintain_order=False)."""
         return self._frame()._first_rows().column(self._name)
 
+    def to_dummies(
+        self,
+        *,
+        separator: String = "_",
+        drop_first: Bool = False,
+        drop_nulls: Bool = False,
+    ) raises -> DataFrame:
+        """One UInt8 indicator column per distinct value; see
+        DataFrame.to_dummies."""
+        return self._frame().to_dummies(
+            separator=separator, drop_first=drop_first, drop_nulls=drop_nulls
+        )
+
     def value_counts(
         self, sort: Bool = True, name: String = "count"
     ) raises -> DataFrame:
