@@ -224,9 +224,9 @@ struct RowOrderSink(Movable, Rounds):
                     self.gathered.append(column.copy())
             self.or_null = True
             self.rows = len(mapped.order)
-            self.order = mapped.order^
-            self.times = mapped.times^
-            self.key_rows = mapped.key_rows^
+            swap(self.order, mapped.order)
+            swap(self.times, mapped.times)
+            swap(self.key_rows, mapped.key_rows)
             self.stage = _ROWS
             return self._gather_rows()
         # The rows gathered: reverse, shift or gather_every.

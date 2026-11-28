@@ -148,7 +148,7 @@ def _group_order(
         if firsts[row] >= 0:
             rank[firsts[row]] = len(representatives)
             representatives.append(row)
-    var ids = encoded.into_ids()
+    var ids = encoded^.into_ids()
     for row in range(n):
         ids[row] = rank[ids[row]]
     return (ids^, representatives^)

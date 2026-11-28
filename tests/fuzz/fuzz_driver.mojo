@@ -774,6 +774,24 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
         return df.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":
         return df.unnest(t.text(t.kid(i, 2)))
+    if op == "to_dummies":
+        # (to_dummies P (list COLUMNS) SEPARATOR DROP_FIRST DROP_NULLS)
+        return df.to_dummies(
+            t.strings(t.kid(i, 2)),
+            separator=t.text(t.kid(i, 3)),
+            drop_first=t.flag(t.kid(i, 4)),
+            drop_nulls=t.flag(t.kid(i, 5)),
+        )
+    if op == "transpose":
+        return df.transpose(include_header=t.flag(t.kid(i, 2)))
+    if op == "upsample":
+        # (upsample P TIME EVERY (list KEYS) MAINTAIN)
+        return df.upsample(
+            t.text(t.kid(i, 2)),
+            every=t.text(t.kid(i, 3)),
+            group_by=t.strings(t.kid(i, 4)),
+            maintain_order=t.flag(t.kid(i, 5)),
+        )
     if op == "rolling":
         # (rolling P INDEX PERIOD OFFSET CLOSED (list KEYS) (list AGGS))
         return df.rolling(
@@ -866,6 +884,28 @@ def run_lazy(
         return lf.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":
         return lf.unnest(t.text(t.kid(i, 2)))
+    if op == "to_dummies":
+        # Eager only: the output schema depends on the values.
+        return (
+            lf.collect()
+            .to_dummies(
+                t.strings(t.kid(i, 2)),
+                separator=t.text(t.kid(i, 3)),
+                drop_first=t.flag(t.kid(i, 4)),
+                drop_nulls=t.flag(t.kid(i, 5)),
+            )
+            .lazy()
+        )
+    if op == "transpose":
+        # Eager only: the output schema depends on the height.
+        return lf.collect().transpose(include_header=t.flag(t.kid(i, 2))).lazy()
+    if op == "upsample":
+        return lf.upsample(
+            t.text(t.kid(i, 2)),
+            every=t.text(t.kid(i, 3)),
+            group_by=t.strings(t.kid(i, 4)),
+            maintain_order=t.flag(t.kid(i, 5)),
+        )
     if op == "rolling":
         return lf.rolling(
             t.text(t.kid(i, 2)),
