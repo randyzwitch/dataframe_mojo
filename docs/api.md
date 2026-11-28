@@ -513,6 +513,11 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Wide to long: one row per (input row, `on` column).
 - `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, batch_size: Int = Int(1024)) -> Self`
   Long to wide: one row per distinct index key, one column per distinct `on` value (first-occurrence order unless sort_columns).
+- `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
+  `to_dummies` of every column.
+- `def to_dummies(self, column: String, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
+- `def to_dummies(self, columns: List[String], *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
+  One-hot encode `columns`: each is replaced, in its position, by one UInt8 column per distinct value, holding 1 where the row has that value and 0 elsewhere. The new columns are named `{column}{separator}{value}` and come in byte order of those names (so 10 sorts before 2); a null value gets a `{column}{separator}null` column. Other columns are kept as they are; an empty `columns` list changes nothing.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
@@ -2209,6 +2214,8 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def sort(self, descending: Bool = False, nulls_last: Bool = True) -> Self`
 - `def unique(self, maintain_order: Bool = False) -> Self`
   Distinct values, null counted once, in first-occurrence order (which also satisfies maintain_order=False).
+- `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> DataFrame`
+  One UInt8 indicator column per distinct value; see DataFrame.to_dummies.
 - `def value_counts(self, sort: Bool = True, name: String = "count") -> DataFrame`
   Distinct values and their row counts (nulls included), most frequent first when sort=True; ties keep first-occurrence order.
 - `def to_values(self) -> List[AnyValue]`
