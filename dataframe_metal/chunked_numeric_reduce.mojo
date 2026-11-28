@@ -1,10 +1,17 @@
 """Submit unfiltered Int32-key aggregates over native numeric spans."""
 from max.gpu.host import DeviceBuffer
 from std.ffi import external_call
-from std.memory import Pointer
+from std.memory import ArcPointer, Pointer
 from std.utils import Variant
 from std.time import perf_counter_ns
-from dataframe import DataFrame, DataType, LazyFrame
+from dataframe.parallel import (
+    Job,
+    in_shared_task,
+    partitions,
+    run_jobs,
+    worker_count,
+)
+from dataframe import DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, MIN, MAX
 from .accelerator.faults import data_fault
 from .accelerator.gpu.chunked_numeric import (
@@ -22,7 +29,8 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
-from .group_finish import finish_grouped, finish_grouped_words
+from .group_finish import append_group_values, finish_grouped, gather_group_keys
+from .group_output import group_order_words
 from .group_layout import (
     GENERAL_TABLE_LIMIT,
     GROUP_CAPACITY_FAULT,
@@ -99,8 +107,41 @@ struct _SharedNumericGroups(Movable):
     var reservation: _NativeReservation
     var layout: GroupLayout
 
+    def words(self) -> Span[UInt32, origin_of(self)]:
+        return Span(
+            unsafe_ptr=Pointer[UInt32, origin_of(self)](
+                unsafe_from_address=self.pages.address
+            ).unsafe_mut_cast[False](),
+            length=self.layout.words(),
+        )
 
-comptime NumericGroupPartials = Variant[GroupedPartials, _SharedNumericGroups]
+
+comptime _SharedGroups = ArcPointer[_SharedNumericGroups]
+comptime NumericGroupPartials = Variant[GroupedPartials, _SharedGroups]
+
+
+@fieldwise_init
+struct _GroupValueJob(Job):
+    # Each job owns a reference to the synchronized state and its reservation.
+    var shared: _SharedGroups
+    var plan: ArcPointer[GroupedComposition]
+    var order: ArcPointer[List[Int]]
+    var start: Int
+    var end: Int
+    var columns: List[Series]
+
+    def run(mut self) raises:
+        ref layout = self.shared[].layout
+        var words = self.shared[].words()
+        append_group_values(
+            self.columns,
+            self.plan[],
+            Span(self.order[])[self.start : self.end],
+            layout.state_blocks(),
+            words[layout.rows_offset() : layout.states_offset()],
+            words[layout.states_offset() :],
+            List[Int64](),
+        )
 
 
 def finish_numeric_groups(
@@ -119,24 +160,50 @@ def finish_numeric_groups(
             host.states,
             host.extrema,
         )
-    ref shared = partials[_SharedNumericGroups]
-    ref layout = shared.layout
-    # The scan synchronized the GPU before transferring ownership to this result.
-    var words = Span(
-        unsafe_ptr=Pointer[UInt32, origin_of(shared)](
-            unsafe_from_address=shared.pages.address
-        ).unsafe_mut_cast[False](),
-        length=layout.words(),
-    )
-    return finish_grouped_words(
-        plan,
-        frame,
-        layout.state_blocks(),
-        words[layout.first_offset() : layout.rows_offset()],
-        words[layout.rows_offset() : layout.states_offset()],
-        words[layout.states_offset() :],
-        List[Int64](),
-    )
+    ref shared = partials[_SharedGroups]
+    ref layout = shared[].layout
+    var words = shared[].words()
+    var first = words[layout.first_offset() : layout.rows_offset()]
+    var order = group_order_words(first)
+    var answer = gather_group_keys(plan, frame, order, first)
+    var workers = 1 if in_shared_task() else worker_count(len(order))
+    if workers == 1:
+        append_group_values(
+            answer,
+            plan,
+            Span(order),
+            layout.state_blocks(),
+            words[layout.rows_offset() : layout.states_offset()],
+            words[layout.states_offset() :],
+            List[Int64](),
+        )
+    else:
+        # Split contiguous output rows after establishing first-seen order.
+        # Every worker uses the same arithmetic and owns its output columns.
+        var bounds = partitions(len(order), workers, 1)
+        var shared_order = ArcPointer(order^)
+        var shared_plan = ArcPointer(plan.copy())
+        var jobs = List[_GroupValueJob](capacity=workers)
+        for w in range(workers):
+            jobs.append(
+                _GroupValueJob(
+                    shared,
+                    shared_plan,
+                    shared_order,
+                    bounds[w],
+                    bounds[w + 1],
+                    List[Series](),
+                )
+            )
+        run_jobs(jobs)
+        # Move finished parts out one column at a time, so flattening needs
+        # temporary space for only the column currently being assembled.
+        for _ in range(len(plan.outputs)):
+            var parts = List[Series](capacity=workers)
+            for w in range(workers):
+                parts.append(jobs[w].columns.pop(0))
+            answer.append(Series._from_chunks(parts^).rechunk())
+    return DataFrame(answer^)
 
 
 def _scan(
@@ -289,7 +356,9 @@ def _scan(
             raise Error("Metal chunked numeric group scan did not complete")
         if shared_output:
             return NumericGroupPartials(
-                _SharedNumericGroups(pages^, reservation^, layout.copy())
+                ArcPointer(
+                    _SharedNumericGroups(pages^, reservation^, layout.copy())
+                )
             )
         _ = (pages^, reservation^)
         return NumericGroupPartials(

@@ -94,9 +94,20 @@ def finish_grouped_words(
     states: Span[UInt32, _],
     resolved: List[Int64],
 ) raises -> DataFrame:
-    ref bundle = plan.selected.bundle
-    var nf = len(bundle.fields)
     var order = group_order_words(first)
+    var answer = gather_group_keys(plan, frame, order, first)
+    append_group_values(
+        answer, plan, Span(order), blocks, rows, states, resolved
+    )
+    return DataFrame(answer^)
+
+
+def gather_group_keys(
+    plan: GroupedComposition,
+    frame: DataFrame,
+    order: List[Int],
+    first: Span[UInt32, _],
+) raises -> List[Series]:
     var indices = List[Int](capacity=len(order))
     for slot in order:
         indices.append(Int(first[slot]))
@@ -107,6 +118,20 @@ def finish_grouped_words(
             answer.append(_gather_keys[DType.int32](source, indices))
         else:
             answer.append(_gather_keys[DType.int64](source, indices))
+    return answer^
+
+
+def append_group_values(
+    mut answer: List[Series],
+    plan: GroupedComposition,
+    order: Span[Int, _],
+    blocks: Int,
+    rows: Span[UInt32, _],
+    states: Span[UInt32, _],
+    resolved: List[Int64],
+) raises:
+    ref bundle = plan.selected.bundle
+    var nf = len(bundle.fields)
     var columns = List[GroupOutput](capacity=len(plan.outputs))
     var needs_extrema = List[Bool](length=nf, fill=False)
     for output in plan.outputs:
@@ -231,4 +256,3 @@ def finish_grouped_words(
             )
     while columns:
         answer.append(columns.pop(0).finish())
-    return DataFrame(answer^)
