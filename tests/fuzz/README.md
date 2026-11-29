@@ -66,8 +66,9 @@ the oracle is adjusted, or the error is allowed:
   Int16 there); values are compared, not widths.
 - String functions on a categorical read its labels; the oracle casts to
   String first.
-- Mean, median, std and var of Float32 are Float64 here; the generator does
-  not build them on Float32 columns, so later steps type alike.
+- Mean, std and var of Float32 are Float64 here (Float32 in Polars); the
+  generator does not build them on Float32 columns, so later steps type
+  alike. Median and quantile of Float32 are Float32, as in Polars.
 - Polars' streaming engine gives a grouped `var`/`std` with `ddof=0` of an
   all-null group as 0.0 (its eager and in-memory engines and DuckDB give
   null, as we do), so the oracle runs on the in-memory engine.

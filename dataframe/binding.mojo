@@ -998,6 +998,10 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
                     "interpolation must be nearest, lower, higher, midpoint,"
                     " or linear"
                 )
+        if (op == MEDIAN or op == QUANTILE) and input == DataType.FLOAT32:
+            # A median or quantile lies among or between the values, so
+            # Float32 stays Float32.
+            return DataType.FLOAT32
         return DataType.FLOAT64
     raise Error("Unsupported reduction: " + op_name(op))
 
@@ -2534,6 +2538,8 @@ def _bind(
                     if node.min_count < 0:
                         raise Error("ddof must be nonnegative")
                     dtype = DataType.FLOAT64
+                    if node.op == LIST_MEDIAN and inner == DataType.FLOAT32:
+                        dtype = DataType.FLOAT32
                 elif node.op == LIST_ANY or node.op == LIST_ALL:
                     if inner != DataType.BOOL:
                         raise Error(

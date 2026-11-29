@@ -2980,12 +2980,15 @@ struct Expr(Copyable):
         return self._unary(VAR, Int64(ddof))
 
     def median(self) -> Self:
+        """The median of the valid values: Float32 for a Float32 input,
+        Float64 for other numbers."""
         return self._quantile(MEDIAN, 0.5, "linear")
 
     def quantile(
         self, quantile: Float64, interpolation: String = "linear"
     ) -> Self:
-        """Interpolation: nearest, lower, higher, midpoint, or linear."""
+        """Interpolation: nearest, lower, higher, midpoint, or linear. The
+        result is Float32 for a Float32 input, Float64 for other numbers."""
         return self._quantile(QUANTILE, quantile, interpolation)
 
     def _quantile(
@@ -4105,8 +4108,8 @@ struct ListNamespace(Copyable):
         return self._op(LIST_MEAN)
 
     def median(self) -> Expr:
-        """The median of each list's valid elements as Float64; null when
-        there are none."""
+        """The median of each list's valid elements as Float64 (Float32 for
+        Float32 elements); null when there are none."""
         return self._op(LIST_MEDIAN)
 
     def std(self, ddof: Int = 1) -> Expr:

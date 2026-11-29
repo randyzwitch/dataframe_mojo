@@ -17,7 +17,12 @@ the ordinary evaluator.
 from std.math import isnan
 from std.memory import Pointer, bitcast
 
-from dataframe.aggregation.reducer import Reducer, float_key, quantile_in
+from dataframe.aggregation.reducer import (
+    Reducer,
+    float_key,
+    quantile_in,
+    quantile_output,
+)
 from dataframe.binding import BoundExpr, bind
 from dataframe.storage.column import Column
 from dataframe.kernels.partition import _mix
@@ -132,15 +137,18 @@ def reduce_indexed(
         comptime for t in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[t]
             if source._data.isa[Column[Scalar[D]]]():
-                return _quantiles[D](
-                    source._data[Column[Scalar[D]]],
-                    rows,
-                    g,
-                    n,
-                    group_count,
-                    node.floating,
-                    node.text,
-                ).with_dtype(bound.dtypes[len(bound.dtypes) - 1])
+                return quantile_output(
+                    _quantiles[D](
+                        source._data[Column[Scalar[D]]],
+                        rows,
+                        g,
+                        n,
+                        group_count,
+                        node.floating,
+                        node.text,
+                    ),
+                    source.dtype(),
+                )
     comptime for t in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[t]
         if source._data.isa[Column[Scalar[D]]]():
