@@ -24,6 +24,7 @@ from .lazy import (
 from .expr import (
     Expr,
     StrNamespace,
+    BinNamespace,
     DtNamespace,
     ListNamespace,
     all,
