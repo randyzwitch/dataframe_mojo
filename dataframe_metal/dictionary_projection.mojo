@@ -1,5 +1,5 @@
 """Compact, shared state for direct grouped dictionary reductions."""
-from dataframe import DataFrame, DataType, Expr
+from dataframe import DataFrame, Expr
 from dataframe.expr import COUNT, LEN, MAX, MIN, SUM
 from .multi_plan import ReductionOutput
 
@@ -60,7 +60,7 @@ def project_dictionary(
         var extrema = Int(minima[i]) + Int(maxima[i])
         var wide = (
             extrema > 0
-            and frame._columns[len(keys) + i].dtype() == DataType.INT64
+            and frame._columns[len(keys) + i].dtype().bit_width() == 64
         )
         wide_extrema = wide_extrema or wide
         # Aliases share the same extrema and the same non-null count.

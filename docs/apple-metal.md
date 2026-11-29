@@ -14,7 +14,7 @@ print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
 Metal supports fused global reductions, bounded integer-key grouped
-reductions, and counts, integer sums and Int32/Int64 extrema grouped by one or two
+reductions, and counts, integer sums and Int32 extrema grouped by one or two
 dictionary-backed string keys. Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
@@ -31,9 +31,10 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, and Int32/Int64 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, and Int32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
+| Wide integer extrema | The same dictionary string-key groups also support signed Int64 minima and maxima. |
 
 Supported regions still require matching measurements before automatic
 placement selects Metal. The existing filtered-SUM fast path compares a
@@ -772,6 +773,13 @@ values/eight value inputs and a ninth independent predicate can therefore
 share a scan with four keys and row-count aliases. Empty inputs produce typed
 empty columns; all-null groups preserve reduction and minimum-count rules.
 
+For one or two dictionary-backed string keys, signed Int64 minima and maxima
+can share a projection with counts, integer sums and Int32 extrema. The first pass reduces the signed high word across
+all spans. A second pass reduces the unsigned low word among rows with that
+winning high word. This reconstructs a value present in the group even when
+the maximum high and low words occur in different rows. Counts, sums and
+Int32 extrema in the same projection finish in the first pass.
+
 For a sum of one Int32 or Int64 column, Metal can group by one or two
 Parquet string columns that retain dictionary codes. Within each key, all
 chunks must use direct codes into the same fixed dictionary of fewer than
@@ -787,12 +795,6 @@ decodes each output key with its own dictionary. The usual 65,536-group
 limit, `min_count`, and first-occurrence order with `maintain_order=True`
 apply. Plain strings, gathered codes, and dictionaries with duplicate
 labels use the CPU path.
-
-For Int64 minima or maxima, the first pass reduces the signed high word across
-all spans. A second pass reduces the unsigned low word among rows with that
-winning high word. This reconstructs a value present in the group even when
-the maximum high and low words occur in different rows. Counts, sums and
-Int32 extrema in the same projection finish in the first pass.
 
 GPU hashing uses immutable source-row tickets and 32-bit atomics. Ordinary
 single-key, low-cardinality workloads retain per-workgroup partial states.
