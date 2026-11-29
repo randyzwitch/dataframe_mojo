@@ -134,7 +134,7 @@ def _extend_sample[
             else:
                 nulls[at] = True
             comptime if bounded:
-                if present and (value < 0 or value >= labels):
+                if present and (value < 0 or value >= Int64(labels)):
                     return -1
                 codes[at] = prefix * (labels + 1) + (
                     Int(value) if present else labels
