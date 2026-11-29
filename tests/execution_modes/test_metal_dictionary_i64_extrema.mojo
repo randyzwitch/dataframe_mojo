@@ -197,7 +197,7 @@ def test_dictionary_i64_extrema_capacity_including_null_tuple() raises:
         var plan = project_dictionary(keys, frame, query._plan._nodes[1].exprs)
         var output = ReductionOutput(0, "lo", MIN, 0)
         var result = execute_dictionary_sum[False, True, True](
-            frame, output, None, 256, 256, True, plan
+            frame, output, None, 256, 256, True, plan.copy()
         )
         assert_equal(result[0].height(), GENERAL_GROUP_LIMIT)
         assert_true(result[0].equals(query.collect(engine="cpu")))
@@ -210,7 +210,7 @@ def test_dictionary_i64_extrema_capacity_including_null_tuple() raises:
         )
         with assert_raises(contains="grouped reduction exceeded 65536 groups"):
             _ = execute_dictionary_sum[False, True, True](
-                frame.vstack(extra), output, None, 256, 256, True, plan
+                frame.vstack(extra), output, None, 256, 256, True, plan^
             )
 
 
