@@ -812,9 +812,14 @@ def test_metal_group_order_preserves_ties_across_unsigned_ticket_range() raises:
     from dataframe_metal.group_output import group_order
 
     # Empty slots can appear anywhere. Equal first rows retain slot order.
-    var tickets = List[UInt32](
-        [0, 0x0000_FF00, 0x00FF_0000, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFFE]
-    )
+    var tickets: List[UInt32] = [
+        0,
+        0x0000_FF00,
+        0x00FF_0000,
+        0x7FFF_FFFF,
+        0x8000_0000,
+        0xFFFF_FFFE,
+    ]
     var first = List[UInt32](length=8192, fill=UInt32.MAX)
     for slot in range(1, len(first), 3):
         first[slot] = tickets[(slot // 3 * 5 + 2) % len(tickets)]
