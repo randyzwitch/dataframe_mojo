@@ -646,6 +646,61 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error("gather_every needs positive n and nonnegative offset")
         return self._row_order(self.lazy().gather_every(n, offset))
 
+    def upsample(
+        self,
+        time_column: String,
+        *,
+        every: String,
+        group_by: List[String] = List[String](),
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Insert rows for missing time steps: one row per step of a
+        regular grid from the first time through the last, every `every`
+        ("1d", "6h", "1mo"; "2i" for an integer time column). With
+        `group_by`, each group gets its own grid from its own first and
+        last time.
+
+        A grid time with an input row keeps that row; one without gets a
+        new row holding the time, the group's keys and nulls elsewhere,
+        ready for `forward_fill` or `interpolate`. Rows whose time is off
+        the grid are left out; several rows at one time are all kept.
+        Calendar steps count from the first time, as `offset_by` moves
+        dates (Jan 31, Feb 29, Mar 31).
+
+        The time column (Date, Datetime, Int32, Int64, UInt32 or UInt64)
+        must be sorted ascending within each group, which is checked;
+        leading nulls are left out. A Date column steps by whole days.
+        Groups come out in order of first appearance, each in time order,
+        so `maintain_order` is always met. Columns keep their order, except
+        that without `group_by` the time column comes first.
+
+        Runs as the lazy plan's upsample does: a plan of one upsample over
+        this frame, whose sink maps the output rows to input rows and
+        gathers the columns as rounds of tasks."""
+        return self._row_order(
+            self.lazy().upsample(
+                time_column,
+                every=every,
+                group_by=group_by,
+                maintain_order=maintain_order,
+            )
+        )
+
+    def upsample(
+        self,
+        time_column: String,
+        *,
+        every: String,
+        group_by: String,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        return self.upsample(
+            time_column,
+            every=every,
+            group_by=[group_by],
+            maintain_order=maintain_order,
+        )
+
     def with_row_index(
         self, name: String = "index", offset: Int64 = 0
     ) raises -> Self:
