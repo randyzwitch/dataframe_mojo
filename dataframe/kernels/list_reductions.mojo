@@ -133,12 +133,14 @@ struct _MomentJob(Job):
                 # median NaN) only when it is that common.
                 _sort_positions(order, p, 0, m)
                 var upper = values[unsafe_offset=scratch[m // 2]]
-                if m % 2 == 1:
+                var lower = values[unsafe_offset=scratch[(m - 1) // 2]]
+                if lower == upper:
+                    # Also two equal infinities, where the step below
+                    # would compute inf - inf.
                     out[unsafe_offset=i] = upper
                 else:
-                    out[unsafe_offset=i] = (
-                        values[unsafe_offset=scratch[m // 2 - 1]] + upper
-                    ) / 2
+                    # The linear quantile at 0.5, as every median reads.
+                    out[unsafe_offset=i] = lower + (upper - lower) * 0.5
                 ok[unsafe_offset=i] = True
                 continue
             if m <= self.ddof:

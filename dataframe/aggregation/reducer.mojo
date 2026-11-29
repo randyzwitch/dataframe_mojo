@@ -1008,7 +1008,9 @@ def quantile_in(
         return ordered[upper]
     if method == "nearest":
         return ordered[min(Int(floor(position + 0.5)), n - 1)]
-    if lower == upper or fraction == 0:
+    # Two equal values give that value: interpolating between two equal
+    # infinities would compute inf - inf, which is NaN.
+    if lower == upper or fraction == 0 or ordered[lower] == ordered[upper]:
         return ordered[lower]
     if method == "midpoint":
         return (ordered[lower] + ordered[upper]) / 2
