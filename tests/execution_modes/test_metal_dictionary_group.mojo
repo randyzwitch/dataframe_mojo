@@ -802,3 +802,25 @@ def test_metal_chunk_local_dictionary_domains() raises:
             _ = execute_dictionary_group(
                 query, plan_dictionary_group(query).value(), True
             )
+
+
+def test_metal_mixed_dictionary_union_capacity() raises:
+    from dataframe_metal.dictionary_domain import group_dictionary_domain
+    from dataframe_metal.group_layout import GENERAL_GROUP_LIMIT
+
+    var labels = List[String](capacity=GENERAL_GROUP_LIMIT - 1)
+    for i in range(GENERAL_GROUP_LIMIT - 1):
+        labels.append(String(i))
+    var full = _coded_key("k", labels^, [0], [True])
+    var shared = _coded_key("k", ["1"], [0], [True])
+    var extra = _coded_key("k", ["new"], [0], [True])
+    var admitted = group_dictionary_domain(
+        Series._from_chunks([full.copy(), shared^])
+    )
+    assert_true(Bool(admitted))
+    assert_equal(
+        len(admitted.value()[0].dictionary()[]), GENERAL_GROUP_LIMIT - 1
+    )
+    assert_false(
+        Bool(group_dictionary_domain(Series._from_chunks([full^, extra^])))
+    )

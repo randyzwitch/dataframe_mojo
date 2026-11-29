@@ -433,11 +433,11 @@ def execute_dictionary_sum[
         var shared_output = (sparse or fused) and zero_copy
         # Independent views only occur on the wrapped path. Keep immutable
         # metadata behind the sparse controls in the same budgeted allocation.
-        var lookup = List[UInt32]()
+        var lookup_words = 0
         for mapping in maps:
-            lookup.extend(mapping.values)
+            lookup_words += len(mapping.values)
         var pairs = span_count // 2 if fused and zero_copy and not maps else 0
-        var size = (words + pairs * FUSED_PAIR_WORDS + len(lookup)) * 4
+        var size = (words + pairs * FUSED_PAIR_WORDS + lookup_words) * 4
         var page = 1
         if shared_output:
             page = Int(external_call["getpagesize", Int32]())
@@ -453,7 +453,9 @@ def execute_dictionary_sum[
                 size // 4,
             )
         else:
-            state = ctx.enqueue_create_buffer[DType.uint32](words + len(lookup))
+            state = ctx.enqueue_create_buffer[DType.uint32](
+                words + lookup_words
+            )
             host = List[UInt32](length=words, fill=0)
             address = Int(host.unsafe_ptr())
         comptime if fused:
@@ -489,13 +491,17 @@ def execute_dictionary_sum[
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            if lookup:
-                var tail = state.create_sub_buffer[DType.uint32](
-                    words, len(lookup)
-                )
-                ctx.enqueue_copy(tail, lookup.unsafe_ptr())
-                scope.record_upload(len(lookup) * 4)
-            if pairs or lookup:
+            var offset = words
+            for mapping in maps:
+                var count = len(mapping.values)
+                if count:
+                    var tail = state.create_sub_buffer[DType.uint32](
+                        offset, count
+                    )
+                    ctx.enqueue_copy(tail, mapping.values.unsafe_ptr())
+                    scope.record_upload(count * 4)
+                    offset += count
+            if pairs or lookup_words:
                 ctx.enqueue_memset(
                     state.create_sub_buffer[DType.uint32](0, words), UInt32(0)
                 )

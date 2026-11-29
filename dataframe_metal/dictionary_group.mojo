@@ -146,6 +146,11 @@ def plan_dictionary_group(
         maps.append(domain[1].copy())
     if not translated:
         maps.clear()
+    elif len(maps) == 2 and len(maps[0].values) + len(maps[1].values) >= Int(
+        UInt32.MAX
+    ):
+        # The lookup offset occupies the low 32 bits of a device descriptor.
+        return None
     return DictionaryGroup(
         keys.copy(),
         inputs^,
