@@ -117,14 +117,46 @@ def group_order(first: List[UInt32]) -> List[Int]:
 
 
 def group_order_words(first: Span[UInt32, _]) -> List[Int]:
-    """Order only discovered slots; never inspect input key values."""
+    """Order occupied slots by unsigned first row, retaining slot order on ties."""
     var order = List[Int]()
+    var lowest = UInt32.MAX
+    var highest = UInt32(0)
     for slot in range(len(first)):
-        if first[slot] != UInt32.MAX:
+        var row = first[slot]
+        if row != UInt32.MAX:
             order.append(slot)
+            lowest = min(lowest, row)
+            highest = max(highest, row)
 
     def before(a: Int, b: Int) {imm first} -> Bool:
         return first[a] < first[b]
 
-    sort[stable=True](order, before)
+    # For fewer entries than a byte histogram, keep the small comparison sort.
+    if len(order) < 256:
+        sort[stable=True](order, before)
+        return order^
+
+    # Stable low-to-high byte passes stop at the highest differing bit.
+    # Scratch scales with occupied slots even if first-row positions are sparse.
+    var differing = lowest ^ highest
+    var scratch = List[Int](length=len(order), fill=0)
+    var shift = UInt32(0)
+    while differing:
+        var offsets = List[Int](length=256, fill=0)
+        for slot in order:
+            offsets[Int((first[slot] >> shift) & 255)] += 1
+        var pos = 0
+        for digit in range(256):
+            var count = offsets[digit]
+            offsets[digit] = pos
+            pos += count
+        for slot in order:
+            var digit = Int((first[slot] >> shift) & 255)
+            scratch[offsets[digit]] = slot
+            offsets[digit] += 1
+        var old = order^
+        order = scratch^
+        scratch = old^
+        differing >>= 8
+        shift += 8
     return order^
