@@ -917,7 +917,8 @@ struct JoinBuildSink(Sink):
         var seen = self.seen[k]
         comptime for d in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[d]
-            comptime if not D.is_floating_point():
+            # 128-bit keys have no 64-bit range: they hash.
+            comptime if not D.is_floating_point() and D != DType.int128:
                 if key._data.isa[Column[Scalar[D]]]():
                     var values = key._data[Column[Scalar[D]]]._ptr()
                     for i in range(len(key)):
@@ -1390,7 +1391,7 @@ def _perfect_slots(
         return None
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if not D.is_floating_point():
+        comptime if not D.is_floating_point() and D != DType.int128:
             if physical == physical_of[D]():
                 var size = Int(span) + 1
                 slots = List[UInt32](unsafe_uninit_length=size)
@@ -1463,7 +1464,7 @@ def _perfect_heads[
     var limit = UInt64(span)
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if not D.is_floating_point():
+        comptime if not D.is_floating_point() and D != DType.int128:
             if key._data.isa[Column[Scalar[D]]]():
                 var values = key._data[Column[Scalar[D]]]._ptr()
                 for i in range(count):

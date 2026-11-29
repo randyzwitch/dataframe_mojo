@@ -134,7 +134,8 @@ def _hash_column[
 
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        if series._data.isa[Column[Scalar[D]]]():
+        # 128-bit integers fold both halves (below), not a 64-bit word.
+        if D != DType.int128 and series._data.isa[Column[Scalar[D]]]():
             ref column = series._data[Column[Scalar[D]]]
             comptime if not D.is_floating_point():
                 var values = column._ptr()

@@ -210,6 +210,9 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
     def float32(self) raises -> Float32:
         return self.numeric[DType.float32]()
 
+    def int128(self) raises -> Int128:
+        return self.numeric[DType.int128]()
+
     def bool(self) raises -> Bool:
         self._check(DataType.BOOL)
         return self._bool

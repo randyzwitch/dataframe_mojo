@@ -18,12 +18,14 @@ from dataframe.storage.column import _count_valid as _valid_count
 from dataframe.storage.string import StringColumn, escape_bytes
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.decimal import (
+    add_total,
     check_limit,
     decimal_mean,
     pow10,
     precision_limit,
 )
 from dataframe.series import Series
+from dataframe.checked import wide_mul
 from dataframe.expr import (
     SUM,
     COUNT,
@@ -329,8 +331,9 @@ def _sum_decimal_rows[
             if nulls and not _validity_at(bits, bit_offset + row):
                 continue
             comptime if D == DType.int128:
-                total = check_limit(
-                    total + data.unsafe_offset(row)[].cast[DType.int128](),
+                total = add_total(
+                    total,
+                    data.unsafe_offset(row)[].cast[DType.int128](),
                     limit,
                     dtype,
                 )
@@ -338,8 +341,8 @@ def _sum_decimal_rows[
                 total += data.unsafe_offset(row)[].cast[DType.int128]()
             count += 1
         comptime if D == DType.int128:
-            totals[unsafe_offset=g - first] = check_limit(
-                totals[unsafe_offset=g - first] + total, limit, dtype
+            totals[unsafe_offset=g - first] = add_total(
+                totals[unsafe_offset=g - first], total, limit, dtype
             )
         else:
             totals[unsafe_offset=g - first] += total
@@ -398,9 +401,17 @@ def _sum_ints[
             state.count += 1
 
 
-def _checked_product(a: Int128, b: Int128, unsigned: Bool) raises -> Int128:
-    """a * b, raising when it leaves Int64 (or UInt64 when `unsigned`);
-    both factors are within 64 bits, so the bound test cannot overflow."""
+def _checked_product(
+    a: Int128, b: Int128, unsigned: Bool, wide: Bool = False
+) raises -> Int128:
+    """a * b, raising when it leaves Int64 (or UInt64 when `unsigned`, or
+    Int128 when `wide`); both factors of a narrow product are within 64
+    bits, so the bound test cannot overflow."""
+    if wide:
+        var product = wide_mul(a, b)
+        if product[1]:
+            raise Error("Int128 product overflow")
+        return product[0]
     var widest = UInt64.MAX.cast[DType.int128]()
     var high = widest if unsigned else Int64.MAX.cast[DType.int128]()
     var low = Int128(0) if unsigned else Int64.MIN.cast[DType.int128]()
@@ -720,7 +731,15 @@ def _float_values(chunk: Series) raises -> Tuple[List[Float64], List[Bool]]:
     raise Error("expected a numeric column")
 
 
+def _wide(dtype: DataType) -> Bool:
+    """Whether a state holds 128-bit integers: a decimal's unscaled values
+    or Int128 values, which no Int64 state holds."""
+    return dtype.is_decimal() or dtype == DataType.INT128
+
+
 def _state_type(dtype: DataType) -> DataType:
+    if dtype == DataType.INT128:
+        return dtype
     if dtype.is_integer():
         return DataType.INT64
     if dtype.is_float():
@@ -763,7 +782,10 @@ def _canonical(chunk: Series) raises -> Series:
     Float64; exact in every case."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if D != DType.int64 and D != DType.float64:
+        # Int128 keeps 128-bit states and is never narrowed.
+        comptime if (
+            D != DType.int64 and D != DType.float64 and D != DType.int128
+        ):
             if chunk._data.isa[Column[Scalar[D]]]():
                 ref column = chunk._data[Column[Scalar[D]]]
                 var valid = List[Bool](capacity=len(column))
@@ -1313,7 +1335,7 @@ struct Reducer(Movable):
             # bits are read as they are, never widened (`_sum_bools`).
             self.input = DataType.UINT32
             self.logical = DataType.UINT32
-        self.dtype = self.logical if self.logical.is_decimal() else _state_type(
+        self.dtype = self.logical if _wide(self.logical) else _state_type(
             self.input
         )
         if self.dtype.is_decimal() and (
@@ -1378,7 +1400,7 @@ struct Reducer(Movable):
             length=n if picking and is_float else 0, fill=0
         )
         self.decimals = List[Int128](
-            length=n if (picking or summing) and self.dtype.is_decimal() else 0,
+            length=n if (picking or summing) and _wide(self.dtype) else 0,
             fill=0,
         )
         self.bools = List[Bool](
@@ -1415,6 +1437,7 @@ struct Reducer(Movable):
             and (
                 input_dtype.physical() == DataType.STRING
                 or input_dtype.is_nested()
+                or input_dtype == DataType.INT128
             ) else 0,
             fill=Dict[String, Bool](),
         )
@@ -1438,7 +1461,7 @@ struct Reducer(Movable):
             length=n if mode_ints else 0, fill=Dict[Int64, Int64]()
         )
         self.mode_decimals = List[Dict[Int128, Int64]](
-            length=n if mode and self.dtype.is_decimal() else 0,
+            length=n if mode and _wide(self.dtype) else 0,
             fill=Dict[Int128, Int64](),
         )
         self.mode_floats = List[Dict[UInt64, Int64]](
@@ -1486,8 +1509,8 @@ struct Reducer(Movable):
         var n = last - first
         var at = Pointer[Scalar[I], MutAnyOrigin](unsafe_from_address=offsets)
         var members = Pointer[Scalar[I], MutAnyOrigin](unsafe_from_address=rows)
-        if values.dtype().is_decimal():
-            if not self.dtype.is_decimal() or len(self.decimals) < n:
+        if _wide(values.dtype()):
+            if not _wide(self.dtype) or len(self.decimals) < n:
                 return False
             comptime for k in range(3):
                 comptime D = (DType.int32, DType.int64, DType.int128)[k]
@@ -1504,7 +1527,7 @@ struct Reducer(Movable):
                     )
                     return True
             return False
-        if self.logical.is_decimal():
+        if _wide(self.logical):
             return False
         comptime for k in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[k]
@@ -1553,7 +1576,7 @@ struct Reducer(Movable):
             self.op != SUM
             or values.is_chunked()
             or values.null_count() > 0
-            or self.logical.is_decimal()
+            or _wide(self.logical)
             or self.input != self.dtype
         ):
             return None
@@ -1673,6 +1696,11 @@ struct Reducer(Movable):
         if self.op == N_UNIQUE and chunk.dtype().is_decimal():
             self._update(_decimal_keys(chunk), offset, grouped, groups)
             return
+        if self.op == N_UNIQUE and chunk.dtype() == DataType.INT128:
+            # Counted by their decimal text, equal exactly when the values
+            # are.
+            self._update(chunk.cast(DataType.STRING), offset, grouped, groups)
+            return
         if self.op == N_UNIQUE and chunk.dtype().is_nested():
             # Lists and structs are counted by their key bytes, equal
             # exactly when the values are, written as printable text so a
@@ -1724,7 +1752,7 @@ struct Reducer(Movable):
             self.update(chunk._decimal128(), offset, grouped, groups)
             return
         if (self.op == STD or self.op == VAR) and (
-            self.input == DataType.UINT64 or chunk.dtype().is_decimal()
+            self.input == DataType.UINT64 or _wide(chunk.dtype())
         ):
             # Ordering uses biased Int64 keys for UInt64, but converting
             # those keys to Float64 destroys variance among small values.
@@ -1747,7 +1775,7 @@ struct Reducer(Movable):
                         floats[0][i]
                     )
             return
-        if self.logical.is_decimal():
+        if _wide(self.logical):
             self._update(chunk, offset, grouped, groups)
             return
         if self.input == self.dtype:
@@ -1800,6 +1828,7 @@ struct Reducer(Movable):
         elif values._data.isa[BoolColumn]():
             values = values.cast(DataType.INT64)
         var unsigned = self.logical.product_type() == DataType.UINT64
+        var wide_product = self.logical.product_type() == DataType.INT128
         comptime for k in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[k]
             if values._data.isa[Column[Scalar[D]]]():
@@ -1817,6 +1846,7 @@ struct Reducer(Movable):
                             self.int_products[g],
                             column._get(i).cast[DType.int128](),
                             unsigned,
+                            wide_product,
                         )
                 return
         raise Error("product requires a numeric expression")
@@ -1904,10 +1934,10 @@ struct Reducer(Movable):
             self._update_vector_bools(format, count, valid, groups)
             return
         var floating = dtype.is_float()
-        var decimal = dtype.is_decimal()
+        var decimal = _wide(dtype)
         if (
             op in [STD, VAR, SKEW, KURTOSIS, MEDIAN, QUANTILE]
-            or (op == PRODUCT and (floating or decimal))
+            or (op == PRODUCT and (floating or dtype.is_decimal()))
             or ((op == SUM or op == MEAN) and floating)
             or ((op == MIN or op == MAX or op == MODE) and floating)
         ):
@@ -1921,16 +1951,22 @@ struct Reducer(Movable):
                 # under 10^18 cannot carry a 128-bit total past 10^38
                 # before 10^20 rows. A 128-bit one is held to the
                 # result's precision on every add.
-                var checked = dtype.decimal_width() == 128
+                var checked = dtype.decimal_width() == 128 or (
+                    dtype == DataType.INT128
+                )
                 var limit = precision_limit(self.dtype.precision())
                 if grouped:
                     for i in range(count):
                         if not valid[i]:
                             continue
                         var g = ids[unsafe_offset=i]
-                        var total = self.decimals[g] + wide[i]
+                        var total: Int128
                         if checked:
-                            total = check_limit(total, limit, self.dtype)
+                            total = add_total(
+                                self.decimals[g], wide[i], limit, self.dtype
+                            )
+                        else:
+                            total = self.decimals[g] + wide[i]
                         self.decimals[g] = total
                         self.counts[g] += 1
                     return
@@ -1939,9 +1975,10 @@ struct Reducer(Movable):
                 for i in range(count):
                     if not valid[i]:
                         continue
-                    total = total + wide[i]
                     if checked:
-                        total = check_limit(total, limit, self.dtype)
+                        total = add_total(total, wide[i], limit, self.dtype)
+                    else:
+                        total = total + wide[i]
                     seen += 1
                 self.decimals[0] = total
                 self.counts[0] += Int64(seen)
@@ -1965,11 +2002,12 @@ struct Reducer(Movable):
             return
         if op == PRODUCT:
             var unsigned = self.logical.product_type() == DataType.UINT64
+            var wide_product = self.logical.product_type() == DataType.INT128
             for i in range(count):
                 if valid[i]:
                     var g = ids[unsafe_offset=i] if grouped else 0
                     self.int_products[g] = _checked_product(
-                        self.int_products[g], wide[i], unsigned
+                        self.int_products[g], wide[i], unsigned, wide_product
                     )
             return
         if decimal:
@@ -2266,7 +2304,7 @@ struct Reducer(Movable):
         elif op == LEN:
             for i in range(len(chunk)):
                 self.counts[_group(grouped, groups, offset + i)] += 1
-        elif (op == SUM or op == MEAN) and self.dtype.is_decimal():
+        elif (op == SUM or op == MEAN) and _wide(self.dtype):
             ref column = chunk._data[Column[Int128]]
             var limit = precision_limit(self.dtype.precision())
             var sums = self.decimals.unsafe_ptr()
@@ -2280,8 +2318,9 @@ struct Reducer(Movable):
                 var ids = groups.unsafe_ptr().unsafe_offset(offset)
                 for i in range(len(column)):
                     var g = ids[unsafe_offset=i] if grouped else 0
-                    sums[unsafe_offset=g] = check_limit(
-                        sums[unsafe_offset=g] + values[unsafe_offset=i],
+                    sums[unsafe_offset=g] = add_total(
+                        sums[unsafe_offset=g],
+                        values[unsafe_offset=i],
                         limit,
                         self.dtype,
                     )
@@ -2290,8 +2329,9 @@ struct Reducer(Movable):
                 for i in range(len(column)):
                     if column._valid(i):
                         var g = _group(grouped, groups, offset + i)
-                        sums[unsafe_offset=g] = check_limit(
-                            sums[unsafe_offset=g] + column._get(i),
+                        sums[unsafe_offset=g] = add_total(
+                            sums[unsafe_offset=g],
+                            column._get(i),
                             limit,
                             self.dtype,
                         )
@@ -2519,7 +2559,7 @@ struct Reducer(Movable):
         """Track the first best value and its index within each group, and
         the first NaN, which counts only when a group has nothing else."""
         var is_max = self.op == ARG_MAX
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             # Decimal32/64 inputs are widened by update(), preserving their
             # exact scaled integer order without converting through Float64.
             ref column = chunk._data[Column[Int128]]
@@ -2614,7 +2654,7 @@ struct Reducer(Movable):
     def _update_mode(
         mut self, chunk: Series, offset: Int, grouped: Bool, groups: List[Int]
     ) raises:
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             ref column = chunk._data[Column[Int128]]
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
@@ -2668,7 +2708,7 @@ struct Reducer(Movable):
 
     def _better(self, other: Self, g: Int, source: Int, is_max: Bool) -> Bool:
         """Whether other's value for `source` strictly beats ours for `g`."""
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             return (
                 other.decimals[source]
                 > self.decimals[g] if is_max else other.decimals[source]
@@ -2768,13 +2808,15 @@ struct Reducer(Movable):
                         self.int_products[g],
                         other.int_products[source],
                         self.logical.product_type() == DataType.UINT64,
+                        self.logical.product_type() == DataType.INT128,
                     )
                 else:
                     self.float_products[g] *= other.float_products[source]
             elif op == SUM or op == MEAN:
-                if self.dtype.is_decimal():
-                    self.decimals[g] = check_limit(
-                        self.decimals[g] + other.decimals[source],
+                if _wide(self.dtype):
+                    self.decimals[g] = add_total(
+                        self.decimals[g],
+                        other.decimals[source],
                         limit,
                         self.dtype,
                     )
@@ -2812,7 +2854,7 @@ struct Reducer(Movable):
                     self.comoments[g].merge(other.comoments[source])
             elif op == MODE or op == VALUE_COUNTS:
                 self.mode_nulls[g] += other.mode_nulls[source]
-                if self.dtype.is_decimal():
+                if _wide(self.dtype):
                     for item in other.mode_decimals[source].items():
                         self.mode_decimals[g][item.key] = (
                             self.mode_decimals[g].get(item.key, 0) + item.value
@@ -2871,7 +2913,7 @@ struct Reducer(Movable):
                     continue
                 var take = not self.seen[g]
                 if not take:
-                    if self.dtype.is_decimal():
+                    if _wide(self.dtype):
                         take = (
                             other.decimals[source]
                             > self.decimals[g] if is_max else other.decimals[
@@ -2920,7 +2962,7 @@ struct Reducer(Movable):
                 self.nested_base << 32
             )
             return
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             self.decimals[g] = other.decimals[source]
         elif self.dtype == DataType.INT64:
             self.ints[g] = other.ints[source]
@@ -3049,6 +3091,8 @@ struct Reducer(Movable):
             # Never null: an empty or all-null group's product is 1.
             var dtype = self.logical.product_type()
             if len(self.int_products) > 0:
+                if dtype == DataType.INT128:
+                    return Series("", Column[Int128](self.int_products.copy()))
                 if dtype == DataType.UINT64:
                     var unsigned = List[UInt64](capacity=self.group_count)
                     for value in self.int_products:
@@ -3077,7 +3121,7 @@ struct Reducer(Movable):
             or op == COV
         ):
             return self._finish()
-        if self.logical.is_decimal():
+        if _wide(self.logical):
             return self._finish()
         if self.input == self.dtype:
             return self._finish()
@@ -3105,7 +3149,7 @@ struct Reducer(Movable):
         offsets.append(0)
         var total = 0
         var child: Series
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             var values = List[Int128]()
             var valid = List[Bool]()
             for g in range(n):
@@ -3242,7 +3286,7 @@ struct Reducer(Movable):
             var keys_f = List[Float64]()
             var keys_s = List[String]()
             var key_counts = List[Int64]()
-            if self.dtype.is_decimal():
+            if _wide(self.dtype):
                 for key in self.mode_decimals[g].keys():
                     keys_d.append(key)
                 sort(keys_d)
@@ -3329,7 +3373,7 @@ struct Reducer(Movable):
                 totals.append(total)
             offsets.append(Int64(len(counts)))
         var values: Series
-        if self.dtype.is_decimal():
+        if _wide(self.dtype):
             values = self._decimal_distribution(values_d^, valid.copy())
         elif self._mode_ints():
             if self.input == DataType.BOOL:
@@ -3454,7 +3498,7 @@ struct Reducer(Movable):
             return Series("", Column[Float64](output^, valid))
         if op == COUNT or op == NULL_COUNT or op == LEN:
             return Series("", Column[Int64](self.counts.copy()))
-        if op == MEAN and self.dtype.is_decimal():
+        if op == MEAN and _wide(self.dtype):
             var means = List[Float64](length=n, fill=0)
             for g in range(n):
                 valid[g] = self.counts[g] > 0
@@ -3463,7 +3507,7 @@ struct Reducer(Movable):
                         self.decimals[g], self.counts[g], self.dtype.scale()
                     )
             return Series("", Column[Float64](means^, valid))
-        if op == SUM and self.dtype.is_decimal():
+        if op == SUM and _wide(self.dtype):
             var decimal_valid = List[Bool](length=n, fill=False)
             for g in range(n):
                 decimal_valid[g] = self.counts[g] >= Int64(self.min_count)
@@ -3551,7 +3595,7 @@ struct Reducer(Movable):
             var picked = op == FIRST or op == LAST
             for g in range(n):
                 valid[g] = self.seen[g] and (not picked or self.picked_valid[g])
-            if self.dtype.is_decimal():
+            if _wide(self.dtype):
                 var width = self.logical.decimal_width()
                 if width == 64:
                     var narrow = List[Int64](capacity=n)

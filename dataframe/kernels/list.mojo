@@ -4,6 +4,7 @@ result, and a null struct row makes every field null."""
 from std.math import isnan
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, _append_validity
+from dataframe.checked import wide_add
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.expr import (
     LIST_CONTAINS,
@@ -307,7 +308,23 @@ def _reduce(lists: ListColumn, op: Int) raises -> Series:
                     means.append(total / Float64(count) if count > 0 else 0)
                 return Series("", Column[Float64](means^, valid))
             if op == LIST_SUM:
-                comptime if D == DType.float32 or D == DType.float64:
+                comptime if D == DType.int128:
+                    # No wider type: totals are checked for overflow.
+                    var sums = List[Int128](capacity=n)
+                    for i in range(n):
+                        var total = Int128(0)
+                        for r in range(lists._start(i), lists._end(i)):
+                            if column._valid(r):
+                                var added = wide_add(
+                                    total, rebind[Int128](column._get(r))
+                                )
+                                if added[1]:
+                                    raise Error("int128 list sum overflow")
+                                total = added[0]
+                        valid.append(lists._valid(i))
+                        sums.append(total)
+                    return Series("", Column[Int128](sums^, valid))
+                elif D == DType.float32 or D == DType.float64:
                     var sums = List[Scalar[D]](capacity=n)
                     for i in range(n):
                         var total = Scalar[D](0)

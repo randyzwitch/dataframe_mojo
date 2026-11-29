@@ -2527,10 +2527,8 @@ struct ChunkMerge(Movable):
         for part in parts:
             if part.is_constant():
                 return None
-        comptime for d in range(len(NUMERIC_DTYPES) + 1):
-            comptime D = NUMERIC_DTYPES[d] if d < len(
-                NUMERIC_DTYPES
-            ) else DType.int128
+        comptime for d in range(len(NUMERIC_DTYPES)):
+            comptime D = NUMERIC_DTYPES[d]
             if parts[0]._data.isa[Column[Scalar[D]]]():
                 var starts = List[Int](capacity=len(parts))
                 var total = 0
@@ -2582,10 +2580,8 @@ struct ChunkMerge(Movable):
 
     def copy_rows(self, lo: Int, hi: Int) raises:
         """Output rows [lo, hi), `lo` a multiple of 64."""
-        comptime for d in range(len(NUMERIC_DTYPES) + 1):
-            comptime D = NUMERIC_DTYPES[d] if d < len(
-                NUMERIC_DTYPES
-            ) else DType.int128
+        comptime for d in range(len(NUMERIC_DTYPES)):
+            comptime D = NUMERIC_DTYPES[d]
             if self.parts[0]._data.isa[Column[Scalar[D]]]():
                 var columns = List[Column[Scalar[D]]](capacity=len(self.parts))
                 for part in self.parts:

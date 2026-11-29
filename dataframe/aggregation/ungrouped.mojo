@@ -67,7 +67,7 @@ from dataframe.aggregation.state import (
     _StreamReduction,
     table_specs,
 )
-from dataframe.decimal import check_limit, precision_limit
+from dataframe.decimal import add_total, precision_limit
 from dataframe.expr import (
     COL,
     CORR,
@@ -1336,8 +1336,9 @@ def _decimal_update[
         var r = sel.get_index(i)
         if not all_valid and not validity.row_is_valid_unsafe(r):
             continue
-        total = check_limit(
-            total + values[unsafe_offset=r].cast[DType.int128](),
+        total = add_total(
+            total,
+            values[unsafe_offset=r].cast[DType.int128](),
             limit,
             slot.dtype,
         )

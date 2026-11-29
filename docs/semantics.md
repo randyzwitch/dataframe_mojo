@@ -7,7 +7,7 @@ case-sensitive. Empty names are allowed. Its row count is retained by projection
 even when no columns are selected. Explicit constructor height must match the
 columns. An unspecified height on a zero-column frame is zero.
 
-Supported dataframe logical types include signed and unsigned integer widths, Float32 and Float64, Bool, String, temporal and nested types, and `DataType.decimal(precision, scale)` for decimal128 fixed-point values. `Series.dtype()`, `DataFrame.dtypes()`, `Field.dtype`,
+Supported dataframe logical types include signed and unsigned integer widths (Int8 through Int128), Float32 and Float64, Bool, String, temporal and nested types, and `DataType.decimal(precision, scale)` for decimal128 fixed-point values. `Series.dtype()`, `DataFrame.dtypes()`, `Field.dtype`,
 `AnyValue.dtype()`, and `CsvField.dtype` return `DataType` values, which compare
 with `==` and print their canonical names (`int64`, `float64`, `bool`,
 `string`); `DataType.parse(name)` is the inverse, and `is_numeric`,
@@ -19,6 +19,9 @@ when expressions, `concat` and join keys combine them (rules in
 [Expressions: Binding and shape](expressions.md#binding-and-shape)); strings,
 booleans, temporal types and categoricals stay strict. Typed extraction
 (`item(...).int64()` and the like) raises on a mismatch.
+Int128 arithmetic is overflow-checked like the other integers. Arrow has no
+128-bit integer, so Arrow, IPC and Parquet export write Int128 as
+`decimal[38,0]` (same 16-byte layout), which reads back as that decimal.
 `Column[T]` is more general, but `Series` accepts only the four listed types.
 
 ## Nulls and access
@@ -280,8 +283,8 @@ different types matches by value: both are compared in the type that holds
 both (Int32 and UInt32 as Int64, Int64 and Float64 as Float64, decimals of two
 scales at a common decimal), and each output key column keeps its side's
 declared type, except the coalesced key of a `full` join, which mixes both
-sides and has the common type. UInt64 beside a signed key has no common type
-and raises. Other pairs must have the same dtype. Key lists must be nonempty
+sides and has the common type. UInt64 beside a signed key matches as
+Int128. Other pairs must have the same dtype. Key lists must be nonempty
 and equally long, and a left key may appear once. Null keys never match, including another null. Empty strings are ordinary
 keys. Float64 keys match structurally: every NaN matches every NaN, and `-0.0`
 matches `0.0`. Duplicate keys emit every matching pair.

@@ -72,6 +72,7 @@ structural: nulls equal nulls of the same dtype and NaN equals NaN.
 - `def uint32(self) -> UInt32`
 - `def uint64(self) -> UInt64`
 - `def float32(self) -> Float32`
+- `def int128(self) -> Int128`
 - `def bool(self) -> Bool`
 - `def string(self) -> String`
 - `def write_to(self, mut writer: T)`
@@ -582,8 +583,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
 
 A logical column type.
 
-Numeric: INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64,
-FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
+UINT64, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
 (nanoseconds since midnight), and datetime(unit, time_zone) /
 duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
 holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -681,7 +682,7 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def sum_type(self) -> Self`
   The result type of sum and cumulative sums: 8- and 16-bit integers widen to INT64, decimals to decimal(38) at their scale, and other types retain their type.
 - `def product_type(self) -> Self`
-  The result type of product and cum_prod: INT64 for Bool and integers up to 32 bits, which would soon overflow their own width; retain Int64, UInt64, and floating types. Decimal products use FLOAT64 because the product's scale may exceed the input scale.
+  The result type of product and cum_prod: INT64 for Bool and integers up to 32 bits, which would soon overflow their own width; retain Int64, Int128, UInt64, and floating types. Decimal products use FLOAT64 because the product's scale may exceed the input scale.
 - `def write_to(self, mut writer: T)`
 
 ## `date`
@@ -1812,6 +1813,10 @@ def lit(value: Float32) -> Expr
 
 ```mojo
 def lit(value: Float64) -> Expr
+```
+
+```mojo
+def lit(value: Int128) -> Expr
 ```
 
 ```mojo

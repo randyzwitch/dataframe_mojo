@@ -2,6 +2,7 @@
 from std.memory import ArcPointer
 from regex_mojo import Regex
 from dataframe.text.regex_adapter import compile_pattern, is_literal_pattern
+from dataframe.text.parse import parse_integer
 from .expr import (
     Expr,
     COL,
@@ -1535,7 +1536,7 @@ def _values_within(text: String, dtype: DataType) -> Optional[String]:
     for part in text.split(","):
         var value: Int128
         try:
-            value = Int128(atol(part))
+            value = parse_integer[DType.int128](part)
         except:
             continue
         if value < low or value > high:

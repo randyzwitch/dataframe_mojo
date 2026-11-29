@@ -32,7 +32,11 @@ from dataframe.aggregation.reducer import (
     reads_vectors,
 )
 from dataframe.categorical import decode
-from dataframe.decimal import check_limit, decimal_mean, precision_limit
+from dataframe.decimal import (
+    add_total,
+    decimal_mean,
+    precision_limit,
+)
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.nested import ListColumn
 from dataframe.storage.column import (
@@ -598,6 +602,10 @@ def _numeric_part(column: Series) -> Optional[Series]:
     var dtype = column.dtype()
     if dtype.is_decimal() or dtype.is_categorical() or dtype.is_nested():
         return None
+    if dtype.bit_width() == 128:
+        # 128-bit integers keep 128-bit states (`_K_WIDE_*`, or the
+        # reducer's).
+        return None
     var part = column.chunks()[
         0
     ].copy() if column.is_chunked() else column.copy()
@@ -635,11 +643,19 @@ def _slot_kind(spec: ReducerSpec, input: Series) -> Int:
             return _K_LOGIC
         if storage == _VALUE_STRING:
             return _K_STRING_MIN if spec.op == MIN else _K_STRING_MAX
-        if input.dtype().is_decimal() and _decimal_part(input):
+        if (
+            input.dtype().is_decimal() and _decimal_part(input)
+        ) or storage == _VALUE_WIDE:
             return _K_WIDE_MIN if spec.op == MIN else _K_WIDE_MAX
     if (spec.op == SUM or spec.op == MEAN) and input.dtype().is_decimal():
         var state = spec.make(0).dtype
         if state.is_decimal() and _decimal_part(input):
+            return _K_DECIMAL_SUM
+        return -1
+    if (spec.op == SUM or spec.op == MEAN) and storage == _VALUE_WIDE:
+        # Int128 totals: the same 128-bit total and count, checked for
+        # overflow instead of a precision.
+        if spec.make(0).dtype == DataType.INT128:
             return _K_DECIMAL_SUM
         return -1
     var part = _numeric_part(input)
@@ -1276,8 +1292,9 @@ def _update_decimal[
         var total = bitcast[DType.int128](
             (UInt128(at[unsafe_offset=1]) << 64) | UInt128(at[unsafe_offset=0])
         )
-        total = check_limit(
-            total + values[unsafe_offset=i].cast[DType.int128](),
+        total = add_total(
+            total,
+            values[unsafe_offset=i].cast[DType.int128](),
             limit,
             slot.dtype,
         )
@@ -1708,8 +1725,9 @@ def combine(slots: List[AggregateFunction], into: Int, other: Int) raises:
                 | UInt128(b[unsafe_offset=w])
             )
             var total = bitcast[DType.uint128](
-                check_limit(
-                    x + y,
+                add_total(
+                    x,
+                    y,
                     precision_limit(slots[s].dtype.precision()),
                     slots[s].dtype,
                 )
