@@ -422,6 +422,9 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Insert a column by position, returning a frame with shared buffers.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Self`
   Take every nth row from a nonnegative offset; n must be positive.
+- `def upsample(self, time_column: String, *, every: String, group_by: List[String] = List(), maintain_order: Bool = False) -> Self`
+  Insert rows for missing time steps: one row per step of a regular grid from the first time through the last, every `every` ("1d", "6h", "1mo"; "2i" for an integer time column). With `group_by`, each group gets its own grid from its own first and last time.
+- `def upsample(self, time_column: String, *, every: String, group_by: String, maintain_order: Bool = False) -> Self`
 - `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0)) -> Self`
   Prepend an Int64 row index starting at offset.
 - `def select(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
@@ -1543,6 +1546,9 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Fill nulls with a scalar value, choosing columns from this plan's schema: a with_columns of `col(c).fill_null(value)` for each selected column. Unknown subset names raise here, while the plan is built.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string; see the Expr overload.
+- `def upsample(self, time_column: String, *, every: String, group_by: List[String] = List(), maintain_order: Bool = False) -> Self`
+  Insert rows for missing time steps; see DataFrame.upsample. The arguments are checked against this plan's schema here; the rows' order is checked when it runs. Filters above it stay above it.
+- `def upsample(self, time_column: String, *, every: String, group_by: String, maintain_order: Bool = False) -> Self`
 - `def fill_nan(self, value: Expr) -> Self`
   Replace NaNs in floating columns; see DataFrame.fill_nan.
 - `def fill_nan(self, value: Float64) -> Self`

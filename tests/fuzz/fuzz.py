@@ -726,6 +726,18 @@ def to_pl_plan(p, srcs):
         return lf.with_row_index(p[2])
     if op == "unnest":
         return lf.unnest(p[2])
+    if op == "to_dummies":
+        # DataFrame-only in Polars (its output schema depends on values).
+        return lf.collect().to_dummies(
+            list(p[2][1:]), separator=p[3], drop_first=p[4], drop_nulls=p[5]
+        ).lazy()
+    if op == "transpose":
+        return lf.collect().transpose(include_header=p[2]).lazy()
+    if op == "upsample":
+        return lf.collect().upsample(
+            p[2], every=p[3], group_by=list(p[4][1:]) or None,
+            maintain_order=p[5],
+        ).lazy()
     if op == "rolling":
         # (rolling P INDEX PERIOD OFFSET CLOSED (list KEYS) (list AGGS))
         return lf.rolling(
@@ -1145,8 +1157,10 @@ class PlanGen:
         kinds = ["filter", "with_columns", "select", "group_by", "join", "sort",
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
-                 "time_window", "list_ops", "rolling_expr"]
-        weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3]
+                 "time_window", "list_ops", "rolling_expr", "to_dummies",
+                 "transpose", "upsample"]
+        weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
+                   2, 1, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1325,7 +1339,82 @@ class PlanGen:
             return self.time_window_step(plan, schema, ordered)
         if kind == "rolling_expr":
             return self.rolling_expr_step(plan, schema, ordered)
+        if kind == "to_dummies":
+            return self.to_dummies_step(plan, schema, ordered)
+        if kind == "transpose":
+            return self.transpose_step(plan, schema, ordered)
+        if kind == "upsample":
+            return self.upsample_step(plan, schema, ordered)
         return None
+
+    def to_dummies_step(self, plan, schema, ordered):
+        """to_dummies of columns with few values: booleans, categoricals,
+        and integers reduced modulo 3 first (a raw column could have
+        thousands of values, one output column each)."""
+        r = self.rng
+        g = Gen(r, schema, ordered)
+        cands = g.cols(lambda s: s in ("bool", "categorical") or is_int(s))
+        if not cands:
+            return None
+        picks = r.sample(cands, k=min(len(cands), r.choice([1, 1, 2])))
+        reduced = []
+        names = []
+        for c in picks:
+            if is_int(schema[c]):
+                name = g.name("d")
+                reduced.append(("alias", ("mod", ("col", c), 3), name))
+                names.append(name)
+            else:
+                names.append(c)
+        if reduced:
+            plan = ("with_columns", plan, ("list",) + tuple(reduced))
+        return (
+            "to_dummies", plan, ("list",) + tuple(names),
+            # Which value is first depends on the row order.
+            r.choice(["_", "_", ":"]), ordered and r.random() < 0.3,
+            r.random() < 0.3,
+        ), ordered
+
+    def transpose_step(self, plan, schema, ordered):
+        """transpose of the first rows of a few columns of one type: rows
+        become columns, so the row order must be defined."""
+        r = self.rng
+        if not ordered:
+            return None
+        g = Gen(r, schema, ordered)
+        specs = [s for s in set(schema.values())
+                 if s in INTS + FLOATS + ["bool", "string", "date", "datetime"]]
+        if not specs:
+            return None
+        spec = r.choice(sorted(specs))
+        cols = [n for n in schema if schema[n] == spec]
+        cols = r.sample(cols, k=min(len(cols), r.choice([1, 2, 3])))
+        plan = ("select", plan, ("list",) + tuple(("col", c) for c in cols))
+        plan = ("head", plan, r.choice([0, 1, 3, 12]))
+        return ("transpose", plan, r.random() < 0.5), True
+
+    def upsample_step(self, plan, schema, ordered):
+        """upsample over a Datetime axis made from a row index with some
+        rows filtered out, so the grid has gaps; its span stays a few
+        times the row count. Group keys are booleans (few groups, each
+        with its own grid over nearly the whole span)."""
+        r = self.rng
+        if not ordered or "t_up" in schema:
+            return None
+        if "i_ri" not in schema:
+            plan = ("with_row_index", plan, "i_ri")
+            schema = dict(schema, i_ri=None)
+        g = Gen(r, schema, ordered)
+        minutes = r.choice([1, 2, 3])
+        axis = ("cast", ("col", "i_ri"), "int64", False)
+        axis = ("cast", ("mul", axis, minutes * 60000000), "datetime", False)
+        plan = ("with_columns", plan, ("list", ("alias", axis, "t_up")))
+        gap = ("mod", ("cast", ("col", "i_ri"), "int64", False), r.choice([2, 3, 5]))
+        plan = ("filter", plan, ("ne", gap, 1))
+        keys = g.cols(lambda s: s == "bool")
+        ks = r.sample(keys, k=min(len(keys), r.choice([0, 0, 1])))
+        every = r.choice(["1m", "2m", "3m", "5m", "1h"])
+        return ("upsample", plan, "t_up", every, ("list",) + tuple(ks), True), True
 
     def join_where_step(self, plan, schema, right, rschema):
         """join_where with one to three comparisons of a left and a right

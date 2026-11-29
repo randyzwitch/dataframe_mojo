@@ -4,6 +4,7 @@ from dataframe.aggregation.expressions import count_rows_by
 from dataframe.io.file_sources import has_pattern, resolve_paths
 from dataframe.io.dataset_options import DatasetOptions, DatasetSpec
 from dataframe.io.sinks import FileSink
+from dataframe.time.upsample import check_upsample
 from dataframe.promotion import common_type
 from dataframe.planning.node_builders import (
     _aggregate_node,
@@ -12,6 +13,7 @@ from dataframe.planning.node_builders import (
     _dynamic_window_node,
     _explode_node,
     _fill_null_strategy_node,
+    _upsample_node,
     _filter_node,
     _frame_scan_node,
     _gather_every_node,
@@ -1084,6 +1086,42 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             _fill_null_strategy_node(
                 strategy=strategy, limit=run_limit, subset=subset
             )
+        )
+
+    def upsample(
+        self,
+        time_column: String,
+        *,
+        every: String,
+        group_by: List[String] = List[String](),
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Insert rows for missing time steps; see DataFrame.upsample. The
+        arguments are checked against this plan's schema here; the rows'
+        order is checked when it runs. Filters above it stay above it."""
+        check_upsample(self._input_schema(), time_column, every, group_by)
+        return self._push(
+            _upsample_node(
+                time_column=time_column,
+                every=every,
+                group_by=group_by,
+                maintain_order=maintain_order,
+            )
+        )
+
+    def upsample(
+        self,
+        time_column: String,
+        *,
+        every: String,
+        group_by: String,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        return self.upsample(
+            time_column,
+            every=every,
+            group_by=[group_by],
+            maintain_order=maintain_order,
         )
 
     def fill_nan(self, value: Float64) raises -> Self:
