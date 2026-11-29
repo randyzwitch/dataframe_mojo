@@ -307,3 +307,73 @@ def test_metal_numeric_shared_group_state_survives_capacity_retry() raises:
                 # Only the first 512-slot attempt copied output back. Replay wrote
                 # its large table directly into CPU-visible storage.
                 assert_equal(copied, Int64(4 * (2 * 512 + 512 * 2 * 32 + 4)))
+
+
+# requires: metal
+def test_large_shared_numeric_finish_owns_pages_through_worker_faults() raises:
+    from dataframe.parallel import in_shared_task, set_shared_task
+    from dataframe_metal.accelerator.gpu.target import METAL_TARGET
+    from std.testing import assert_raises
+
+    comptime if METAL_TARGET:
+        comptime groups = 16384
+        for overflow in [False, True]:
+            var keys = List[Int32](capacity=groups * 2)
+            var wide = List[Int64](capacity=groups * 2)
+            var narrow = List[Int32](capacity=groups * 2)
+            for i in range(groups * 2):
+                var g = i % groups
+                keys.append(Int32((g * 7919) % groups - groups // 2))
+                wide.append(
+                    (Int64.MAX if i < groups else Int64(1)) if overflow
+                    and g == groups - 1 else Int64(g - 7001)
+                )
+                narrow.append(Int32(g % 13))
+            var frame = DataFrame(
+                [
+                    Series("k", Column[Int32](keys^)),
+                    Series("v", Column[Int64](wide^)),
+                    Series("w", Column[Int32](narrow^)),
+                ]
+            )
+            var query = (
+                frame.lazy()
+                .group_by("k", maintain_order=True)
+                .agg([col("v").sum().alias("net"), col("w").count().alias("n")])
+            )
+            var matched = plan_grouped(query)
+            var plan = matched.take()
+            for nested in [False, True]:
+                var scope = Scope(service=shared_service())
+                var timings = HandoffTimings()
+                var partials = scan_chunked_numeric(
+                    plan, frame, scope, True, timings
+                )
+                assert_true(scope.info()[0] > 0)
+                var was_shared = in_shared_task()
+                set_shared_task(nested or was_shared)
+                try:
+                    if overflow:
+                        with assert_raises(
+                            contains="int64 expression sum overflow"
+                        ):
+                            _ = finish_numeric_groups(plan, frame, partials^)
+                    else:
+                        var answer = finish_numeric_groups(
+                            plan, frame, partials^
+                        )
+                        assert_equal(answer.height(), groups)
+                        var k = answer.column("k").numeric[DType.int32]()
+                        var v = answer.column("net").numeric[DType.int64]()
+                        var n = answer.column("n").numeric[DType.int64]()
+                        for g in range(groups):
+                            assert_equal(
+                                k.value(g),
+                                Int32((g * 7919) % groups - groups // 2),
+                            )
+                            assert_equal(v.value(g), Int64(2 * (g - 7001)))
+                            assert_equal(n.value(g), Int64(2))
+                finally:
+                    set_shared_task(was_shared)
+                assert_equal(scope.info()[0], 0)
+                scope.mark_success()
