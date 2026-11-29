@@ -90,6 +90,7 @@ def pl_dtype(spec):
         "float64": pl.Float64,
         "bool": pl.Boolean,
         "string": pl.String,
+        "binary": pl.Binary,
         "categorical": pl.Categorical,
         "date": pl.Date,
         "datetime": pl.Datetime("us"),
@@ -488,6 +489,14 @@ def to_pl_expr(e, types):
         return E(1).over(
             keys or None, order_by=order, descending=e[4], nulls_last=e[5]
         )
+    if op == "bin.size":
+        return E(1).bin.size()
+    if op in ("bin.contains", "bin.starts_with", "bin.ends_with"):
+        return getattr(E(1).bin, op[4:])(e[2].encode("utf-8"))
+    if op == "bin.slice":
+        return E(1).bin.slice(e[2], None if e[3] < 0 else e[3])
+    if op == "bin.encode":
+        return E(1).bin.encode(e[2])
     if op == "str.starts_with":
         return E(1).cast(pl.String).str.starts_with(e[2])
     if op == "str.ends_with":
@@ -646,6 +655,8 @@ def expr_type(e, types):
         return "float32" if a == "float32" else "float64"
     if op == "when":
         return expr_type(e[2], types)
+    if op == "bin.size":
+        return "uint32"
     return None
 
 
@@ -807,6 +818,13 @@ class Gen:
     def numeric(self, depth=0):
         """(expr, spec) of a row-valued numeric expression."""
         r = self.rng
+        strings = self.cols(lambda s: s == "string")
+        if strings and r.random() < 0.05:
+            # Bytes of the text, read through bin().
+            raw = ("cast", ("col", r.choice(strings)), "binary", True)
+            if r.random() < 0.5:
+                raw = ("bin.slice", raw, r.randint(-2, 2), r.choice([-1, 1, 3]))
+            return ("bin.size", raw), "uint32"
         cs = self.cols(is_numeric)
         if not cs:
             return None
@@ -887,6 +905,9 @@ class Gen:
                 return ("cast", ("col", r.choice(ints)), "string", True), "string"
         if choice == 5:
             return ("str.pad_start", e, r.randint(0, 4), "*"), "string"
+        if choice == 6 and self.schema[c] == "string" and r.random() < 0.3:
+            raw = ("cast", e, "binary", True)
+            return ("bin.encode", raw, r.choice(["hex", "base64"])), "string"
         return ("str.to_lowercase", e), "string"
 
     def predicate(self, depth=0):
@@ -941,6 +962,10 @@ class Gen:
             if not cs:
                 return None
             f = r.choice(["str.starts_with", "str.ends_with", "str.contains"])
+            if r.random() < 0.2:
+                f = r.choice(["bin.contains", "bin.starts_with", "bin.ends_with"])
+                raw = ("cast", ("col", r.choice(cs)), "binary", True)
+                return (f, raw, r.choice(["a", "", "é", "b"]))
             return (f, ("col", r.choice(cs)), r.choice(["a", "", "é", "b", "日"]))
         if choice == 8:
             cs = self.cols(lambda s: s in ("date", "datetime"))

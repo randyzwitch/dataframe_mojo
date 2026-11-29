@@ -413,6 +413,18 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).str().to_uppercase()
     if op == "str.to_lowercase":
         return ea(t, i, 1).str().to_lowercase()
+    if op == "bin.size":
+        return ea(t, i, 1).bin().size()
+    if op == "bin.contains":
+        return ea(t, i, 1).bin().contains(t.text(t.kid(i, 2)))
+    if op == "bin.starts_with":
+        return ea(t, i, 1).bin().starts_with(t.text(t.kid(i, 2)))
+    if op == "bin.ends_with":
+        return ea(t, i, 1).bin().ends_with(t.text(t.kid(i, 2)))
+    if op == "bin.slice":
+        return ea(t, i, 1).bin().slice(t.int(t.kid(i, 2)), t.int(t.kid(i, 3)))
+    if op == "bin.encode":
+        return ea(t, i, 1).bin().encode(t.text(t.kid(i, 2)))
     if op == "str.starts_with":
         return ea(t, i, 1).str().starts_with(t.text(t.kid(i, 2)))
     if op == "str.ends_with":
