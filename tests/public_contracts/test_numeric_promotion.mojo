@@ -17,7 +17,9 @@ from dataframe import (
     concat,
     col,
     lit,
+    max_horizontal,
     null,
+    sum_horizontal,
     when,
 )
 
@@ -403,6 +405,84 @@ def test_bare_literals_take_the_column_type_when_they_fit() raises:
         var dec = _result(frame, (col("d") + 2).alias("x"), lazy)
         assert_equal(_short(dec.column("x").dtype()), "d13.2")
         assert_equal(dec.column("x").rechunk()._decimal_raw(0), Int128(325))
+
+
+def test_bare_integers_beside_decimals_are_numbers_everywhere() raises:
+    # A bare integer next to a decimal is the number it reads as, never
+    # the decimal's stored (scaled) integer, wherever it takes the
+    # decimal's type: 2 beside decimal(10,2) is 2.00, not 0.02.
+    var frame = DataFrame(
+        [
+            Series("d", Column[Int128]([125, 0], [True, False])).with_dtype(
+                DataType.decimal(10, 2)
+            ),
+            Series("e", Column[Int128]([300, 400])).with_dtype(
+                DataType.decimal(10, 2)
+            ),
+            Series("w", Column[Int128]([300, 400])).with_dtype(
+                DataType.decimal(30, 2)
+            ),
+        ]
+    )
+    var exprs: List[Expr] = [
+        (col("d") + 2).alias("add"),
+        col("d").fill_null(2).alias("fill"),
+        coalesce([col("d"), 2]).alias("coalesce"),
+        when(col("e") > 3).then(col("e")).otherwise(2).alias("otherwise"),
+        sum_horizontal([col("d"), 2]).alias("sum_h"),
+        max_horizontal([col("e"), 2]).alias("max_h"),
+        col("e").replace([3], [5]).alias("replace"),
+        col("e")
+        .replace_strict(
+            [3], [5], default=7, return_dtype=DataType.decimal(10, 2)
+        )
+        .alias("strict"),
+        col("w")
+        .replace_strict(
+            [3], [5], default=7, return_dtype=DataType.decimal(30, 2)
+        )
+        .alias("strict_wide"),
+        col("e").shift(1, 2).alias("shift"),
+    ]
+    # Each column's two values as scaled integers at scale 2.
+    var names: List[String] = [
+        "add",
+        "fill",
+        "coalesce",
+        "otherwise",
+        "sum_h",
+        "max_h",
+        "replace",
+        "strict",
+        "strict_wide",
+        "shift",
+    ]
+    var first: List[Int] = [325, 125, 125, 200, 325, 300, 500, 500, 500, 200]
+    var second: List[Int] = [-1, 200, 200, 400, 200, 400, 400, 700, 700, 300]
+    for lazy in [False, True]:
+        var out = (
+            frame.lazy()
+            .select_exprs(exprs)
+            .collect() if lazy else frame.select_exprs(exprs)
+        )
+        for k in range(len(names)):
+            var column = out.column(names[k]).rechunk()
+            assert_true(column.dtype().is_decimal(), names[k])
+            assert_equal(column.dtype().scale(), 2, names[k])
+            assert_equal(column._decimal_raw(0), Int128(first[k]), names[k])
+            if second[k] < 0:
+                assert_true(column.get(1).is_null(), names[k])
+            else:
+                assert_equal(
+                    column._decimal_raw(1), Int128(second[k]), names[k]
+                )
+        # A literal past the decimal's integer digits is an error, not a
+        # silently scaled value.
+        var too_big = col("e").replace_strict(
+            [3], [5], default=123456789, return_dtype=DataType.decimal(10, 2)
+        )
+        with assert_raises(contains="does not fit decimal[10,2]"):
+            _ = _result(frame, too_big.alias("x"), lazy)
 
 
 def test_non_numeric_types_keep_strict_matching() raises:
