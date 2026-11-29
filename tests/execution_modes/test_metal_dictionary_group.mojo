@@ -759,7 +759,8 @@ def test_metal_chunk_local_dictionary_domains() raises:
                 ]
             )
         )
-        var op = plan_dictionary_group(q).value()
+        var matched = plan_dictionary_group(q)
+        ref op = matched.value()
         assert_equal(len(op.maps), nkeys)
         assert_equal(len(op.dictionaries[0].dictionary()[]), 3)
         assert_equal(op.maps[0].ends, [3, 7, 9])
