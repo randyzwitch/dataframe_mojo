@@ -14,7 +14,7 @@ print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
 Metal supports fused global reductions, bounded integer-key grouped
-reductions, and counts, integer sums and Int32 extrema grouped by one or two
+reductions, and counts, integer sums and means, and Int32 extrema grouped by one or two
 dictionary-backed string keys. Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
@@ -31,7 +31,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, and Int32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums and means, and Int32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
 
@@ -787,6 +787,11 @@ decodes each output key with its own dictionary. The usual 65,536-group
 limit, `min_count`, and first-occurrence order with `maintain_order=True`
 apply. Plain strings, gathered codes, and dictionaries with duplicate
 labels use the CPU path.
+
+For dictionary grouping, integer means share the exact sum and non-null count
+with other reductions on the same input. They return Float64 and are null for
+all-null groups. The mean remains defined when the total exceeds the input
+integer width. Requesting a sum in the same projection still checks its range.
 
 GPU hashing uses immutable source-row tickets and 32-bit atomics. Ordinary
 single-key, low-cardinality workloads retain per-workgroup partial states.

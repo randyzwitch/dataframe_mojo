@@ -1,7 +1,7 @@
 """Group dictionary-encoded string keys using the native integer group scan."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
-from dataframe.expr import COL, COUNT, LEN, MAX, MIN, SUM
+from dataframe.expr import COL, COUNT, LEN, MAX, MEAN, MIN, SUM
 from dataframe.lazy import AGG, SCAN_FRAME
 from dataframe.storage.buffer import _Buffer
 from dataframe.storage.string import StringColumn
@@ -130,7 +130,7 @@ def plan_dictionary_group(
         if (
             leaf.op != COL
             or aggregate.left != 0
-            or aggregate.op not in [COUNT, LEN, SUM, MIN, MAX]
+            or aggregate.op not in [COUNT, LEN, SUM, MEAN, MIN, MAX]
             or leaf.text not in frame.columns()
         ):
             return None
