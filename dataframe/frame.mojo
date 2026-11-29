@@ -3784,6 +3784,13 @@ def _shared_dictionaries(
                 differ = True
         if not differ or not dtype:
             continue
+        for frame in frames:
+            if name in frame.columns() and frame.column(name).dtype().is_enum():
+                raise Error(
+                    "cannot combine enums with different categories in"
+                    " column "
+                    + name
+                )
         var merged = dtype.value().dictionary()[].copy_values()
         for frame in frames:
             if name in frame.columns():

@@ -13,7 +13,7 @@ imported module.
 """
 from std.bit import next_power_of_two
 from dataframe.storage.buffer import _Buffer
-from std.collections import Optional
+from std.collections import Dict, Optional
 from std.memory import ArcPointer
 from std.sys import size_of
 
@@ -89,6 +89,9 @@ struct CategoricalDictionary(Movable, Sized):
     # Set while that scan still adds values: anything that orders codes
     # before then cannot rank them by this dictionary's values.
     var grows: Bool
+    # Set for an enum: the categories are fixed when the type is made, a
+    # value outside them is an error, and codes order values as declared.
+    var fixed: Bool
 
     def __init__(out self):
         self.bytes = _Buffer(List[UInt8]())
@@ -96,6 +99,7 @@ struct CategoricalDictionary(Movable, Sized):
         self.canonical = List[UInt32]()
         self.scan = None
         self.grows = False
+        self.fixed = False
 
     def __init__(out self, var bytes: List[UInt8], var offsets: List[Int64]):
         self.bytes = _Buffer(bytes^)
@@ -103,6 +107,7 @@ struct CategoricalDictionary(Movable, Sized):
         self.canonical = List[UInt32]()
         self.scan = None
         self.grows = False
+        self.fixed = False
 
     def __init__(out self, bytes: _Buffer[UInt8], offsets: _Buffer[Int64]):
         self.bytes = bytes.copy()
@@ -110,6 +115,7 @@ struct CategoricalDictionary(Movable, Sized):
         self.canonical = List[UInt32]()
         self.scan = None
         self.grows = False
+        self.fixed = False
 
     def find_repeated_labels(mut self):
         """Fill `canonical` if some label appears under two codes: Arrow and
@@ -165,7 +171,9 @@ struct CategoricalDictionary(Movable, Sized):
         self.offsets.writable().append(Int64(len(self.bytes)))
 
     def copy_values(self) -> Self:
-        return Self(self.bytes.copy(), self.offsets.copy())
+        var result = Self(self.bytes.copy(), self.offsets.copy())
+        result.fixed = self.fixed
+        return result^
 
     def same_values(self, other: Self) -> Bool:
         if len(self) != len(other):
@@ -425,8 +433,42 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
         dtype._dictionary = dictionary
         return dtype^
 
+    @staticmethod
+    def enum(categories: List[String]) raises -> DataType:
+        """An enum: a categorical whose categories are fixed here, in the
+        order given, which is also the order values sort in. Casting a
+        value that is not one of them raises."""
+        var dictionary = CategoricalDictionary()
+        var seen = Dict[String, Bool]()
+        for category in categories:
+            if category in seen:
+                raise Error("enum categories must be unique: " + category)
+            seen[category] = True
+            dictionary.append(category)
+        dictionary.fixed = True
+        return DataType.categorical(dictionary^, distinct=True)
+
     def is_categorical(self) -> Bool:
+        """Whether this is a categorical, an enum included."""
         return self._code == _CATEGORICAL
+
+    def is_enum(self) -> Bool:
+        return (
+            self._code == _CATEGORICAL
+            and Bool(self._dictionary)
+            and self._dictionary.value()[].fixed
+        )
+
+    def categories(self) raises -> List[String]:
+        """A categorical's dictionary values in code order: an enum's
+        declared categories."""
+        if not self.is_categorical() or not self._dictionary:
+            raise Error("categories() needs a categorical with a dictionary")
+        var out = List[String]()
+        ref dictionary = self._dictionary.value()[]
+        for code in range(len(dictionary)):
+            out.append(String(dictionary.get(code)))
+        return out^
 
     def has_dictionary(self) -> Bool:
         return Bool(self._dictionary)
@@ -563,6 +605,13 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.BINARY
         if name == "categorical" or name == "cat":
             return DataType.CATEGORICAL
+        if name.startswith("enum[") and name.endswith("]"):
+            # enum["a","b"]: the categories as JSON strings.
+            var array = JsonValue("[" + String(name[byte = 5 : name.byte_length() - 1]) + "]")
+            var categories = List[String]()
+            for item in array.items():
+                categories.append(item.string())
+            return DataType.enum(categories)
         comptime for i in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[i]
             if name == String(D):
@@ -639,6 +688,12 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             if not self._dictionary or not other._dictionary:
                 return True
             if (
+                self._dictionary.value()[].fixed
+                != other._dictionary.value()[].fixed
+            ):
+                # An enum is never the same type as a plain categorical.
+                return False
+            if (
                 self._dictionary.value().ptr()
                 == other._dictionary.value().ptr()
             ):
@@ -671,6 +726,14 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return "geometry[" + self._nested.value()[].text + "]"
         if self._code == _BINARY:
             return "binary"
+        if self.is_enum():
+            var out = String("enum[")
+            ref dictionary = self._dictionary.value()[]
+            for code in range(len(dictionary)):
+                if code > 0:
+                    out += ","
+                out += json_quote(String(dictionary.get(code)))
+            return out + "]"
         if self._code == _CATEGORICAL:
             return "categorical"
         if self._code == _DATE:
@@ -732,6 +795,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return "geometry"
         if self._code == _STRING:
             return "str"
+        if self.is_enum():
+            return "enum"
         if self._code == _CATEGORICAL:
             return "cat"
         if self._code == _LIST:

@@ -39,6 +39,9 @@ from .expr import (
     SUB,
     MUL,
     GT,
+    GE,
+    LT,
+    LE,
     EQ,
     EQ_MISSING,
     NE_MISSING,
@@ -109,6 +112,8 @@ from .expr import (
     IS_LAST_DISTINCT,
     is_distinct_flag,
     RANK,
+    CUM_MIN,
+    CUM_MAX,
     ROLLING_SUM,
     ROLLING_STD,
     ROLLING_VAR,
@@ -183,6 +188,7 @@ from .expr import (
     STR_REPLACE,
     STR_IS_IN,
     INT_IS_IN,
+    CAT_PHYSICAL,
     STR_LIKE,
     STR_SLICE,
     STR_PAD,
@@ -1607,6 +1613,23 @@ def bind(
     return _bind(expr, columns, fuse, True)
 
 
+def _orders_values(op: Int) -> Bool:
+    """Operations whose answer depends on how values order."""
+    return (
+        op == LT
+        or op == GT
+        or op == LE
+        or op == GE
+        or op == MIN
+        or op == MAX
+        or op == ARG_MIN
+        or op == ARG_MAX
+        or op == RANK
+        or op == CUM_MIN
+        or op == CUM_MAX
+    )
+
+
 def _bind(
     expr: Expr, columns: List[Series], fuse: Bool, promote: Bool
 ) raises -> BoundExpr:
@@ -1618,6 +1641,11 @@ def _bind(
     var sources = List[Int]()
     var regexes = Dict[Int, Regex]()
     var casts = List[_Cast]()
+    # Nodes that read an enum column. Inside an expression an enum, like any
+    # categorical, is carried as its labels, which order alphabetically, so
+    # operations that order its values are refused rather than answered in
+    # the wrong order.
+    var enum_labels = List[Bool]()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
     for i in range(len(nodes)):
@@ -2124,6 +2152,32 @@ def _bind(
                     shape = ROWS
                 elif shape != ROWS and has_aggregate:
                     shape = AGGREGATE
+        elif node.op == CAT_PHYSICAL:
+            if node.left < 0 or node.left >= i:
+                raise Error("Invalid cat.physical input")
+            var codes = (
+                nodes[node.left].op == COL
+                and sources[node.left] >= 0
+                and columns[sources[node.left]].dtype().is_categorical()
+            )
+            if not types[node.left].is_categorical() and not codes:
+                raise Error(
+                    "cat.physical requires a categorical or enum expression,"
+                    " found "
+                    + types[node.left].name()
+                )
+            dtype = DataType.UINT32
+            shape = shapes[node.left]
+            has_aggregate = aggregated[node.left]
+            # The categorical type, whose dictionary maps labels back to
+            # codes where a route reads the column as labels.
+            nodes[i].dtypes = [
+                Optional(
+                    columns[sources[node.left]].dtype() if codes else types[
+                        node.left
+                    ]
+                )
+            ]
         elif node.op == INT_IS_IN:
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid is_in input")
@@ -2614,6 +2668,21 @@ def _bind(
                 shape = AGGREGATE
         else:
             raise Error("Unknown expression operation")
+        var reads_enum = (
+            node.op == COL
+            and source >= 0
+            and columns[source].dtype().is_enum()
+        )
+        if _orders_values(node.op) and (
+            (node.left >= 0 and node.left < i and enum_labels[node.left])
+            or (node.right >= 0 and node.right < i and enum_labels[node.right])
+        ):
+            raise Error(
+                op_name(node.op)
+                + " on an enum is not supported yet; use cat().physical(),"
+                " whose codes follow the declared order"
+            )
+        enum_labels.append(reads_enum)
         types.append(dtype)
         shapes.append(shape)
         aggregated.append(has_aggregate)

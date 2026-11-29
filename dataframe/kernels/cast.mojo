@@ -2158,6 +2158,12 @@ def cast_series(
     # Accepted identities and byte retags need only the Series metadata.
     # Keep their array windows and owners, including with an inactive mask.
     if source.is_categorical() and target.is_categorical():
+        if not target.has_dictionary() and source.is_enum():
+            # An enum cast to Categorical keeps its values and codes, no
+            # longer fixed.
+            var values = source.dictionary()[].copy_values()
+            values.fixed = False
+            return input.with_dtype(DataType.categorical(values^, distinct=True))
         if not target.has_dictionary() or source == target:
             return input.copy()
         # Recode observed, active rows; unused labels need not be representable.
