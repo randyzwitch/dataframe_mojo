@@ -716,7 +716,8 @@ def _encode_dense(
     None for other storage or a wide value span."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if not D.is_floating_point():
+        # Spans are counted in 64 bits, which 128-bit values do not fit.
+        comptime if not D.is_floating_point() and D != DType.int128:
             if series._data.isa[Column[Scalar[D]]]():
                 var parts = List[Column[Scalar[D]]]()
                 parts.append(series._data[Column[Scalar[D]]].copy())
@@ -731,7 +732,7 @@ def _encode_dense_chunks(
     place; None for other storage or a wide value span."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if not D.is_floating_point():
+        comptime if not D.is_floating_point() and D != DType.int128:
             if series.chunks()[0]._data.isa[Column[Scalar[D]]]():
                 var parts = List[Column[Scalar[D]]]()
                 for chunk in series.chunks():

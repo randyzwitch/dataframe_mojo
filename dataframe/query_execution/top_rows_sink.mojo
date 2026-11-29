@@ -91,7 +91,11 @@ def top_rows_inputs(
     comptime for t in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[t]
         numeric = numeric or value._data.isa[Column[Scalar[D]]]()
-    if not numeric or value.dtype().is_decimal():
+    if (
+        not numeric
+        or value.dtype().is_decimal()
+        or value.dtype().bit_width() == 128
+    ):
         return None
     var read = List[Series]()
     for name in split_names(nodes[found[1]].text2):

@@ -448,3 +448,42 @@ def test_decimal_csv_columns_still_parse_scaled_text() raises:
     assert_equal(String(frame.item(1, "d")), "-3.50")
     assert_true(frame.item(2, "d").is_null())
     assert_equal(String(frame.item(3, "d")), "7.00")
+
+
+def test_int128_keys_differing_only_above_64_bits_stay_apart() raises:
+    # Equal low words, different high words: every key route must compare
+    # all 128 bits.
+    var high = Int128(1) << 70
+    var frame = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int128]([high + 1, Int128(1), high + 1, Int128(2)]),
+            ),
+            Series("v", Column[Int64]([1, 2, 3, 4])),
+        ]
+    )
+    for lazy in [False, True]:
+        var grouped = (
+            frame.lazy()
+            .group_by("k")
+            .agg(col("v").sum())
+            .sort("k")
+            .collect() if lazy else frame.group_by("k")
+            .agg(col("v").sum())
+            .sort("k")
+        )
+        assert_equal(grouped.height(), 3)
+        assert_equal(_int128(grouped, 0, "k"), Int128(1))
+        assert_equal(grouped.item(0, "v").int64(), 2)
+        assert_equal(_int128(grouped, 2, "k"), high + 1)
+        assert_equal(grouped.item(2, "v").int64(), 4)
+        var flags = _run(frame, [col("k").is_duplicated().alias("dup")], lazy)
+        assert_true(flags.item(0, "dup").bool())
+        assert_true(not flags.item(1, "dup").bool())
+        var unique = (
+            frame.lazy()
+            .unique(["k"])
+            .collect() if lazy else frame.unique(["k"])
+        )
+        assert_equal(unique.height(), 3)
