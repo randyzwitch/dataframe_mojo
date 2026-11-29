@@ -1727,6 +1727,8 @@ def _bind(
             or is_replace(node.op)
             or node.op == HORIZONTAL_ARGS
             or node.op == HORIZONTAL
+            or node.op == LIST_COUNT_MATCHES
+            or node.op == LIST_HAS
         ):
             _default(nodes, types, node.left)
             _default(nodes, types, node.right)
@@ -2512,8 +2514,13 @@ def _bind(
                         raise Error(
                             "Invalid " + list_op_name(node.op) + " input"
                         )
-                    # A bare literal takes the element type.
-                    _adopt(nodes, types, node.right, _target(inner))
+                    # A bare integer takes a decimal element type when it
+                    # fits, so it is matched at the list's scale. Other
+                    # bare numbers keep their own type and compare by value.
+                    if inner.is_decimal() and _adoptable(
+                        nodes, types, node.right, inner
+                    ):
+                        _adopt(nodes, types, node.right, inner)
                     _default(nodes, types, node.right)
                     list_match_check(node.op, inner, types[node.right])
                     dtype = (
