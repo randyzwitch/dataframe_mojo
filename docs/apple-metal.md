@@ -251,6 +251,17 @@ submission marks the shape warm on the reusable Metal context. If materializing
 execution fails its answer check or raises, the capture records
 `cpu_materialized_error` and retains the verified streaming CPU and Metal timings.
 
+On a warm context, automatic placement compares the observed time of each
+completed Metal execution with the fitted time at that row count. Four
+successive observations for the same calibrated shape, each less than a
+second after the previous one, can raise its estimated Metal cost. The
+multiplier is 90% of the smallest observed-to-fitted ratio and takes effect
+only above 1. This lets the next collect choose CPU when a sustained series
+of Metal executions runs slower than predicted. The adjustment expires one
+second after the fourth observation and resets when the Metal context changes.
+Only automatic executions completed on the GPU within the calibrated row
+range contribute observations.
+
 The built-in capture uses 50M, 75M and 100M rows, eleven representative operator
 shapes, contiguous/eight-chunk inputs and independent nullable masks. Optional
 row counts follow the repetition count. It checks answers against a periodic
