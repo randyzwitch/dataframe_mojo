@@ -437,6 +437,18 @@ need a cast to string. Values display as `b"..."` with non-printable bytes
 escaped (`b"\xff\x00z"`). `write_csv` rejects binary columns because CSV
 has no declared encoding for raw bytes.
 
+`bin()` reads the raw bytes; patterns are bytes (`List[UInt8]`) or a String
+standing for its UTF-8 bytes, and nulls propagate:
+
+| Operation | Result | Notes |
+|---|---|---|
+| `contains(p)`, `starts_with(p)`, `ends_with(p)` | Bool | an empty pattern matches |
+| `size(unit="b")` | UInt32 | `"kb"`, `"mb"`, `"gb"`, `"tb"` (powers of 1024) give Float64 |
+| `slice(offset, length=-1)`, `head(n)`, `tail(n)` | Binary | negative offset counts from the end; out-of-range parts clip |
+| `get(index, null_on_oob=False)` | UInt8 | negative index counts from the end; out of bounds raises, or is null |
+| `encode("hex" \| "base64")` | String | lowercase hex, padded base64 |
+| `decode("hex" \| "base64", strict=True)` | Binary | the bytes read as that text; invalid text raises, or is null with `strict=False` |
+
 ### Boolean logic and nulls
 
 `&`, `|`, `^`, and `~` (also `and_`, `or_`, `xor`, `not_`) require Bool
