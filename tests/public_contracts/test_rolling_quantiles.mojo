@@ -314,11 +314,25 @@ def test_rolling_quantile_of_a_decimal_keeps_its_type_and_truncates() raises:
 
 def test_rolling_quantile_by_matches_duration_windows_in_any_row_order() raises:
     var n = 120
-    var payload = _payload(n, 3)
     var times = List[Int64]()
     for row in range(n):
         # Days, shuffled, with repeated days.
         times.append(Int64(((row * 37) % n) // 2))
+    _check_rolling_quantile_by(times)
+
+
+def test_rolling_quantile_by_over_time_ordered_rows() raises:
+    # Rows already in time order are framed where they are, without the
+    # sort; every closed side must be read from the quantile's options.
+    var times = List[Int64]()
+    for row in range(120):
+        times.append(Int64(row // 2))
+    _check_rolling_quantile_by(times)
+
+
+def _check_rolling_quantile_by(times: List[Int64]) raises:
+    var n = len(times)
+    var payload = _payload(n, 3)
     var source = DataFrame(
         [
             Series("x", Column[Float64](payload[0].copy(), payload[1])),

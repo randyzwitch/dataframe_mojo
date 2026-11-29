@@ -1586,7 +1586,7 @@ def rolling_by_op(
         # Partitions that are row ranges already in time order: the frames
         # are read where the rows are, as a fixed window's are.
         var direct = sorted_range_bounds(
-            index, parts.starts, node.text, negate_period(node.text), node.text2
+            index, parts.starts, node.text, negate_period(node.text), closed
         )
         if direct:
             ref found = direct.value()
