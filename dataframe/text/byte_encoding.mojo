@@ -1,5 +1,5 @@
 """Row adapters for hex and standard-library base64 codecs."""
-from std.base64 import b64encode, b64decode, b16decode
+from std.base64 import b64encode, b64decode
 
 comptime _HEX = "0123456789abcdef"
 
@@ -36,29 +36,37 @@ def decode_bytes(row: Span[UInt8, _], hex: Bool, mut out: List[UInt8]) -> Bool:
     padding bits. Padding must still be a final suffix of at most two '='
     bytes. Hex accepts either case and requires pairs of digits.
     """
+    if hex:
+        # Pairs of digits in either case, read byte by byte: no text copy.
+        if len(row) % 2 != 0:
+            return False
+        var data = row.unsafe_ptr()
+        var start = len(out)
+        out.reserve(start + len(row) // 2)
+        for i in range(0, len(row), 2):
+            var high = digit(data[unsafe_offset=i])
+            var low = digit(data[unsafe_offset=i + 1])
+            if high > 15 or low > 15:
+                out.resize(start, 0)
+                return False
+            out.append(UInt8(high * 16 + low))
+        return True
     try:
         var text = String(StringSpan(from_utf8=row))
-        if hex:
-            for byte in row:
-                if byte >= 128:
+        # The standard decoder stops at the first padded quartet and also
+        # accepts '=' in its first two positions. Validate the padding
+        # shape so malformed rows cannot silently lose bytes.
+        var padding = 0
+        for byte in row:
+            if byte == 32 or (byte >= 9 and byte <= 13):
+                continue
+            if byte == 61:
+                padding += 1
+                if padding > 2:
                     return False
-            var upper = text.upper()
-            out.extend(b16decode(upper))
-        else:
-            # The standard decoder stops at the first padded quartet and
-            # also accepts '=' in its first two positions. Validate the
-            # padding shape so malformed rows cannot silently lose bytes.
-            var padding = 0
-            for byte in row:
-                if byte == 32 or (byte >= 9 and byte <= 13):
-                    continue
-                if byte == 61:
-                    padding += 1
-                    if padding > 2:
-                        return False
-                elif padding:
-                    return False
-            out.extend(b64decode(text))
+            elif padding:
+                return False
+        out.extend(b64decode(text))
         return True
     except:
         return False

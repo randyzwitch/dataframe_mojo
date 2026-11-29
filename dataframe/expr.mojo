@@ -326,6 +326,36 @@ comptime EWM = 342
 comptime EWM_BY = 343
 # A categorical's codes as UInt32 (`cat().physical()`).
 comptime CAT_PHYSICAL = 344
+# Binary operations (`bin()`); a byte pattern rides in `text` as hex.
+comptime BIN_CONTAINS = 350
+comptime BIN_STARTS_WITH = 351
+comptime BIN_ENDS_WITH = 352
+# text: "b", "kb", "mb", "gb" or "tb".
+comptime BIN_SIZE = 353
+# integer: offset; min_count: length, -1 for the rest.
+comptime BIN_SLICE = 354
+# integer: index; min_count: 1 for null out of bounds.
+comptime BIN_GET = 355
+# text: "hex" or "base64"; for BIN_DECODE, integer 1 is strict.
+comptime BIN_ENCODE = 356
+comptime BIN_DECODE = 357
+
+
+def is_bin_op(op: Int) -> Bool:
+    return op >= BIN_CONTAINS and op <= BIN_DECODE
+
+
+def pattern_text(pattern: Span[UInt8, _]) -> String:
+    """A byte pattern as the hex text a node carries, so bytes that are not
+    UTF-8 survive in a String."""
+    comptime digits = "0123456789abcdef"
+    var out = List[UInt8](capacity=2 * len(pattern))
+    for byte in pattern:
+        out.append(digits.as_bytes()[Int(byte >> 4)])
+        out.append(digits.as_bytes()[Int(byte & 15)])
+    return String(unsafe_from_utf8=out)
+
+
 comptime EWM_ADJUST = 1
 comptime EWM_BIAS = 2
 comptime EWM_IGNORE_NULLS = 4
@@ -2898,6 +2928,10 @@ struct Expr(Copyable):
         """Temporal operations: col("when").dt().year()."""
         return DtNamespace(self.copy())
 
+    def bin(self) -> BinNamespace:
+        """Binary operations: col("payload").bin().size()."""
+        return BinNamespace(self.copy())
+
     def cat(self) -> CatNamespace:
         """Categorical and enum operations: col("size").cat().physical()."""
         return CatNamespace(self.copy())
@@ -3536,6 +3570,82 @@ def when(condition: Expr) -> When:
     branch. Every branch value must share one dtype.
     """
     return When([condition.copy()], List[Expr]())
+
+
+@fieldwise_init
+struct BinNamespace(Copyable):
+    """Binary expressions over raw bytes. Patterns are bytes, or a String
+    standing for its UTF-8 bytes. Nulls propagate."""
+
+    var _expr: Expr
+
+    def _op(
+        self,
+        op: Int,
+        text: String = "",
+        integer: Int64 = 0,
+        min_count: Int = 0,
+    ) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        nodes.append(
+            _node(
+                op,
+                len(nodes) - 1,
+                text=text,
+                integer=integer,
+                min_count=min_count,
+            )
+        )
+        return Expr(nodes^, self._expr._name)
+
+    def contains(self, literal: List[UInt8]) -> Expr:
+        """Whether the bytes contain `literal`."""
+        return self._op(BIN_CONTAINS, pattern_text(Span(literal)))
+
+    def contains(self, literal: String) -> Expr:
+        return self._op(BIN_CONTAINS, pattern_text(literal.as_bytes()))
+
+    def starts_with(self, prefix: List[UInt8]) -> Expr:
+        return self._op(BIN_STARTS_WITH, pattern_text(Span(prefix)))
+
+    def starts_with(self, prefix: String) -> Expr:
+        return self._op(BIN_STARTS_WITH, pattern_text(prefix.as_bytes()))
+
+    def ends_with(self, suffix: List[UInt8]) -> Expr:
+        return self._op(BIN_ENDS_WITH, pattern_text(Span(suffix)))
+
+    def ends_with(self, suffix: String) -> Expr:
+        return self._op(BIN_ENDS_WITH, pattern_text(suffix.as_bytes()))
+
+    def size(self, unit: String = "b") -> Expr:
+        """Bytes per value as UInt32; with unit "kb", "mb", "gb" or "tb"
+        (powers of 1024) as Float64."""
+        return self._op(BIN_SIZE, unit)
+
+    def slice(self, offset: Int, length: Int = -1) -> Expr:
+        """Bytes [offset, offset + length); a negative offset counts from
+        the end, length=-1 takes the rest, and parts out of range clip."""
+        return self._op(BIN_SLICE, "", Int64(offset), length)
+
+    def head(self, n: Int = 5) -> Expr:
+        return self.slice(0, n)
+
+    def tail(self, n: Int = 5) -> Expr:
+        return self.slice(-n) if n > 0 else self.slice(0, 0)
+
+    def get(self, index: Int, *, null_on_oob: Bool = False) -> Expr:
+        """Byte `index` as UInt8 (negative counts from the end). An index
+        outside a value raises, or is null with `null_on_oob`."""
+        return self._op(BIN_GET, "", Int64(index), 1 if null_on_oob else 0)
+
+    def encode(self, encoding: String) -> Expr:
+        """The bytes as "hex" (lowercase) or "base64" text."""
+        return self._op(BIN_ENCODE, encoding)
+
+    def decode(self, encoding: String, strict: Bool = True) -> Expr:
+        """Bytes holding "hex" or "base64" text, decoded. Invalid text
+        raises when strict, or is null otherwise."""
+        return self._op(BIN_DECODE, encoding, Int64(strict))
 
 
 @fieldwise_init

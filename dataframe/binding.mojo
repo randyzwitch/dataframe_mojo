@@ -194,6 +194,15 @@ from .expr import (
     STR_PAD,
     is_string_op,
     is_text_function,
+    is_bin_op,
+    BIN_CONTAINS,
+    BIN_STARTS_WITH,
+    BIN_ENDS_WITH,
+    BIN_SIZE,
+    BIN_SLICE,
+    BIN_GET,
+    BIN_ENCODE,
+    BIN_DECODE,
     STR_TITLECASE,
     STR_STRIP_PREFIX,
     STR_STRIP_SUFFIX,
@@ -1613,6 +1622,39 @@ def bind(
     return _bind(expr, columns, fuse, True)
 
 
+def _bin_dtype(node: Node) raises -> DataType:
+    """The result type of a `bin()` operation, after checking its options."""
+    var op = node.op
+    if op == BIN_CONTAINS or op == BIN_STARTS_WITH or op == BIN_ENDS_WITH:
+        return DataType.BOOL
+    if op == BIN_SIZE:
+        if node.text == "b":
+            return DataType.UINT32
+        if (
+            node.text == "kb"
+            or node.text == "mb"
+            or node.text == "gb"
+            or node.text == "tb"
+        ):
+            return DataType.FLOAT64
+        raise Error(
+            "bin.size unit must be 'b', 'kb', 'mb', 'gb' or 'tb', found '"
+            + node.text
+            + "'"
+        )
+    if op == BIN_SLICE:
+        if node.min_count < -1:
+            raise Error("bin.slice length must be nonnegative")
+        return DataType.BINARY
+    if op == BIN_GET:
+        return DataType.UINT8
+    if node.text != "hex" and node.text != "base64":
+        raise Error(
+            "bin encoding must be 'hex' or 'base64', found '" + node.text + "'"
+        )
+    return DataType.STRING if op == BIN_ENCODE else DataType.BINARY
+
+
 def _orders_values(op: Int) -> Bool:
     """Operations whose answer depends on how values order."""
     return (
@@ -2305,6 +2347,17 @@ def _bind(
             for input in inputs:
                 horizontal_input(kind, types[input])
             dtype = horizontal_result(kind, types[node.left], len(inputs))
+            shape = shapes[node.left]
+            has_aggregate = aggregated[node.left]
+        elif is_bin_op(node.op):
+            if node.left < 0 or node.left >= i:
+                raise Error("Invalid binary expression input")
+            if not types[node.left].is_binary():
+                raise Error(
+                    "bin operations require a binary expression, found "
+                    + types[node.left].name()
+                )
+            dtype = _bin_dtype(node)
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
         elif is_text_function(node.op):

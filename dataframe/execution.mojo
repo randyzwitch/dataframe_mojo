@@ -12,6 +12,14 @@ from dataframe.kernels.binary import validity
 from .dtype import DataType, NUMERIC_DTYPES
 from .identity_metadata import identity_column_source
 from .expr import CAT_PHYSICAL, INT_IS_IN, is_replace
+from dataframe.text.binary_ops import (
+    binary_decode,
+    binary_encode,
+    binary_get,
+    binary_predicate,
+    binary_size,
+    binary_slice,
+)
 from .expr import (
     Node,
     Expr,
@@ -108,6 +116,14 @@ from .expr import (
     is_pair_reduction,
     is_string_op,
     is_text_function,
+    is_bin_op,
+    BIN_CONTAINS,
+    BIN_STARTS_WITH,
+    BIN_ENDS_WITH,
+    BIN_SIZE,
+    BIN_SLICE,
+    BIN_GET,
+    BIN_ENCODE,
     is_nested_op,
     IMPLODE,
     MODE,
@@ -652,6 +668,22 @@ def _eval[
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):
         return text_function(node, left, bound._regex(index))
+    if is_bin_op(node.op):
+        if node.op == BIN_CONTAINS:
+            return binary_predicate(left, 0, node.text)
+        if node.op == BIN_STARTS_WITH:
+            return binary_predicate(left, 1, node.text)
+        if node.op == BIN_ENDS_WITH:
+            return binary_predicate(left, 2, node.text)
+        if node.op == BIN_SIZE:
+            return binary_size(left, node.text)
+        if node.op == BIN_SLICE:
+            return binary_slice(left, Int(node.integer), node.min_count)
+        if node.op == BIN_GET:
+            return binary_get(left, Int(node.integer), node.min_count == 1)
+        if node.op == BIN_ENCODE:
+            return binary_encode(left, node.text == "hex")
+        return binary_decode(left, node.text == "hex", node.integer == 1)
     if node.op == LIST_CONCAT or is_list_set(node.op):
         var operands = List[Series]()
         operands.append(left^)
