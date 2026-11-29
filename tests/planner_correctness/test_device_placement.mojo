@@ -32,6 +32,7 @@ from dataframe.planning.device_placement import (
 )
 from dataframe.lazy_api import _solve_devices, _decide_at_start
 from dataframe.placement import load_costs
+from tests.support.backend_reference import BackendTrace, DefaultPolicyBackend
 from tests.support.group_strategy_reference import ScopedEnvironment
 from std.atomic import Atomic
 from std.memory import ArcPointer, Pointer, unsafe_memcpy
@@ -580,8 +581,13 @@ def test_explain_reports_the_placement_it_would_make() raises:
         ):
             assert_true(String(line).endswith("on cpu"), shown)
     _ = calibrated^
-    # Without devices there are no placement lines at all.
-    assert_false("DEVICES" in summed.explain(engine="auto"))
+    # The test provider exposes no devices even in a Metal package.
+    var trace = BackendTrace()
+    var no_devices = DefaultPolicyBackend(Int(Pointer(to=trace)))
+    assert_false(
+        "DEVICES" in summed.explain(accelerator=no_devices, engine="auto")
+    )
+    _ = trace^
 
 
 def test_collect_runs_placed_units_on_the_device() raises:
