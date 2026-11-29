@@ -30,12 +30,16 @@ import subprocess
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 import polars as pl
 import pyarrow as pa
 import pyarrow.feather as feather
 import pyarrow.ipc as ipc
+
+# The oracle's map_elements lambdas are deliberate.
+warnings.filterwarnings("ignore", category=pl.exceptions.PolarsInefficientMapWarning)
 
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ["eager", "lazy", "lazy_noopt", "lazy_mem"]
@@ -493,8 +497,10 @@ def to_pl_expr(e, types):
             lambda s: s.cast(pl.Float64).cum_sum(), return_dtype=pl.Float64
         )
     if op == "udf.batch_sum":
+        # A function is never called on zero rows here; the result is
+        # then null (docs/expressions.md).
         return E(1).map_batches(
-            lambda s: s.cast(pl.Float64).sum(),
+            lambda s: s.cast(pl.Float64).sum() if len(s) else None,
             return_dtype=pl.Float64,
             returns_scalar=True,
         )
