@@ -20,15 +20,17 @@ visited so far, which are those satisfying the second comparison, and a
 left row's matches are the marked rows from its place in first-key order
 on, which satisfy the first.
 
-Keys arrive as one number type for both sides (Int64 or Float64). A null
-key, or a NaN (no comparison with NaN holds), matches nothing.
+Keys arrive as Int64 whose order is the keys' order: floats are mapped to
+the integer whose signed order is the float total order (`float_order_keys`),
+where NaN equals NaN and is above every number, as in every comparison. A
+null key matches nothing.
 """
 from std.bit import count_trailing_zeros
-from std.math import isnan
 
 from std.collections import Optional
 
 from dataframe.dtype import DataType
+from dataframe.kernels.row_encode import _float_order
 from dataframe.series import Series
 from dataframe.sorting.sort import sort_rows
 from dataframe.storage.column import Column
@@ -135,17 +137,31 @@ def ie_name(op: Int) -> String:
 
 @always_inline
 def _matchable[D: DType](column: Column[Scalar[D]], row: Int) -> Bool:
-    if not column._valid(row):
-        return False
-    comptime if D.is_floating_point():
-        return not isnan(column._get(row))
-    return True
+    return column._valid(row)
+
+
+def float_order_keys(column: Series) raises -> Series:
+    """A float column as Int64 keys whose signed order is the float total
+    order: -0.0 equals 0.0, every NaN is one value above every number, and
+    nulls stay null."""
+    var floats = column.cast(DataType.FLOAT64)
+    ref data = floats._data[Column[Float64]]
+    var n = len(floats)
+    var keys = List[Int64](capacity=n)
+    for row in range(n):
+        keys.append(Int64(_float_order[DType.float64](data._get(row))))
+    if floats.null_count() == 0:
+        return Series(column.name(), Column[Int64](keys^))
+    var valid = List[Bool](capacity=n)
+    for row in range(n):
+        valid.append(data._valid(row))
+    return Series(column.name(), Column[Int64](keys^, valid))
 
 
 def matchable_rows[
     D: DType
 ](keys: List[Column[Scalar[D]]], count: Int) -> List[Bool]:
-    """Per row, whether every key is valid and not NaN."""
+    """Per row, whether every key is valid."""
     var rows = List[Bool](length=count, fill=True)
     for k in range(len(keys)):
         for row in range(count):
@@ -202,7 +218,7 @@ def range_spans[
     """For interval rows [first, end), the run [starts[row], stops[row]) of
     ascending `points` (the point side's valid keys) satisfying every
     `point OP bound` (`ops[k]`, `bounds[k]` the interval side's key), and
-    the pairs they make. A row with a null or NaN bound matches nothing."""
+    the pairs they make. A row with a null bound matches nothing."""
     var n = len(points)
     var total = 0
     for row in range(first, end):

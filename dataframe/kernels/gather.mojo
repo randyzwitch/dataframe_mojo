@@ -38,7 +38,8 @@ comptime GATHER_DTYPES: Array[DType, 11] = [
     DType.float32,
     DType.int128,
 ]
-from dataframe.expr import GT, LT, GE, LE, EQ
+from dataframe.expr import GT, LT, GE, LE, EQ, NE
+from dataframe.kernels.float_ops import ordered_scalar
 from dataframe.parallel import (
     _performance_core_count,
     Job,
@@ -112,17 +113,18 @@ def true_rows(mask: BoolColumn) raises -> List[Int]:
 
 
 def _float_compare(op: Int, value: Float64, literal: Float64) -> Bool:
+    """`value OP literal`, NaN equal to NaN and above every number."""
     if op == GT:
-        return value > literal
+        return ordered_scalar[GT, DType.float64](value, literal)
     if op == LT:
-        return value < literal
+        return ordered_scalar[LT, DType.float64](value, literal)
     if op == GE:
-        return value >= literal
+        return ordered_scalar[GE, DType.float64](value, literal)
     if op == LE:
-        return value <= literal
+        return ordered_scalar[LE, DType.float64](value, literal)
     if op == EQ:
-        return value == literal
-    return value != literal
+        return ordered_scalar[EQ, DType.float64](value, literal)
+    return ordered_scalar[NE, DType.float64](value, literal)
 
 
 def _scan_float_compare(

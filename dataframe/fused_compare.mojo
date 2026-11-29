@@ -7,8 +7,8 @@ every comparison of a numeric column against a constant of the column's own type
 runs over cache-sized blocks of rows, and each block's bits are ANDed in a
 buffer that stays in L1, so each column is read from memory once and one bitmap
 is written. The combined bitmap is the selection for the next pipeline step.
-Semantics are the comparison kernels' (`_compare_lanes`): IEEE for floats, so a
-NaN compares false except with `!=`.
+Semantics are the comparison kernels' (`_compare_lanes`): floats in the total
+order where NaN equals NaN and is above every number.
 """
 
 from .expr import node_children

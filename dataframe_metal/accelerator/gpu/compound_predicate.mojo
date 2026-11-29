@@ -58,10 +58,14 @@ def _compare_integer(a: Int64, b: Int64, op: UInt32) -> Bool:
 
 @always_inline
 def _compare_float_bits(a: UInt32, b: UInt32, op: UInt32) -> Bool:
-    if (a & 0x7FFF_FFFF) > 0x7F80_0000 or (b & 0x7FFF_FFFF) > 0x7F80_0000:
-        return False
-    var left = _ordered(a)
-    var right = _ordered(b)
+    # Total order: every NaN is one key above +inf (whose key is
+    # 0xFF80_0000), so NaN equals NaN and exceeds every number.
+    var left = UInt32(0xFFFF_FFFF) if (
+        a & 0x7FFF_FFFF
+    ) > 0x7F80_0000 else _ordered(a)
+    var right = UInt32(0xFFFF_FFFF) if (
+        b & 0x7FFF_FFFF
+    ) > 0x7F80_0000 else _ordered(b)
     if op == UInt32(EQ):
         return left == right
     if op == UInt32(GT):

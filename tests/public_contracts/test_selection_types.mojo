@@ -5,6 +5,7 @@ exists. Logical types are the coverage axis; physical layouts are variations.
 """
 # contract-group: table.filter
 # contract-group: table.sort
+from std.math import isnan
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Expr, col, lit
 from tests.support.key_kernel_reference import KeyCell, expected_order
@@ -404,11 +405,17 @@ def test_filter_typed_column_comparisons_follow_values_and_independent_null_mask
                         var at_least: Bool
                         var equal: Bool
                         if a.kind == 1:
-                            # IEEE predicates differ from total ordering:
-                            # all three comparisons below are false for NaN.
-                            less = a.floating < b.floating
-                            at_least = a.floating >= b.floating
-                            equal = a.floating == b.floating
+                            # Total order: NaN equals NaN and is above
+                            # every number.
+                            var a_nan = isnan(a.floating)
+                            var b_nan = isnan(b.floating)
+                            equal = (a_nan and b_nan) or (
+                                a.floating == b.floating
+                            )
+                            less = (b_nan and not a_nan) or (
+                                a.floating < b.floating
+                            )
+                            at_least = not less
                         elif a.kind == 2:
                             less = a.text < b.text
                             at_least = a.text >= b.text

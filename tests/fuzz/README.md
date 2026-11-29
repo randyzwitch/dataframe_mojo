@@ -46,8 +46,6 @@ finding. It mixes integer widths in arithmetic, comparisons and `when`
 branches (including typed nulls of another width), which promote. Where we differ from Polars on purpose
 the oracle is adjusted, or the error is allowed:
 
-- Float comparisons follow IEEE (NaN compares false, `NaN != NaN`); Polars
-  orders NaN as the largest value. The oracle rewrites comparisons.
 - `explode` gives one null row for an empty list; the oracle passes
   `empty_as_null=True`.
 - `round` is half away from zero; the oracle asks Polars for that mode.
