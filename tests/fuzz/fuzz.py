@@ -470,6 +470,15 @@ def to_pl_expr(e, types):
         return E(1).over(
             keys or None, order_by=order, descending=e[4], nulls_last=e[5]
         )
+    if op == "cast_enum":
+        # An enum of the generator's category labels; others become null.
+        return E(1).cast(pl.String).cast(pl.Enum(CATS), strict=False)
+    if op == "cat.physical":
+        return E(1).cat.physical()
+    if op in ("cat.len_bytes", "cat.len_chars"):
+        return getattr(E(1).cat, op[4:])()
+    if op in ("cat.starts_with", "cat.ends_with"):
+        return getattr(E(1).cat, op[4:])(e[2])
     if op == "str.starts_with":
         return E(1).cast(pl.String).str.starts_with(e[2])
     if op == "str.ends_with":
@@ -623,6 +632,10 @@ def expr_type(e, types):
         return "float32" if a == "float32" else "float64"
     if op == "when":
         return expr_type(e[2], types)
+    if op == "cat.physical":
+        return "uint32"
+    if op in ("cat.len_bytes", "cat.len_chars"):
+        return "int64"
     return None
 
 
@@ -784,6 +797,13 @@ class Gen:
     def numeric(self, depth=0):
         """(expr, spec) of a row-valued numeric expression."""
         r = self.rng
+        texts = self.cols(lambda s: s in ("string", "categorical"))
+        if texts and r.random() < 0.05:
+            # Labels cast to an enum (values outside its categories are
+            # null), then read by code or by label.
+            labels = ("cast_enum", ("col", r.choice(texts)))
+            f = r.choice(["cat.physical", "cat.len_bytes", "cat.len_chars"])
+            return (f, labels), "uint32" if f == "cat.physical" else "int64"
         cs = self.cols(is_numeric)
         if not cs:
             return None
@@ -918,6 +938,9 @@ class Gen:
             if not cs:
                 return None
             f = r.choice(["str.starts_with", "str.ends_with", "str.contains"])
+            if r.random() < 0.2:
+                f = r.choice(["cat.starts_with", "cat.ends_with"])
+                return (f, ("cast_enum", ("col", r.choice(cs))), r.choice(["r", "", "ü", "k"]))
             return (f, ("col", r.choice(cs)), r.choice(["a", "", "é", "b", "日"]))
         if choice == 8:
             cs = self.cols(lambda s: s in ("date", "datetime"))

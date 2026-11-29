@@ -48,6 +48,17 @@ The reduction table's "same" and "input type" refer to this decoded input.
 Direct table operations such as filtering, sorting, taking rows, and joining
 retain categorical metadata under their own contracts.
 
+`DataType.enum(categories)` is a categorical whose categories are fixed when
+the type is made. Casting a String or Categorical value that is not one of
+them raises (`strict=False` makes it null). Sorting a frame by an enum
+column follows the declared order, and two enums are the same type only
+when their categories match in order. Inside an expression an enum is read
+as its labels like any categorical, so operations that order values (`<`,
+`min`, `arg_max`, `rank`, `cum_max`, ...) raise on an enum for now;
+`cat().physical()` gives the codes, which follow the declared order.
+`cat()` also has `len_bytes`, `len_chars`, `starts_with`, `ends_with` and
+`slice`, which read the labels as the `str()` operations do.
+
 There is no index alignment. Nulls propagate through every operator below;
 NaN is distinct from null. Numeric types are Int8, Int16, Int32, Int64, UInt8,
 UInt16, UInt32, UInt64 ("integers"), Float32, Float64 ("floats") and decimals.

@@ -413,6 +413,31 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).str().to_uppercase()
     if op == "str.to_lowercase":
         return ea(t, i, 1).str().to_lowercase()
+    if op == "cast_enum":
+        # The generator's category labels (fuzz.py CATS), in that order.
+        var categories: List[String] = [
+            "red",
+            "green",
+            "blue",
+            "",
+            "ünï",
+            "black",
+        ]
+        return (
+            ea(t, i, 1)
+            .cast(DataType.STRING)
+            .cast(DataType.enum(categories), strict=False)
+        )
+    if op == "cat.physical":
+        return ea(t, i, 1).cat().physical()
+    if op == "cat.len_bytes":
+        return ea(t, i, 1).cat().len_bytes()
+    if op == "cat.len_chars":
+        return ea(t, i, 1).cat().len_chars()
+    if op == "cat.starts_with":
+        return ea(t, i, 1).cat().starts_with(t.text(t.kid(i, 2)))
+    if op == "cat.ends_with":
+        return ea(t, i, 1).cat().ends_with(t.text(t.kid(i, 2)))
     if op == "str.starts_with":
         return ea(t, i, 1).str().starts_with(t.text(t.kid(i, 2)))
     if op == "str.ends_with":

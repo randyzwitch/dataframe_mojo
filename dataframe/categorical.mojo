@@ -223,9 +223,7 @@ def recode(
                 var mapped = mapping[Int(from_codes._get(i))]
                 if mapped < 0:
                     if strict:
-                        raise Error(
-                            "categorical value is absent from target dictionary"
-                        )
+                        raise _absent(target)
                     continue
                 codes[i] = UInt32(mapped)
                 valid[i] = True
@@ -235,9 +233,7 @@ def recode(
                 var mapped = lookup.get(String(column._get(i)), -1)
                 if mapped < 0:
                     if strict:
-                        raise Error(
-                            "categorical value is absent from target dictionary"
-                        )
+                        raise _absent(target)
                     continue
                 codes[i] = UInt32(mapped)
                 valid[i] = True
@@ -247,6 +243,12 @@ def recode(
     if values.dtype().is_categorical():
         result._field_metadata = values._field_metadata
     return result^
+
+
+def _absent(target: DataType) -> Error:
+    if target.is_enum():
+        return Error("value is not one of the categories of " + target.name())
+    return Error("categorical value is absent from target dictionary")
 
 
 def _values_of(column: Series) raises -> CategoricalDictionary:
@@ -292,6 +294,21 @@ def unify(mut first: Series, mut second: Series) raises:
         and first.dtype() == second.dtype()
     ):
         return
+    if first.dtype().is_enum() or second.dtype().is_enum():
+        # An enum's categories are fixed: the other side moves onto them,
+        # and a value outside them is an error.
+        if first.dtype().is_enum() and second.dtype().is_enum():
+            raise Error(
+                "cannot combine enums with different categories: "
+                + first.dtype().name()
+                + " and "
+                + second.dtype().name()
+            )
+        if first.dtype().is_enum():
+            second = recode(second, first.dtype())
+        else:
+            first = recode(first, second.dtype())
+        return
     var target = DataType.categorical(
         union_of(_values_of(first), _values_of(second))
     )
@@ -309,9 +326,16 @@ def sort_ranks(values: Series) raises -> Series:
 
 
 def dictionary_ranks(dtype: DataType) raises -> List[UInt32]:
-    """Each code's rank among the dictionary's values in sorted order."""
+    """Each code's rank among the dictionary's values in sorted order. An
+    enum's values sort in the order its categories were declared, which is
+    its codes' order."""
     var dictionary = dtype.dictionary()
     var count = len(dictionary[])
+    if dictionary[].fixed:
+        var identity = List[UInt32](capacity=count)
+        for code in range(count):
+            identity.append(UInt32(code))
+        return identity^
     var order = List[Int](capacity=count)
     for code in range(count):
         order.append(code)

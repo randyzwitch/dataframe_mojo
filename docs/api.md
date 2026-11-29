@@ -168,6 +168,21 @@ Columns whose dtype is listed, in schema order.
 def by_dtype(dtypes: List[String]) -> Expr
 ```
 
+## `CatNamespace`
+
+Categorical and enum expressions. The text operations read each row's label (computed once per distinct label) and give what the same `str()` operation gives on the labels.
+
+- `def physical(self) -> Expr`
+  The codes that index the categories, as UInt32. An enum's codes are the positions of its categories as declared.
+- `def len_bytes(self) -> Expr`
+  UTF-8 bytes of each label, as Int64.
+- `def len_chars(self) -> Expr`
+  Unicode code points of each label, as Int64.
+- `def starts_with(self, prefix: String) -> Expr`
+- `def ends_with(self, suffix: String) -> Expr`
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Expr`
+  Code points [offset, offset + length) of each label, as String; a negative offset counts from the end.
+
 ## `coalesce`
 
 First non-null value per row, left to right. Numeric inputs of different types promote to the type that holds all of them; other types must match.
@@ -625,7 +640,13 @@ struct(names, dtypes) holds one value of each named field per row.
   A categorical whose codes index `dictionary`, shared rather than copied: columns typed by it compare equal by pointer.
 - `def categorical(var dictionary: CategoricalDictionary, *, distinct: Bool = False) -> Self`
   A categorical whose codes index `dictionary`. `distinct` says the caller built it from distinct labels, so no repeat is looked for.
+- `def enum(categories: List[String]) -> Self`
+  An enum: a categorical whose categories are fixed here, in the order given, which is also the order values sort in. Casting a value that is not one of them raises.
 - `def is_categorical(self) -> Bool`
+  Whether this is a categorical, an enum included.
+- `def is_enum(self) -> Bool`
+- `def categories(self) -> List[String]`
+  A categorical's dictionary values in code order: an enum's declared categories.
 - `def has_dictionary(self) -> Bool`
 - `def dictionary(self) -> ArcPointer[CategoricalDictionary]`
   The dictionary of a categorical that has one (check first).
@@ -1223,6 +1244,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   String operations: col("name").str().to_uppercase().
 - `def dt(self) -> DtNamespace`
   Temporal operations: col("when").dt().year().
+- `def cat(self) -> CatNamespace`
+  Categorical and enum operations: col("size").cat().physical().
 - `def min(self) -> Self`
   Smallest non-null value. NaN is skipped, so it is the minimum only when every valid value is NaN.
 - `def max(self) -> Self`
