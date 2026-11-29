@@ -586,7 +586,8 @@ struct GroupBy(Copyable):
         return self._each("max")
 
     def median(self) raises -> DataFrame:
-        """Each other column's median per group, as Float64."""
+        """Each other column's median per group, as Float64 (Float32 for a
+        Float32 column)."""
         return self._each("median")
 
     def first(self) raises -> DataFrame:
@@ -607,8 +608,8 @@ struct GroupBy(Copyable):
     def quantile(
         self, quantile: Float64, interpolation: String = "nearest"
     ) raises -> DataFrame:
-        """Each other column's quantile per group, as Float64; interpolation
-        defaults to "nearest"."""
+        """Each other column's quantile per group, as Float64 (Float32 for a
+        Float32 column); interpolation defaults to "nearest"."""
         return self._each("quantile", quantile, interpolation)
 
 

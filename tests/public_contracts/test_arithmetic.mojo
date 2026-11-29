@@ -1144,9 +1144,10 @@ def test_decimal_arithmetic_takes_duckdb_types_and_null_zero_divisor() raises:
         _ = fine.select(col("a") * col("a"))
 
 
-def test_decimal_arithmetic_on_64_bit_inputs_stays_64_bit() raises:
-    """Inputs of at most 18 digits give results of at most 18 digits,
-    checked for overflow: (18, 2) + (18, 2) is (18, 2),
+def test_decimal_sums_carry_a_digit_and_products_stay_64_bit() raises:
+    """A sum or difference keeps a carry digit, widening to 128 bits past
+    18 digits: (18, 2) + (18, 2) is (19, 2). A product of inputs of at
+    most 18 digits stays at 18 digits, checked for overflow:
     (15, 2) * (15, 2) is (18, 4); a product at scale 18 or more widens."""
     var frame = DataFrame(
         [
@@ -1172,7 +1173,7 @@ def test_decimal_arithmetic_on_64_bit_inputs_stays_64_bit() raises:
                     "s",
                     [Int128(100000000000000000), 350],
                     [True, True],
-                    DataType.decimal(18, 2, 64),
+                    DataType.decimal(19, 2),
                 )
             ]
         ),
@@ -1197,7 +1198,7 @@ def test_decimal_arithmetic_on_64_bit_inputs_stays_64_bit() raises:
             ]
         ),
     )
-    # Past 18 digits is an error, not a wider type.
+    # The largest 18-digit values add without overflow.
     var top = DataFrame(
         [
             _decimals(
@@ -1208,8 +1209,38 @@ def test_decimal_arithmetic_on_64_bit_inputs_stays_64_bit() raises:
             )
         ]
     )
-    with assert_raises(contains="precision 18"):
-        _ = top.select(col("a") + col("a"))
+    for lazy in [False, True]:
+        var doubled = (
+            top.lazy()
+            .select((col("a") + col("a")).alias("s"))
+            .collect() if lazy else top.select((col("a") + col("a")).alias("s"))
+        )
+        assert_frame(
+            doubled,
+            DataFrame(
+                [
+                    _decimals(
+                        "s",
+                        [Int128(1999999999999999998)],
+                        [True],
+                        DataType.decimal(19, 2),
+                    )
+                ]
+            ),
+        )
+    # Past 38 digits is still an error.
+    var widest = DataFrame(
+        [
+            _decimals(
+                "a",
+                [Int128(90000000000000000000000000000000000000)],
+                [True],
+                DataType.decimal(38, 0),
+            )
+        ]
+    )
+    with assert_raises(contains="precision 38"):
+        _ = widest.select(col("a") + col("a"))
 
 
 def test_decimal_conditionals_take_the_common_decimal_type() raises:

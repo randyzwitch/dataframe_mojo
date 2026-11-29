@@ -29,6 +29,7 @@ from dataframe.aggregation.reducer import (
     Reducer,
     _from_canonical,
     quantile_in,
+    quantile_output,
     reads_vectors,
 )
 from dataframe.categorical import decode
@@ -2902,6 +2903,8 @@ struct _Finalizer(Movable):
             )
             if self.mode == _F_FLOAT_SUM and state.input != DataType.FLOAT64:
                 result = _from_canonical(result, state.input)
+            elif self.mode == _F_QUANTILE:
+                result = quantile_output(result^, state.logical)
         state.finished = result^
         return state^
 

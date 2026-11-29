@@ -951,6 +951,15 @@ def _select(mut values: List[Float64], k: Int):
         data[unsafe_offset=j] = x
 
 
+def quantile_output(var result: Series, input: DataType) raises -> Series:
+    """A median or quantile, computed in Float64, as its result type:
+    Float32 for a Float32 input (it lies among or between Float32 values),
+    Float64 otherwise."""
+    if input == DataType.FLOAT32:
+        return result.cast(DataType.FLOAT32)
+    return result^
+
+
 def quantile_of(
     var values: List[Float64], q: Float64, method: String
 ) -> Optional[Float64]:
@@ -3560,7 +3569,9 @@ struct Reducer(Movable):
             _group_quantiles(
                 self.samples, self.floating, self.text, output, valid
             )
-            return Series("", Column[Float64](output^, valid))
+            return quantile_output(
+                Series("", Column[Float64](output^, valid)), self.logical
+            )
         if op == N_UNIQUE:
             var output = List[Int64](length=n, fill=0)
             var include_nulls = self.integer == 0

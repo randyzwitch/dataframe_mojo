@@ -1167,9 +1167,9 @@ class Gen:
                 base = ("when", p, base, ("null", t))
         fns = ["count", "n_unique", "null_count", "elen"]
         if t == "float32":
-            # Our float32 mean, median, std and var are Float64 (documented),
-            # which later steps would type differently from Polars.
-            fns += ["sum", "min", "max"]
+            # Our float32 mean, std and var are Float64 (documented), which
+            # later steps would type differently from Polars.
+            fns += ["sum", "min", "max", "median"]
         elif is_numeric(t) or t == "decimal[10,2]":
             fns += ["sum", "mean", "min", "max", "std", "var", "median"]
         elif t in ("string", "date", "datetime", "categorical"):
