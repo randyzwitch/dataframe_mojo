@@ -1,4 +1,5 @@
 """Schema-only matching of Metal filtered reduction regions."""
+from std.math import isinf
 from std.utils.numerics import inf, isnan
 from dataframe.dtype import DataType
 from dataframe.expr import (
@@ -66,6 +67,11 @@ struct FilterSum(Copyable, Movable):
         if self.filter_dtype == DataType.FLOAT32:
             var bound = floating.cast[DType.float32]()
             if isnan(bound) or bound.cast[DType.float64]() != floating:
+                return False
+            # +inf inclusive marks a range with no upper bound, which keeps
+            # NaN (above every number); an infinite literal is left to the
+            # CPU.
+            if isinf(bound):
                 return False
             if op == GT or op == GE or op == EQ:
                 var exclusive = op == GT

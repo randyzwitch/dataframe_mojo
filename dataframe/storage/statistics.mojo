@@ -289,11 +289,15 @@ def check_numeric_zonemap(
 
 
 def _nan_answer(op: Int) -> Int:
-    """What a comparison with a number gives a NaN row: comparisons in
-    this library follow IEEE 754, so NaN is unequal to every number and
-    neither less nor greater than any (`!=` and `is_distinct_from` true,
-    every other comparison false)."""
-    if op == COMPARE_NOTEQUAL or op == COMPARE_DISTINCT_FROM:
+    """What a comparison of a NaN row with a number gives: NaN is greater
+    than every number, so `>`, `>=`, `!=` and `is_distinct_from` hold and
+    every other comparison fails."""
+    if (
+        op == COMPARE_NOTEQUAL
+        or op == COMPARE_DISTINCT_FROM
+        or op == COMPARE_GREATERTHAN
+        or op == COMPARE_GREATERTHANOREQUALTO
+    ):
         return FILTER_ALWAYS_TRUE
     return FILTER_ALWAYS_FALSE
 

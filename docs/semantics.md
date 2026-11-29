@@ -33,6 +33,15 @@ validity bit denotes null, regardless of its payload. Constructors require a
 payload slot for every row, including null rows. Null payloads are never evaluated
 by numeric kernels. NaN is a valid floating-point value, not a null.
 
+Floats compare in one total order everywhere: NaN equals NaN and is greater
+than every other value, `inf` included, and `-0.0` equals `0.0`. So
+`NaN > 1`, `NaN == NaN` and `NaN >= inf` are true and `NaN != NaN` is false.
+The comparison operators, `filter`, `when`, `is_between`, `is_in`,
+`list().filter`, inequality joins (`join_where`) and file and row-group
+pruning all follow it, and it is the order `sort`, grouping, equality joins
+and `equals` use. A comparison with null is still null. `min` and `max`
+skip NaN unless every valid value is NaN.
+
 `value(i)` raises on null and on out-of-bounds access. Negative indexing is not
 supported. `take` preserves the supplied order, including duplicates; it raises
 on invalid indices. `take_or_null` additionally accepts -1 for an absent row and
@@ -344,7 +353,8 @@ by the first key and cut into blocks, and each pair of blocks whose ranges
 can meet is scanned in the order of the second key. Operands may be
 expressions of one side (computed once, as hidden columns). Other predicates
 filter the joined rows; with no usable comparison the cross join is filtered.
-Null and NaN keys match nothing, as in the comparisons themselves.
+Null keys match nothing, as in the comparisons themselves; NaN keys compare
+as the largest value, equal to each other.
 
  by the shared row-key layer
 (`dataframe/kernels/hashing.mojo`) and right rows are bucketed by dense key id, so the

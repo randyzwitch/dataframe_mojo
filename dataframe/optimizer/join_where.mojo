@@ -75,7 +75,6 @@ struct _Comparison(Copyable, Movable):
     var right: Expr
     var op: Int
     var part: Int
-    var left_float: Bool
     # Whether the comparison runs on floats (else on 64-bit integers): the
     # comparisons one inequality join uses share this.
     var float_keys: Bool
@@ -254,7 +253,6 @@ def _lower(mut self: QueryContext, f: Int, c: Int) raises -> Bool:
                         rb.copy(),
                         op,
                         p,
-                        key_type.value().is_float(),
                         False,
                     )
                 )
@@ -267,7 +265,6 @@ def _lower(mut self: QueryContext, f: Int, c: Int) raises -> Bool:
                         rb.copy(),
                         op,
                         p,
-                        ltype.value().is_float(),
                         key_type.value() == DataType.FLOAT64,
                     )
                 )
@@ -289,11 +286,9 @@ def _lower(mut self: QueryContext, f: Int, c: Int) raises -> Bool:
                 continue
             left_keys.append(lname)
             right_keys.append(rname)
-            # A float pair stays in the filter as well: the hash table
-            # matches NaN with NaN, the comparison matches NaN with
-            # nothing.
-            if not e.left_float:
-                used[e.part] = True
+            # The hash table matches as `==` does, floats included (NaN
+            # with NaN, -0.0 with 0.0).
+            used[e.part] = True
         joined = join.copy()
         joined.how = JOIN_INNER
         joined.text = "inner"
