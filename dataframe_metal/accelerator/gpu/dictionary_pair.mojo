@@ -394,6 +394,26 @@ def dictionary_pair_sum_two_spans[
         )
 
 
+# Single-span flags and paired-span metadata share the same key and row bits.
+comptime FUSED_LOW_WORDS = UInt32(8)
+
+
+@always_inline
+def _update_extremum(
+    field: Pointer[UInt32, MutUntrackedOrigin],
+    high: UInt32,
+    low: UInt32,
+    resolve_low: Bool,
+):
+    if resolve_low:
+        # Every span has finished publishing high words before this dispatch.
+        # Only rows sharing the winning high word can supply its low word.
+        if field[] == high:
+            _ = Atomic[UInt32].max(field.unsafe_offset(1), low)
+    else:
+        _ = Atomic[UInt32].max(field, high)
+
+
 @always_inline
 def _update_dictionary_field(
     row: Int,
@@ -401,35 +421,41 @@ def _update_dictionary_field(
     bits: Bytes,
     descriptor: UInt64,
     slot: Pointer[UInt32, MutUntrackedOrigin],
+    resolve_low: Bool,
 ):
     # Offset zero is the first-row ticket and never names a value field.
     var offset = Int((descriptor >> 8) & 255)
-    if not offset:
+    var wide = (descriptor & 3) == 1
+    var extrema = descriptor & (32 | 64)
+    if not offset or (resolve_low and (not wide or not extrema)):
         return
     if descriptor & 4 and not _valid(bits, UInt32(descriptor >> 32), row):
         return
     var field = slot.unsafe_offset(offset)
     var count = Bool(descriptor & 16)
-    if count:
-        _ = Atomic[UInt32].fetch_add(field, UInt32(1))
     var needs_sum = Bool(descriptor & 8)
-    if needs_sum:
-        atomic_add_signed96(
-            field.unsafe_offset(Int(count)),
-            read_integer(value, UInt32(descriptor & 3), row),
+    if not resolve_low:
+        if count:
+            _ = Atomic[UInt32].fetch_add(field, UInt32(1))
+        if needs_sum:
+            atomic_add_signed96(
+                field.unsafe_offset(Int(count)),
+                read_integer(value, UInt32(descriptor & 3), row),
+            )
+    if extrema:
+        # Flipping the sign bit gives unsigned order. Complement both words
+        # for MIN so all output cells can start at zero and use atomic max.
+        var words = value.unsafe_bitcast[UInt32]()
+        var high = words[unsafe_offset=2 * row + 1 if wide else row] ^ UInt32(
+            0x80000000
         )
-    if descriptor & (32 | 64):
-        # Signed order becomes unsigned order after flipping the sign bit.
-        # Complement the key for MIN so both zero-initialized slots use max.
-        var ordered = value.unsafe_bitcast[UInt32]()[
-            unsafe_offset=row
-        ] ^ UInt32(0x80000000)
+        var low = words[unsafe_offset=2 * row] if resolve_low else UInt32(0)
         var pos = Int(count) + 3 * Int(needs_sum)
         if descriptor & 32:
-            _ = Atomic[UInt32].max(field.unsafe_offset(pos), ~ordered)
-            pos += 1
+            _update_extremum(field.unsafe_offset(pos), ~high, ~low, resolve_low)
+            pos += 1 + Int(wide)
         if descriptor & 64:
-            _ = Atomic[UInt32].max(field.unsafe_offset(pos), ordered)
+            _update_extremum(field.unsafe_offset(pos), high, low, resolve_low)
 
 
 @always_inline
@@ -488,15 +514,17 @@ def _fused_row[
     if index == UInt32.MAX:
         return
     var slot = state.unsafe_offset(Int(index) * Int(stride))
-    var ticket = ~(base + UInt32(i))
-    if ticket > Atomic[UInt32].load(slot):
-        _ = Atomic[UInt32].max(slot, ticket)
-    if flags & 4:
-        _ = Atomic[UInt32].fetch_add(slot.unsafe_offset(1), UInt32(1))
-    _update_dictionary_field(i, v0, b0, d0, slot)
-    _update_dictionary_field(i, v1, b1, d1, slot)
-    _update_dictionary_field(i, v2, b2, d2, slot)
-    _update_dictionary_field(i, v3, b3, d3, slot)
+    var resolve_low = Bool(flags & FUSED_LOW_WORDS)
+    if not resolve_low:
+        var ticket = ~(base + UInt32(i))
+        if ticket > Atomic[UInt32].load(slot):
+            _ = Atomic[UInt32].max(slot, ticket)
+        if flags & 4:
+            _ = Atomic[UInt32].fetch_add(slot.unsafe_offset(1), UInt32(1))
+    _update_dictionary_field(i, v0, b0, d0, slot, resolve_low)
+    _update_dictionary_field(i, v1, b1, d1, slot, resolve_low)
+    _update_dictionary_field(i, v2, b2, d2, slot, resolve_low)
+    _update_dictionary_field(i, v3, b3, d3, slot, resolve_low)
 
 
 def dictionary_fused[
@@ -604,6 +632,7 @@ def dictionary_fused_two_spans[
     b1_b: Bytes,
     b2_b: Bytes,
     b3_b: Bytes,
+    phase_flags: UInt32,
     metadata: Pointer[UInt32, UntrackedOrigin[mut=False]],
     state: Pointer[UInt32, MutUntrackedOrigin],
 ):
@@ -637,7 +666,7 @@ def dictionary_fused_two_spans[
             _span_field(descriptors, 3),
             descriptors[unsafe_offset=0],
             descriptors[unsafe_offset=1],
-            descriptors[unsafe_offset=2],
+            descriptors[unsafe_offset=2] | phase_flags,
             left_labels,
             right_labels,
             base,
@@ -667,7 +696,7 @@ def dictionary_fused_two_spans[
             _span_field(second, 3),
             second[unsafe_offset=0],
             second[unsafe_offset=1],
-            second[unsafe_offset=2],
+            second[unsafe_offset=2] | phase_flags,
             left_labels,
             right_labels,
             base + first_rows,
