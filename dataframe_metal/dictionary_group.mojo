@@ -12,6 +12,7 @@ from .group_properties import sample_group_tuples
 from .multi_plan import MAX_FIELDS, ReductionOutput
 from .dictionary_pair_reduce import execute_dictionary_sum
 from .dictionary_projection import project_dictionary
+from .dictionary_domain import DictionaryCodeMap, group_dictionary_domain
 
 
 @fieldwise_init
@@ -20,6 +21,8 @@ struct DictionaryGroup(Copyable, Movable):
     var inputs: List[String]
     var single_sum: Bool
     var dictionaries: List[DataType]
+
+    var maps: List[DictionaryCodeMap]
 
     def dense_dictionary(self, rows: Int) -> Bool:
         if rows <= 0 or rows >= Int(Int32.MAX):
@@ -34,6 +37,15 @@ struct DictionaryGroup(Copyable, Movable):
         # Aliases do not affect cost. Reused input bindings share GPU state.
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
         var identity = String("dictionary_grouped:packed:v2:")
+        if self.maps:
+            identity += ":translated"
+            for mapping in self.maps:
+                identity += (
+                    ":spans"
+                    + String(len(mapping.ends))
+                    + ":entries"
+                    + String(len(mapping.values))
+                )
         var names = self.keys.copy()
         for name in self.inputs:
             if name not in self.keys:
@@ -62,38 +74,9 @@ struct DictionaryGroup(Copyable, Movable):
         for key in self.keys:
             codes.append(_signed_group_codes(frame.column(key)))
         identity += sample_group_tuples(
-            DataFrame(codes^), self.keys, sizes
+            DataFrame(codes^), self.keys, sizes, self.maps
         ).key()
         return identity^
-
-
-def _group_dictionary(source: Series) raises -> Optional[DataType]:
-    if source.dtype() != DataType.STRING:
-        return None
-    # Capability checks inspect chunk metadata only. Codes behind a gather
-    # would require an additional materialization. Repeated dictionary labels
-    # would require canonicalizing codes before integer grouping.
-    var dictionary = Optional[DataType]()
-    for chunk in source.chunks():
-        if not chunk._data.isa[StringColumn]():
-            return None
-        ref strings = chunk._data[StringColumn]
-        if not strings._codes:
-            return None
-        ref stored = strings._codes.value()[]
-        if stored.rows or not stored.dtype.has_dictionary():
-            return None
-        var labels = stored.dtype.dictionary()
-        if (
-            labels[].grows
-            or labels[].canonical
-            or len(labels[]) >= GENERAL_GROUP_LIMIT
-        ):
-            return None
-        if dictionary and dictionary.value() != stored.dtype:
-            return None
-        dictionary = stored.dtype
-    return dictionary^
 
 
 def plan_dictionary_group(
@@ -149,18 +132,26 @@ def plan_dictionary_group(
                     return None
         names.append(expression._name.copy())
     var dictionaries = List[DataType]()
+    var maps = List[DictionaryCodeMap]()
+    var translated = False
     for key in keys:
         if key not in frame.columns():
             return None
-        var dictionary = _group_dictionary(frame.column(key))
+        var dictionary = group_dictionary_domain(frame.column(key))
         if not dictionary:
             return None
-        dictionaries.append(dictionary.take())
+        var domain = dictionary.take()
+        dictionaries.append(domain[0])
+        translated = translated or Bool(domain[1].ends)
+        maps.append(domain[1].copy())
+    if not translated:
+        maps.clear()
     return DictionaryGroup(
         keys.copy(),
         inputs^,
         len(root.exprs) == 1 and root.exprs[0]._nodes[1].op == SUM,
         dictionaries^,
+        maps^,
     )
 
 
@@ -223,7 +214,7 @@ def execute_dictionary_group(
         lowered._plan._device_observation = region._plan._device_observation
         preparation = Int(perf_counter_ns()) - started
         reduced = execute_grouped(lowered, zero_copy)
-    elif not plan.single_sum:
+    elif not plan.single_sum or plan.maps:
         var projection = project_dictionary(plan.keys, frame, root.exprs)
         var left_labels = len(plan.dictionaries[0].dictionary()[])
         var observation = region._plan._device_observation
@@ -237,6 +228,7 @@ def execute_dictionary_group(
                 0,
                 zero_copy,
                 projection^,
+                plan.maps,
             )
         else:
             var right_labels = len(plan.dictionaries[1].dictionary()[])
@@ -249,6 +241,7 @@ def execute_dictionary_group(
                     right_labels,
                     zero_copy,
                     projection^,
+                    plan.maps,
                 )
             else:
                 reduced = execute_dictionary_sum[False, True, True](
@@ -259,6 +252,7 @@ def execute_dictionary_group(
                     right_labels,
                     zero_copy,
                     projection^,
+                    plan.maps,
                 )
     elif plan.dense_dictionary(frame.height()) and len(plan.keys) == 1:
         reduced = execute_dictionary_sum[True](

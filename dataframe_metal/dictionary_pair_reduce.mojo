@@ -29,6 +29,7 @@ from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .dictionary_projection import DictionaryProjection
+from .dictionary_domain import DictionaryCodeMap
 from .group_layout import GENERAL_GROUP_LIMIT
 from .group_output import GroupOutput, group_order
 from .multi_plan import ReductionOutput
@@ -328,6 +329,34 @@ def _submit_dictionary_spans[
         index += 1
 
 
+def _domain_views(
+    views: List[NumericView], mapping: DictionaryCodeMap
+) raises -> List[NumericView]:
+    # Uploaded and coalesced native buffers may both cross dictionary boundaries.
+    var parts = List[NumericView]()
+    var row = 0
+    var span = 0
+    for view in views:
+        var offset = 0
+        while offset < view.rows:
+            var length = min(view.rows - offset, mapping.ends[span] - row)
+            parts.append(view.view(offset, length))
+            row += length
+            offset += length
+            if row == mapping.ends[span]:
+                span += 1
+    return parts^
+
+
+def _domain_descriptor(
+    mapping: DictionaryCodeMap, row: Int, labels: Int, base: Int
+) -> UInt64:
+    if not mapping.ends:
+        return UInt64(labels) << 32
+    var descriptor = mapping.descriptors[mapping.span(row)]
+    return descriptor + UInt64(base) if UInt32(descriptor) else descriptor
+
+
 def execute_dictionary_sum[
     single_key: Bool, sparse: Bool = False, fused: Bool = False
 ](
@@ -338,6 +367,7 @@ def execute_dictionary_sum[
     right_labels: Int,
     zero_copy: Bool,
     projection: Optional[DictionaryProjection] = None,
+    maps: List[DictionaryCodeMap] = List[DictionaryCodeMap](),
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error(
@@ -357,11 +387,13 @@ def execute_dictionary_sum[
         var owners = List[NativeColumnAny]()
         var inputs = List[List[NumericView]]()
         for name in frame.columns():
-            inputs.append(
-                numeric_views(
-                    frame, name, scope, zero_copy, empty, owners, coalesce=True
-                )
+            var views = numeric_views(
+                frame, name, scope, zero_copy, empty, owners, coalesce=True
             )
+            var index = len(inputs)
+            if index < len(maps) and maps[index].ends:
+                views = _domain_views(views, maps[index])
+            inputs.append(views^)
         var segments = intersect_numeric_views(inputs, frame.height())
         var combine = False
         comptime if single_key and not sparse and not fused:
@@ -401,8 +433,11 @@ def execute_dictionary_sum[
         var shared_output = (sparse or fused) and zero_copy
         # Independent views only occur on the wrapped path. Keep immutable
         # metadata behind the sparse controls in the same budgeted allocation.
-        var pairs = span_count // 2 if fused and zero_copy else 0
-        var size = (words + pairs * FUSED_PAIR_WORDS) * 4
+        var lookup = List[UInt32]()
+        for mapping in maps:
+            lookup.extend(mapping.values)
+        var pairs = span_count // 2 if fused and zero_copy and not maps else 0
+        var size = (words + pairs * FUSED_PAIR_WORDS + len(lookup)) * 4
         var page = 1
         if shared_output:
             page = Int(external_call["getpagesize", Int32]())
@@ -418,7 +453,7 @@ def execute_dictionary_sum[
                 size // 4,
             )
         else:
-            state = ctx.enqueue_create_buffer[DType.uint32](words)
+            state = ctx.enqueue_create_buffer[DType.uint32](words + len(lookup))
             host = List[UInt32](length=words, fill=0)
             address = Int(host.unsafe_ptr())
         comptime if fused:
@@ -454,7 +489,13 @@ def execute_dictionary_sum[
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            if pairs:
+            if lookup:
+                var tail = state.create_sub_buffer[DType.uint32](
+                    words, len(lookup)
+                )
+                ctx.enqueue_copy(tail, lookup.unsafe_ptr())
+                scope.record_upload(len(lookup) * 4)
+            if pairs or lookup:
                 ctx.enqueue_memset(
                     state.create_sub_buffer[DType.uint32](0, words), UInt32(0)
                 )
@@ -521,37 +562,57 @@ def execute_dictionary_sum[
                         base += a.rows + c.rows
                         index += 2
                         continue
-                    ctx.enqueue_function[dictionary_fused[single_key, sparse]](
-                        a.values,
-                        b.values,
-                        a.bits,
-                        b.bits,
-                        v0.values,
-                        v1.values,
-                        v2.values,
-                        v3.values,
-                        v0.bits,
-                        v1.bits,
-                        v2.bits,
-                        v3.bits,
-                        _descriptor(v0, field_flags[0]),
-                        _descriptor(v1, field_flags[1]),
-                        _descriptor(v2, field_flags[2]),
-                        _descriptor(v3, field_flags[3]),
-                        UInt32(a.bit_offset),
-                        UInt32(b.bit_offset),
-                        key_flags
-                        | (UInt32(projection.value().needs_rows) << 2),
-                        UInt32(left_labels),
-                        UInt32(right_labels),
-                        UInt32(base),
-                        UInt32(a.rows),
-                        UInt32(slots),
-                        UInt32(stride),
-                        state,
-                        grid_dim=(a.rows + 255) // 256,
-                        block_dim=256,
-                    )
+                    comptime for mode in range(2):
+                        comptime translated = mode == 1
+                        if translated == Bool(maps):
+                            var left_domain = UInt64(0)
+                            var right_domain = UInt64(0)
+                            comptime if translated:
+                                left_domain = _domain_descriptor(
+                                    maps[0], base, left_labels, 0
+                                )
+                                comptime if not single_key:
+                                    right_domain = _domain_descriptor(
+                                        maps[1],
+                                        base,
+                                        right_labels,
+                                        len(maps[0].values),
+                                    )
+                            ctx.enqueue_function[
+                                dictionary_fused[single_key, sparse, translated]
+                            ](
+                                a.values,
+                                b.values,
+                                a.bits,
+                                b.bits,
+                                v0.values,
+                                v1.values,
+                                v2.values,
+                                v3.values,
+                                v0.bits,
+                                v1.bits,
+                                v2.bits,
+                                v3.bits,
+                                _descriptor(v0, field_flags[0]),
+                                _descriptor(v1, field_flags[1]),
+                                _descriptor(v2, field_flags[2]),
+                                _descriptor(v3, field_flags[3]),
+                                UInt32(a.bit_offset),
+                                UInt32(b.bit_offset),
+                                key_flags
+                                | (UInt32(projection.value().needs_rows) << 2),
+                                UInt32(left_labels),
+                                UInt32(right_labels),
+                                UInt32(base),
+                                UInt32(a.rows),
+                                UInt32(slots),
+                                UInt32(stride),
+                                state,
+                                left_domain,
+                                right_domain,
+                                grid_dim=(a.rows + 255) // 256,
+                                block_dim=256,
+                            )
                     scope.record_launches(1)
                     base += a.rows
                     index += 1
@@ -571,7 +632,10 @@ def execute_dictionary_sum[
                             slots,
                         )
             if not shared_output:
-                ctx.enqueue_copy(host.unsafe_ptr(), state)
+                ctx.enqueue_copy(
+                    host.unsafe_ptr(),
+                    state.create_sub_buffer[DType.uint32](0, words),
+                )
             scope.synchronize()
             if not shared_output:
                 scope.record_download(words * 4)
