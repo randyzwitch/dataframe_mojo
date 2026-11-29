@@ -44,7 +44,7 @@ def test_dictionary_integer_means_share_state_and_preserve_precision() raises:
                 key^,
                 other^,
                 Series._from_chunks([first.slice(1, 4), second.slice(1, 4)]),
-                Series("n", Column[Int32]([3, 2, 3, -5, -9, -7, 9, 4])),
+                Series("n", Column[Int32]([3, Int32.MAX, 3, -5, -9, -7, 9, 4])),
                 Series("f", Column[Float32](List[Float32](length=8, fill=1))),
             ]
         )
@@ -58,7 +58,8 @@ def test_dictionary_integer_means_share_state_and_preserve_precision() raises:
             var mixed = grouped.agg(
                 [
                     col("v").mean().alias("avg"),
-                    col("n").sum(min_count=1).alias("total"),
+                    col("n").sum(min_count=3).alias("total"),
+                    col("v").sum(min_count=3).alias("wide_total"),
                     col("v").count().alias("valid"),
                     col("n").mean().alias("avg32"),
                     col("v").mean().alias("again"),

@@ -791,7 +791,8 @@ labels use the CPU path.
 For dictionary grouping, integer means share the exact sum and non-null count
 with other reductions on the same input. They return Float64 and are null for
 all-null groups. The mean remains defined when the total exceeds the input
-integer width. Requesting a sum in the same projection still checks its range.
+integer width. A sum in the same projection still checks its range when it
+meets its minimum count.
 
 GPU hashing uses immutable source-row tickets and 32-bit atomics. Ordinary
 single-key, low-cardinality workloads retain per-workgroup partial states.
