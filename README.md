@@ -7,12 +7,12 @@ familiar. The query runs in your Mojo program without a Python runtime.
 
 ## Try it
 
-Start with the [v0.3.0 release](https://github.com/randyzwitch/dataframe_mojo/releases/tag/v0.3.0).
-Its lockfile installs Mojo 1.2.0 and the matching MAX SDK. The examples below
+Start with the [v0.4.0 release](https://github.com/randyzwitch/dataframe_mojo/releases/tag/v0.4.0).
+Its lockfile installs Mojo 1.3.0.dev2026112405 and the matching MAX SDK. The examples below
 run from a release checkout using [Pixi](https://pixi.sh/).
 
 ```bash
-git clone --branch v0.3.0 --depth 1 https://github.com/randyzwitch/dataframe_mojo.git
+git clone --branch v0.4.0 --depth 1 https://github.com/randyzwitch/dataframe_mojo.git
 cd dataframe_mojo
 pixi install --locked
 ```
@@ -98,34 +98,28 @@ from the repository root with `pixi run -e native build-dfparquet`.
 
 ## Use it in your own Mojo project
 
-For the development version, add this repository as a Git dependency in a
-fresh Pixi workspace with the `pixi-build` preview enabled. Include the
+Add this repository as a Git dependency in a fresh Pixi workspace with the
+`pixi-build` preview enabled. Include the
 `https://conda.modular.com/max-nightly`, `https://conda.modular.com/max`,
 `conda-forge` and `https://prefix.dev/pixi-build-backends` channels.
 
 ```bash
-pixi add --git https://github.com/randyzwitch/dataframe_mojo.git --branch main dataframe_mojo
+pixi add --git https://github.com/randyzwitch/dataframe_mojo.git --tag v0.4.0 dataframe_mojo
 pixi run mojo run sales.mojo
 ```
+
+Use `--branch main` instead of `--tag v0.4.0` for the development version.
 
 The package installs the CPU provider on Linux and the Metal provider on
 Apple silicon. Pixi records the resolved revision in the consumer's lockfile.
 
-The v0.3.0 Pixi Git dependency omits a required provider. From the tagged
-checkout, run `pixi run package` to build the dataframe and its platform
-provider together in `dist/`. Then run your app from the same environment
-with that directory on the import path. [Packaging issue](https://github.com/randyzwitch/dataframe_mojo/issues/1384)
-
-```bash
-pixi run mojo run -I dist /path/to/your/app.mojo
-```
-
 Compiled Mojo packages require the compiler version that built them. Release
-v0.3.0 uses Mojo 1.2.0. The development branch pins Mojo
-1.3.0.dev2026112405 and requires Pixi 0.84.2. To try the features on main,
-clone the default branch, run `pixi install --locked`, then `pixi run example`.
+v0.4.0 uses Mojo 1.3.0.dev2026112405 and requires Pixi 0.84.2. The
+development branch may move to a newer Mojo build between releases. To try the
+features on main, clone the default branch, run `pixi install --locked`, then
+`pixi run example`.
 The public API is experimental and may change between minor releases.
-[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.3.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/stability.md)
+[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.4.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/stability.md)
 
 ## Go further
 

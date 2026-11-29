@@ -1,6 +1,6 @@
 [workspace]
 name = "dataframe_mojo"
-version = "0.3.0"
+version = "0.4.0"
 description = "An experimental dataframe library for Mojo"
 channels = [
     "https://conda.modular.com/max-nightly",
@@ -17,7 +17,7 @@ requires-pixi = "==0.84.2"
 # standalone package task. The recipe pins Mojo and its matching MAX SDK.
 [package]
 name = "dataframe_mojo"
-version = "0.3.0"
+version = "0.4.0"
 description = "An experimental dataframe library for Mojo"
 license = "MIT"
 
