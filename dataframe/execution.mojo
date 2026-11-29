@@ -11,7 +11,7 @@ from dataframe.storage.buffer import _Buffer, _BufferData
 from dataframe.kernels.binary import validity
 from .dtype import DataType, NUMERIC_DTYPES
 from .identity_metadata import identity_column_source
-from .expr import INT_IS_IN, is_replace
+from .expr import CAT_PHYSICAL, INT_IS_IN, is_replace
 from dataframe.text.binary_ops import (
     binary_decode,
     binary_encode,
@@ -161,6 +161,7 @@ from .categorical import (
     decode,
     encode,
     gather,
+    recode,
 )
 from .binding import BoundExpr, bind, ROWS, AGGREGATE, SCALAR
 from .window import window_op, interpolate_by_op, rolling_by_op, ewm_by_op
@@ -216,6 +217,22 @@ from std.sys import size_of
 # 3-4x at 1M. The old 2,000,000 was chosen without a sweep and cost 1M-row
 # expressions 3x.
 comptime FUSED_CONTIGUOUS_ROWS = 200_000
+
+
+def _reads_codes_only(bound: BoundExpr, column: Int) -> Bool:
+    """Whether every node reading the column node at `column` reads only
+    a categorical's codes (`cat().physical()`), so the column need not be
+    decoded to its labels."""
+    var read = False
+    for j in range(len(bound.expr._nodes)):
+        ref node = bound.expr._nodes[j]
+        if node.left == column:
+            if node.op != CAT_PHYSICAL:
+                return False
+            read = True
+        elif node.right == column or node.extra == column:
+            return False
+    return read
 
 
 def _numeric_literal(node: Node) raises -> Series:
@@ -634,6 +651,13 @@ def _eval[
         )
     if node.op == INT_IS_IN:
         return integer_is_in(left, node.text)
+    if node.op == CAT_PHYSICAL:
+        if left.dtype().is_categorical():
+            # The codes are the storage: the same buffers, retyped.
+            return left.with_dtype(DataType.UINT32)
+        # Read as labels on this route: their codes in the column's
+        # dictionary, which binding recorded.
+        return recode(left, node.dtypes[0].value()).with_dtype(DataType.UINT32)
     if is_string_op(node.op):
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):
@@ -1885,7 +1909,9 @@ struct ReduceRounds(Movable, Rounds):
                 for b in self.bound:
                     for i in range(len(b.expr._nodes)):
                         used = used or (
-                            b.expr._nodes[i].op == COL and b.sources[i] == c
+                            b.expr._nodes[i].op == COL
+                            and b.sources[i] == c
+                            and not _reads_codes_only(b, i)
                         )
                 if used:
                     self.columns[c] = decode(self.columns[c])
@@ -5226,7 +5252,9 @@ def evaluate[
     for i in range(count):
         if bound.expr._nodes[i].op == COL and bound.sources[i] >= 0:
             var source = bound.sources[i]
-            if prepared_columns[source].dtype().is_categorical():
+            if prepared_columns[source].dtype().is_categorical() and not (
+                _reads_codes_only(bound, i)
+            ):
                 prepared_columns[source] = decode(prepared_columns[source])
 
     var has_fused = False
@@ -5441,7 +5469,14 @@ def evaluate[
         row_workers,
     )
     if bound.dtypes[root].is_categorical():
-        result = cast_series(result, bound.dtypes[root], True, 0, List[Bool]())
+        # A non-strict cast at the root nulls values its dictionary lacks.
+        var strict = not (
+            bound.expr._nodes[root].op == CAST
+            and bound.expr._nodes[root].integer != 1
+        )
+        result = cast_series(
+            result, bound.dtypes[root], strict, 0, List[Bool]()
+        )
     result._name = bound.expr._name
     return result^
 

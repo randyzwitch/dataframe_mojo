@@ -362,7 +362,11 @@ struct _CsvColumnBuffer(Movable):
         var first_message = String()
         # Select the numeric representation once for the whole chunk column.
         # The row scanner records byte ranges; this loop parses one dtype.
-        if not self.field.dtype.is_temporal():
+        # Decimals parse as scaled text, cell by cell (`add`), though their
+        # values are stored as Int128.
+        if not self.field.dtype.is_temporal() and not (
+            self.field.dtype.is_decimal()
+        ):
             comptime for i in range(len(NUMERIC_DTYPES)):
                 comptime D = NUMERIC_DTYPES[i]
                 if self.storage.isa[_NumericBuffer[D]]():

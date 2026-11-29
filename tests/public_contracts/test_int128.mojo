@@ -242,21 +242,25 @@ def test_int128_casts() raises:
 def test_int128_filter_sort_and_compare() raises:
     var frame = _frame()
     for lazy in [False, True]:
-        var kept = frame.lazy().filter(
-            col("h") > 0
-        ).collect() if lazy else frame.filter(col("h") > 0)
+        var kept = (
+            frame.lazy()
+            .filter(col("h") > 0)
+            .collect() if lazy else frame.filter(col("h") > 0)
+        )
         assert_equal(kept.height(), 2)
         assert_equal(_int128(kept, 0, "h"), _big())
-        var sorted = frame.lazy().sort(
-            "h"
-        ).collect() if lazy else frame.sort("h")
+        var sorted = (
+            frame.lazy().sort("h").collect() if lazy else frame.sort("h")
+        )
         assert_equal(_int128(sorted, 0, "h"), Int128(-3))
         assert_equal(_int128(sorted, 1, "h"), Int128(5))
         assert_equal(_int128(sorted, 2, "h"), _big())
         assert_true(sorted.item(3, "h").is_null())
-        var down = frame.lazy().sort(
-            "h", descending=True
-        ).collect() if lazy else frame.sort("h", descending=True)
+        var down = (
+            frame.lazy()
+            .sort("h", descending=True)
+            .collect() if lazy else frame.sort("h", descending=True)
+        )
         assert_equal(_int128(down, 0, "h"), _big())
 
 
@@ -332,7 +336,8 @@ def test_int128_join_keys_and_concat() raises:
             left.lazy()
             .join(right.lazy(), on="k")
             .sort("a")
-            .collect() if lazy else left.join(right, on="k").sort("a")
+            .collect() if lazy else left.join(right, on="k")
+            .sort("a")
         )
         assert_equal(joined.height(), 2)
         assert_equal(_int128(joined, 0, "k"), _big())
@@ -403,7 +408,9 @@ def test_int128_files() raises:
         [
             Series(
                 "h",
-                Column[Int128]([_big(), -_big(), Int128(0)], [True, True, False]),
+                Column[Int128](
+                    [_big(), -_big(), Int128(0)], [True, True, False]
+                ),
             )
         ]
     )
@@ -427,3 +434,17 @@ def test_int128_files() raises:
         assert_equal(wide.get(0).numeric[DType.int128](), _big())
         assert_equal(wide.get(1).numeric[DType.int128](), -_big())
         assert_true(wide.get(2).is_null())
+
+
+def test_decimal_csv_columns_still_parse_scaled_text() raises:
+    # Decimals are stored as Int128 too; their CSV text keeps the decimal
+    # parser.
+    var path = getenv("COVERAGE_TEST_TMP") + "/decimal128.csv"
+    with open(path, "w") as file:
+        file.write("d\n1.25\n-3.50\n\n7\n")
+    var schema: List[Tuple[String, DataType]] = [("d", DataType.decimal(20, 2))]
+    var frame = read_csv(path, schema)
+    assert_equal(String(frame.item(0, "d")), "1.25")
+    assert_equal(String(frame.item(1, "d")), "-3.50")
+    assert_true(frame.item(2, "d").is_null())
+    assert_equal(String(frame.item(3, "d")), "7.00")

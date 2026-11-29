@@ -782,7 +782,10 @@ def _canonical(chunk: Series) raises -> Series:
     Float64; exact in every case."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        comptime if D != DType.int64 and D != DType.float64:
+        # Int128 keeps 128-bit states and is never narrowed.
+        comptime if (
+            D != DType.int64 and D != DType.float64 and D != DType.int128
+        ):
             if chunk._data.isa[Column[Scalar[D]]]():
                 ref column = chunk._data[Column[Scalar[D]]]
                 var valid = List[Bool](capacity=len(column))

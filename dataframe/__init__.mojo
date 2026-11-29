@@ -25,6 +25,7 @@ from .expr import (
     Expr,
     StrNamespace,
     BinNamespace,
+    CatNamespace,
     DtNamespace,
     ListNamespace,
     all,

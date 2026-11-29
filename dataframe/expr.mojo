@@ -324,6 +324,8 @@ comptime ROLLING_QUANTILE_BY = 341
 # function (mean or sum).
 comptime EWM = 342
 comptime EWM_BY = 343
+# A categorical's codes as UInt32 (`cat().physical()`).
+comptime CAT_PHYSICAL = 344
 # Binary operations (`bin()`); a byte pattern rides in `text` as hex.
 comptime BIN_CONTAINS = 350
 comptime BIN_STARTS_WITH = 351
@@ -352,6 +354,8 @@ def pattern_text(pattern: Span[UInt8, _]) -> String:
         out.append(digits.as_bytes()[Int(byte >> 4)])
         out.append(digits.as_bytes()[Int(byte & 15)])
     return String(unsafe_from_utf8=out)
+
+
 comptime EWM_ADJUST = 1
 comptime EWM_BIAS = 2
 comptime EWM_IGNORE_NULLS = 4
@@ -2928,6 +2932,10 @@ struct Expr(Copyable):
         """Binary operations: col("payload").bin().size()."""
         return BinNamespace(self.copy())
 
+    def cat(self) -> CatNamespace:
+        """Categorical and enum operations: col("size").cat().physical()."""
+        return CatNamespace(self.copy())
+
     def min(self) -> Self:
         """Smallest non-null value. NaN is skipped, so it is the minimum
         only when every valid value is NaN."""
@@ -3638,6 +3646,41 @@ struct BinNamespace(Copyable):
         """Bytes holding "hex" or "base64" text, decoded. Invalid text
         raises when strict, or is null otherwise."""
         return self._op(BIN_DECODE, encoding, Int64(strict))
+
+
+@fieldwise_init
+struct CatNamespace(Copyable):
+    """Categorical and enum expressions. The text operations read each
+    row's label (computed once per distinct label) and give what the same
+    `str()` operation gives on the labels."""
+
+    var _expr: Expr
+
+    def physical(self) -> Expr:
+        """The codes that index the categories, as UInt32. An enum's codes
+        are the positions of its categories as declared."""
+        var nodes = self._expr._nodes.copy()
+        nodes.append(_node(CAT_PHYSICAL, len(nodes) - 1))
+        return Expr(nodes^, self._expr._name)
+
+    def len_bytes(self) -> Expr:
+        """UTF-8 bytes of each label, as Int64."""
+        return self._expr.str().len_bytes()
+
+    def len_chars(self) -> Expr:
+        """Unicode code points of each label, as Int64."""
+        return self._expr.str().len_chars()
+
+    def starts_with(self, prefix: String) -> Expr:
+        return self._expr.str().starts_with(prefix)
+
+    def ends_with(self, suffix: String) -> Expr:
+        return self._expr.str().ends_with(suffix)
+
+    def slice(self, offset: Int, length: Int = -1) -> Expr:
+        """Code points [offset, offset + length) of each label, as String;
+        a negative offset counts from the end."""
+        return self._expr.str().slice(offset, length)
 
 
 @fieldwise_init

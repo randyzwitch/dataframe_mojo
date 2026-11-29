@@ -165,7 +165,8 @@ def column_codes(
     codes = List[Int](unsafe_uninit_length=len(series))
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        if series._data.isa[Column[Scalar[D]]]():
+        # 128-bit values are coded by value below.
+        if D != DType.int128 and series._data.isa[Column[Scalar[D]]]():
             ref column = series._data[Column[Scalar[D]]]
             # Values of up to 64 bits are their own keys: every NaN is one
             # key and -0.0 equals 0.0 (float_key), integers by bit pattern.
