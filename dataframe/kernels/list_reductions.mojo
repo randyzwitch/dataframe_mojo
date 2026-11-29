@@ -161,6 +161,7 @@ struct _MomentJob(Job):
 def _moments(lists: ListColumn, op: Int, ddof: Int) raises -> Series:
     var n = len(lists)
     var elements = _elements(lists)
+    var input = elements.dtype()
     if elements.dtype() != DataType.FLOAT64:
         elements = elements.cast(DataType.FLOAT64)
     if elements.is_chunked():
@@ -190,7 +191,11 @@ def _moments(lists: ListColumn, op: Int, ddof: Int) raises -> Series:
         _run(jobs)
     _ = present^
     _ = elements^
-    return Series("", Column[Float64](out^, ok))
+    var result = Series("", Column[Float64](out^, ok))
+    if op == LIST_MEDIAN and input == DataType.FLOAT32:
+        # A median lies among or between the elements: Float32 stays Float32.
+        return result.cast(DataType.FLOAT32)
+    return result^
 
 
 # --- any, all --------------------------------------------------------------

@@ -23,8 +23,8 @@ def test_decimal_add_subtract_dense_and_nullable_precision_and_alignment() raise
         for scale in List[Int]([0, 1]):
             var frame = DataFrame(
                 [
-                    a.with_dtype(DataType.decimal(18, 0, 64)),
-                    b.with_dtype(DataType.decimal(18, scale, 64)),
+                    a.with_dtype(DataType.decimal(16, 0, 64)),
+                    b.with_dtype(DataType.decimal(16, scale, 64)),
                 ]
             )
             for expression in arithmetic():

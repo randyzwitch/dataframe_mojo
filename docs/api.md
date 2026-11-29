@@ -1293,8 +1293,9 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def var(self, ddof: Int = Int(1)) -> Self`
   Variance; null when fewer than ddof + 1 values.
 - `def median(self) -> Self`
+  The median of the valid values: Float32 for a Float32 input, Float64 for other numbers.
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> Self`
-  Interpolation: nearest, lower, higher, midpoint, or linear.
+  Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 for a Float32 input, Float64 for other numbers.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
 - `def sum(self, min_count: Int = Int(0)) -> Self`
@@ -1382,7 +1383,7 @@ An eager grouping request over a snapshot and evaluated key columns.
 - `def max(self) -> DataFrame`
   Each other column's maximum per group.
 - `def median(self) -> DataFrame`
-  Each other column's median per group, as Float64.
+  Each other column's median per group, as Float64 (Float32 for a Float32 column).
 - `def first(self) -> DataFrame`
   Each other column's first value per group (null when that row's value is null).
 - `def last(self) -> DataFrame`
@@ -1390,7 +1391,7 @@ An eager grouping request over a snapshot and evaluated key columns.
 - `def n_unique(self) -> DataFrame`
   Each other column's distinct values per group, null counted once, as Int64.
 - `def quantile(self, quantile: Float64, interpolation: String = "nearest") -> DataFrame`
-  Each other column's quantile per group, as Float64; interpolation defaults to "nearest".
+  Each other column's quantile per group, as Float64 (Float32 for a Float32 column); interpolation defaults to "nearest".
 
 ## `GroupIndices`
 
@@ -1785,7 +1786,7 @@ Expressions on list columns. A null list gives a null result.
 - `def max(self) -> Expr`
 - `def mean(self) -> Expr`
 - `def median(self) -> Expr`
-  The median of each list's valid elements as Float64; null when there are none.
+  The median of each list's valid elements as Float64 (Float32 for Float32 elements); null when there are none.
 - `def std(self, ddof: Int = Int(1)) -> Expr`
   The standard deviation of each list's valid elements as Float64; null when there are no more than ddof of them.
 - `def var(self, ddof: Int = Int(1)) -> Expr`

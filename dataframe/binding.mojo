@@ -300,7 +300,12 @@ from dataframe.kernels.replace import values_dtype, replace_supertype
 from .series import Series
 from .dtype import DataType, NUMERIC_DTYPES
 from .udf import ELEMENTS_SEES_NULLS, ELEMENTS_SKIP_NULLS
-from .decimal import common_decimal, decimal_add_type, decimal_mul_type
+from .decimal import (
+    common_decimal,
+    decimal_add_type,
+    decimal_mul_type,
+    pow10,
+)
 from .promotion import promoted_operands
 from dataframe.kernels.list_reductions import list_match_check
 from dataframe.kernels.list_transforms import (
@@ -1033,6 +1038,10 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
                     "interpolation must be nearest, lower, higher, midpoint,"
                     " or linear"
                 )
+        if (op == MEDIAN or op == QUANTILE) and input == DataType.FLOAT32:
+            # A median or quantile lies among or between the values, so
+            # Float32 stays Float32.
+            return DataType.FLOAT32
         return DataType.FLOAT64
     raise Error("Unsupported reduction: " + op_name(op))
 
@@ -1253,6 +1262,18 @@ def _check_adoption(node: Node, target: DataType) raises:
             + " (no implicit float-to-integer conversion)"
             + hint
         )
+    if node.op == LIT_INT and target.is_decimal():
+        # The literal is a number: it must fit the integer digits.
+        var limit = pow10(target.precision() - target.scale())
+        var value = node.integer.cast[DType.int128]()
+        if value >= limit or value <= -limit:
+            raise Error(
+                "integer literal "
+                + _literal_text(node)
+                + " does not fit "
+                + target.name()
+                + hint
+            )
     if node.op == LIT_INT and target.is_integer():
         var value = node.integer.cast[DType.int128]()
         comptime for k in range(len(NUMERIC_DTYPES)):
@@ -1292,6 +1313,15 @@ def _adopt(
         if op == LIT_INT and target.is_float():
             nodes[root].op = LIT_FLOAT
             nodes[root].floating = Float64(nodes[root].integer)
+        elif op == LIT_INT and target.is_decimal():
+            # A decimal literal holds its stored integer, the number
+            # scaled by 10^scale; 128-bit ones keep the high word in text2.
+            var raw = nodes[root].integer.cast[DType.int128]() * pow10(
+                target.scale()
+            )
+            nodes[root].integer = raw.cast[DType.int64]()
+            if target.decimal_width() == 128:
+                nodes[root].text2 = String((raw >> 64).cast[DType.int64]())
         nodes[root].text = target.name()
         nodes[root].dtypes = [Optional(target)]
         return
@@ -2554,6 +2584,8 @@ def _bind(
                     if node.min_count < 0:
                         raise Error("ddof must be nonnegative")
                     dtype = DataType.FLOAT64
+                    if node.op == LIST_MEDIAN and inner == DataType.FLOAT32:
+                        dtype = DataType.FLOAT32
                 elif node.op == LIST_ANY or node.op == LIST_ALL:
                     if inner != DataType.BOOL:
                         raise Error(
