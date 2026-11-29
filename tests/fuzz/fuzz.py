@@ -73,6 +73,9 @@ SCALAR_TYPES = INTS + FLOATS + [
     "decimal[10,2]",
 ]
 NESTED_TYPES = ["list[int64]", "list[string]", "struct"]
+# How often an expression calls a user function (map_batches,
+# map_elements); FUZZ_UDF raises it to fuzz those calls.
+UDF_RATE = float(os.environ.get("FUZZ_UDF", "0.04"))
 
 
 def pl_dtype(spec):
@@ -471,6 +474,30 @@ def to_pl_expr(e, types):
         return E(1).over(
             keys or None, order_by=order, descending=e[4], nulls_last=e[5]
         )
+    if op == "udf.elem_half":
+        return E(1).map_elements(
+            lambda v: float(v) * 0.5, return_dtype=pl.Float64
+        )
+    if op == "udf.elem_bang":
+        return E(1).cast(pl.String).map_elements(
+            lambda v: v + "!", return_dtype=pl.String
+        )
+    if op == "udf.batch_half":
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64) * 0.5,
+            return_dtype=pl.Float64,
+            is_elementwise=bool(e[2]),
+        )
+    if op == "udf.batch_cum":
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64).cum_sum(), return_dtype=pl.Float64
+        )
+    if op == "udf.batch_sum":
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64).sum(),
+            return_dtype=pl.Float64,
+            returns_scalar=True,
+        )
     if op == "bin.size":
         return E(1).bin.size()
     if op in ("bin.contains", "bin.starts_with", "bin.ends_with"):
@@ -641,6 +668,11 @@ def expr_type(e, types):
         return "float32" if a == "float32" else "float64"
     if op == "when":
         return expr_type(e[2], types)
+    if op in ("udf.elem_half", "udf.batch_half", "udf.batch_cum",
+              "udf.batch_sum"):
+        return "float64"
+    if op == "udf.elem_bang":
+        return "string"
     if op == "bin.size":
         return "uint32"
     if op == "cat.physical":
@@ -828,6 +860,12 @@ class Gen:
         c = r.choice(cs)
         t = self.schema[c]
         e = ("col", c)
+        if r.random() < UDF_RATE and t != "decimal[10,2]":
+            # A user function, per value or over the whole column.
+            f = r.choice(["udf.elem_half", "udf.batch_half"])
+            if f == "udf.batch_half":
+                return (f, e, r.choice([0, 1])), "float64"
+            return (f, e), "float64"
         if depth > 1 or r.random() < 0.35:
             return e, t
         choice = r.randint(0, 11)
@@ -902,6 +940,8 @@ class Gen:
                 return ("cast", ("col", r.choice(ints)), "string", True), "string"
         if choice == 5:
             return ("str.pad_start", e, r.randint(0, 4), "*"), "string"
+        if choice == 6 and r.random() < UDF_RATE * 6:
+            return ("udf.elem_bang", e), "string"
         if choice == 6 and self.schema[c] == "string" and r.random() < 0.3:
             raw = ("cast", e, "binary", True)
             return ("bin.encode", raw, r.choice(["hex", "base64"])), "string"
@@ -1135,6 +1175,9 @@ class Gen:
             e = (f, base)
         if r.random() < 0.08:
             e = ("len",)
+        elif r.random() < UDF_RATE and is_numeric(t) and t != "decimal[10,2]":
+            # A user function returning one value per group.
+            e = ("udf.batch_sum", base)
         return ("alias", e, self.name("a"))
 
     def window(self):
@@ -1152,9 +1195,12 @@ class Gen:
         if self.ordered and r.random() < 0.3:
             nums = self.cols(lambda s: s in ("int32", "int64", "float64"))
             if nums:
-                fn = r.choice(["cum_sum", "cum_max", "cum_count", "shift", "diff"])
+                fns = ["cum_sum", "cum_max", "cum_count", "shift", "diff"]
+                fn = "udf.batch_cum" if r.random() < UDF_RATE * 4 else r.choice(fns)
                 c = ("col", r.choice(nums))
-                if fn in ("shift", "diff"):
+                if fn == "udf.batch_cum":
+                    inner = (fn, c)
+                elif fn in ("shift", "diff"):
                     inner = (fn, c, r.choice([1, -1, 2]))
                 else:
                     inner = (fn, c, r.random() < 0.3)

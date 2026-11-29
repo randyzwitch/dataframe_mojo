@@ -4,6 +4,18 @@ from std.memory import bitcast
 from std.math import isnan, exp, log
 from .dtype import DataType
 from .value import AnyValue
+from .udf import (
+    BATCH_ELEMENTWISE,
+    BATCH_SCALAR,
+    BatchFunction,
+    ELEMENTS_SEES_NULLS,
+    ELEMENTS_SKIP_NULLS,
+    batch_address,
+    element_address,
+    element_dtype,
+    element_loop_address,
+    element_optional,
+)
 
 # Node text of an untyped numeric literal; the binder replaces it with the
 # adopted dtype name.
@@ -339,6 +351,21 @@ comptime BIN_GET = 355
 # text: "hex" or "base64"; for BIN_DECODE, integer 1 is strict.
 comptime BIN_ENCODE = 356
 comptime BIN_DECODE = 357
+
+# User functions (udf.mojo). Both are sequence steps: evaluated over a whole
+# column (or a group's rows) at their own row boundary, never per morsel.
+# MAP_BATCHES calls a `def(Series) -> Series` (address in `integer`, flags
+# in `min_count`); MAP_ELEMENTS runs a per-value loop (its address in
+# `text2`) with a `def(In) -> Out` (address in `integer`, flags in
+# `min_count`, In's column type in dtypes[1]). Both keep the input's name
+# in `text` and the result type in dtypes[0].
+comptime MAP_BATCHES = 360
+comptime MAP_ELEMENTS = 361
+
+
+def is_udf(op: Int) -> Bool:
+    """Whether op calls a user's function."""
+    return op == MAP_BATCHES or op == MAP_ELEMENTS
 
 
 def is_bin_op(op: Int) -> Bool:
@@ -720,6 +747,7 @@ def is_sequence(op: Int) -> Bool:
         or (op >= EXPR_FILTER and op <= EXPR_REVERSE)
         or op == INT_RANGE
         or op == EXPR_EXPLODE
+        or is_udf(op)
     )
 
 
@@ -741,6 +769,9 @@ def changes_length(expr: Expr) -> Bool:
             EXPR_EXPLODE,
         ]
         if node.op == OVER and (node.integer & OVER_EXPLODE) != 0:
+            changed = True
+        # A batch function may return any number of values.
+        if node.op == MAP_BATCHES and (node.min_count & BATCH_ELEMENTWISE) == 0:
             changed = True
         if not is_reduction(node.op) and node.op != OVER:
             for child in node_children(node):
@@ -1962,6 +1993,116 @@ struct Expr(Copyable):
     def has_nulls(self) -> Self:
         """Whether any value is null, as one Bool; false for empty input."""
         return self.null_count() > 0
+
+    def map_batches(
+        self,
+        function: BatchFunction,
+        return_dtype: DataType,
+        *,
+        is_elementwise: Bool = False,
+        returns_scalar: Bool = False,
+    ) -> Self:
+        """Call a Mojo function on the whole column: `def(Series) raises
+        -> Series`, such as a domain-specific parser or a call into another
+        library.
+
+        The function sees the input as one Series, named as the input
+        expression is. In `group_by().agg()` and in `over()` it is called
+        once per group with that group's values, and in `agg()` its result
+        becomes a list per group. With `returns_scalar=True` it must return
+        exactly one value, which is then a scalar (one value per group in
+        `agg()`, one row in `select`).
+
+        `return_dtype` is required, so plans know the result type without
+        calling the function; a result of any other type raises. The result
+        may have a different length from the input, as `filter` or `head`
+        does, unless `is_elementwise=True`. `is_elementwise=True` promises
+        each output value depends only on the input value at the same row:
+        the function must return one value per input value, and in
+        `group_by().agg()` and `over()` it is called once on every row
+        instead of once per group.
+
+        The optimizer treats the call as a black box: filters, slices and
+        projections never move from one side of it to the other in a way
+        that changes which rows it sees. It may be called on a worker
+        thread; one place in a plan never calls it twice at once, but the
+        same function used in two places (both inputs of a join) may run
+        at the same time.
+
+        A function is never called on zero rows: plans learn their schemas
+        by running on empty inputs, so an empty input gives an empty result
+        of `return_dtype` (one null with `returns_scalar=True`).
+        """
+        var flags = BATCH_SCALAR if returns_scalar else (
+            BATCH_ELEMENTWISE if is_elementwise else 0
+        )
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                MAP_BATCHES,
+                len(nodes) - 1,
+                text=self._name,
+                integer=batch_address(function),
+                min_count=flags,
+                dtypes=[Optional(return_dtype)],
+            )
+        )
+        var result = Self(nodes^, self._name)
+        if returns_scalar:
+            return result.get(0)
+        return result^
+
+    def map_elements[
+        In: Copyable & Deinitable, Out: Copyable & Deinitable
+    ](
+        self,
+        function: def(In) raises thin -> Out,
+        return_dtype: Optional[DataType] = None,
+        *,
+        skip_nulls: Bool = True,
+    ) -> Self:
+        """Call a Mojo function on each value: `def(In) raises -> Out`.
+
+        In and Out are each a numeric Scalar (Int64, Int32, Float64, UInt8,
+        ...), Bool or String, or an Optional of one; anything else fails to
+        compile. The input converts to In's type first (any numeric input to
+        a numeric In; a categorical to String). The result's type is Out's
+        (Int64 for an Int64, String for a String) unless `return_dtype`
+        names another, which the results then convert to.
+
+        Nulls: with `skip_nulls=True` (the default) a null input stays null
+        and the function is not called on it. With `skip_nulls=False` the
+        function is called on every row and must take an Optional, which is
+        None at a null. A function returning an Optional makes a null where
+        it returns None.
+
+        The loop is compiled for the function's own types when the
+        expression is built, and reads each argument straight from the
+        column. The function is called per value in the order of the rows
+        (each group's rows in `agg()`), one call at a time, possibly on a
+        worker thread. It is elementwise: in `group_by().agg()` the results
+        form a list per group, and in `over()` it runs once over all rows.
+        """
+        var flags = (ELEMENTS_SKIP_NULLS if skip_nulls else 0) | (
+            ELEMENTS_SEES_NULLS if element_optional[In]() else 0
+        )
+        var natural = element_dtype[Out]()
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                MAP_ELEMENTS,
+                len(nodes) - 1,
+                text=self._name,
+                integer=element_address(function),
+                min_count=flags,
+                text2=String(element_loop_address[In, Out]()),
+                dtypes=[Optional(natural), Optional(element_dtype[In]())],
+            )
+        )
+        var result = Self(nodes^, self._name)
+        if return_dtype and return_dtype.value() != natural:
+            return result.cast(return_dtype.value())
+        return result^
 
     def cast(self, dtype: DataType, strict: Bool = True) -> Self:
         """Convert to dtype; see the String overload."""

@@ -47,7 +47,30 @@ from dataframe import (
     scan_parquet,
     when,
     write_ipc,
+    Series,
 )
+
+# User functions the fuzzer calls through map_batches and map_elements
+# (fuzz.py runs the same functions in Polars).
+def _udf_half(x: Float64) -> Float64:
+    return x * 0.5
+
+
+def _udf_bang(text: String) -> String:
+    return text + "!"
+
+
+def _udf_half_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64) * 0.5)
+
+
+def _udf_cum_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64).cum_sum())
+
+
+def _udf_sum_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64).sum())
+
 
 comptime LIST = 0
 comptime SYM = 1
@@ -413,6 +436,22 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).str().to_uppercase()
     if op == "str.to_lowercase":
         return ea(t, i, 1).str().to_lowercase()
+    if op == "udf.elem_half":
+        return ea(t, i, 1).map_elements(_udf_half)
+    if op == "udf.elem_bang":
+        return ea(t, i, 1).map_elements(_udf_bang)
+    if op == "udf.batch_half":
+        return ea(t, i, 1).map_batches(
+            _udf_half_batch,
+            DataType.FLOAT64,
+            is_elementwise=t.int(t.kid(i, 2)) != 0,
+        )
+    if op == "udf.batch_cum":
+        return ea(t, i, 1).map_batches(_udf_cum_batch, DataType.FLOAT64)
+    if op == "udf.batch_sum":
+        return ea(t, i, 1).map_batches(
+            _udf_sum_batch, DataType.FLOAT64, returns_scalar=True
+        )
     if op == "bin.size":
         return ea(t, i, 1).bin().size()
     if op == "bin.contains":

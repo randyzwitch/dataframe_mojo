@@ -21,6 +21,9 @@ from dataframe.text.binary_ops import (
     binary_slice,
 )
 from .expr import (
+    MAP_BATCHES,
+    MAP_ELEMENTS,
+    is_udf,
     Node,
     Expr,
     COL,
@@ -177,7 +180,7 @@ from dataframe.storage.column import (
 from dataframe.storage.string import StringColumn, StringBuilder
 from dataframe.text.predicates import _flip
 from .series import Series
-from .sequence import extreme_row, select_sequence
+from .sequence import call_function, extreme_row, select_sequence
 from dataframe.kernels.binary import (
     binary,
     unary,
@@ -191,6 +194,7 @@ from dataframe.aggregation.reducer import Reducer, _sum_bools, _variance_blocks
 from dataframe.aggregation.ungrouped import distinct_count, distinct_counts
 from dataframe.kernels.nested_keys import nested_key_supported
 from .trace import trace_path
+from .udf import BATCH_ELEMENTWISE
 from .parallel import Job, Rounds, partitions, run_jobs, worker_count
 from dataframe.kernels.group_rows import (
     GroupRows,
@@ -4530,8 +4534,11 @@ def _over[
                     node.text2,
                 )
             )
-    if len(jobs) == 1:
-        jobs[0].run()
+    if len(jobs) == 1 or _calls_functions(local.expr):
+        # A user's function is called one call at a time, so partitions
+        # that call one run in turn.
+        for k in range(len(jobs)):
+            jobs[k].run()
     else:
         run_jobs(jobs)
     var parts = List[Series](capacity=len(jobs))
@@ -5008,6 +5015,22 @@ def _grouped_int_range[
     return Series(bound.expr._name, Column[Int64](out^))
 
 
+def _elementwise_function(node: Node) -> Bool:
+    """Whether node calls a user's function promised to be elementwise:
+    map_elements, or map_batches with is_elementwise=True."""
+    return node.op == MAP_ELEMENTS or (
+        node.op == MAP_BATCHES and (node.min_count & BATCH_ELEMENTWISE) != 0
+    )
+
+
+def _calls_functions(expr: Expr) -> Bool:
+    """Whether expr calls a user's function (map_batches, map_elements)."""
+    for node in expr._nodes:
+        if is_udf(node.op):
+            return True
+    return False
+
+
 def _lower_grouped[
     width: Int
 ](
@@ -5032,6 +5055,45 @@ def _lower_grouped[
             return -1
         var name = String("\x1fsequence:") + String(len(columns))
         columns.append(value.take().renamed(name))
+        nodes.append(_node(COL, text=name))
+        return len(nodes) - 1
+    if _elementwise_function(node):
+        # An elementwise function's value at a row does not depend on the
+        # group: its input at every row, then one call over all of them.
+        var input_nodes = List[Node]()
+        if (
+            _lower_grouped[width](
+                bound,
+                node.left,
+                columns,
+                input_nodes,
+                height,
+                batch_size,
+                ids,
+                count,
+            )
+            < 0
+        ):
+            return -1
+        var input = bind(Expr(input_nodes^, bound.expr._name), columns)
+        if input.shape() != ROWS:
+            return -1
+        var values = evaluate[width](
+            input,
+            columns,
+            height,
+            batch_size=batch_size,
+            grouped=True,
+            groups=ids,
+            group_count=count,
+        )
+        if len(values) != height:
+            return -1
+        if values.dtype() != bound.dtypes[node.left]:
+            values = values.cast(bound.dtypes[node.left])
+        trace_path("udf.elementwise_grouped")
+        var name = String("\x1fsequence:") + String(len(columns))
+        columns.append(call_function(node, values).renamed(name))
         nodes.append(_node(COL, text=name))
         return len(nodes) - 1
     if is_sequence(node.op) or (
