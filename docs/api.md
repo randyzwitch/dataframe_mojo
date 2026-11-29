@@ -457,6 +457,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Rename every column using a Mojo function; reject duplicate outputs.
 - `def rename(self, mapping: Dict[String, String], *, strict: Bool = True) -> Self`
   Rename columns by old name; all names are validated first. With strict=False, names this frame lacks are ignored.
+- `def map_rows(self, function: def(RowView) raises thin -> AnyValue, return_dtype: DataType) -> Self`
+  Call a Mojo function on each row: `def(RowView) raises -> AnyValue`, giving one column named "map" of `return_dtype`.
+- `def map_rows(self, function: def(RowView) raises thin -> List[AnyValue], return_dtypes: List[DataType]) -> Self`
+  Call a Mojo function on each row: `def(RowView) raises -> List[AnyValue]`, giving one column per value, named "column_0", "column_1", ..., of `return_dtypes`.
 - `def insert_column(self, index: Int, column: Series) -> Self`
   Insert a column by position, returning a frame with shared buffers.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Self`
@@ -1368,6 +1372,8 @@ An eager grouping request over a snapshot and evaluated key columns.
   First n rows of each group, retaining every original column.
 - `def tail(self, n: Int = Int(5)) -> DataFrame`
   Last n rows of each group, retaining every original column.
+- `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame) -> DataFrame`
+  Call a Mojo function on each group's rows: `def(DataFrame) raises -> DataFrame`, the results stacked in order of the groups' first rows.
 - `def agg(self, expression: Expr, *, batch_size: Int = Int(1024)) -> DataFrame`
 - `def agg(self, expressions: List[Expr], *, batch_size: Int = Int(1024)) -> DataFrame`
   One row per group: the keys, then the aggregations.
@@ -1599,6 +1605,10 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Fill nulls with a scalar value, choosing columns from this plan's schema: a with_columns of `col(c).fill_null(value)` for each selected column. Unknown subset names raise here, while the plan is built.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string; see the Expr overload.
+- `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame) -> Self`
+  `map_batches` whose result has this plan's columns.
+- `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame, schema: List[Field]) -> Self`
+  Call a Mojo function on the whole frame: `def(DataFrame) raises -> DataFrame`.
 - `def upsample(self, time_column: String, *, every: String, group_by: List[String] = List(), maintain_order: Bool = False) -> Self`
   Insert rows for missing time steps; see DataFrame.upsample. The arguments are checked against this plan's schema here; the rows' order is checked when it runs. Filters above it stay above it.
 - `def upsample(self, time_column: String, *, every: String, group_by: String, maintain_order: Bool = False) -> Self`
@@ -1678,6 +1688,10 @@ A pending lazy grouping; finish it with agg, len or a reduction of every other c
   First n rows of each group, retaining the original column schema.
 - `def tail(self, n: Int = Int(5)) -> LazyFrame`
   Last n rows of each group, retaining the original column schema.
+- `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame) -> LazyFrame`
+  `map_groups` whose results have the input's columns.
+- `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame, schema: List[Field]) -> LazyFrame`
+  Call a Mojo function on each group's rows: `def(DataFrame) raises -> DataFrame`, the results stacked in order of the groups' first rows.
 - `def agg(self, expr: Expr) -> LazyFrame`
 - `def agg(self, exprs: List[Expr]) -> LazyFrame`
   One row per group: the keys, then the aggregations; see GroupBy.agg.
