@@ -107,6 +107,30 @@ Pack expressions into one struct column; each field takes its expression's outpu
 def as_struct(fields: List[Expr], name: String = "") -> Expr
 ```
 
+## `BinNamespace`
+
+Binary expressions over raw bytes. Patterns are bytes, or a String standing for its UTF-8 bytes. Nulls propagate.
+
+- `def contains(self, literal: List[UInt8]) -> Expr`
+  Whether the bytes contain `literal`.
+- `def contains(self, literal: String) -> Expr`
+- `def starts_with(self, prefix: List[UInt8]) -> Expr`
+- `def starts_with(self, prefix: String) -> Expr`
+- `def ends_with(self, suffix: List[UInt8]) -> Expr`
+- `def ends_with(self, suffix: String) -> Expr`
+- `def size(self, unit: String = "b") -> Expr`
+  Bytes per value as UInt32; with unit "kb", "mb", "gb" or "tb" (powers of 1024) as Float64.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Expr`
+  Bytes [offset, offset + length); a negative offset counts from the end, length=-1 takes the rest, and parts out of range clip.
+- `def head(self, n: Int = Int(5)) -> Expr`
+- `def tail(self, n: Int = Int(5)) -> Expr`
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Expr`
+  Byte `index` as UInt8 (negative counts from the end). An index outside a value raises, or is null with `null_on_oob`.
+- `def encode(self, encoding: String) -> Expr`
+  The bytes as "hex" (lowercase) or "base64" text.
+- `def decode(self, encoding: String, strict: Bool = True) -> Expr`
+  Bytes holding "hex" or "base64" text, decoded. Invalid text raises when strict, or is null otherwise.
+
 ## `BoolColumn`
 
 A window onto shared, bit-packed values and validity.
@@ -1244,6 +1268,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   String operations: col("name").str().to_uppercase().
 - `def dt(self) -> DtNamespace`
   Temporal operations: col("when").dt().year().
+- `def bin(self) -> BinNamespace`
+  Binary operations: col("payload").bin().size().
 - `def cat(self) -> CatNamespace`
   Categorical and enum operations: col("size").cat().physical().
 - `def min(self) -> Self`
