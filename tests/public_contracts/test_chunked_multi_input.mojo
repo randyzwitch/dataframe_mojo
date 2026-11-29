@@ -571,7 +571,8 @@ def _floating_multi_edges[D: DType]() raises:
     var neq = List[Bool]()
     for row in range(33):
         var slot = (row + 1) % 8
-        neq.append(slot != 3 and slot != 4)
+        # NaN equals NaN (slot 0) and -0.0 equals 0.0 (slots 3 and 4).
+        neq.append(slot != 0 and slot != 3 and slot != 4)
     assert_frame(
         DataFrame([binary[NE](a, b).renamed("x")]),
         DataFrame([Series("x", BoolColumn(neq))]),
