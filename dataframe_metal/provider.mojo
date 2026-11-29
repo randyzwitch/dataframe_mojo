@@ -15,6 +15,7 @@ from dataframe.devices import (
     TransferModel,
 )
 from dataframe.frame import DataFrame
+from dataframe.placement import calibration_path
 from dataframe.lazy import LazyFrame
 from .metal import MetalRuntime, default_runtime, metal_installed
 from . import handoff
@@ -68,7 +69,26 @@ def handoff_supports(region: LazyFrame) -> Bool:
 
 def handoff_execute(region: LazyFrame) raises -> DataFrame:
     """Run an accepted region on Metal."""
-    return handoff.execute(region)
+    var path = calibration_path()
+    if not path:
+        return handoff.execute(region)
+    var measured = region.copy()
+    if not measured._plan._device_observation:
+        measured._plan._device_observation = ArcPointer(DeviceObservation())
+    ref observation = measured._plan._device_observation.value()[]
+    var previous = observation.completed_launches.load()
+    var result = handoff.execute(measured)
+    var generation = observation.context_generation.load()
+    if generation > 0 and observation.completed_launches.load() > previous:
+        # Placement accounting is optional, including on forced execution.
+        # An unreadable calibration must not invalidate a successful collect.
+        try:
+            record_warm_region(
+                path, handoff.layout_key(region), Int(generation)
+            )
+        except:
+            pass
+    return result^
 
 
 def handoff_estimate(region: LazyFrame, rows: Int) -> Tuple[String, Float64]:
@@ -159,7 +179,6 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
         var result = handoff_execute(observed_pipeline)
         if observed:
             observed.value()[].complete()
-        record_warm_region(handoff.layout_key(pipeline))
         _trace_placement(observed_pipeline, "metal")
         return result^
     except error:

@@ -374,13 +374,21 @@ def _startup_cost(
     return remaining
 
 
-def record_warm_region(key: String) raises:
-    var generation = shared_service().reusable_generation()
-    if not generation:
-        return
-    var path = calibration_path()
+def record_warm_region(path: String, key: String, generation: Int) raises:
     ref cache = _profile_cache()[]
     var unlocked = Int64(0)
+    while not cache.lock.compare_exchange(unlocked, 1):
+        unlocked = 0
+    var loaded = cache.path == path
+    cache.lock.store(0)
+    if not loaded:
+        # A forced collect may precede the first automatic placement. Limit
+        # warm entries to the layouts in the configured calibration.
+        var text: String
+        with open(path, "r") as source:
+            text = source.read()
+        _ = _snapshot(path, text, key, "", 0)
+    unlocked = 0
     while not cache.lock.compare_exchange(unlocked, 1):
         unlocked = 0
     if cache.valid and cache.path == path and key in cache.regions:

@@ -32,6 +32,7 @@ from dataframe.planning.device_placement import (
 )
 from dataframe.lazy_api import _solve_devices, _decide_at_start
 from dataframe.placement import load_costs
+from tests.support.backend_reference import BackendTrace, DefaultPolicyBackend
 from tests.support.group_strategy_reference import ScopedEnvironment
 from std.atomic import Atomic
 from std.memory import ArcPointer, Pointer, unsafe_memcpy
@@ -311,6 +312,9 @@ struct Runs(Movable):
     """What the fake device was asked to do."""
 
     var pipelines: Int
+    var prices: Int
+    var priced_bytes: Int
+    var demand: Bool
     var copies: Atomic[Int64]
     var fail: Bool
     # Device memory: every Float64 result column the fake device returned.
@@ -318,6 +322,9 @@ struct Runs(Movable):
 
     def __init__(out self, fail: Bool = False):
         self.pipelines = 0
+        self.prices = 0
+        self.priced_bytes = -1
+        self.demand = False
         self.copies = Atomic[Int64](0)
         self.fail = fail
         self.memory = List[List[Float64]]()
@@ -436,6 +443,11 @@ struct FakeDevice(AcceleratorBackend):
     def pipeline_estimate(
         self, pipeline: LazyFrame, device: Int, features: PipelineFeatures
     ) -> Float64:
+        if self.runs:
+            ref runs = runs_at(self.runs)[]
+            runs.prices += 1
+            runs.priced_bytes = features.input_bytes
+            runs.demand = features.collect_request
         if self.small_fixed_ns > 0 and features.input_rows < 1000:
             return self.small_fixed_ns
         return 0.01 * Float64(max(features.input_rows, 0))
@@ -569,8 +581,13 @@ def test_explain_reports_the_placement_it_would_make() raises:
         ):
             assert_true(String(line).endswith("on cpu"), shown)
     _ = calibrated^
-    # Without devices there are no placement lines at all.
-    assert_false("DEVICES" in summed.explain(engine="auto"))
+    # The test provider exposes no devices even in a Metal package.
+    var trace = BackendTrace()
+    var no_devices = DefaultPolicyBackend(Int(Pointer(to=trace)))
+    assert_false(
+        "DEVICES" in summed.explain(accelerator=no_devices, engine="auto")
+    )
+    _ = trace^
 
 
 def test_collect_runs_placed_units_on_the_device() raises:
@@ -616,6 +633,36 @@ def test_collect_runs_placed_units_on_the_device() raises:
     _ = calibrated^
     _ = runs^
     _ = failing^
+
+
+def test_resident_pipeline_is_priced_once_with_its_backing_buffers() raises:
+    from dataframe.planning.cost.sampling import _frame_bytes
+
+    var numbers = List[Float64]()
+    for i in range(10000):
+        numbers.append(Float64(i))
+    var backing = Series("v", Column[Float64](numbers^))
+    var frame = DataFrame([backing.slice(1000, 64)])
+    var query = frame.lazy().select(col("v").sum())
+    var key = plan_pipeline_cuts(query._optimized()._plan)[0].key.copy()
+    var path = String("build/test-device-placement-single-resident.json")
+    calibrate(path, [key.copy()], 1e6)
+    var calibrated = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+    var runs = Runs()
+    var device = FakeDevice(-1, Int(Pointer(to=runs)), 0)
+    var shown = query.explain(accelerator=device, engine="auto")
+    assert_true("on fake:0" in shown, shown)
+    assert_equal(runs.prices, 1)
+    assert_false(runs.demand)
+    assert_equal(runs.priced_bytes, _frame_bytes(frame))
+    assert_true(runs.priced_bytes > 64 * 8)
+    var result = query.collect(accelerator=device, engine="auto")
+    assert_true(result.equals(query.collect(engine="cpu")))
+    assert_equal(runs.prices, 2)
+    assert_true(runs.demand)
+    assert_equal(runs.pipelines, 1)
+    _ = calibrated^
+    _ = runs^
 
 
 def test_a_unit_is_placed_again_when_it_starts() raises:

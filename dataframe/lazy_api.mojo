@@ -2767,6 +2767,7 @@ struct _DevicePlacement(Movable):
     var supported: List[List[Bool]]
     var compare_cpu_modes: Bool
     var materialized_cpu: Bool
+    var priced_resident: Bool
 
 
 def _price_unit[
@@ -2871,6 +2872,7 @@ def _solve_devices[
             for c in units[p].children:
                 wanted[c] = True
     plan_pipeline_estimates(context, units, wanted)
+    var priced_resident = compare_cpu_modes and True in supported[0]
     for d in range(len(devices)):
         var model = backend.transfer_model(devices[d].ordinal)
         problem.transfers[d + 1] = model.copy()
@@ -2884,7 +2886,7 @@ def _solve_devices[
         problem.working_bytes[p] = unit.working_bytes
         var rows = unit.features.input_rows
         var cpu = cpu_costs.get(unit.key)
-        if cpu and rows >= 0:
+        if cpu and rows >= 0 and not priced_resident:
             problem.run_ns[p][
                 _PLACE_CPU
             ] = cpu.value().fixed_ns + cpu.value().row_ns * Float64(rows)
@@ -2901,7 +2903,27 @@ def _solve_devices[
                 unit.key,
                 problem.run_ns[p],
             )
-    var placement = solve_placement(problem)
+    var placement: Placement
+    if priced_resident:
+        # This is the full pipeline over its existing input. Its retained bytes
+        # and residence are already known, and no child can replace the frame.
+        # Give the provider those exact facts on its one request to price it.
+        placement = _decide_at_start(
+            backend,
+            devices,
+            problem,
+            units[0],
+            0,
+            units[0].region,
+            cpu_costs,
+            compare_cpu_modes,
+            streaming,
+            materialized_cpu,
+            collect_request=not estimate_all,
+            known_support=supported[0],
+        )
+    else:
+        placement = solve_placement(problem)
     return _DevicePlacement(
         devices^,
         units^,
@@ -2910,6 +2932,7 @@ def _solve_devices[
         supported^,
         compare_cpu_modes,
         materialized_cpu,
+        priced_resident,
     )
 
 
@@ -3022,10 +3045,12 @@ def _decide_at_start[
     compare_cpu_modes: Bool,
     streaming: Bool,
     mut materialized_cpu: Bool,
+    *,
+    collect_request: Bool = False,
+    known_support: List[Bool] = List[Bool](),
 ) raises -> Placement:
-    """Re-solve the remaining plan with unit `p`'s exact inputs. Its
-    children have run, so their costs are spent and their results are its
-    sources."""
+    """Place the remaining plan with the current unit's known inputs. Any
+    children have run, so their costs are spent and their results are sources."""
     materialized_cpu = False
     var labels = List[String]()
     labels.append("cpu")
@@ -3047,7 +3072,12 @@ def _decide_at_start[
     if output_rows >= 0 and not unit.key.startswith("pipeline:join"):
         output_rows = min(output_rows, rows)
     var features = PipelineFeatures(
-        rows, bytes, output_rows, unit.features.groups, build_rows
+        rows,
+        bytes,
+        output_rows,
+        unit.features.groups,
+        build_rows,
+        collect_request,
     )
     problem.children[p] = List[Int]()
     problem.source_bytes[p] = bytes
@@ -3067,9 +3097,12 @@ def _decide_at_start[
             _PLACE_CPU
         ] = cpu.value().fixed_ns + cpu.value().row_ns * Float64(rows)
         var lazy = _from_context(region.copy())
-        var supported = List[Bool](capacity=len(devices))
-        for device in devices:
-            supported.append(backend.pipeline_supports(lazy, device.ordinal))
+        var supported = known_support.copy()
+        if not supported:
+            for device in devices:
+                supported.append(
+                    backend.pipeline_supports(lazy, device.ordinal)
+                )
         materialized_cpu = _price_unit(
             backend,
             lazy,
@@ -3170,7 +3203,9 @@ def _collect_placed[
         return None
     ref units = solved.units
     var problem = solved.problem.copy()
-    var cpu_costs = load_costs("cpu")
+    var cpu_costs = Dict[
+        String, LinearCost
+    ]() if solved.priced_resident else load_costs("cpu")
     var labels = List[String]()
     labels.append("cpu")
     for device in solved.devices:
@@ -3193,21 +3228,22 @@ def _collect_placed[
             # where they live, with finished units' costs spent and
             # started devices' start-up paid.
             var planned = device
-            var revised = _decide_at_start(
-                backend,
-                solved.devices,
-                problem,
-                units[p],
-                p,
-                region,
-                cpu_costs,
-                solved.compare_cpu_modes,
-                streaming,
-                solved.materialized_cpu,
-            )
-            for q in range(p, len(units)):
-                chosen[q] = revised.devices[q]
-            device = chosen[p]
+            if not solved.priced_resident:
+                var revised = _decide_at_start(
+                    backend,
+                    solved.devices,
+                    problem,
+                    units[p],
+                    p,
+                    region,
+                    cpu_costs,
+                    solved.compare_cpu_modes,
+                    streaming,
+                    solved.materialized_cpu,
+                )
+                for q in range(p, len(units)):
+                    chosen[q] = revised.devices[q]
+                device = chosen[p]
             if getenv("DATAFRAME_TRACE_PATHS"):
                 print(
                     "dataframe-placement:",

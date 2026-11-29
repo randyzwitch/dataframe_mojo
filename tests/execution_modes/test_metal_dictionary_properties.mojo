@@ -117,3 +117,47 @@ def test_single_dictionary_cost_identity_tracks_stripes_and_value_boundaries() r
     var separate_query = split.lazy().group_by("k").agg([col("v").sum()])
     assert_true(String(":kernel=striped") in region_key(shared_query))
     assert_true(String(":kernel=direct") in region_key(separate_query))
+
+
+def test_dictionary_histogram_matches_observed_tuple_samples() raises:
+    from dataframe_metal.group_properties import sample_group_tuples
+
+    var a = List[Int32]()
+    var b = List[Int32]()
+    var a_valid = List[Bool]()
+    var b_valid = List[Bool]()
+    for i in range(8801):
+        a.append(Int32((i // 11 + i % 5) % 13))
+        b.append(Int32((i // 19) % 7))
+        a_valid.append(i % 9 != 0)
+        b_valid.append(i % 13 != 0)
+    var left = Series("a", Column[Int32](a^, a_valid^))
+    var right = Series("b", Column[Int32](b^, b_valid^))
+    for chunked in [False, True]:
+        var frame = DataFrame([left.copy(), right.copy()])
+        if chunked:
+            frame = DataFrame(
+                [
+                    Series._from_chunks(
+                        [left.slice(0, 71), left.slice(71, 8730)]
+                    ),
+                    Series._from_chunks(
+                        [right.slice(0, 6153), right.slice(6153, 2648)]
+                    ),
+                ]
+            )
+        for keys in [1, 2]:
+            var names: List[String] = ["a"]
+            var sizes: List[Int] = [13]
+            if keys == 2:
+                names.append("b")
+                sizes.append(7)
+            var expected = sample_group_tuples(frame, names)
+            for limit in [13, 3, 65535]:
+                # Normal bounds, invalid codes, and bins larger than the sample.
+                sizes[0] = limit
+                var got = sample_group_tuples(frame, names, sizes)
+                assert_equal(got.distinct, expected.distinct)
+                assert_equal(got.hottest, expected.hottest)
+                assert_equal(got.nulls, expected.nulls)
+                assert_equal(got.key(), expected.key())
