@@ -778,7 +778,8 @@ def _integer_key(keys: List[Series]) -> Bool:
         return False
     comptime for t in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[t]
-        comptime if not D.is_floating_point():
+        # Up to 64 bits: the tasks number keys by their 64-bit words.
+        comptime if not D.is_floating_point() and D != DType.int128:
             if keys[0]._data.isa[Column[Scalar[D]]]():
                 return True
     return False

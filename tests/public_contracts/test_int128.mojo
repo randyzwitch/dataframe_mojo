@@ -242,21 +242,25 @@ def test_int128_casts() raises:
 def test_int128_filter_sort_and_compare() raises:
     var frame = _frame()
     for lazy in [False, True]:
-        var kept = frame.lazy().filter(
-            col("h") > 0
-        ).collect() if lazy else frame.filter(col("h") > 0)
+        var kept = (
+            frame.lazy()
+            .filter(col("h") > 0)
+            .collect() if lazy else frame.filter(col("h") > 0)
+        )
         assert_equal(kept.height(), 2)
         assert_equal(_int128(kept, 0, "h"), _big())
-        var sorted = frame.lazy().sort(
-            "h"
-        ).collect() if lazy else frame.sort("h")
+        var sorted = (
+            frame.lazy().sort("h").collect() if lazy else frame.sort("h")
+        )
         assert_equal(_int128(sorted, 0, "h"), Int128(-3))
         assert_equal(_int128(sorted, 1, "h"), Int128(5))
         assert_equal(_int128(sorted, 2, "h"), _big())
         assert_true(sorted.item(3, "h").is_null())
-        var down = frame.lazy().sort(
-            "h", descending=True
-        ).collect() if lazy else frame.sort("h", descending=True)
+        var down = (
+            frame.lazy()
+            .sort("h", descending=True)
+            .collect() if lazy else frame.sort("h", descending=True)
+        )
         assert_equal(_int128(down, 0, "h"), _big())
 
 
@@ -332,7 +336,8 @@ def test_int128_join_keys_and_concat() raises:
             left.lazy()
             .join(right.lazy(), on="k")
             .sort("a")
-            .collect() if lazy else left.join(right, on="k").sort("a")
+            .collect() if lazy else left.join(right, on="k")
+            .sort("a")
         )
         assert_equal(joined.height(), 2)
         assert_equal(_int128(joined, 0, "k"), _big())
@@ -403,7 +408,9 @@ def test_int128_files() raises:
         [
             Series(
                 "h",
-                Column[Int128]([_big(), -_big(), Int128(0)], [True, True, False]),
+                Column[Int128](
+                    [_big(), -_big(), Int128(0)], [True, True, False]
+                ),
             )
         ]
     )
