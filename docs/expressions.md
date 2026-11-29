@@ -829,6 +829,26 @@ function's argument and result types when the expression is built, so each
 value is read straight from the column and the only per-row cost beyond the
 function itself is one indirect call.
 
+Whole frames take functions too:
+
+- `LazyFrame.map_batches(function, schema=None)` calls a
+  `def(DataFrame) raises -> DataFrame` once on all rows.
+- `GroupBy.map_groups(function)` and `LazyGroupBy.map_groups(function,
+  schema=None)` call it on each group's rows (keys included, in input order),
+  one group at a time, and stack the results in order of the groups' first
+  rows.
+- `DataFrame.map_rows(function, return_dtype)` calls a
+  `def(RowView) raises -> AnyValue` per row, giving a column "map"; a function
+  returning `List[AnyValue]` with `return_dtypes` gives "column_0",
+  "column_1", .... It is eager only, as in Polars, and the slowest way to make
+  a column.
+
+`schema` declares the result's columns (names, order and types); without one
+they are assumed to be the input's, and a result that differs from either
+raises. The call is a boundary in the plan: it reads every input column, and
+filters, slices and projections stay on their side of it. As with expression
+functions, it is never called on zero rows.
+
 ## Reduction rules that allow parallelism
 
 `sum(min_count=0)` ignores nulls and returns zero when empty/all-null.

@@ -84,6 +84,10 @@ comptime INSERT_COLUMN = 48
 # One row per step of a regular time grid (DataFrame.upsample): `names`
 # holds the time column then the group keys, `text` the step.
 comptime UPSAMPLE = 49
+# A user's frame function (frame_udf.mojo): its address in `offset`, the
+# group keys (map_groups) in `exprs`, the declared output schema as a struct
+# type in `json_schema` (None: the input's).
+comptime MAP_FRAME = 50
 # Grouping sets feed each input chunk into a separate table per set. Keys
 # omitted by a set become typed nulls in its output.
 comptime GROUPING_SETS = 43

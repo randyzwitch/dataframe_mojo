@@ -72,6 +72,16 @@ def _udf_sum_batch(values: Series) raises -> Series:
     return values.apply(col(values.name()).cast(DataType.FLOAT64).sum())
 
 
+def _udf_frame(frame: DataFrame) raises -> DataFrame:
+    """Keeps a frame of at least 3 rows, else none of it."""
+    return frame.copy() if frame.height() >= 3 else frame.head(0)
+
+
+def _udf_group(frame: DataFrame) raises -> DataFrame:
+    """Keeps a group of at least 2 rows, else none of it."""
+    return frame.copy() if frame.height() >= 2 else frame.head(0)
+
+
 comptime LIST = 0
 comptime SYM = 1
 comptime INT = 2
@@ -897,6 +907,10 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
         return df.drop(t.strings(t.kid(i, 2)))
     if op == "reverse":
         return df.reverse()
+    if op == "map_frame":
+        return _udf_frame(df)
+    if op == "map_groups":
+        return df.group_by(t.strings(t.kid(i, 2))).map_groups(_udf_group)
     if op == "with_row_index":
         return df.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":
@@ -1020,6 +1034,10 @@ def run_lazy(
         return lf.drop(t.strings(t.kid(i, 2)))
     if op == "reverse":
         return lf.reverse()
+    if op == "map_frame":
+        return lf.map_batches(_udf_frame)
+    if op == "map_groups":
+        return lf.group_by(t.strings(t.kid(i, 2))).map_groups(_udf_group)
     if op == "with_row_index":
         return lf.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":

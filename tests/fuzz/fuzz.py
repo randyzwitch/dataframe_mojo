@@ -761,6 +761,14 @@ def to_pl_plan(p, srcs):
         return lf.drop(list(p[2][1:]))
     if op == "reverse":
         return lf.reverse()
+    if op == "map_frame":
+        # Keeps a frame of at least 3 rows, else none of it.
+        return lf.map_batches(lambda df: df if df.height >= 3 else df.head(0))
+    if op == "map_groups":
+        keys = list(p[2][1:])
+        return lf.group_by(keys).map_groups(
+            lambda df: df if df.height >= 2 else df.head(0), schema=None
+        )
     if op == "with_row_index":
         return lf.with_row_index(p[2])
     if op == "unnest":
@@ -1235,9 +1243,9 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample"]
+                 "transpose", "upsample", "map_frame"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2]
+                   2, 1, 2, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1406,6 +1414,13 @@ class PlanGen:
             return ("with_row_index", plan, "idx"), ordered
         if kind == "reverse":
             return ("reverse", plan), ordered
+        if kind == "map_frame":
+            # A user's frame function, on all rows or on each group's.
+            keys = g.cols(is_key)
+            if keys and r.random() < 0.5:
+                k = r.sample(keys, k=min(len(keys), r.choice([1, 2])))
+                return ("map_groups", plan, ("list",) + tuple(k)), False
+            return ("map_frame", plan), ordered
         if kind == "drop":
             if len(names) < 2:
                 return None
