@@ -251,7 +251,13 @@ def _table_top_rows(
     comptime for t in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[t]
         numeric = numeric or value._data.isa[Column[Scalar[D]]]()
-    if not numeric or value.dtype().is_decimal():
+    # Top-rows states order values by a 64-bit key, which 128-bit values
+    # do not fit.
+    if (
+        not numeric
+        or value.dtype().is_decimal()
+        or value.dtype().bit_width() == 128
+    ):
         return None
     var flat = List[Series](capacity=len(keys))
     for key in keys:
@@ -276,6 +282,9 @@ def top_k_mask(
     ref nodes = bound.expr._nodes
     var k = found[2]
     var value = columns[bound.sources[column_node]].copy()
+    if value.dtype().bit_width() == 128:
+        # Ranked by a 64-bit key, which 128-bit values do not fit.
+        return None
     var descending = nodes[nodes[found[1]].left].min_count == 1
     var keys = List[Series]()
     for name in split_names(nodes[found[1]].text2):
