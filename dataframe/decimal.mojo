@@ -102,19 +102,18 @@ def check_limit(value: Int128, limit: Int128, dtype: DataType) raises -> Int128:
     return value
 
 
+@always_inline
 def add_total(
     total: Int128, value: Int128, limit: Int128, dtype: DataType
 ) raises -> Int128:
-    """`total + value` for a 128-bit state of `dtype`: an error when the
-    sum leaves 128 bits, and for a decimal also when it leaves the
-    precision whose bound `limit` is."""
-    var sum = wide_add(total, value)
+    """`total + value` for a 128-bit state of `dtype`: for a decimal an
+    error when the sum leaves the precision whose bound `limit` is, for
+    Int128 an error when it leaves 128 bits. Decimal totals and values stay
+    below 10^38, so a sum that wraps past 2^127 lands beyond the bound too
+    and needs no overflow test of its own."""
     if dtype.is_decimal():
-        if sum[1]:
-            raise Error(
-                "value exceeds decimal precision " + String(dtype.precision())
-            )
-        return check_limit(sum[0], limit, dtype)
+        return check_limit(total + value, limit, dtype)
+    var sum = wide_add(total, value)
     if sum[1]:
         raise Error("int128 sum overflow")
     return sum[0]

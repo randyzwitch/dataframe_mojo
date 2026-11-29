@@ -434,3 +434,17 @@ def test_int128_files() raises:
         assert_equal(wide.get(0).numeric[DType.int128](), _big())
         assert_equal(wide.get(1).numeric[DType.int128](), -_big())
         assert_true(wide.get(2).is_null())
+
+
+def test_decimal_csv_columns_still_parse_scaled_text() raises:
+    # Decimals are stored as Int128 too; their CSV text keeps the decimal
+    # parser.
+    var path = getenv("COVERAGE_TEST_TMP") + "/decimal128.csv"
+    with open(path, "w") as file:
+        file.write("d\n1.25\n-3.50\n\n7\n")
+    var schema: List[Tuple[String, DataType]] = [("d", DataType.decimal(20, 2))]
+    var frame = read_csv(path, schema)
+    assert_equal(String(frame.item(0, "d")), "1.25")
+    assert_equal(String(frame.item(1, "d")), "-3.50")
+    assert_true(frame.item(2, "d").is_null())
+    assert_equal(String(frame.item(3, "d")), "7.00")
