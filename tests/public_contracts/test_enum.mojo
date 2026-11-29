@@ -71,15 +71,17 @@ def test_enum_sorts_in_declared_order() raises:
     var frame = _frame()
     assert_true(frame.column("size").dtype() == _sizes())
     for lazy in [False, True]:
-        var sorted = frame.lazy().sort(
-            "size"
-        ).collect() if lazy else frame.sort("size")
+        var sorted = (
+            frame.lazy().sort("size").collect() if lazy else frame.sort("size")
+        )
         var expected: List[String] = ["S", "M", "M", "L", "XL"]
         for i in range(5):
             assert_equal(sorted.item(i, "size").string(), expected[i])
-        var down = frame.lazy().sort(
-            "size", descending=True
-        ).collect() if lazy else frame.sort("size", descending=True)
+        var down = (
+            frame.lazy()
+            .sort("size", descending=True)
+            .collect() if lazy else frame.sort("size", descending=True)
+        )
         assert_equal(down.item(0, "size").string(), "XL")
         # Inside an expression an enum is read as its labels, so ordering
         # them is refused until expressions carry enum codes; the codes
@@ -114,9 +116,9 @@ def test_enum_groups_joins_and_concat() raises:
     var stacked = concat([frame.select(["size"]), more.copy()])
     assert_true(stacked.column("size").dtype() == _sizes())
     assert_equal(stacked.height(), 7)
-    var other = DataFrame(
-        [Series("size", Column[String](["S"]))]
-    ).with_columns([col("size").cast(DataType.enum(["S", "M"]))])
+    var other = DataFrame([Series("size", Column[String](["S"]))]).with_columns(
+        [col("size").cast(DataType.enum(["S", "M"]))]
+    )
     with assert_raises(contains="different categories"):
         _ = concat([frame.select(["size"]), other.copy()])
     var joined = frame.join(more, on="size")
@@ -142,7 +144,12 @@ def test_enum_and_categorical_casts() raises:
 
 def test_cat_namespace() raises:
     var frame = _frame().with_columns(
-        [col("size").cast(DataType.STRING).cast(DataType.CATEGORICAL).alias("c")]
+        [
+            col("size")
+            .cast(DataType.STRING)
+            .cast(DataType.CATEGORICAL)
+            .alias("c")
+        ]
     )
     for lazy in [False, True]:
         var out = _run(
@@ -180,3 +187,36 @@ def test_enum_ordered_comparisons_raise_until_supported() raises:
         var equal = _run(frame, [(col("size") == lit("M")).alias("m")], lazy)
         assert_true(equal.item(0, "m").bool())
         assert_true(not equal.item(1, "m").bool())
+
+
+def test_cat_namespace_on_computed_enums() raises:
+    # An enum made inside the expression, not read from a column.
+    var frame = DataFrame([Series("s", Column[String](["XL", "Q", "S"]))])
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .physical()
+                .alias("codes"),
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .len_chars()
+                .alias("chars"),
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .starts_with("X")
+                .alias("x"),
+            ],
+            lazy,
+        )
+        assert_equal(out.item(0, "codes").uint32(), 3)
+        assert_true(out.item(1, "codes").is_null())
+        assert_equal(out.item(2, "codes").uint32(), 0)
+        assert_equal(out.item(0, "chars").int64(), 2)
+        assert_true(out.item(1, "chars").is_null())
+        assert_true(out.item(0, "x").bool())

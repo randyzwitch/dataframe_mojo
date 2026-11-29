@@ -3663,24 +3663,29 @@ struct CatNamespace(Copyable):
         nodes.append(_node(CAT_PHYSICAL, len(nodes) - 1))
         return Expr(nodes^, self._expr._name)
 
+    def _labels(self) -> Expr:
+        """The labels as String, for categoricals computed by an expression
+        as well as columns."""
+        return self._expr.cast(DataType.STRING)
+
     def len_bytes(self) -> Expr:
         """UTF-8 bytes of each label, as Int64."""
-        return self._expr.str().len_bytes()
+        return self._labels().str().len_bytes()
 
     def len_chars(self) -> Expr:
         """Unicode code points of each label, as Int64."""
-        return self._expr.str().len_chars()
+        return self._labels().str().len_chars()
 
     def starts_with(self, prefix: String) -> Expr:
-        return self._expr.str().starts_with(prefix)
+        return self._labels().str().starts_with(prefix)
 
     def ends_with(self, suffix: String) -> Expr:
-        return self._expr.str().ends_with(suffix)
+        return self._labels().str().ends_with(suffix)
 
     def slice(self, offset: Int, length: Int = -1) -> Expr:
         """Code points [offset, offset + length) of each label, as String;
         a negative offset counts from the end."""
-        return self._expr.str().slice(offset, length)
+        return self._labels().str().slice(offset, length)
 
 
 @fieldwise_init

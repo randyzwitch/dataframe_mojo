@@ -2163,7 +2163,9 @@ def cast_series(
             # longer fixed.
             var values = source.dictionary()[].copy_values()
             values.fixed = False
-            return input.with_dtype(DataType.categorical(values^, distinct=True))
+            return input.with_dtype(
+                DataType.categorical(values^, distinct=True)
+            )
         if not target.has_dictionary() or source == target:
             return input.copy()
         # Recode observed, active rows; unused labels need not be representable.

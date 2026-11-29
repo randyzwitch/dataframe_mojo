@@ -3843,8 +3843,7 @@ def _shared_dictionaries(
             if name in frame.columns() and frame.column(name).dtype().is_enum():
                 raise Error(
                     "cannot combine enums with different categories in"
-                    " column "
-                    + name
+                    " column " + name
                 )
         var merged = dtype.value().dictionary()[].copy_values()
         for frame in frames:
