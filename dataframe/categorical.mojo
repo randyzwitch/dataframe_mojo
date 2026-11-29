@@ -247,9 +247,7 @@ def recode(
 
 def _absent(target: DataType) -> Error:
     if target.is_enum():
-        return Error(
-            "value is not one of the categories of " + target.name()
-        )
+        return Error("value is not one of the categories of " + target.name())
     return Error("categorical value is absent from target dictionary")
 
 

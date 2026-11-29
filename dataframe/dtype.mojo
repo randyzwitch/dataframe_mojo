@@ -607,7 +607,9 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.CATEGORICAL
         if name.startswith("enum[") and name.endswith("]"):
             # enum["a","b"]: the categories as JSON strings.
-            var array = JsonValue("[" + String(name[byte = 5 : name.byte_length() - 1]) + "]")
+            var array = JsonValue(
+                "[" + String(name[byte = 5 : name.byte_length() - 1]) + "]"
+            )
             var categories = List[String]()
             for item in array.items():
                 categories.append(item.string())

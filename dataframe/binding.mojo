@@ -2163,8 +2163,7 @@ def _bind(
             if not types[node.left].is_categorical() and not codes:
                 raise Error(
                     "cat.physical requires a categorical or enum expression,"
-                    " found "
-                    + types[node.left].name()
+                    " found " + types[node.left].name()
                 )
             dtype = DataType.UINT32
             shape = shapes[node.left]
@@ -2669,9 +2668,7 @@ def _bind(
         else:
             raise Error("Unknown expression operation")
         var reads_enum = (
-            node.op == COL
-            and source >= 0
-            and columns[source].dtype().is_enum()
+            node.op == COL and source >= 0 and columns[source].dtype().is_enum()
         )
         if _orders_values(node.op) and (
             (node.left >= 0 and node.left < i and enum_labels[node.left])

@@ -71,15 +71,17 @@ def test_enum_sorts_in_declared_order() raises:
     var frame = _frame()
     assert_true(frame.column("size").dtype() == _sizes())
     for lazy in [False, True]:
-        var sorted = frame.lazy().sort(
-            "size"
-        ).collect() if lazy else frame.sort("size")
+        var sorted = (
+            frame.lazy().sort("size").collect() if lazy else frame.sort("size")
+        )
         var expected: List[String] = ["S", "M", "M", "L", "XL"]
         for i in range(5):
             assert_equal(sorted.item(i, "size").string(), expected[i])
-        var down = frame.lazy().sort(
-            "size", descending=True
-        ).collect() if lazy else frame.sort("size", descending=True)
+        var down = (
+            frame.lazy()
+            .sort("size", descending=True)
+            .collect() if lazy else frame.sort("size", descending=True)
+        )
         assert_equal(down.item(0, "size").string(), "XL")
         # Inside an expression an enum is read as its labels, so ordering
         # them is refused until expressions carry enum codes; the codes
@@ -114,9 +116,9 @@ def test_enum_groups_joins_and_concat() raises:
     var stacked = concat([frame.select(["size"]), more.copy()])
     assert_true(stacked.column("size").dtype() == _sizes())
     assert_equal(stacked.height(), 7)
-    var other = DataFrame(
-        [Series("size", Column[String](["S"]))]
-    ).with_columns([col("size").cast(DataType.enum(["S", "M"]))])
+    var other = DataFrame([Series("size", Column[String](["S"]))]).with_columns(
+        [col("size").cast(DataType.enum(["S", "M"]))]
+    )
     with assert_raises(contains="different categories"):
         _ = concat([frame.select(["size"]), other.copy()])
     var joined = frame.join(more, on="size")
@@ -142,7 +144,12 @@ def test_enum_and_categorical_casts() raises:
 
 def test_cat_namespace() raises:
     var frame = _frame().with_columns(
-        [col("size").cast(DataType.STRING).cast(DataType.CATEGORICAL).alias("c")]
+        [
+            col("size")
+            .cast(DataType.STRING)
+            .cast(DataType.CATEGORICAL)
+            .alias("c")
+        ]
     )
     for lazy in [False, True]:
         var out = _run(

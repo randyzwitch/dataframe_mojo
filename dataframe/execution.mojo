@@ -641,9 +641,7 @@ def _eval[
             return left.with_dtype(DataType.UINT32)
         # Read as labels on this route: their codes in the column's
         # dictionary, which binding recorded.
-        return recode(left, node.dtypes[0].value()).with_dtype(
-            DataType.UINT32
-        )
+        return recode(left, node.dtypes[0].value()).with_dtype(DataType.UINT32)
     if is_string_op(node.op):
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):
