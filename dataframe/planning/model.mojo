@@ -276,6 +276,14 @@ struct PlanNode(Copyable, Deinitable, Movable):
     def upsample_groups(self) -> List[String]:
         return List[String](self.names[1:])
 
+    def map_function(self) -> Int:
+        """A MAP_FRAME node's function, as its address."""
+        return self.offset
+
+    def map_schema(self) -> Optional[DataType]:
+        """A MAP_FRAME node's declared output schema (a struct type)."""
+        return self.json_schema
+
     def window_batch_size(self) -> Int:
         return self.length
 

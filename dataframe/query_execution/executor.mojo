@@ -543,7 +543,7 @@ def plan_execute_node(
         if grouped and not empty and input.height() > 0:
             keys = input._select_exprs(node.exprs)._columns.copy()
         return map_frame(
-            input, keys, grouped, node.offset, node.json_schema, empty
+            input, keys, grouped, node.map_function(), node.map_schema(), empty
         )
     if row_order_node(node.kind):
         return row_order(input^, node)
