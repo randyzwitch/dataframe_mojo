@@ -622,6 +622,7 @@ def test_metal_dictionary_counts_and_fused_sums() raises:
 
 
 def test_dictionary_fused_sparse_state_projection() raises:
+    from dataframe import Expr
     from dataframe.execution_observation import DeviceObservation
 
     var labels = List[String]()
@@ -662,22 +663,16 @@ def test_dictionary_fused_sparse_state_projection() raises:
         ]
     )
     var keys: List[String] = ["left", "right"]
-    var query = (
-        frame.lazy()
-        .group_by(keys, maintain_order=True)
-        .agg(
-            [
-                col("v").sum(min_count=1).alias("net"),
-                col("v").sum(min_count=3).alias("enough"),
-                col("w").sum().alias("w_sum"),
-                col("x").count().alias("x_n"),
-                col("f").count().alias("f_n"),
-                col("left").count().alias("a_n"),
-                col("right").count().alias("b_n"),
-                col("y").len().alias("rows"),
-            ]
-        )
-    )
+    var outputs: List[Expr] = [
+        col("v").sum(min_count=1).alias("net"),
+        col("v").sum(min_count=3).alias("enough"),
+        col("w").sum().alias("w_sum"),
+        col("x").count().alias("x_n"),
+        col("f").count().alias("f_n"),
+        col("left").count().alias("a_n"),
+        col("right").count().alias("b_n"),
+        col("y").len().alias("rows"),
+    ]
     var excess = (
         frame.lazy()
         .group_by(keys)
@@ -692,17 +687,34 @@ def test_dictionary_fused_sparse_state_projection() raises:
         )
     )
     assert_false(Bool(plan_dictionary_group(excess)))
-    var matched = plan_dictionary_group(query)
-    assert_true(Bool(matched))
-    assert_false(matched.value().dense_dictionary(frame.height()))
-    comptime if METAL_TARGET:
-        var expected = query.collect(engine="cpu")
-        for wrap in [False, True]:
-            var observation = ArcPointer(DeviceObservation())
-            query._plan._device_observation = observation
-            var result = execute_dictionary_group(query, matched.value(), wrap)
-            assert_true(result[0].equals(expected))
-            assert_equal(observation[].completed_launches.load(), Int64(1))
-            if wrap:
-                assert_equal(observation[].upload_bytes.load(), Int64(0))
-                assert_equal(observation[].download_bytes.load(), Int64(0))
+    # Three disjoint source windows exercise one paired dispatch and an odd tail.
+    # The final window includes a nullable tuple and independent field bitmaps.
+    var split = (
+        frame.slice(3, 3).vstack(frame.slice(0, 3)).vstack(frame.slice(4, 2))
+    )
+    for source in [frame.copy(), split^]:
+        var query = (
+            source.lazy().group_by(keys, maintain_order=True).agg(outputs)
+        )
+        var expected_wrapped_launches = (
+            1 if source.height() == frame.height() else 2
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_false(matched.value().dense_dictionary(frame.height()))
+        comptime if METAL_TARGET:
+            var expected = query.collect(engine="cpu")
+            for wrap in [False, True]:
+                var observation = ArcPointer(DeviceObservation())
+                query._plan._device_observation = observation
+                var result = execute_dictionary_group(
+                    query, matched.value(), wrap
+                )
+                assert_true(result[0].equals(expected))
+                assert_equal(
+                    observation[].completed_launches.load(),
+                    Int64(expected_wrapped_launches if wrap else 1),
+                )
+                if wrap:
+                    assert_equal(observation[].upload_bytes.load(), Int64(0))
+                    assert_equal(observation[].download_bytes.load(), Int64(0))

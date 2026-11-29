@@ -419,9 +419,11 @@ def _update_dictionary_field(
         )
 
 
-def dictionary_fused[
+@always_inline
+def _fused_row[
     single_key: Bool, sparse: Bool
 ](
+    i: Int,
     left: Bytes,
     right: Bytes,
     left_bits: Bytes,
@@ -449,7 +451,6 @@ def dictionary_fused[
     stride: UInt32,
     state: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    var i = global_idx.x
     if i >= Int(length):
         return
     var table = state.unsafe_offset(Int(slots) * Int(stride))
@@ -483,3 +484,182 @@ def dictionary_fused[
     _update_dictionary_field(i, v1, b1, d1, slot)
     _update_dictionary_field(i, v2, b2, d2, slot)
     _update_dictionary_field(i, v3, b3, d3, slot)
+
+
+def dictionary_fused[
+    single_key: Bool, sparse: Bool
+](
+    left: Bytes,
+    right: Bytes,
+    left_bits: Bytes,
+    right_bits: Bytes,
+    v0: Bytes,
+    v1: Bytes,
+    v2: Bytes,
+    v3: Bytes,
+    b0: Bytes,
+    b1: Bytes,
+    b2: Bytes,
+    b3: Bytes,
+    d0: UInt64,
+    d1: UInt64,
+    d2: UInt64,
+    d3: UInt64,
+    left_offset: UInt32,
+    right_offset: UInt32,
+    flags: UInt32,
+    left_labels: UInt32,
+    right_labels: UInt32,
+    base: UInt32,
+    length: UInt32,
+    slots: UInt32,
+    stride: UInt32,
+    state: Pointer[UInt32, MutUntrackedOrigin],
+):
+    _fused_row[single_key, sparse](
+        global_idx.x,
+        left,
+        right,
+        left_bits,
+        right_bits,
+        v0,
+        v1,
+        v2,
+        v3,
+        b0,
+        b1,
+        b2,
+        b3,
+        d0,
+        d1,
+        d2,
+        d3,
+        left_offset,
+        right_offset,
+        flags,
+        left_labels,
+        right_labels,
+        base,
+        length,
+        slots,
+        stride,
+        state,
+    )
+
+
+# The key bitmap offsets, flags and row count precede four two-word field
+# descriptors. The region is read-only for the duration of the dispatch.
+comptime FUSED_SPAN_WORDS = 12
+comptime FUSED_PAIR_HEADER = 5
+comptime FUSED_PAIR_WORDS = FUSED_PAIR_HEADER + 2 * FUSED_SPAN_WORDS
+
+
+@always_inline
+def _span_field(
+    descriptor: Pointer[UInt32, UntrackedOrigin[mut=False]], field: Int
+) -> UInt64:
+    var offset = 4 + 2 * field
+    return UInt64(descriptor[unsafe_offset=offset]) | (
+        UInt64(descriptor[unsafe_offset=offset + 1]) << 32
+    )
+
+
+def dictionary_fused_two_spans[
+    single_key: Bool, sparse: Bool
+](
+    left_a: Bytes,
+    right_a: Bytes,
+    left_bits_a: Bytes,
+    right_bits_a: Bytes,
+    v0_a: Bytes,
+    v1_a: Bytes,
+    v2_a: Bytes,
+    v3_a: Bytes,
+    b0_a: Bytes,
+    b1_a: Bytes,
+    b2_a: Bytes,
+    b3_a: Bytes,
+    left_b: Bytes,
+    right_b: Bytes,
+    left_bits_b: Bytes,
+    right_bits_b: Bytes,
+    v0_b: Bytes,
+    v1_b: Bytes,
+    v2_b: Bytes,
+    v3_b: Bytes,
+    b0_b: Bytes,
+    b1_b: Bytes,
+    b2_b: Bytes,
+    b3_b: Bytes,
+    metadata: Pointer[UInt32, UntrackedOrigin[mut=False]],
+    state: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var i = global_idx.x
+    var left_labels = metadata[unsafe_offset=0]
+    var right_labels = metadata[unsafe_offset=1]
+    var base = metadata[unsafe_offset=2]
+    var slots = metadata[unsafe_offset=3]
+    var stride = metadata[unsafe_offset=4]
+    var descriptors = metadata.unsafe_offset(FUSED_PAIR_HEADER)
+    var second = descriptors.unsafe_offset(FUSED_SPAN_WORDS)
+    var first_rows = descriptors[unsafe_offset=3]
+    if i < Int(first_rows):
+        _fused_row[single_key, sparse](
+            i,
+            left_a,
+            right_a,
+            left_bits_a,
+            right_bits_a,
+            v0_a,
+            v1_a,
+            v2_a,
+            v3_a,
+            b0_a,
+            b1_a,
+            b2_a,
+            b3_a,
+            _span_field(descriptors, 0),
+            _span_field(descriptors, 1),
+            _span_field(descriptors, 2),
+            _span_field(descriptors, 3),
+            descriptors[unsafe_offset=0],
+            descriptors[unsafe_offset=1],
+            descriptors[unsafe_offset=2],
+            left_labels,
+            right_labels,
+            base,
+            descriptors[unsafe_offset=3],
+            slots,
+            stride,
+            state,
+        )
+    else:
+        _fused_row[single_key, sparse](
+            i - Int(first_rows),
+            left_b,
+            right_b,
+            left_bits_b,
+            right_bits_b,
+            v0_b,
+            v1_b,
+            v2_b,
+            v3_b,
+            b0_b,
+            b1_b,
+            b2_b,
+            b3_b,
+            _span_field(second, 0),
+            _span_field(second, 1),
+            _span_field(second, 2),
+            _span_field(second, 3),
+            second[unsafe_offset=0],
+            second[unsafe_offset=1],
+            second[unsafe_offset=2],
+            left_labels,
+            right_labels,
+            base + first_rows,
+            second[unsafe_offset=3],
+            slots,
+            stride,
+            state,
+        )

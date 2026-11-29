@@ -621,8 +621,11 @@ Aggregate projections can combine predicates with `&`, `|` and `~`:
 Up to eight distinct leaves and nine total value/predicate input columns
 share the aggregate scan. Separate filter calls compose as AND. NOT preserves
 SQL unknown values; it is not implemented by complementing a leaf's is-true
-bit after a null comparison. Float32 comparisons preserve NaNs, signed zero,
-infinities and subnormals through ordered raw-bit comparisons.
+bit after a null comparison. Float32 comparisons follow the engine's total
+order (NaN equals NaN and is above every number; signed zeros are equal) and
+preserve infinities and subnormals through ordered raw-bit comparisons. A
+range leaf with an infinite or NaN literal stays on the CPU, so +inf
+inclusive always means "no upper bound", which keeps NaN.
 
 Existing positive range programs retain `predicate_reductions:v1:` keys.
 Null tests, negation, inequality and column comparisons use v2 keys describing
@@ -745,9 +748,9 @@ sorted keys, without expanding the GPU predicate into one comparison per key.
 
 Membership follows the engine's public API: null inputs remain null under
 both membership and negation, so neither selects a null row in a filter.
-Null candidates are ignored. Float32 signed zeros compare equal; NaN inputs
-never match, including NaN candidates, and therefore pass negated membership
-when non-null. Infinities and subnormals retain their native comparison
+Null candidates are ignored. Float32 signed zeros compare equal. A NaN
+candidate (which matches NaN inputs) leaves the membership on the CPU; without
+one, NaN inputs never match and pass negated membership when non-null. Infinities and subnormals retain their native comparison
 semantics through ordered integer keys. An empty set matches no non-null
 value; its negation selects every non-null value.
 

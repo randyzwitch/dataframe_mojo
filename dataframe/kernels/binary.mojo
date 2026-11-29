@@ -14,7 +14,7 @@ from std.ffi import external_call
 from std.sys import size_of
 from std.sys.info import simd_width_of
 from std.memory import pack_bits
-from dataframe.kernels.float_ops import arithmetic, compare
+from dataframe.kernels.float_ops import arithmetic, compare, ordered
 from dataframe.text.parse import parse_integer
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.storage.boolean import BoolColumn
@@ -2232,19 +2232,9 @@ def _window_bytes(
 def _compare_lanes[
     op: Int, D: DType, width: Int
 ](x: SIMD[D, width], y: SIMD[D, width]) -> SIMD[DType.bool, width]:
-    comptime if op == GT:
-        return x.gt(y)
-    elif op == LT:
-        return x.lt(y)
-    elif op == GE:
-        return x.ge(y)
-    elif op == LE:
-        return x.le(y)
-    elif op == EQ:
-        return x.eq(y)
-    else:
-        # SIMD ne is an ordered comparison; IEEE requires NaN != NaN.
-        return ~x.eq(y)
+    """`x OP y` lane by lane; floats in the total order where NaN equals
+    NaN and is above every number (`float_ops.ordered`)."""
+    return ordered[op, D, width](x, y)
 
 
 def _compare_bits[

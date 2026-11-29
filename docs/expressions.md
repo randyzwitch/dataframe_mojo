@@ -92,8 +92,8 @@ beside an integer or decimal is Float64; promotion then applies, so
 | `//` | numeric | same | floor division; integer by zero is null; signed `MIN // -1` raises |
 | `%` | numeric | same | remainder takes the divisor's sign; integer modulo zero is null; float `x % 0`, `inf % y`, and NaN operands give NaN |
 | `**`, `.pow()` | numeric | same | integers are checked and raise on a negative exponent |
-| `<`, `<=`, `>`, `>=` | any | Bool | IEEE for floats (NaN compares false); strings byte-lexicographic, as in sort; `false < true` |
-| `==`, `!=`, `.eq()`, `.ne()` | any | Bool | IEEE: NaN `!=` NaN is true |
+| `<`, `<=`, `>`, `>=` | any | Bool | floats in sort order: NaN is greater than every number (docs/semantics.md); strings byte-lexicographic, as in sort; `false < true` |
+| `==`, `!=`, `.eq()`, `.ne()` | any | Bool | NaN `==` NaN is true and `-0.0 == 0.0` |
 | unary `-`, `.abs()` | numeric | same | signed `MIN` raises; unsigned negation raises unless zero |
 | `.sqrt()`, `.exp()`, `.log()` | numeric | Float64 (Float32 for Float32) | natural log; IEEE results for negative inputs and zero |
 | `.log(base)`, `.log10()`, `.log1p()`, `.cbrt()` | numeric | Float64 (Float32 for Float32) | `log(base)` is `ln(x) / ln(base)`, with `log10` and base 2 exact at powers of the base; `log10(0)` is -inf, `log10(-1)` NaN; `log1p(-1)` is -inf |

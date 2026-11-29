@@ -676,8 +676,9 @@ def test_float_general_membership_retains_nan_zero_and_dynamic_null_policy() rai
         [
             Series(
                 "nan",
+                # NaN matches NaN (comparisons use the total order).
                 BoolColumn(
-                    [False, False, False, False, False, False, False], valid
+                    [True, False, False, False, False, False, True], valid
                 ),
             ),
             Series(
@@ -701,7 +702,7 @@ def test_float_general_membership_retains_nan_zero_and_dynamic_null_policy() rai
             Series(
                 "dynamic",
                 BoolColumn(
-                    [False, True, True, False, False, True, False], valid
+                    [True, True, True, False, False, True, False], valid
                 ),
             ),
         ]
