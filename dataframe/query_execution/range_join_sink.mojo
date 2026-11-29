@@ -30,6 +30,7 @@ from dataframe.joins.range_join import (
     ie_join_block,
     ie_less,
     ie_swapped,
+    float_order_keys,
     matchable_rows,
     nested_pairs,
     pairing_is_cheaper,
@@ -81,13 +82,18 @@ def range_join_ops(node: PlanNode) raises -> List[Int]:
     return ops^
 
 
-def _key_series(column: Series, target: DataType) raises -> Series:
-    """`column` as the comparison type, one chunk."""
+def _key_series(column: Series) raises -> Series:
+    """`column` as one chunk of Int64 keys in the column's order: integers
+    and temporal values as they are, floats as the integer whose signed
+    order is the float total order (NaN equal to NaN and above every
+    number, -0.0 equal to 0.0), so every comparison is an integer one."""
     var key = column.rechunk() if column.is_chunked() else column.copy()
     if key.dtype().is_temporal():
         return key.with_dtype(DataType.INT64)
-    if key.dtype() != target:
-        return key.cast(target)
+    if key.dtype().is_float():
+        return float_order_keys(key)
+    if key.dtype() != DataType.INT64:
+        return key.cast(DataType.INT64)
     return key^
 
 
@@ -121,7 +127,6 @@ struct RangeJoinSink(Movable, Rounds):
     var node: PlanNode
     var stage: Int
     var ops: List[Int]
-    var floats: Bool
     var right_names: List[String]
     # Each comparison's keys, in the comparison type.
     var left_keys: List[Series]
@@ -142,7 +147,6 @@ struct RangeJoinSink(Movable, Rounds):
     # them, and the interval row ranges of the count and fill rounds with
     # their pairs and first output position.
     var points_int: List[Int64]
-    var points_float: List[Float64]
     var starts: List[Int]
     var stops: List[Int]
     var ranges: List[Int]
@@ -174,7 +178,6 @@ struct RangeJoinSink(Movable, Rounds):
         self.node = node.copy()
         self.stage = _START
         self.ops = List[Int]()
-        self.floats = False
         self.right_names = List[String]()
         self.left_keys = List[Series]()
         self.right_keys = List[Series]()
@@ -186,7 +189,6 @@ struct RangeJoinSink(Movable, Rounds):
         self.sort_rows_of = List[List[Int]]()
         self.sorted_rows = List[List[Int]](length=2, fill=List[Int]())
         self.points_int = List[Int64]()
-        self.points_float = List[Float64]()
         self.starts = List[Int]()
         self.stops = List[Int]()
         self.ranges = List[Int]()
@@ -300,10 +302,7 @@ struct RangeJoinSink(Movable, Rounds):
                 self._fill_points(self.ranges[r], self.ranges[r + 1])
         elif self.stage == _COUNT:
             for r in range(task, len(self.ranges) - 1, self.width):
-                if self.floats:
-                    self.range_pairs[r] = self._count[DType.float64](r)
-                else:
-                    self.range_pairs[r] = self._count[DType.int64](r)
+                self.range_pairs[r] = self._count(r)
         elif self.stage == _FILL:
             ref order = self.sorted_rows[0 if self.point_left else 1]
             for r in range(task, len(self.ranges) - 1, self.width):
@@ -331,16 +330,10 @@ struct RangeJoinSink(Movable, Rounds):
                     )
         elif self.stage == _PAIRS and self.nested:
             for r in range(task, len(self.ranges) - 1, self.width):
-                if self.floats:
-                    self._nested_range[DType.float64](r)
-                else:
-                    self._nested_range[DType.int64](r)
+                self._nested_range[DType.int64](r)
         elif self.stage == _PAIRS:
             for p in range(task, len(self.block_pairs), self.width):
-                if self.floats:
-                    self._scan_pair[DType.float64](p)
-                else:
-                    self._scan_pair[DType.int64](p)
+                self._scan_pair[DType.int64](p)
         elif self.stage == _GATHER_LEFT or self.stage == _GATHER_RIGHT:
             self.gathering[0].round_task(task)
 
@@ -365,28 +358,11 @@ struct RangeJoinSink(Movable, Rounds):
                     + " with "
                     + rkey.dtype().name()
                 )
-            if target.value() == DataType.FLOAT64:
-                self.floats = True
-        # One number type serves every comparison: all integer or all float
-        # (planning pairs only comparisons of one kind).
+        # Every key is compared as an Int64 whose order is the key's order
+        # (floats included, `_key_series`).
         for k in range(len(self.ops)):
-            var t = range_key_type(
-                self.left.column(left_on[k]).dtype(),
-                self.right.column(right_on[k]).dtype(),
-            )
-            if (t.value() == DataType.FLOAT64) != self.floats:
-                raise Error(
-                    "An inequality join compares integer and float keys"
-                    " together"
-                )
-        var target = DataType.FLOAT64 if self.floats else DataType.INT64
-        for k in range(len(self.ops)):
-            self.left_keys.append(
-                _key_series(self.left.column(left_on[k]), target)
-            )
-            self.right_keys.append(
-                _key_series(self.right.column(right_on[k]), target)
-            )
+            self.left_keys.append(_key_series(self.left.column(left_on[k])))
+            self.right_keys.append(_key_series(self.right.column(right_on[k])))
         # With one input of a handful of rows, comparing every pair is less
         # work than any sort: tasks take ranges of left rows.
         if pairing_is_cheaper(self.left.height(), self.right.height()):
@@ -425,9 +401,9 @@ struct RangeJoinSink(Movable, Rounds):
         valid, by its first key."""
         ref columns = self.left_keys if side == 0 else self.right_keys
         var count = self.left.height() if side == 0 else self.right.height()
-        # Every row takes part unless a key has a null (or a float key a
-        # NaN): then the sort reads only the rows that can match.
-        var all_rows = not self.floats
+        # Every row takes part unless a key has a null: then the sort reads
+        # only the rows that can match.
+        var all_rows = True
         for k in range(keys):
             all_rows = all_rows and columns[k].null_count() == 0
         var rows = List[Int]()
@@ -438,17 +414,10 @@ struct RangeJoinSink(Movable, Rounds):
             )
             self.sort_rows_of.append(rows^)
             return
-        var valid: List[Bool]
-        if self.floats:
-            var typed = List[Column[Float64]]()
-            for k in range(keys):
-                typed.append(columns[k]._data[Column[Float64]].copy())
-            valid = matchable_rows[DType.float64](typed, count)
-        else:
-            var typed = List[Column[Int64]]()
-            for k in range(keys):
-                typed.append(columns[k]._data[Column[Int64]].copy())
-            valid = matchable_rows[DType.int64](typed, count)
+        var typed = List[Column[Int64]]()
+        for k in range(keys):
+            typed.append(columns[k]._data[Column[Int64]].copy())
+        var valid = matchable_rows[DType.int64](typed, count)
         for row in range(count):
             if valid[row]:
                 rows.append(row)
@@ -488,10 +457,7 @@ struct RangeJoinSink(Movable, Rounds):
         var side = 0 if self.point_left else 1
         ref keys = self.left_keys if self.point_left else self.right_keys
         var count = len(self.sorted_rows[side])
-        if self.floats:
-            self.points_float = List[Float64](length=count, fill=0)
-        else:
-            self.points_int = List[Int64](length=count, fill=0)
+        self.points_int = List[Int64](length=count, fill=0)
         # The keys in sorted order, a range of positions a task.
         self.ranges = partitions(count, worker_count(count), 64)
         self.width = round_width(len(self.ranges) - 1)
@@ -503,14 +469,9 @@ struct RangeJoinSink(Movable, Rounds):
         var side = 0 if self.point_left else 1
         ref keys = self.left_keys if self.point_left else self.right_keys
         ref order = self.sorted_rows[side]
-        if self.floats:
-            ref column = keys[0]._data[Column[Float64]]
-            for i in range(first, end):
-                self.points_float[i] = column._get(order[i])
-        else:
-            ref column = keys[0]._data[Column[Int64]]
-            for i in range(first, end):
-                self.points_int[i] = column._get(order[i])
+        ref column = keys[0]._data[Column[Int64]]
+        for i in range(first, end):
+            self.points_int[i] = column._get(order[i])
 
     def _counting(mut self) raises:
         """The count round over the interval side's rows."""
@@ -522,32 +483,21 @@ struct RangeJoinSink(Movable, Rounds):
         self.width = 0
         self.stage = _COUNT
 
-    def _count[D: DType](mut self, r: Int) raises -> Int:
+    def _count(mut self, r: Int) raises -> Int:
         """Count round task for interval range `r`."""
         ref bounds_of = self.right_keys if self.point_left else self.left_keys
-        var bounds = List[Column[Scalar[D]]]()
+        var bounds = List[Column[Int64]]()
         for k in range(len(self.point_ops)):
-            bounds.append(bounds_of[k]._data[Column[Scalar[D]]].copy())
-        comptime if D == DType.float64:
-            return range_spans[D](
-                rebind[List[Scalar[D]]](self.points_float),
-                bounds,
-                self.point_ops,
-                self.ranges[r],
-                self.ranges[r + 1],
-                self.starts,
-                self.stops,
-            )
-        else:
-            return range_spans[D](
-                rebind[List[Scalar[D]]](self.points_int),
-                bounds,
-                self.point_ops,
-                self.ranges[r],
-                self.ranges[r + 1],
-                self.starts,
-                self.stops,
-            )
+            bounds.append(bounds_of[k]._data[Column[Int64]].copy())
+        return range_spans[DType.int64](
+            self.points_int,
+            bounds,
+            self.point_ops,
+            self.ranges[r],
+            self.ranges[r + 1],
+            self.starts,
+            self.stops,
+        )
 
     def _begin_pairs(mut self) raises:
         """Cut each sorted side into blocks and list the block pairs whose
@@ -576,16 +526,6 @@ struct RangeJoinSink(Movable, Rounds):
         var llast = self.sorted_rows[0][self.left_blocks[a + 1] - 1]
         var rfirst = self.sorted_rows[1][self.right_blocks[b]]
         var rlast = self.sorted_rows[1][self.right_blocks[b + 1] - 1]
-        if self.floats:
-            ref lx = self.left_keys[0]._data[Column[Float64]]
-            ref rx = self.right_keys[0]._data[Column[Float64]]
-            return ie_blocks_overlap[DType.float64](
-                lx._get(lfirst),
-                lx._get(llast),
-                rx._get(rfirst),
-                rx._get(rlast),
-                self.ops[0],
-            )
         ref lx = self.left_keys[0]._data[Column[Int64]]
         ref rx = self.right_keys[0]._data[Column[Int64]]
         return ie_blocks_overlap[DType.int64](

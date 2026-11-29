@@ -191,10 +191,11 @@ def test_missing_float_equality_includes_nan_signed_zero_broadcasts_and_all_bit_
     _floats[DType.float64]()
     var nan = Float64(0) / Float64(0)
     var frame = DataFrame([Series("a", Column[Float64]([nan]))])
+    # Ordinary equality uses the same order: NaN equals NaN.
     _flags(
         frame.select((col("a") == col("a")).alias("ordinary")),
         "ordinary",
-        [False],
+        [True],
     )
 
 

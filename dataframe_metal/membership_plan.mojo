@@ -162,7 +162,9 @@ def compile_membership(
                     == LIT_INT else literal.floating
                 )
                 if value != value:
-                    continue
+                    # A NaN member matches NaN rows; the membership keys
+                    # leave NaN out, so the CPU answers.
+                    return None
                 var narrow = Float32(value)
                 if Float64(narrow) != value:
                     return None

@@ -427,6 +427,12 @@ def test_float32_range_keys_match_float64_order_at_underflow_and_specials() rais
     for v in patterns:
         for lo in patterns:
             for hi in patterns:
+                # Planned bounds are never NaN (a NaN literal stays on the
+                # CPU); +inf inclusive is the "no upper bound" marker.
+                if (lo & 0x7FFFFFFF) > 0x7F800000 or (
+                    hi & 0x7FFFFFFF
+                ) > 0x7F800000:
+                    continue
                 for inclusive in range(4):
                     var value = bitcast[DType.float32](v)
                     var low = bitcast[DType.float32](lo)
@@ -434,11 +440,18 @@ def test_float32_range_keys_match_float64_order_at_underflow_and_specials() rais
                     var x = Float64(value)
                     var a = Float64(low)
                     var b = Float64(high)
-                    var above = x >= a if inclusive & 1 else x > a
-                    var below = x <= b if inclusive & 2 else x < b
+                    var expected: Bool
+                    if x != x:
+                        # NaN is above every number, so it is kept only
+                        # when the range has no upper bound.
+                        expected = hi == 0x7F800000 and inclusive & 2 != 0
+                    else:
+                        var above = x >= a if inclusive & 1 else x > a
+                        var below = x <= b if inclusive & 2 else x < b
+                        expected = above and below
                     assert_equal(
                         float_in_range(value, low, high, UInt32(inclusive)),
-                        above and below,
+                        expected,
                     )
 
 

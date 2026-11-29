@@ -79,7 +79,7 @@ def test_metal_membership_typed_integer_sets_canonicalize_order_and_duplicates()
     assert_true(inverted.value().clauses[0].inverted)
 
 
-def test_metal_membership_float_keys_preserve_ieee_and_null_candidates() raises:
+def test_metal_membership_float_keys_keep_signed_zero_and_null_candidates() raises:
     var tiny = bitcast[DType.float32](UInt32(1))
     var nan = bitcast[DType.float32](UInt32(0x7FC00017))
     var frame = DataFrame([Series("v", Column[Float32]([0, tiny, -tiny, nan]))])
@@ -91,7 +91,6 @@ def test_metal_membership_float_keys_preserve_ieee_and_null_candidates() raises:
             lit(-tiny),
             lit(inf[DType.float32]()),
             lit(-inf[DType.float32]()),
-            lit(nan),
             null(DataType.FLOAT32),
         ]
     )
@@ -99,6 +98,12 @@ def test_metal_membership_float_keys_preserve_ieee_and_null_candidates() raises:
         expression, len(expression._nodes) - 1, frame
     )
     assert_true(Bool(compiled))
+    # A NaN candidate matches NaN rows (NaN equals NaN); the native keys
+    # leave NaN out, so such a membership stays on the CPU.
+    var with_nan = col("v").is_in([lit(Float32(0)), lit(nan)])
+    assert_false(
+        Bool(compile_membership(with_nan, len(with_nan._nodes) - 1, frame))
+    )
     assert_equal(
         compiled.value().keys,
         List[UInt64](

@@ -24,6 +24,7 @@ from dataframe.decimal import divide_half_even, pow10, precision_limit
 from dataframe.dtype import CategoricalDictionary, DataType
 from dataframe.execution import evaluate
 from dataframe.kernels.cast import cast_series
+from dataframe.kernels.float_ops import ordered
 from dataframe.expr import (
     ABS,
     ADD,
@@ -4297,19 +4298,8 @@ def _select_range[
 def _holds[
     D: DType, OP: Int, W: Int
 ](x: SIMD[D, W], value: Scalar[D]) -> SIMD[DType.bool, W]:
-    comptime if OP == EQ:
-        return x.eq(SIMD[D, W](value))
-    elif OP == NE:
-        # NaN != NaN is true: the negated equality, as the lanes compare.
-        return ~x.eq(SIMD[D, W](value))
-    elif OP == LT:
-        return x.lt(SIMD[D, W](value))
-    elif OP == LE:
-        return x.le(SIMD[D, W](value))
-    elif OP == GT:
-        return x.gt(SIMD[D, W](value))
-    else:
-        return x.ge(SIMD[D, W](value))
+    """x OP value per element, NaN equal to NaN and above every number."""
+    return ordered[OP, D, W](x, SIMD[D, W](value))
 
 
 @always_inline
@@ -4779,20 +4769,8 @@ def _compare_modes[
 def _holds2[
     T: DType, op: Int, W: Int
 ](u: SIMD[T, W], v: SIMD[T, W]) -> SIMD[DType.bool, W]:
-    """u OP v per element; an ordered compare is false for NaN, and
-    NaN != NaN is true."""
-    comptime if op == EQ:
-        return u.eq(v)
-    elif op == NE:
-        return ~u.eq(v)
-    elif op == LT:
-        return u.lt(v)
-    elif op == LE:
-        return u.le(v)
-    elif op == GT:
-        return u.gt(v)
-    else:
-        return u.ge(v)
+    """u OP v per element, NaN equal to NaN and above every number."""
+    return ordered[op, T, W](u, v)
 
 
 def _compare_simd[

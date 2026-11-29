@@ -52,6 +52,7 @@ from .native_library import (
 )
 from dataframe.storage.buffer import _Buffer
 from std.collections import Dict, Optional
+from std.math import isnan
 from std.ffi import external_call
 from std.memory import ArcPointer, Pointer
 
@@ -460,6 +461,17 @@ def _bounds_mask(
             op = GE
     else:
         return None
+    # Float bounds leave NaN out, and NaN is above every number: a group
+    # may hold NaN rows above its max, so `>`, `>=` and a comparison with
+    # a NaN constant rule no group out.
+    var bounded = "max:" + name
+    if bounded in statistics.columns():
+        if statistics.column(bounded).dtype().is_float() and (
+            op == GT
+            or op == GE
+            or (literal.op == LIT_FLOAT and isnan(literal.floating))
+        ):
+            return None
     var value = Expr([literal.copy()], "literal")
     var low = col("min:" + name)
     var high = col("max:" + name)

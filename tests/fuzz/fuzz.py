@@ -325,32 +325,6 @@ def pl_lit_typed(spec, v):
     return pl.lit(v, dtype=pl_dtype(spec))
 
 
-def ieee_compare(op, a, b, a_float):
-    """Our comparisons follow IEEE for floats (NaN compares false, and
-    NaN != NaN); Polars orders NaN as the largest value. Rewrite so the
-    oracle gives the IEEE answer."""
-    base = {
-        "eq": a.eq(b),
-        "ne": a.ne(b),
-        "lt": a < b,
-        "le": a <= b,
-        "gt": a > b,
-        "ge": a >= b,
-    }[op]
-    if not a_float:
-        return base
-    nan = a.is_nan() | b.is_nan()
-    # A null operand gives null, NaN or not (`True | null` is True, so the
-    # NaN test alone would decide NaN against null).
-    return (
-        pl.when(a.is_null() | b.is_null())
-        .then(pl.lit(None, dtype=pl.Boolean))
-        .when(nan)
-        .then(pl.lit(op == "ne"))
-        .otherwise(base)
-    )
-
-
 def to_pl_expr(e, types):
     """Translate an expression tree. types maps column names to specs."""
     if isinstance(e, bool):
@@ -392,7 +366,15 @@ def to_pl_expr(e, types):
     if op in binops:
         return binops[op](E(1), E(2))
     if op in ("eq", "ne", "lt", "le", "gt", "ge"):
-        return ieee_compare(op, E(1), E(2), expr_is_float(e[1], types))
+        a, b = E(1), E(2)
+        return {
+            "eq": a.eq(b),
+            "ne": a.ne(b),
+            "lt": a < b,
+            "le": a <= b,
+            "gt": a > b,
+            "ge": a >= b,
+        }[op]
     if op == "clip":
         return E(1).clip(E(2), E(3))
     if op == "is_between":
@@ -617,11 +599,6 @@ def to_pl_expr(e, types):
     if op == "field":
         return E(1).struct.field(e[2])
     raise ValueError("unknown expression " + op)
-
-
-def expr_is_float(e, types):
-    """Whether an expression's value is a float (for IEEE comparisons)."""
-    return expr_type(e, types) in FLOATS
 
 
 def expr_type(e, types):

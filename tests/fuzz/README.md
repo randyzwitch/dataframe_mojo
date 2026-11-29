@@ -49,8 +49,6 @@ as `decimal[38,0]` (Arrow has no 128-bit integer) and are compared as
 Int128. Where we differ from Polars on purpose
 the oracle is adjusted, or the error is allowed:
 
-- Float comparisons follow IEEE (NaN compares false, `NaN != NaN`); Polars
-  orders NaN as the largest value. The oracle rewrites comparisons.
 - `explode` gives one null row for an empty list; the oracle passes
   `empty_as_null=True`.
 - `round` is half away from zero; the oracle asks Polars for that mode.

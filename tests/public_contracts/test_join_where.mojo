@@ -219,7 +219,7 @@ def test_equalities_use_the_hash_join_and_filter_the_rest() raises:
         [col("user") == col("user_right")],
         "int and float key",
     )
-    # Float equality keys stay in the filter too: NaN matches nothing.
+    # Float equality keys: NaN matches NaN, as `==` does.
     var a = DataFrame([_floats("f", 200, 19, 20), _row_ids("i", 200)])
     var b = DataFrame([_floats("f", 150, 20, 20), _row_ids("j", 150)])
     _check(a, b, [col("f") == col("f_right")], "float equality")
