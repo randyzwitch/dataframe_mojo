@@ -1008,7 +1008,8 @@ def _import_storage(
         ).with_dtype(dtype)
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        if format == _numeric_format(D):
+        # Arrow has no 128-bit integer format to match.
+        if D != DType.int128 and format == _numeric_format(D):
             var column = _fixed_column[Scalar[D]](
                 array, length, offset, bits^, owner
             )
@@ -1490,7 +1491,8 @@ def _borrow_buffer_format(format: String) -> Bool:
         return format[byte=2] != "s"
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
-        if format == _numeric_format(D):
+        # Arrow has no 128-bit integer format to match.
+        if D != DType.int128 and format == _numeric_format(D):
             return True
     return False
 

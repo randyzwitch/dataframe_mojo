@@ -1211,14 +1211,12 @@ def cast_temporal(
     )
 
 
-def _zoned_range(
-    start: String, end: String, interval: String, dtype: DataType, name: String
-) raises -> Series:
+def _zoned_grid(
+    first: Int64, last: Int64, interval: String, dtype: DataType
+) raises -> List[Int64]:
     """A range in a time zone: calendar steps (d, w, mo, y) move the local
     time from start, fixed steps move the instant."""
     var zone = zone_of(dtype)
-    var first = parse_in(start, dtype, "", zone)
-    var last = parse_in(end, dtype, "", zone)
     var step = parse_interval(interval)
     if (
         step[0] < 0
@@ -1249,16 +1247,18 @@ def _zoned_range(
             )
             current = relocalize(shifted, first, dtype, zone)
         current = checked_add(current, checked_mul(fixed, count))
-    return Series(name, Column[Int64](values^)).with_dtype(dtype)
+    return values^
 
 
-def _range(
-    start: String, end: String, interval: String, dtype: DataType, name: String
-) raises -> Series:
+def time_grid(
+    first: Int64, last: Int64, interval: String, dtype: DataType
+) raises -> List[Int64]:
+    """The times of a Date or Datetime `dtype` from `first` through `last`
+    (inclusive) every positive `interval`, such as "1d", "6h" or "1mo".
+    Calendar steps count from `first`, so month ends do not drift (Jan 31,
+    Feb 29, Mar 31)."""
     if dtype.time_zone().byte_length() > 0:
-        return _zoned_range(start, end, interval, dtype, name)
-    var first = parse(start, dtype)
-    var last = parse(end, dtype)
+        return _zoned_grid(first, last, interval, dtype)
     var step = parse_every(interval)
     if (step[0] == 0 and step[1] == 0) or step[0] < 0 or step[1] < 0:
         raise Error("range interval must be positive, found " + interval)
@@ -1275,10 +1275,31 @@ def _range(
             )
             current = join(shifted, dtype)
             if step[1] != 0:
-                current = checked_add(current, _ticks(step[1], dtype, interval))
+                # A mixed step ("1mo1d") moves its fixed part once per step.
+                current = checked_add(
+                    current,
+                    checked_mul(_ticks(step[1], dtype, interval), Int64(count)),
+                )
         else:
             current = checked_add(current, _ticks(step[1], dtype, interval))
-    return Series(name, Column[Int64](values^)).with_dtype(dtype)
+    return values^
+
+
+def _range(
+    start: String, end: String, interval: String, dtype: DataType, name: String
+) raises -> Series:
+    var first: Int64
+    var last: Int64
+    if dtype.time_zone().byte_length() > 0:
+        var zone = zone_of(dtype)
+        first = parse_in(start, dtype, "", zone)
+        last = parse_in(end, dtype, "", zone)
+    else:
+        first = parse(start, dtype)
+        last = parse(end, dtype)
+    return Series(
+        name, Column[Int64](time_grid(first, last, interval, dtype))
+    ).with_dtype(dtype)
 
 
 def _ticks(nanos: Int64, dtype: DataType, interval: String) raises -> Int64:
