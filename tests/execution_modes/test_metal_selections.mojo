@@ -243,19 +243,53 @@ def test_metal_selected_float_specials_and_integer_faults() raises:
                 bitcast[DType.uint32](actual.item(0, name).float32()),
                 bitcast[DType.uint32](expected.item(0, name).float32()),
             )
-    var source = DataFrame([Series("l", Column[Int64]([Int64.MAX]))])
+    # The fourth selected row is null. Three valid rows overflow both integer
+    # types and span more Float32 exponents than the direct-sum proof allows.
+    var valid: List[Bool] = [True, True, False]
+    var source = DataFrame(
+        [
+            Series("i", Column[Int32]([Int32.MIN, 1, 0], valid)),
+            Series("l", Column[Int64]([Int64.MAX, -1, 0], valid)),
+            Series(
+                "f",
+                Column[Float32](
+                    [bitcast[DType.float32](UInt32(0x71800000)), 1, 0], valid
+                ),
+            ),
+        ]
+    )
     var batch = SelectionBatch()
     batch.columns = source._columns.copy()
-    batch.starts = [0]
-    batch.lists = [0]
-    batch.rows.append([UInt32(0), 0])
-    batch.count = 2
+    batch.starts = [0, 0, 0]
+    batch.lists = [0, 0, 0]
+    batch.rows.append([UInt32(0), 1, 0, 2])
+    batch.count = 4
     var batches = SelectionBatches(source)
     batches.append(batch^)
     batches.ready = True
-    var region = batches.schema.lazy().select(col("l").sum())
-    with assert_raises(contains="overflow"):
-        _ = execute_selection_timed(region._plan, batches)
+    var expressions: List[Expr] = [
+        col("i").sum(min_count=4).alias("i"),
+        col("l").sum(min_count=4).alias("l"),
+        col("f").sum(min_count=4).alias("f"),
+        col("l").count().alias("valid"),
+    ]
+    var region = batches.schema.lazy().select_exprs(expressions)
+    var obs = ArcPointer(DeviceObservation())
+    region._plan._device_observation = obs
+    var actual = execute_selection_timed(region._plan, batches)[0].copy()
+    assert_true(obs[].completed_launches.load() > 0)
+    assert_true(actual.equals(batches.materialize().select_exprs(expressions)))
+    assert_equal(actual.item(0, "valid").int64(), Int64(3))
+    for name in ["i", "l", "f"]:
+        assert_true(actual.item(0, name).is_null())
+        assert_equal(actual.column(name).dtype(), source.column(name).dtype())
+    for name in ["i", "l"]:
+        var present = batches.schema.lazy().select(col(name).sum(min_count=3))
+        with assert_raises(contains="overflow"):
+            _ = execute_selection_timed(present._plan, batches)
+    var sensitive = batches.schema.lazy().select(col("f").sum(min_count=3))
+    with assert_raises(contains="CPU accumulation order"):
+        _ = execute_selection_timed(sensitive._plan, batches)
 
 
 def _selection_report(report: DataFrame, joined: Bool) raises:
