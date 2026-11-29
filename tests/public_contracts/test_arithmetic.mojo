@@ -33,6 +33,13 @@ from tests.support.arithmetic_reference import (
 )
 from tests.support.coverage_generators import offset_layout, chunk_layout
 from tests.support.coverage_compare import assert_frame, assert_float
+from tests.support.float_order import (
+    total_eq,
+    total_ge,
+    total_gt,
+    total_le,
+    total_lt,
+)
 
 
 def _operation(op: Int, left: Expr, right: Expr) -> Expr:
@@ -699,7 +706,7 @@ def _float_comparisons[D: DType]() raises:
             b.append(right.cast[D]())
             av.append(True)
             bv.append(True)
-    # Separate trailing nulls preserve every valid IEEE pair above.
+    # Separate trailing nulls preserve every valid pair above.
     a.append(nan.cast[D]())
     b.append(nan.cast[D]())
     av.append(False)
@@ -729,12 +736,12 @@ def _float_comparisons[D: DType]() raises:
         assert_equal(actual.height(), len(a))
         for row in range(len(a)):
             var expected: List[Bool] = [
-                a[row] < b[row],
-                a[row] <= b[row],
-                a[row] > b[row],
-                a[row] >= b[row],
-                a[row] == b[row],
-                a[row] != b[row],
+                total_lt(a[row], b[row]),
+                total_le(a[row], b[row]),
+                total_gt(a[row], b[row]),
+                total_ge(a[row], b[row]),
+                total_eq(a[row], b[row]),
+                not total_eq(a[row], b[row]),
             ]
             for index in range(6):
                 var cell = actual.item(row, actual.columns()[index])
@@ -744,7 +751,7 @@ def _float_comparisons[D: DType]() raises:
                     assert_equal(cell.bool(), expected[index])
 
 
-def test_float_comparisons_use_ieee_equality_and_independent_null_validity() raises:
+def test_float_comparisons_use_total_order_and_independent_null_validity() raises:
     comptime for index in range(len(FLOAT_DTYPES)):
         _float_comparisons[FLOAT_DTYPES[index]]()
 

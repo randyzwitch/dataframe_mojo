@@ -15,6 +15,10 @@ from .accelerator.gpu.dictionary_pair import (
     dictionary_pair_sum,
     dictionary_pair_sum_two_spans,
     dictionary_fused,
+    dictionary_fused_two_spans,
+    FUSED_SPAN_WORDS,
+    FUSED_PAIR_HEADER,
+    FUSED_PAIR_WORDS,
 )
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
@@ -84,6 +88,33 @@ def _descriptor(view: NumericView, flags: UInt64) -> UInt64:
         | UInt64(view.tag)
         | flags
     )
+
+
+def _write_span_descriptor[
+    single_key: Bool
+](
+    words: Span[UInt32, MutAnyOrigin],
+    segment: List[NumericView],
+    bindings: List[Int],
+    field_flags: List[UInt64],
+    needs_rows: Bool,
+):
+    ref left = segment[0]
+    ref right = segment[0 if single_key else 1]
+    words[0] = UInt32(left.bit_offset)
+    words[1] = UInt32(right.bit_offset)
+    words[2] = (
+        UInt32(left.nullable)
+        | (UInt32(right.nullable) << 1)
+        | (UInt32(needs_rows) << 2)
+    )
+    words[3] = UInt32(left.rows)
+    for field in range(4):
+        var descriptor = _descriptor(
+            segment[bindings[field]], field_flags[field]
+        )
+        words[4 + 2 * field] = UInt32(descriptor)
+        words[5 + 2 * field] = UInt32(descriptor >> 32)
 
 
 def _finish_dictionary[
@@ -351,7 +382,10 @@ def execute_dictionary_sum[
                 field_flags.append(0)
         var words = slots * stride + (slots - 1 + 4 if sparse else 2)
         var shared_output = (sparse or fused) and zero_copy
-        var size = words * 4
+        # Independent views only occur on the wrapped path. Keep immutable
+        # metadata behind the sparse controls in the same budgeted allocation.
+        var pairs = span_count // 2 if fused and zero_copy else 0
+        var size = (words + pairs * FUSED_PAIR_WORDS) * 4
         var page = 1
         if shared_output:
             page = Int(external_call["getpagesize", Int32]())
@@ -370,13 +404,50 @@ def execute_dictionary_sum[
             state = ctx.enqueue_create_buffer[DType.uint32](words)
             host = List[UInt32](length=words, fill=0)
             address = Int(host.unsafe_ptr())
+        comptime if fused:
+            if pairs:
+                var descriptors = Pointer[UInt32, MutAnyOrigin](
+                    unsafe_from_address=address
+                ).unsafe_offset(words)
+                var row = 0
+                for pair in range(pairs):
+                    var meta = descriptors.unsafe_offset(
+                        pair * FUSED_PAIR_WORDS
+                    )
+                    meta[unsafe_offset=0] = UInt32(left_labels)
+                    meta[unsafe_offset=1] = UInt32(right_labels)
+                    meta[unsafe_offset=2] = UInt32(row)
+                    meta[unsafe_offset=3] = UInt32(slots)
+                    meta[unsafe_offset=4] = UInt32(stride)
+                    for side in range(2):
+                        ref segment = segments[2 * pair + side]
+                        _write_span_descriptor[single_key](
+                            Span[UInt32, MutAnyOrigin](
+                                unsafe_ptr=meta.unsafe_offset(
+                                    FUSED_PAIR_HEADER + side * FUSED_SPAN_WORDS
+                                ),
+                                length=FUSED_SPAN_WORDS,
+                            ),
+                            segment,
+                            bindings,
+                            field_flags,
+                            projection.value().needs_rows,
+                        )
+                        row += segment[0].rows
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            ctx.enqueue_memset(state, UInt32(0))
+            if pairs:
+                ctx.enqueue_memset(
+                    state.create_sub_buffer[DType.uint32](0, words), UInt32(0)
+                )
+            else:
+                ctx.enqueue_memset(state, UInt32(0))
             comptime if fused:
                 var base = 0
-                for segment in segments:
+                var index = 0
+                while index < span_count:
+                    ref segment = segments[index]
                     ref a = segment[0]
                     ref b = segment[0 if single_key else 1]
                     var key_flags = UInt32(a.nullable) | (
@@ -386,6 +457,53 @@ def execute_dictionary_sum[
                     ref v1 = segment[bindings[1]]
                     ref v2 = segment[bindings[2]]
                     ref v3 = segment[bindings[3]]
+                    if index < 2 * pairs:
+                        ref next_span = segments[index + 1]
+                        ref c = next_span[0]
+                        ref d = next_span[0 if single_key else 1]
+                        ref w0 = next_span[bindings[0]]
+                        ref w1 = next_span[bindings[1]]
+                        ref w2 = next_span[bindings[2]]
+                        ref w3 = next_span[bindings[3]]
+                        var at = words + (index // 2) * FUSED_PAIR_WORDS
+                        ctx.enqueue_function[
+                            dictionary_fused_two_spans[single_key, sparse]
+                        ](
+                            a.values,
+                            b.values,
+                            a.bits,
+                            b.bits,
+                            v0.values,
+                            v1.values,
+                            v2.values,
+                            v3.values,
+                            v0.bits,
+                            v1.bits,
+                            v2.bits,
+                            v3.bits,
+                            c.values,
+                            d.values,
+                            c.bits,
+                            d.bits,
+                            w0.values,
+                            w1.values,
+                            w2.values,
+                            w3.values,
+                            w0.bits,
+                            w1.bits,
+                            w2.bits,
+                            w3.bits,
+                            state.create_sub_buffer[DType.uint32](
+                                at, FUSED_PAIR_WORDS
+                            ),
+                            state,
+                            grid_dim=(a.rows + c.rows + 255) // 256,
+                            block_dim=256,
+                        )
+                        scope.record_launches(1)
+                        base += a.rows + c.rows
+                        index += 2
+                        continue
                     ctx.enqueue_function[dictionary_fused[single_key, sparse]](
                         a.values,
                         b.values,
@@ -419,6 +537,7 @@ def execute_dictionary_sum[
                     )
                     scope.record_launches(1)
                     base += a.rows
+                    index += 1
             else:
                 comptime for mode in range(
                     2 if single_key and not sparse else 1

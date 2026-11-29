@@ -24,6 +24,7 @@ from dataframe.kernels.binary import (
     _dense_decimal,
 )
 from tests.support.coverage_compare import assert_float
+from tests.support.float_order import total_eq, total_gt
 from tests.support.row_kernel_reference import (
     row_valid,
     row_selected,
@@ -614,7 +615,7 @@ def float_special_rows[D: DType, op: Int, width: Int]() raises:
                             assert_true(actual.dtype() == DataType.BOOL)
                             assert_equal(
                                 actual.get(row).bool(),
-                                x == y if op == EQ else x > y,
+                                total_eq(x, y) if op == EQ else total_gt(x, y),
                             )
                         else:
                             var expected: Scalar[D]
@@ -632,7 +633,7 @@ def float_special_rows[D: DType, op: Int, width: Int]() raises:
                             )
 
 
-def test_float_special_values_keep_ieee_comparisons_and_signed_zero_at_all_widths() raises:
+def test_float_special_values_keep_total_order_comparisons_and_signed_zero_at_all_widths() raises:
     comptime for k in range(2):
         comptime D = DType.float32 if k == 0 else DType.float64
         comptime for i in range(6):
@@ -873,9 +874,9 @@ def test_float_filter_direct_selection_matches_materialized_bitmap_and_scalar_ro
                         for row in range(n):
                             var value = pattern[(row + offset) % 7]
                             if row_valid(row + offset, mode):
-                                if value > literal:
+                                if total_gt(value, literal):
                                     expected_gt.append(row)
-                                if value == literal:
+                                if total_eq(value, literal):
                                     expected_eq.append(row)
                         assert_equal(
                             float_compare_rows(actual_source, GT, literal),
