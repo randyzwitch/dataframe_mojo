@@ -137,19 +137,20 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
         Int(string._codes.value()[].codes.unsafe_ptr().unsafe_offset(1)),
     )
     assert_equal(direct.validity_offset(), 1)
-    var incompatible = _coded_key(
+    var reordered = _coded_key(
         "r", ["west", "east"], [0, 1, 0], [True, True, True]
     )
     var mixed = frame.with_column(
-        Series._from_chunks([right.slice(2, 4), incompatible^])
+        Series._from_chunks([right.slice(2, 4), reordered^])
     )
-    assert_false(
-        Bool(
-            plan_dictionary_group(
-                mixed.lazy().group_by(keys).agg([total.copy()])
-            )
-        )
+    var translated = (
+        mixed.lazy().group_by(keys, maintain_order=True).agg([total.copy()])
     )
+    var matched = plan_dictionary_group(translated)
+    assert_true(Bool(matched))
+    assert_equal(len(matched.value().maps), 2)
+    assert_false(Bool(matched.value().maps[0].ends))
+    assert_equal(matched.value().maps[1].values, [UInt32(1), 0])
     comptime if METAL_TARGET:
         var expected = plan.collect(engine="cpu")
         var profiled = plan.profile(accelerator=MetalRuntime())
@@ -163,14 +164,12 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
             plan, plan_dictionary_group(plan).value(), False
         )
         assert_true(copied[0].equals(expected))
-        var declined = (
-            mixed.lazy().group_by(keys, maintain_order=True).agg([total.copy()])
-        )
-        assert_true(
-            declined.collect(accelerator=MetalRuntime()).equals(
-                declined.collect(engine="cpu")
-            )
-        )
+        var remapped = translated.profile(accelerator=MetalRuntime())
+        assert_true(remapped[0].equals(translated.collect(engine="cpu")))
+        var completed = Int64(0)
+        for row in range(remapped[1].height()):
+            completed += remapped[1].item(row, "gpu_completed_launches").int64()
+        assert_true(completed > 0)
 
 
 def test_metal_dense_pair_domain_and_wide_sums() raises:
