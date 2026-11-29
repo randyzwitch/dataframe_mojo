@@ -10,6 +10,7 @@ from dataframe.text.byte_encoding import encode_bytes, decode_bytes, digit
 from dataframe.dtype import DataType
 from dataframe.series import Series
 
+
 def _pattern(text: String) -> List[UInt8]:
     """The bytes `pattern_text` wrote."""
     var bytes = text.as_bytes()
@@ -30,9 +31,7 @@ def _end_row(mut out: StringBuilder):
 
 
 @always_inline
-def _matches_at(
-    row: Span[UInt8, _], at: Int, pattern: Span[UInt8, _]
-) -> Bool:
+def _matches_at(row: Span[UInt8, _], at: Int, pattern: Span[UInt8, _]) -> Bool:
     for k in range(len(pattern)):
         if row[at + k] != pattern[k]:
             return False

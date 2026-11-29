@@ -8,7 +8,14 @@ from dataframe import Column, DataFrame, DataType, Expr, Series, col
 
 def _frame() raises -> DataFrame:
     var words = DataFrame(
-        [Series("b", Column[String](["hello", "", "x", "abab"], [True, True, False, True]))]
+        [
+            Series(
+                "b",
+                Column[String](
+                    ["hello", "", "x", "abab"], [True, True, False, True]
+                ),
+            )
+        ]
     )
     return words.with_columns([col("b").cast(DataType.BINARY)])
 
@@ -55,9 +62,7 @@ def test_bin_predicates_and_size() raises:
         with assert_raises(contains="unit"):
             _ = _run(frame, [col("b").bin().size("bits")], lazy)
         with assert_raises(contains="binary"):
-            _ = _run(
-                frame, [col("b").cast(DataType.STRING).bin().size()], lazy
-            )
+            _ = _run(frame, [col("b").cast(DataType.STRING).bin().size()], lazy)
 
 
 def test_bin_slices_and_bytes() raises:
