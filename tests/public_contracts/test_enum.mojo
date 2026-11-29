@@ -187,3 +187,36 @@ def test_enum_ordered_comparisons_raise_until_supported() raises:
         var equal = _run(frame, [(col("size") == lit("M")).alias("m")], lazy)
         assert_true(equal.item(0, "m").bool())
         assert_true(not equal.item(1, "m").bool())
+
+
+def test_cat_namespace_on_computed_enums() raises:
+    # An enum made inside the expression, not read from a column.
+    var frame = DataFrame([Series("s", Column[String](["XL", "Q", "S"]))])
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .physical()
+                .alias("codes"),
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .len_chars()
+                .alias("chars"),
+                col("s")
+                .cast(_sizes(), strict=False)
+                .cat()
+                .starts_with("X")
+                .alias("x"),
+            ],
+            lazy,
+        )
+        assert_equal(out.item(0, "codes").uint32(), 3)
+        assert_true(out.item(1, "codes").is_null())
+        assert_equal(out.item(2, "codes").uint32(), 0)
+        assert_equal(out.item(0, "chars").int64(), 2)
+        assert_true(out.item(1, "chars").is_null())
+        assert_true(out.item(0, "x").bool())

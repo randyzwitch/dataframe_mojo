@@ -611,13 +611,19 @@ def _eval[
         # Categoricals are carried as strings inside an expression and
         # encoded once the whole result is assembled (see evaluate).
         if node.dtypes[0].value().is_categorical():
-            return cast_series(
+            var labels = cast_series(
                 left,
                 DataType.STRING,
                 node.integer == 1,
                 bound.first_row + offset if len(left) == length else 0,
                 List[Bool](),
             )
+            var target = node.dtypes[0].value()
+            if target.has_dictionary():
+                # A label the target's dictionary lacks (an enum's fixed
+                # categories) raises when strict and is null otherwise.
+                return decode(recode(labels, target, node.integer == 1))
+            return labels^
         # Kernel outputs carry physical tags; restore the bound logical type.
         if (
             bound.dtypes[node.left] != left.dtype()
