@@ -15,6 +15,11 @@ lines as benchmarks/suites/engines.py, each tagged with its query:
     unsupported<TAB>QUERY<TAB>REASON
     failed<TAB>QUERY<TAB>MESSAGE
 
+On stderr, `dataframe-query: QUERY` starts each query and
+`dataframe-query-done: QUERY` follows its last run, so traces
+(DATAFRAME_TRACE_PATHS, DATAFRAME_EXECUTION_REPORT) leave out the plans
+the summaries run.
+
 With DATAFRAME_SUITE_ANSWER_DIR set by the driver, every timed result is
 exported after stopping its timer. Summaries remain diagnostic only.
 
@@ -134,6 +139,9 @@ def run[
                 result = next^
                 print("time\t" + name + "\t" + String(monotonic() - start))
                 export_answer(result, name, repetition)
+            # The summaries below run their own plans; a trace stops
+            # attributing paths and execution reports to the query here.
+            print("dataframe-query-done:", name, file=stderr)
             var values = String()
             var columns = String()
             for i in range(result.width()):
