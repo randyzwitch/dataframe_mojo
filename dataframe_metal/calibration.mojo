@@ -392,8 +392,12 @@ def record_warm_region(path: String, key: String, generation: Int) raises:
     while not cache.lock.compare_exchange(unlocked, 1):
         unlocked = 0
     if cache.valid and cache.path == path and key in cache.regions:
-        cache.regions[key].warm_generation = generation
-        cache.regions[key].prior_savings_ns = 0
+        ref entry = cache.regions[key]
+        # The scope releases its context before the provider records the
+        # layout. A completion from a replaced context can arrive last.
+        if generation >= entry.warm_generation:
+            entry.warm_generation = generation
+            entry.prior_savings_ns = 0
     cache.lock.store(0)
 
 
