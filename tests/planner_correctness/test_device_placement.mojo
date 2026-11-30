@@ -825,7 +825,11 @@ def test_resident_layout_tracks_plan_owners_and_exact_source_windows() raises:
     var frame = DataFrame([Series("v", Column[Int64]([1, 2, 3, 4]))])
     var query = frame.slice(0, 2).lazy().select(col("v").sum())
     var other = frame.slice(2, 2).lazy().select(col("v").sum())
+    assert_false(Bool(query._plan._nodes._shared[].layout))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(3))
+    assert_false(Bool(query._plan._nodes._shared[].layout))
     var original = query._resident_layout(False)
+    assert_true(Bool(query._plan._nodes._shared[].layout))
     var second = other._resident_layout(False)
     assert_true(Bool(original))
     assert_true(Bool(second))
@@ -840,7 +844,6 @@ def test_resident_layout_tracks_plan_owners_and_exact_source_windows() raises:
         query._resident_layout(False).value()[].lookup().value()[0], "a"
     )
     assert_false(Bool(second.value()[].lookup()))
-    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(3))
     assert_equal(other.collect(engine="cpu")["v"].get(0).int64(), Int64(7))
     var moved = query.copy()
     moved._plan._nodes[1].maintain_order = False
