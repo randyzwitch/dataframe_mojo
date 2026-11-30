@@ -84,14 +84,18 @@ struct GroupOutput(Movable):
                 self.wide.append(value if present else Int64(0))
         elif self.dtype == DataType.FLOAT32:
             self.single.append(Float32(floating))
-        elif self.dtype == DataType.INT32:
-            if integer > Int128(Int32.MAX) or integer < Int128(Int32.MIN):
-                raise data_fault("int32 expression sum overflow")
-            self.narrow.append(integer.cast[DType.int32]())
         else:
-            if integer > Int128(Int64.MAX) or integer < Int128(Int64.MIN):
-                raise data_fault("int64 expression sum overflow")
-            self.wide.append(integer.cast[DType.int64]())
+            # A sum below min_count is null even when a mean over the same
+            # wide accumulator is valid. Only a returned sum must fit.
+            var total = integer if present else Int128(0)
+            if self.dtype == DataType.INT32:
+                if total > Int128(Int32.MAX) or total < Int128(Int32.MIN):
+                    raise data_fault("int32 expression sum overflow")
+                self.narrow.append(total.cast[DType.int32]())
+            else:
+                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                    raise data_fault("int64 expression sum overflow")
+                self.wide.append(total.cast[DType.int64]())
         self.valid.append(present)
 
     def finish(deinit self) raises -> Series:

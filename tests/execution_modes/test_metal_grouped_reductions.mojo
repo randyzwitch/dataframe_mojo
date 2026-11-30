@@ -767,8 +767,13 @@ def test_metal_grouped_flat_outputs_keep_faults_and_row_counts() raises:
     var narrow = GroupOutput(
         ReductionOutput(0, "s", SUM, 4), DataType.INT32, False
     )
+    var overflowing = Int128(Int32.MAX) + 1
+    narrow.append(overflowing, 0, 3, 0, 0, 0, 0, 3)
     with assert_raises(contains="int32 expression sum overflow"):
-        narrow.append(Int128(Int32.MAX) + 1, 0, 1, 0, 0, 0, 0, 1)
+        narrow.append(overflowing, 0, 4, 0, 0, 0, 0, 4)
+    var masked = narrow^.finish()
+    assert_equal(masked.dtype(), DataType.INT32)
+    assert_equal(masked.null_count(), 1)
     var wide = GroupOutput(
         ReductionOutput(0, "s", SUM, 0), DataType.INT64, False
     )
