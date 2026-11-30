@@ -270,6 +270,18 @@ def region_key(region: LazyFrame) raises -> String:
 
 def layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
     """One operator/layout key for placement, capture and execution traces."""
+    var layout = region._resident_layout(True)
+    if layout:
+        var cached = layout.value()[].lookup()
+        if cached:
+            return cached.take()
+    var keys = _derive_layout_keys(region)
+    if layout and keys[0]:
+        layout.value()[].publish(keys)
+    return keys^
+
+
+def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))

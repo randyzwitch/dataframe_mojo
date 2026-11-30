@@ -328,6 +328,14 @@ The fitter publishes each profile under an immutable, content-addressed
 filename. Selectivity and value distributions can change runtime even for
 the same schema. Recalibrate with representative data after changes.
 
+When a filter or projection feeds a reduction over a single resident frame,
+repeated collects can reuse the physical layout key for that pipeline. The
+plan must retain the same node graph and library-owned input buffers. A
+projection can reorder or omit source columns when the remaining columns
+still refer to their original values, offsets and validity buffers.
+Borrowed or externally mutable inputs require a fresh layout check. Each
+collect still compares current CPU and Metal costs and accounts for GPU startup.
+
 For a complete resident pipeline with an unfamiliar chunk layout, calibration
 can also identify which CPU executor to use. This requires at least two
 distinct measured layouts for the same pipeline, operator, literals, input

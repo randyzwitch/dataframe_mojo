@@ -31,6 +31,7 @@ from dataframe.planning.device_placement import (
     solve_placement,
 )
 from dataframe.lazy_api import _solve_devices, _decide_at_start
+from dataframe.parallel import Job, Pool
 from dataframe.placement import load_costs
 from tests.support.backend_reference import BackendTrace, DefaultPolicyBackend
 from tests.support.group_strategy_reference import ScopedEnvironment
@@ -818,3 +819,214 @@ def test_active_profile_discovery_reads_the_content_addressed_filename() raises:
     with open(directory + "active", "w") as pointer:
         pointer.write(name + ".tmp")
     assert_equal(_active_calibration(directory), String())
+
+
+def test_resident_layout_tracks_plan_owners_and_exact_source_windows() raises:
+    from dataframe.planning.context import FrameSlots
+
+    var frame = DataFrame([Series("v", Column[Int64]([1, 2, 3, 4]))])
+    var query = frame.slice(0, 2).lazy().select(col("v").sum())
+    var other = frame.slice(2, 2).lazy().select(col("v").sum())
+    assert_false(Bool(query._plan._nodes._shared[].layout))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(3))
+    assert_false(Bool(query._plan._nodes._shared[].layout))
+    # Ordinary construction and an explicit CPU collect need only the
+    # context's reference to its source slots.
+    assert_equal(query._plan._frames._shared.count(), 1)
+    var original = query._resident_layout(False)
+    assert_true(Bool(query._plan._nodes._shared[].layout))
+    var second = other._resident_layout(False)
+    assert_true(Bool(original))
+    assert_true(Bool(second))
+    assert_true(original.value().ptr() != second.value().ptr())
+    var rebound = query.copy()
+    rebound._plan._frames = FrameSlots([frame.slice(2, 2)])
+    assert_false(Bool(rebound._resident_layout(False)))
+    assert_true(
+        query.copy()._resident_layout(False).value().ptr()
+        == original.value().ptr()
+    )
+    assert_false(Bool(query._resident_layout(True)))
+    original.value()[].publish(("a", "b"))
+    assert_equal(
+        query._resident_layout(False).value()[].lookup().value()[0], "a"
+    )
+    assert_false(Bool(second.value()[].lookup()))
+    assert_equal(other.collect(engine="cpu")["v"].get(0).int64(), Int64(7))
+    var moved = query.copy()
+    moved._plan._nodes[1].maintain_order = False
+    assert_false(Bool(moved._resident_layout(False)))
+    var extended = query.copy()
+    extended._plan._frames.append(frame.copy())
+    assert_false(Bool(extended._resident_layout(False)))
+    assert_true(Bool(query._resident_layout(False)))
+
+
+def test_external_mutable_buffers_are_never_reused_for_placement() raises:
+    var initial: List[Int64] = [1, 2, 3, 4]
+    var values = ArcPointer(initial^)
+    var column = Column[Int64]._from_buffers(
+        _Buffer(values), _Buffer(List[UInt8]()), 0, 4
+    )
+    # Even the presence of table statistics cannot vouch for an imported
+    # buffer: for example, an IPC reader can have a memory-mapped source.
+    var frame = DataFrame([Series("v", column^)])._with_statistics()
+    var query = frame.lazy().select(col("v").sum())
+    assert_false(Bool(query._resident_layout(False)))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(10))
+    values[][1] = 7
+    assert_false(Bool(query._resident_layout(False)))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(15))
+
+
+@fieldwise_init
+struct _PublishResidentLayout(Job):
+    var query: LazyFrame
+
+    def run(mut self) raises:
+        var layout = self.query._resident_layout(False)
+        assert_true(Bool(layout))
+        for _ in range(64):
+            layout.value()[].publish(("geometry", "family"))
+            var item = layout.value()[].lookup()
+            if item:
+                assert_equal(item.value()[0], "geometry")
+                assert_equal(item.value()[1], "family")
+
+
+def test_concurrent_resident_layout_publication() raises:
+    var frame = DataFrame([Series("v", Column[Int64]([1, 2, 3, 4]))])
+    var query = frame.lazy().select(col("v").sum())
+    var pool = Pool(4)
+    var jobs = List[_PublishResidentLayout]()
+    for _ in range(4):
+        jobs.append(_PublishResidentLayout(query.copy()))
+    pool.run(jobs)
+    var layout = query._resident_layout(False).value()
+    assert_equal(layout[].lookup().value()[0], "geometry")
+    layout[].publish(("other", "other"))
+    assert_equal(layout[].lookup().value()[1], "family")
+
+
+def test_chained_resident_layout_requires_exact_projected_source_views() raises:
+    from dataframe.lazy_api import _from_context
+    from dataframe.planning.context import FrameSlots
+
+    var first = Series("v", Column[Int64]([1, 2, 3, 4]))
+    var second = Series("v", Column[Int64]([5, 6, 7, 8]))
+    var values = Series._from_chunks([first.copy(), second.copy()])
+    var keys = Series("k", Column[Int64]([8, 7, 6, 5, 4, 3, 2, 1]))
+    var all_rows = DataFrame([keys^, values^])
+    var window = all_rows.slice(0, 6)
+    var query = window.lazy().filter(col("v") > 2).select(col("v").sum())
+    var owner = query._resident_layout(False).value()
+    var cold = _from_context(query._plan.copy(), owner)
+    assert_true(Bool(cold._resident_layout(True)))
+    assert_false(Bool(owner[].lookup()))
+    owner[].publish(("one", "two"))
+    var reordered = window.select(["v", "k"])
+    var projected = window.select(["v"])
+    var replacement = DataFrame(
+        [Series("v", Column[Int64]([1, 2, 3, 4, 5, 6]))]
+    )
+    var shifted = all_rows.slice(1, 6).select(["v"])
+    for frame in [reordered.copy(), projected.copy()]:
+        var cut = query._plan.copy()
+        cut._frames = FrameSlots([frame.copy()])
+        var physical = _from_context(cut^, owner)
+        assert_equal(
+            physical._resident_layout(True).value()[].lookup().value()[0], "one"
+        )
+    for frame in [
+        replacement.copy(),
+        shifted.copy(),
+        all_rows.copy(),
+        DataFrame([projected["v"].renamed("other")]),
+    ]:
+        var cut = query._plan.copy()
+        cut._frames = FrameSlots([frame.copy()])
+        assert_false(Bool(_from_context(cut^, owner)._resident_layout(True)))
+    var multi = query._plan.copy()
+    multi._frames.append(window.copy())
+    assert_false(Bool(_from_context(multi^, owner)._resident_layout(True)))
+    var sibling = window.lazy().filter(col("v") > 3).select(col("v").sum())
+    assert_false(Bool(sibling._resident_layout(False).value()[].lookup()))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(18))
+    assert_equal(sibling.collect(engine="cpu")["v"].get(0).int64(), Int64(15))
+
+
+def test_chained_layout_bypasses_mutable_sources_and_reprices_devices() raises:
+    var initial: List[Int64] = [1, 2, 3, 4]
+    var values = ArcPointer(initial^)
+    var raw = Series(
+        "v",
+        Column[Int64]._from_buffers(
+            _Buffer(values), _Buffer(List[UInt8]()), 0, 4
+        ),
+    )
+    var owned = Series("k", Column[Int64]([3, 4, 5, 6]))
+    var frame = DataFrame([raw.copy(), owned.copy()])
+    var query = frame.lazy().filter(col("v") > 2).select(col("v").sum())
+    var unused = frame.lazy().filter(col("k") > 3).select(col("k").sum())
+    assert_false(Bool(query._resident_layout(False)))
+    assert_false(Bool(unused._resident_layout(False)))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(7))
+    values[][0] = 6
+    assert_false(Bool(query._resident_layout(False)))
+    assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(13))
+
+    var stable = (
+        DataFrame([owned^]).lazy().filter(col("k") > 3).select(col("k").sum())
+    )
+    var cuts = plan_pipeline_cuts(stable._optimized()._plan)
+    assert_equal(len(cuts), 1)
+    var path = String("build/test-device-placement-resident-chain.json")
+    calibrate(path, [cuts[0].key.copy()], 1e6)
+    var calibrated = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+    stable._resident_layout(False).value()[].publish(("geometry", "family"))
+    var runs = Runs()
+    var device = FakeDevice(-1, Int(Pointer(to=runs)), 1e9)
+    var answer = stable.collect(engine="cpu")
+    assert_true(
+        stable.collect(accelerator=device, engine="auto").equals(answer)
+    )
+    assert_equal(runs.pipelines, 0)
+    device.small_fixed_ns = 0
+    device.budget = 1
+    assert_true(
+        stable.collect(accelerator=device, engine="auto").equals(answer)
+    )
+    assert_equal(runs.pipelines, 0)
+    device.budget = -1
+    assert_true(
+        stable.collect(accelerator=device, engine="auto").equals(answer)
+    )
+    assert_equal(runs.pipelines, 1)
+    assert_equal(runs.prices, 3)
+    _ = calibrated^
+    _ = runs^
+
+
+def test_projected_resident_source_rejects_changed_saved_codes() raises:
+    from dataframe import StringColumn
+    from dataframe.dtype import CategoricalDictionary
+    from dataframe.planning.context import FrameSlots
+    from dataframe.storage.string import StringCodes
+
+    var plain = Series("k", StringColumn(["a", "b"]))
+    var dict = CategoricalDictionary()
+    dict.append("a")
+    dict.append("b")
+    var dtype = DataType.categorical(dict^)
+    var initial: List[UInt32] = [0, 1]
+    var coded = plain.copy()
+    coded._data[StringColumn]._codes = ArcPointer(
+        StringCodes(_Buffer(initial^), dtype)
+    )
+    var src = DataFrame([plain.copy()])
+    var query = src.lazy().filter(col("k") == "a").select(col("k").count())
+    var layout = query._resident_layout(False).value()
+    assert_true(layout[].accepts_input(FrameSlots([DataFrame([plain.copy()])])))
+    assert_false(
+        layout[].accepts_input(FrameSlots([DataFrame([coded.copy()])]))
+    )

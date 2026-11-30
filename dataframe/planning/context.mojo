@@ -31,6 +31,7 @@ from std.collections import (
     Dict,
     Optional,
 )
+from std.atomic import Atomic
 from std.memory import (
     ArcPointer,
 )
@@ -73,6 +74,129 @@ struct FrameSlots(Copyable, Movable, Sized):
         self._shared[].append(frame^)
 
 
+struct _ResidentLayout(Movable):
+    """The provider's immutable keys for one complete resident pipeline."""
+
+    var source: FrameSlots
+    var eligibility: Atomic[Int64]
+    var state: Atomic[Int64]
+    var keys: Tuple[String, String]
+
+    def __init__(out self, source: FrameSlots):
+        self.source = source.copy()
+        self.eligibility = Atomic[Int64](0)
+        self.state = Atomic[Int64](0)
+        self.keys = (String(), String())
+
+    def stable(self, frame: DataFrame) -> Bool:
+        var known = self.eligibility.load()
+        if known:
+            return known == 1
+        var allowed = True
+        for column in frame._columns:
+            if not column._stable_placement_values():
+                allowed = False
+                break
+        Pointer(to=self.eligibility).unsafe_mut_cast[True]()[].store(
+            Int64(1 if allowed else 2)
+        )
+        return allowed
+
+    def accepts_input(self, frames: FrameSlots) -> Bool:
+        """A cut may reorder or project the input columns. Every column
+        retained must still be the exact source view, including saved codes.
+        A new source or an intermediate result gets a fresh analysis."""
+        if len(frames) != 1:
+            return False
+        if frames._shared.ptr() == self.source._shared.ptr():
+            return True
+        ref original = self.source[0]
+        ref effective = frames[0]
+        if (
+            original.height() != effective.height()
+            or effective.width() > original.width()
+        ):
+            return False
+        for i in range(effective.width()):
+            ref current = effective._columns[i]
+            var k = i
+            if original._columns[k]._name != current._name:
+                try:
+                    k = original._index(current._name)
+                except:
+                    return False
+            if not original._columns[k]._same_placement_view(current):
+                return False
+        return True
+
+    def lookup(self) -> Optional[Tuple[String, String]]:
+        if self.state.load() == 2:
+            return self.keys.copy()
+        return None
+
+    def publish(self, keys: Tuple[String, String]):
+        # Concurrent callers may independently derive the same keys. Publish
+        # once, after all fallible work, without serializing their analysis.
+        var state = Pointer(to=self.state).unsafe_mut_cast[True]()
+        var empty = Int64(0)
+        if state[].compare_exchange(empty, 1):
+            Pointer(to=self.keys).unsafe_mut_cast[True]()[] = keys.copy()
+            state[].store(2)
+
+
+struct _PlanNodeStorage(Movable):
+    """The graph owns a placement cell only after a backend asks to use it."""
+
+    var nodes: List[PlanNode]
+    var logical: Bool
+    var initialized: Atomic[Int64]
+    var layout: Optional[ArcPointer[_ResidentLayout]]
+
+    def __init__(out self, var nodes: List[PlanNode]):
+        self.nodes = nodes^
+        self.logical = False
+        self.initialized = Atomic[Int64](0)
+        self.layout = None
+
+    def _single_resident_source(self) -> Bool:
+        if len(self.nodes) < 2:
+            return False
+        ref scan = self.nodes[0]
+        if scan.kind != SCAN_FRAME or scan.source_slot() != 0:
+            return False
+        for i in range(1, len(self.nodes)):
+            if self.nodes[i].right >= 0 or self.nodes[i].left != i - 1:
+                return False
+        return True
+
+    def resident_layout(
+        self, frames: FrameSlots
+    ) -> Optional[ArcPointer[_ResidentLayout]]:
+        if not self.logical or len(frames) != 1:
+            return None
+        var state = Pointer(to=self.initialized).unsafe_mut_cast[True]()
+        if state[].load() != 2:
+            var empty = Int64(0)
+            if state[].compare_exchange(empty, 1):
+                # A final unary operator can follow a join or a file scan.
+                # Check the complete logical spine once, on provider demand.
+                if self._single_resident_source():
+                    Pointer(to=self.layout).unsafe_mut_cast[
+                        True
+                    ]()[] = ArcPointer(_ResidentLayout(frames))
+                state[].store(2)
+            else:
+                while state[].load() != 2:
+                    pass
+        if (
+            self.layout
+            and self.layout.value()[].source._shared.ptr()
+            == frames._shared.ptr()
+        ):
+            return self.layout.copy()
+        return None
+
+
 struct PlanNodes(Copyable, Movable, Sized):
     """A plan's nodes, shared by its copies until one changes them.
 
@@ -86,56 +210,66 @@ struct PlanNodes(Copyable, Movable, Sized):
     `var` or `mut` plan may copy once; reads through a read-only plan never
     do."""
 
-    var _shared: ArcPointer[List[PlanNode]]
+    var _shared: ArcPointer[_PlanNodeStorage]
 
     @implicit
     def __init__(out self, var nodes: List[PlanNode]):
-        self._shared = ArcPointer(nodes^)
+        self._shared = ArcPointer(_PlanNodeStorage(nodes^))
 
     def __init__(out self):
-        self._shared = ArcPointer(List[PlanNode]())
+        self._shared = ArcPointer(_PlanNodeStorage(List[PlanNode]()))
 
     def __len__(self) -> Int:
-        return len(self._shared[])
+        return len(self._shared[].nodes)
 
     def _own(mut self):
         """Make the nodes this plan's alone before a change."""
         if self._shared.count() > 1:
-            self._shared = ArcPointer(self._shared[].copy())
+            self._shared = ArcPointer(
+                _PlanNodeStorage(self._shared[].nodes.copy())
+            )
+        elif self._shared[].logical:
+            # A graph edited through a unique handle also loses its binding.
+            self._shared[].logical = False
+            self._shared[].layout = None
+            self._shared[].initialized.store(0)
 
     def __getitem__(ref self, index: Int) -> ref[self] PlanNode:
         comptime if origin_of(self).mut:
             Pointer[Self, MutAnyOrigin](
                 unsafe_from_address=Int(Pointer(to=self))
             )[]._own()
-        debug_assert(0 <= index < len(self._shared[]), "plan node out of range")
+        debug_assert(
+            0 <= index < len(self._shared[].nodes), "plan node out of range"
+        )
         return Pointer[PlanNode, origin_of(self)](
             unsafe_from_address=Int(
-                self._shared[].unsafe_ptr().unsafe_offset(index)
+                self._shared[].nodes.unsafe_ptr().unsafe_offset(index)
             )
         )[]
 
     def list(self) -> ref[ImmutAnyOrigin] List[PlanNode]:
         """Every node, to read."""
         return Pointer[List[PlanNode], ImmutAnyOrigin](
-            unsafe_from_address=Int(Pointer(to=self._shared[]))
+            unsafe_from_address=Int(Pointer(to=self._shared[].nodes))
         )[]
 
     def __iter__(self) -> type_of(self.list().__iter__()):
         """The nodes in order, to read."""
         return self.list().__iter__()
 
-    def append(mut self, var node: PlanNode):
+    def append(mut self, var node: PlanNode, logical: Bool = False):
         self._own()
-        self._shared[].append(node^)
+        self._shared[].nodes.append(node^)
+        self._shared[].logical = logical
 
     def pop(mut self) -> PlanNode:
         self._own()
-        return self._shared[].pop()
+        return self._shared[].nodes.pop()
 
     def swap_elements(mut self, i: Int, j: Int):
         self._own()
-        self._shared[].swap_elements(i, j)
+        self._shared[].nodes.swap_elements(i, j)
 
 
 struct FinishAbove(Movable):
