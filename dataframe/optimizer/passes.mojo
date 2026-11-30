@@ -1636,8 +1636,8 @@ def plan_push_slices(mut self: QueryContext) raises:
                     min(remaining, node.slice_length()) if remaining
                     >= 0 else node.slice_length()
                 )
-            # An offset beyond Int.MAX is necessarily beyond every file.
-            if start > Int.MAX - advance:
+            # An offset beyond Int.max is necessarily beyond every file.
+            if start > Int.max - advance:
                 replacement.set_ipc_slice("0", 0)
             else:
                 replacement.set_ipc_slice(String(start + advance), remaining)

@@ -37,7 +37,7 @@ def _finish(
 ) raises -> DataFrame:
     var fields = len(plan.values)
     var stride = MEAN_KEY_WORDS + fields * MEAN_FIELD_WORDS
-    var first = List[UInt32](length=slots, fill=UInt32.MAX)
+    var first = List[UInt32](length=slots, fill=UInt32.max)
     for slot in range(slots):
         if state[slot * stride]:
             first[slot] = state[slot * stride + 1] - 1
@@ -58,9 +58,9 @@ def _finish(
             )
     var columns = List[Series]()
     if plan.key_dtype == DataType.INT32:
-        columns.append(Series(plan.key, Column[Int32](narrow^, valid^)))
+        columns.append(Series(plan.key, Column[Int32](narrow^, valid)))
     else:
-        columns.append(Series(plan.key, Column[Int64](wide^, valid^)))
+        columns.append(Series(plan.key, Column[Int64](wide^, valid)))
     for i in range(len(plan.fields)):
         var field = plan.fields[i]
         var dtype = plan.dtypes[field]
@@ -80,9 +80,7 @@ def _finish(
                 total = integer.cast[DType.float64]()
             values.append(total / Float64(n) if n else Float64(0))
             present.append(n != 0)
-        columns.append(
-            Series(plan.names[i], Column[Float64](values^, present^))
-        )
+        columns.append(Series(plan.names[i], Column[Float64](values^, present)))
     return DataFrame(columns^)
 
 
@@ -152,7 +150,7 @@ def scan_fractional_means(
         var fields = len(plan.values)
         var stride = MEAN_KEY_WORDS + fields * MEAN_FIELD_WORDS
         timings.upload_ns += Int(perf_counter_ns()) - started
-        for attempt in range(2):
+        for _ in range(2):
             started = Int(perf_counter_ns())
             var reservation = _NativeReservation(scope, 4 * capacity * stride)
             var table = ctx.enqueue_create_buffer[DType.uint32](

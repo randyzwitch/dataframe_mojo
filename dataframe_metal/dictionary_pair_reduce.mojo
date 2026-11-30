@@ -88,7 +88,7 @@ def _read_sum(state: Span[UInt32, ImmutAnyOrigin], at: Int) -> Int128:
 def _read_dictionary_extremum(
     state: Span[UInt32, ImmutAnyOrigin], at: Int, wide: Bool, minimum: Bool
 ) -> Int64:
-    var mask = UInt32.MAX if minimum else UInt32(0)
+    var mask = UInt32.max if minimum else UInt32(0)
     var high = state[at] ^ mask ^ UInt32(0x80000000)
     if wide:
         var low = state[at + 1] ^ mask
@@ -229,13 +229,11 @@ def _finish_dictionary[
             )
     var columns = List[Series]()
     columns.append(
-        Series(frame._columns[0].name(), Column[Int32](left^, left_valid^))
+        Series(frame._columns[0].name(), Column[Int32](left^, left_valid))
     )
     comptime if not single_key:
         columns.append(
-            Series(
-                frame._columns[1].name(), Column[Int32](right^, right_valid^)
-            )
+            Series(frame._columns[1].name(), Column[Int32](right^, right_valid))
         )
     comptime if fused:
         while fields:

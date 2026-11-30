@@ -417,10 +417,10 @@ struct _IntGroups[D: DType](Movable):
             (_key_hash[Self.D](value, True) * 0x9E3779B97F4A7C15) >> self.shift
         )
         while True:
-            var slot = slots[at]
+            var slot = slots[unsafe_offset=at]
             if slot < 0:
                 return self._insert(at, value)
-            if keys[slot] == value:
+            if keys[unsafe_offset=slot] == value:
                 return slot
             at = Int((UInt64(at) + 1) & self.mask)
 

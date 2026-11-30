@@ -131,7 +131,7 @@ def test_categorical_recode_maps_values_to_supplied_dictionary_codes() raises:
 def test_categorical_decoding_ignores_unused_members_and_hidden_invalid_codes() raises:
     var dtype = _dictionary(["bad", "7", "8", "unused😀abcdefghijklmnop"])
     var source = Series(
-        "x", Column[UInt32]([1, UInt32.MAX, 2, 1], [True, False, True, True])
+        "x", Column[UInt32]([1, UInt32.max, 2, 1], [True, False, True, True])
     ).with_dtype(dtype)
     for layout in range(3):
         var frame = _layout(DataFrame([source.copy()]), layout)
@@ -188,8 +188,8 @@ def _numeric_category_roundtrip[D: DType]() raises:
         var inf = Float64(1) / Float64(0)
         for value in [-0.0, 0.0, 0.1, 1.25, inf, -inf, nan]:
             values.append(value.cast[D]())
-        values.append(Scalar[D].MAX)
-        values.append(-Scalar[D].MAX)
+        values.append(Scalar[D].max)
+        values.append(-Scalar[D].max)
     else:
         var bounds = integer_bounds[D]()
         for value in [bounds[0], bounds[1], Int128(0), Int128(1)]:

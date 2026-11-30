@@ -155,7 +155,7 @@ def _widen(input: Series) raises -> Series:
                 for i in range(len(column)):
                     var x = column._get(i)
                     comptime if D == DType.uint64:
-                        if valid[i] and x > Int64.MAX.cast[D]():
+                        if valid[i] and x > Int64.max.cast[D]():
                             raise Error("uint64 window sum overflow")
                     values.append(x.cast[DType.int64]())
                 return Series("", Column[Int64](values^, valid))
@@ -180,9 +180,9 @@ def _narrow_sum(result: Series, target: DataType) raises -> Series:
                         var x = column._get(i)
                         if valid[i] and (
                             x.cast[DType.int128]()
-                            > Scalar[D].MAX.cast[DType.int128]()
+                            > Scalar[D].max.cast[DType.int128]()
                             or x.cast[DType.int128]()
-                            < Scalar[D].MIN.cast[DType.int128]()
+                            < Scalar[D].min.cast[DType.int128]()
                         ):
                             raise Error(target.name() + " window sum overflow")
                         values.append(x.cast[D]())
@@ -721,7 +721,7 @@ def _running_values[
                     checked_add(rebind[Int64](current), rebind[Int64](value))
                 )
             elif D == DType.uint64:
-                if value > Scalar[D].MAX - current:
+                if value > Scalar[D].max - current:
                     raise Error("uint64 window sum overflow")
                 current += value
             elif D == DType.int128:
@@ -1057,8 +1057,8 @@ def _edge_text(value: Float64) -> String:
     if value == -Float64(1) / Float64(0):
         return "-inf"
     if (
-        value >= Float64(Int64.MIN)
-        and value <= Float64(Int64.MAX)
+        value >= Float64(Int64.min)
+        and value <= Float64(Int64.max)
         and value == floor(value)
     ):
         return String(Int64(value))
@@ -1504,8 +1504,8 @@ def _sliding_int_frames[
     var int_out = ints.unsafe_ptr()
     var float_out = floats.unsafe_ptr()
     var ok_out = ok.unsafe_ptr()
-    var lowest = Int64.MIN.cast[DType.int128]()
-    var highest = Int64.MAX.cast[DType.int128]()
+    var lowest = Int64.min.cast[DType.int128]()
+    var highest = Int64.max.cast[DType.int128]()
     var any_null = False
     # Row j's frame is [j - before, j + after) inside its partition.
     var after = (window + 1) // 2 if center else 1

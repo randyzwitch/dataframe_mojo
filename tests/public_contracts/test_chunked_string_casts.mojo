@@ -31,7 +31,7 @@ def _strings(
     var builder = StringViewBuilder()
     for row in range(len(raw)):
         if flags[row]:
-            builder.append(StringSlice(raw[row]))
+            builder.append(StringSpan(raw[row]))
         else:
             builder.append_null()
     var views = Series("x", StringColumn(builder^.finish()))
@@ -150,7 +150,7 @@ def test_string_integer_parser_priority_exact_unsigned_and_signs() raises:
     )
     _check[DType.uint64](
         cast_series(huge, DataType.UINT64, False, 0, []),
-        [UInt64.MAX, 0, 1, 0],
+        [UInt64.max, 0, 1, 0],
         [True, True, True, False],
     )
     _error(
@@ -308,7 +308,7 @@ def test_numeric_and_boolean_string_formatting_keeps_original_width_and_null_spa
     _check_strings(
         cast_series(
             _numbers[DType.uint64](
-                [UInt64.MAX, 9007199254740993, 0], [True, True, False]
+                [UInt64.max, 9007199254740993, 0], [True, True, False]
             ),
             DataType.STRING,
             True,

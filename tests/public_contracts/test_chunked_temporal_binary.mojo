@@ -164,7 +164,7 @@ def test_temporal_binary_date_scaling_and_public_logical_results_use_literal_tic
 
 def test_temporal_binary_scalar_masks_empty_lengths_and_observed_overflow() raises:
     var dtype = DataType.duration("us")
-    var a = _source("a", dtype, [Int64.MAX, 3, Int64.MIN, 7, 4, 5, 6])
+    var a = _source("a", dtype, [Int64.max, 3, Int64.min, 7, 4, 5, 6])
     var two = _scalar(DataType.INT64, 2)
     var selected: List[Bool] = [False, True, False, True, False, True, False]
     _assert(
@@ -191,14 +191,14 @@ def test_temporal_binary_scalar_masks_empty_lengths_and_observed_overflow() rais
         [5, 1, 3, 6, 5, 0, 7, 5, 0],
         [True, True, True, True, True, False, True, True, True],
     )
-    var null_scalar = _scalar(dtype, Int64.MAX, False)
+    var null_scalar = _scalar(dtype, Int64.max, False)
     _assert(
         temporal_binary(ADD, vector, null_scalar, dtype, dtype, dtype),
         dtype,
         List[Int64](length=9, fill=0),
         List[Bool](length=9, fill=False),
     )
-    var max_scalar = _scalar(dtype, Int64.MAX)
+    var max_scalar = _scalar(dtype, Int64.max)
     var one = _scalar(dtype, 1)
     _assert(
         temporal_binary(

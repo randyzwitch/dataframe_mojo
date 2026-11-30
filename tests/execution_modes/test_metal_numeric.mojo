@@ -35,8 +35,8 @@ from dataframe_metal.composition_plan import plan_composition, composition_key
 
 def test_metal_native_integer_numeric_boundaries_and_floor_remainders() raises:
     for tag in range(2):
-        var smallest = Int64(Int32.MIN) if tag == 0 else Int64.MIN
-        var largest = Int64(Int32.MAX) if tag == 0 else Int64.MAX
+        var smallest = Int64(Int32.min) if tag == 0 else Int64.min
+        var largest = Int64(Int32.max) if tag == 0 else Int64.max
         for a in [
             smallest,
             smallest + 1,
@@ -296,7 +296,7 @@ def test_metal_numeric_case_lazy_faults_and_cpu_overflow_errors() raises:
     var runtime = require_metal()
     var frame = DataFrame(
         [
-            Series("a", Column[Int64]([Int64.MIN, -9, 5, 7])),
+            Series("a", Column[Int64]([Int64.min, -9, 5, 7])),
             Series("b", Column[Int64]([-1, 2, 0, -3])),
         ]
     )

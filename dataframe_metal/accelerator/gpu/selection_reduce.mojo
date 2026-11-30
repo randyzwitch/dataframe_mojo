@@ -55,15 +55,15 @@ def selection_partials[
     var low = UInt64(0)
     var valid_count = UInt32(0)
     var numeric_count = UInt32(0)
-    var minimum = Int64.MAX
-    var maximum = Int64.MIN
+    var minimum = Int64.max
+    var maximum = Int64.min
     var flags = UInt32(0)
     var exact = ExactFloatState[True, 1]()
     while row < count:
         var source = base + row
-        if selection == UInt64.MAX - 1:
+        if selection == UInt64.max - 1:
             source = 0
-        elif selection != UInt64.MAX:
+        elif selection != UInt64.max:
             source = base + Int(selections[unsafe_offset=Int(selection) + row])
         var valid = True
         if nullable:

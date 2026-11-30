@@ -139,7 +139,7 @@ def test_numeric_boolean_casts_use_nonzero_and_reject_valid_nan_only() raises:
             Series(
                 "x",
                 Column[Scalar[D]](
-                    [0, 1, Scalar[D].MAX, Scalar[D].MIN, 1],
+                    [0, 1, Scalar[D].max, Scalar[D].min, 1],
                     [True, True, True, True, False],
                 ),
             )

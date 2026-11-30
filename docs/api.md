@@ -979,7 +979,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def log10(self) -> Self`
   Base-10 logarithm; see log(base).
 - `def log1p(self) -> Self`
-  ln(1 + x), accurate near zero; -inf at -1, NaN below.
+  Log of (1 + x), accurate near zero; -inf at -1, NaN below.
 - `def sign(self) -> Self`
   -1, 0, or 1 in the input's type. A float NaN stays NaN and a signed zero keeps its sign.
 - `def cbrt(self) -> Self`
@@ -1949,7 +1949,7 @@ def mean_horizontal(exprs: List[Expr], ignore_nulls: Bool = True) -> Expr
 
 ## `memory_limit`
 
-The memory limit in bytes (`Int64.MAX` when there is none): the last `set_memory_limit`, else `DATAFRAME_MEMORY_LIMIT`, else 80% of the memory available to the process: physical memory, or the memory limit of the control group it runs in when that is lower.
+The memory limit in bytes (`Int64.max` when there is none): the last `set_memory_limit`, else `DATAFRAME_MEMORY_LIMIT`, else 80% of the memory available to the process: physical memory, or the memory limit of the control group it runs in when that is lower.
 
 ```mojo
 def memory_limit() -> Int

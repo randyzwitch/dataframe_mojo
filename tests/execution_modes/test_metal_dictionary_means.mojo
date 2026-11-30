@@ -30,12 +30,12 @@ def test_dictionary_integer_means_share_state_and_preserve_precision() raises:
             List[Bool](length=8, fill=True),
         )
         var first = Series(
-            "v", Column[Int64]([0, Int64.MAX, Int64.MAX, 2, Int64.MIN])
+            "v", Column[Int64]([0, Int64.max, Int64.max, 2, Int64.min])
         )
         var second = Series(
             "v",
             Column[Int64](
-                [0, 0, Int64.MIN, Int64.MIN, Int64.MAX],
+                [0, 0, Int64.min, Int64.min, Int64.max],
                 [True, False, True, True, True],
             ),
         )
@@ -44,7 +44,7 @@ def test_dictionary_integer_means_share_state_and_preserve_precision() raises:
                 key^,
                 other^,
                 Series._from_chunks([first.slice(1, 4), second.slice(1, 4)]),
-                Series("n", Column[Int32]([3, Int32.MAX, 3, -5, -9, -7, 9, 4])),
+                Series("n", Column[Int32]([3, Int32.max, 3, -5, -9, -7, 9, 4])),
                 Series("f", Column[Float32](List[Float32](length=8, fill=1))),
             ]
         )
@@ -78,8 +78,8 @@ def test_dictionary_integer_means_share_state_and_preserve_precision() raises:
                     var averages = expected.column("avg")
                     assert_equal(averages.dtype(), DataType.FLOAT64)
                     assert_equal(averages.get(0).float64(), Float64(1) / 3)
-                    assert_equal(averages.get(1).float64(), Float64(Int64.MAX))
-                    assert_equal(averages.get(2).float64(), Float64(Int64.MIN))
+                    assert_equal(averages.get(1).float64(), Float64(Int64.max))
+                    assert_equal(averages.get(2).float64(), Float64(Int64.min))
                     assert_true(averages.get(3).is_null())
                     for wrap in [False, True]:
                         var observation = ArcPointer(DeviceObservation())

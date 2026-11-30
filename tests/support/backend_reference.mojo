@@ -22,7 +22,7 @@ def backend_source(n: Int, offset: Int = 7) raises -> DataFrame:
     var valid = List[Bool]()
     var ids = List[UInt64]()
     for i in range(n + offset):
-        values.append(backend_value(i) if backend_valid(i) else Int64.MAX)
+        values.append(backend_value(i) if backend_valid(i) else Int64.max)
         valid.append(backend_valid(i))
         ids.append(UInt64(i) + (UInt64(1) << 63))
     return DataFrame(

@@ -38,8 +38,8 @@ def test_reductions_match_on_every_task_count() raises:
     comptime V = STANDARD_VECTOR_SIZE
     for n in [1, V - 1, 2 * V, 3 * V + 1, 100_000]:
         var total = Int64(0)
-        var low = Int64.MAX
-        var high = Int64.MIN
+        var low = Int64.max
+        var high = Int64.min
         for i in range(n):
             var v = Int64((i * 7919) % 1000 - 500)
             total += v
@@ -69,7 +69,7 @@ def test_overflow_raises_on_every_task_count() raises:
     # partial sum fits and only the combined total overflows.
     comptime V = STANDARD_VECTOR_SIZE
     var values = List[Int64](length=4 * V, fill=0)
-    values[1] = Int64.MAX
+    values[1] = Int64.max
     values[3 * V + 1] = 1
     var frame = DataFrame([Series("i", Column[Int64](values^))])
     for threads in [1, 4]:

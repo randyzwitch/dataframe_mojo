@@ -64,7 +64,7 @@ def chunked_distinct_capacities(
         var pair = UInt128(key_id) << 65
         if not v.is_null():
             pair |= UInt128(1) << 64
-            var value = UInt64(0)
+            var value: UInt64
             if dtype == DataType.INT64:
                 value = bitcast[DType.uint64](v.int64())
             elif dtype == DataType.INT32:

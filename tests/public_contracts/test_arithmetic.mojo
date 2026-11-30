@@ -220,13 +220,13 @@ def test_integer_reference_has_literal_bounds_floor_modulo_and_power_anchors() r
     assert_equal(integer_result[DType.int8](MOD, 7, -3).value(), Int128(-2))
     assert_equal(integer_result[DType.int8](POW, -2, 7).value(), Int128(-128))
     assert_equal(
-        integer_result[DType.uint64](ADD, Int128(UInt64.MAX) - 1, 1).value(),
-        Int128(UInt64.MAX),
+        integer_result[DType.uint64](ADD, Int128(UInt64.max) - 1, 1).value(),
+        Int128(UInt64.max),
     )
     assert_true(not integer_result[DType.int8](FLOOR_DIV, 1, 0))
     with assert_raises():
         _ = checked_product[DType.uint64](
-            Int128(UInt64.MAX), Int128(UInt64.MAX)
+            Int128(UInt64.max), Int128(UInt64.max)
         )
     with assert_raises():
         _ = integer_result[DType.int8](FLOOR_DIV, -128, -1)

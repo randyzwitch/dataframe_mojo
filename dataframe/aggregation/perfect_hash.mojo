@@ -67,7 +67,7 @@ def _type_bounds(part: Series) -> Tuple[Int128, Int128]:
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral() and size_of[Scalar[D]]() <= 2:
             if part._data.isa[Column[Scalar[D]]]():
-                return (Int128(Scalar[D].MIN), Int128(Scalar[D].MAX))
+                return (Int128(Scalar[D].min), Int128(Scalar[D].max))
     return (Int128(0), Int128(-1))
 
 
@@ -130,7 +130,7 @@ def perfect_hash(
             return PerfectHash.none()
         var range = high - low
         # Any range of 2^31 or more never qualifies.
-        if range >= Int128(Int32.MAX):
+        if range >= Int128(Int32.max):
             return PerfectHash.none()
         # One slot for null and one more for the one-based values.
         var needed = Int(bit_width(UInt64(range + 2)))

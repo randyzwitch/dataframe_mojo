@@ -76,7 +76,7 @@ def test_float32_exact_bins_normalize_carries_sign_and_rounding() raises:
     bins[8] = Int128(0x1FFFFF) * 2
     assert_equal(
         finish_float_bins(bins, False, False, False),
-        Float64(Float32.MAX_FINITE) * 2,
+        Float64(Float32.max_finite) * 2,
     )
     bins = List[Int128](length=9, fill=0)
     bins[1] = Int128(1) << 21
@@ -164,7 +164,7 @@ def test_native_float32_column_capacity_includes_only_present_sidecars() raises:
     assert_equal(native_column_bytes[DType.float32](5, 2), 22)
     assert_equal(native_column_bytes[DType.float32](5, 2, 5), 42)
     with assert_raises(contains="allocation size overflow"):
-        _ = native_column_bytes[DType.float32](Int.MAX)
+        _ = native_column_bytes[DType.float32](Int.max)
 
 
 def test_native_column_capacity_checks_budget_before_allocation() raises:
@@ -324,7 +324,7 @@ def test_composed_exact_float_prefixes_cover_all_arities_and_wide_bins() raises:
     _ = require_metal()
     for floating in [
         Float32(1.5),
-        Float32.MAX_FINITE,
+        Float32.max_finite,
     ]:
         var frame = DataFrame(
             [
@@ -545,7 +545,7 @@ def test_single_float_composition_covers_mean_prefixes_and_native_sum_suffixes()
 
     _ = require_metal()
     for wide in [False, True]:
-        var value = Float32.MAX_FINITE if wide else Float32(2)
+        var value = Float32.max_finite if wide else Float32(2)
         var frame = DataFrame(
             [
                 Series("a", Column[Float32]([value, value], [True, False])),
@@ -839,7 +839,7 @@ def test_compact_float_int32_predicates_preserve_unbounded_limits_and_nulls() ra
                 Series(
                     "p",
                     Column[Int32](
-                        [Int32.MIN, -1, 0, 1, Int32.MAX],
+                        [Int32.min, -1, 0, 1, Int32.max],
                         [True, True, not nulls, True, not nulls],
                     ),
                 ),
@@ -1043,12 +1043,12 @@ def test_composed_batch_metadata_preserves_local_and_output_block_ranges() raise
     )
     for group in range(14):
         var i = 0 if group < 2 else (1 if group < 6 else 2)
-        var result = segment_info(pointer, UInt32.MAX, group)
+        var result = segment_info(pointer, UInt32.max, group)
         assert_equal(Int(result[0][unsafe_offset=0]), sizes[i])
         assert_equal(result[1], group - bases[i])
         assert_equal(result[2], group)
         assert_equal(result[3], starts[i])
-        var specialized = static_segment_info[True](pointer, UInt32.MAX, group)
+        var specialized = static_segment_info[True](pointer, UInt32.max, group)
         assert_equal(specialized[1], result[1])
         assert_equal(specialized[2], result[2])
         assert_equal(specialized[3], result[3])

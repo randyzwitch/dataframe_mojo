@@ -121,7 +121,7 @@ struct BaseStatistics(Copyable, ImplicitlyCopyable, Movable):
         result.has_no_null = False
         result.has_unicode = False
         result.has_nan = False
-        result.min_string_length = Int.MAX
+        result.min_string_length = Int.max
         return result
 
     def can_have_null(self) -> Bool:

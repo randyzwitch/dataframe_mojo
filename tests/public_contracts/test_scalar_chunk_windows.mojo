@@ -239,9 +239,9 @@ def test_direct_widening_casts_own_their_output_without_populating_input_merge_c
             ]
         ),
     )
-    var high = UInt64.MAX // 2 + 1
+    var high = UInt64.max // 2 + 1
     var unsigned = pieces(
-        Series("u", Column[UInt64]([0, high, UInt64.MAX])), [1, 2]
+        Series("u", Column[UInt64]([0, high, UInt64.max])), [1, 2]
     )
     var floats = unsigned.cast(DataType.FLOAT64)
     assert_equal(unsigned._chunked.value()[].cache[].state.load(), 0)

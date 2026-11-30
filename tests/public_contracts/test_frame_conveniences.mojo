@@ -184,8 +184,8 @@ def test_frame_insert_column_and_callable_rename_validate_schema_and_height() ra
 def test_frame_gather_every_keeps_global_offsets_under_lazy_optimization() raises:
     var source = _frame()
     for frame in [source.copy(), offset_layout(source), chunk_layout(source)]:
-        for n in [Int(1), 2, 3, 8, Int.MAX]:
-            for offset in [Int(0), 1, 3, 5, Int.MAX]:
+        for n in [Int(1), 2, 3, 8, Int.max]:
+            for offset in [Int(0), 1, 3, 5, Int.max]:
                 var rows = List[Int]()
                 for i in range(frame.height()):
                     if i >= offset and (i - offset) % n == 0:

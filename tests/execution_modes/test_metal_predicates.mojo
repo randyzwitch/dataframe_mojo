@@ -472,11 +472,11 @@ def test_compound_predicate_ieee_null_selection_and_filtered_arithmetic_faults()
             Series(
                 "p",
                 Column[Int64](
-                    [Int64.MAX, Int64.MIN, 1, 1, 1, 1],
+                    [Int64.max, Int64.min, 1, 1, 1, 1],
                     [False, True, True, True, True, True],
                 ),
             ),
-            Series("i", Column[Int32]([Int32.MAX, 1, 2, 3, 4, 5])),
+            Series("i", Column[Int32]([Int32.max, 1, 2, 3, 4, 5])),
         ]
     )
     for predicate in List[Expr](

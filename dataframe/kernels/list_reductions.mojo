@@ -630,7 +630,7 @@ def _matched_counts(
 
 
 def list_match(left: Series, item: Series, op: Int) raises -> Series:
-    """count_matches (UInt32) or contains (Bool) of each row's item value
+    """`count_matches` (UInt32) or `contains` (Bool) of each row's item value
     among its list's elements; a null list gives null."""
     var lists = left.list_column()
     var n = len(lists)

@@ -48,11 +48,11 @@ def test_metal_group_tuple_ticket_identity_ignores_null_payloads() raises:
         var g = row % 32
         var mask = g % 16
         a[row + 5] = Int32(g - 16 if mask & 1 else row + 4096)
-        b[row + 5] = Int64.MIN + Int64(g) if mask & 2 else Int64.MAX - Int64(
+        b[row + 5] = Int64.min + Int64(g) if mask & 2 else Int64.max - Int64(
             row
         )
         c[row + 5] = Int32(g // 8 - 2 if mask & 4 else row + 8192)
-        d[row + 5] = Int64.MAX - Int64(g) if mask & 8 else Int64.MIN + Int64(
+        d[row + 5] = Int64.max - Int64(g) if mask & 8 else Int64.min + Int64(
             row
         )
         for key in range(4):
@@ -98,9 +98,9 @@ def test_metal_group_tuple_ticket_identity_ignores_null_payloads() raises:
                 else:
                     var value = (
                         Int64(g - 16) if key
-                        == 0 else Int64.MIN + Int64(g) if key
+                        == 0 else Int64.min + Int64(g) if key
                         == 1 else Int64(g // 8 - 2) if key
-                        == 2 else Int64.MAX - Int64(g)
+                        == 2 else Int64.max - Int64(g)
                     )
                     identity += ":" + String(value)
             var slot = claim_tuple(
@@ -142,9 +142,9 @@ def test_metal_group_tuple_capacity_status_distinguishes_data_faults() raises:
     var values = List[Int64]()
     for row in range(MAX_GENERAL_GROUPS):
         values.append(
-            Int64.MIN if row == 0 else Int64.MAX if row == 1 else Int64(row)
+            Int64.min if row == 0 else Int64.max if row == 1 else Int64(row)
         )
-    values.append(Int64.MIN)
+    values.append(Int64.min)
     values.append(Int64(MAX_GENERAL_GROUPS + 1))
     var words = List[UInt64](length=16, fill=0)
     words[3] = UInt64(MAX_GENERAL_CAPACITY)
@@ -249,7 +249,7 @@ def test_metal_group_tuple_finish_copies_flat_keys_and_preserves_row_counts() ra
             Series(
                 "b",
                 Column[Int64](
-                    [Int64.MIN, Int64.MIN, 999, 1000],
+                    [Int64.min, Int64.min, 999, 1000],
                     [True, True, False, False],
                 ),
             ),
@@ -276,7 +276,7 @@ def test_metal_group_tuple_finish_copies_flat_keys_and_preserves_row_counts() ra
         )
     )
     var fields = len(matched.value().selected.bundle.fields)
-    var first = List[UInt32](length=5, fill=UInt32.MAX)
+    var first = List[UInt32](length=5, fill=UInt32.max)
     var rows = List[UInt32](length=5, fill=0)
     var states = List[UInt32](length=5 * fields * GROUP_STATE_WORDS, fill=0)
     var extrema = List[Int64](length=5 * fields * 2, fill=0)
@@ -301,7 +301,7 @@ def test_metal_group_tuple_finish_copies_flat_keys_and_preserves_row_counts() ra
             Series(
                 "b",
                 Column[Int64](
-                    [Int64.MIN, Int64.MIN, 0, 0], [True, True, False, False]
+                    [Int64.min, Int64.min, 0, 0], [True, True, False, False]
                 ),
             ),
             Series("sum", Column[Int32]([2, 4, 6, 8])),
@@ -474,9 +474,9 @@ def test_metal_group_tuple_sampling_does_not_prove_actual_cardinality() raises:
         [
             Series(
                 "b",
-                Column[Int64]([Int64.MIN, 0, Int64.MIN], [True, False, True]),
+                Column[Int64]([Int64.min, 0, Int64.min], [True, False, True]),
             ),
-            Series("b", Column[Int64]([0, Int64.MIN, Int64.MAX, Int64.MAX])),
+            Series("b", Column[Int64]([0, Int64.min, Int64.max, Int64.max])),
         ]
     )
     var mixed = sample_group_tuples(DataFrame([left^, right^]), ["a", "b"])
@@ -499,7 +499,7 @@ def _matrix_tuple_keys(frame: DataFrame) raises -> DataFrame:
         var present = not item.is_null()
         var key = item.int64() if present else Int64(0)
         k2.append(Int32(key + 8) if present else Int32(0))
-        k3.append(Int64.MIN + key if present else Int64(0))
+        k3.append(Int64.min + key if present else Int64(0))
         k4.append(Int32(-key) if present else Int32(0))
         valid.append(present)
         odd.append(present and key % 2 != 0)
@@ -514,8 +514,8 @@ def _conditional_matrix_answer() raises -> DataFrame:
 
     var sums = List[Float64](length=20, fill=0)
     var counts = List[Int64](length=20, fill=0)
-    var low = List[Float64](length=20, fill=Float64.MAX_FINITE)
-    var high = List[Float64](length=20, fill=-Float64.MAX_FINITE)
+    var low = List[Float64](length=20, fill=Float64.max_finite)
+    var high = List[Float64](length=20, fill=-Float64.max_finite)
     var seen = List[Bool](length=5, fill=False)
     var order = List[Int]()
     for row in range(32):
@@ -697,8 +697,8 @@ def _rare_tuple_fixture() raises -> Tuple[DataFrame, DataFrame]:
     var totals = List[Float64](length=301, fill=0)
     var counts = List[Int64](length=301, fill=0)
     var rows = List[Int64](length=301, fill=0)
-    var minimum = List[Float32](length=301, fill=Float32.MAX_FINITE)
-    var maximum = List[Float32](length=301, fill=-Float32.MAX_FINITE)
+    var minimum = List[Float32](length=301, fill=Float32.max_finite)
+    var maximum = List[Float32](length=301, fill=-Float32.max_finite)
     var rare = 0
     for row in range(8192):
         var group = 0
@@ -838,7 +838,7 @@ def test_metal_group_tuple_upper_cardinality_boundary_is_checked_on_device() rai
         var values = List[Int64](length=groups, fill=1)
         for row in range(groups):
             a.append(Int32(row))
-            b.append(Int64.MIN + Int64(row))
+            b.append(Int64.min + Int64(row))
         var frame = DataFrame(
             [
                 Series("a", Column[Int32](a^)),
@@ -857,7 +857,7 @@ def test_metal_group_tuple_upper_cardinality_boundary_is_checked_on_device() rai
             for row in range(groups):
                 assert_equal(answer.item(row, "a").int32(), Int32(row))
                 assert_equal(
-                    answer.item(row, "b").int64(), Int64.MIN + Int64(row)
+                    answer.item(row, "b").int64(), Int64.min + Int64(row)
                 )
                 assert_equal(answer.item(row, "s").int64(), Int64(1))
                 assert_equal(answer.item(row, "n").int64(), Int64(1))
@@ -933,9 +933,9 @@ def test_metal_group_tuple_checked_branches_and_ieee_adjudication() raises:
     var frame = DataFrame(
         [
             Series("a", Column[Int32]([0, 0])),
-            Series("b", Column[Int64]([Int64.MIN, Int64.MIN])),
+            Series("b", Column[Int64]([Int64.min, Int64.min])),
             Series("p", Column[Int32]([0, 1])),
-            Series("v", Column[Int64]([Int64.MAX, 1])),
+            Series("v", Column[Int64]([Int64.max, 1])),
             Series("w", Column[Int64]([0, 0], [False, True])),
         ]
     )
@@ -990,7 +990,7 @@ def test_metal_group_tuple_checked_branches_and_ieee_adjudication() raises:
             Series("a", Column[Int32]([0, 0, 1, 1, 2])),
             Series(
                 "b",
-                Column[Int64]([Int64.MIN, Int64.MIN, Int64.MAX, Int64.MAX, 0]),
+                Column[Int64]([Int64.min, Int64.min, Int64.max, Int64.max, 0]),
             ),
             Series(
                 "v",

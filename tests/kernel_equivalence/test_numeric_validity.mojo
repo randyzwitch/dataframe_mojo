@@ -300,7 +300,7 @@ def test_nullable_checked_arithmetic_observes_only_selected_rows_with_differing_
             Series(
                 "a",
                 Column[Int32](
-                    [Int32.MAX, 4, Int32.MAX, 7, 9],
+                    [Int32.max, 4, Int32.max, 7, 9],
                     [True, True, False, True, True],
                 ),
             ),

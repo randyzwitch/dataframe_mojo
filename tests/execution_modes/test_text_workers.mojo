@@ -53,8 +53,8 @@ def _source(view: Bool) raises -> DataFrame:
         valid.append(present)
         keep.append(row >= 7 and logical % 7 < 2)
         if present:
-            builder.append(StringSlice(text))
-            label_builder.append(StringSlice(label))
+            builder.append(StringSpan(text))
+            label_builder.append(StringSpan(label))
         else:
             builder.append_null()
             label_builder.append_null()

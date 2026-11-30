@@ -434,7 +434,7 @@ def test_uint64_quantiles_preserve_full_domain_values_and_interpolation() raises
             Series(
                 "x",
                 Column[UInt64](
-                    [0, UInt64.MAX, UInt64(1) << 63, 4],
+                    [0, UInt64.max, UInt64(1) << 63, 4],
                     [True, True, True, False],
                 ),
             ),

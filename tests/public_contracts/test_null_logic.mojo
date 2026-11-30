@@ -67,7 +67,7 @@ def test_nan_null_and_conditional_short_circuit_are_distinct() raises:
             Series(
                 "i",
                 Column[Int64](
-                    [Int64.MAX, Int64.MAX, -2, 2], [False, True, True, True]
+                    [Int64.max, Int64.max, -2, 2], [False, True, True, True]
                 ),
             ),
         ]
@@ -78,7 +78,7 @@ def test_nan_null_and_conditional_short_circuit_are_distinct() raises:
             col("f").is_nan().alias("nan"),
             col("f").fill_null(7.0).alias("filled"),
             when(col("i") < 0)
-            .then(col("i") + lit(Int64.MAX))
+            .then(col("i") + lit(Int64.max))
             .otherwise(col("i"))
             .alias("safe"),
             coalesce([col("i"), lit(Int64(3))]).alias("coalesced"),
@@ -94,8 +94,8 @@ def test_nan_null_and_conditional_short_circuit_are_distinct() raises:
         out.item(0, "filled").float64() != out.item(0, "filled").float64()
     )
     assert_true(out.item(0, "safe").is_null())
-    assert_equal(out.item(1, "safe").int64(), Int64.MAX)
-    assert_equal(out.item(2, "safe").int64(), Int64.MAX - 2)
+    assert_equal(out.item(1, "safe").int64(), Int64.max)
+    assert_equal(out.item(2, "safe").int64(), Int64.max - 2)
     assert_equal(out.item(3, "safe").int64(), Int64(2))
     assert_equal(out.item(0, "coalesced").int64(), Int64(3))
     # A null payload must not overflow; selecting a valid poison does.
@@ -117,7 +117,7 @@ def test_conditionals_broadcast_fallthrough_and_binding_errors() raises:
         [
             Series("b", Column[Bool]([True, False, True], [True, True, False])),
             Series(
-                "i", Column[Int64]([10, 20, Int64.MAX], [True, True, False])
+                "i", Column[Int64]([10, 20, Int64.max], [True, True, False])
             ),
         ]
     )

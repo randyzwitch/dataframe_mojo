@@ -13,7 +13,7 @@ def _digit(c: UInt8) -> Bool:
     return c >= 48 and c <= 57
 
 
-def _scan(text: StringSlice) raises -> Tuple[Int, Int, Int]:
+def _scan(text: StringSpan) raises -> Tuple[Int, Int, Int]:
     """Validate the whole CSV field; return sign, integer and exponent ends."""
     var b = text.as_bytes()
     var n = len(b)
@@ -46,7 +46,7 @@ def _scan(text: StringSlice) raises -> Tuple[Int, Int, Int]:
     return start, integer_end, exponent_start
 
 
-def _special(text: StringSlice) -> Tuple[Bool, Float32]:
+def _special(text: StringSpan) -> Tuple[Bool, Float32]:
     var b = text.as_bytes()
     var start = 0
     var negative = False
@@ -54,7 +54,7 @@ def _special(text: StringSlice) -> Tuple[Bool, Float32]:
         negative = b[0] == 45
         start = 1
     var n = len(b) - start
-    var bits = UInt32(0)
+    var bits: UInt32
     if (
         n == 3
         and b[start] | 32 == 110
@@ -92,9 +92,9 @@ def _overflow(error: DeserializationError) -> Bool:
     )
 
 
-def _parse_json(text: StringSlice) raises -> Float32:
+def _parse_json(text: StringSpan) raises -> Float32:
     var parser = Parser(text)
-    var result = Float32(0)
+    var result: Float32
     try:
         result = parser.expect_float[DType.float32]()
     except err:
@@ -107,7 +107,7 @@ def _parse_json(text: StringSlice) raises -> Float32:
     return result
 
 
-def _adapt_csv_float32(text: StringSlice) raises -> Float32:
+def _adapt_csv_float32(text: StringSpan) raises -> Float32:
     var special = _special(text)
     if special[0]:
         return special[1]
@@ -119,7 +119,7 @@ def _adapt_csv_float32(text: StringSlice) raises -> Float32:
     var negative = start == 1 and bytes[0] == 45
     while start + 1 < integer_end and bytes[start] == 48:
         start += 1
-    var value = Float32(0)
+    var value: Float32
     if integer_end == scanned[0]:
         var normalized = String("0") + text[byte=start:]
         value = _parse_json(normalized)
@@ -137,7 +137,7 @@ def _adapt_csv_float32(text: StringSlice) raises -> Float32:
     return -value if negative else value
 
 
-def parse_csv_float32(text: StringSlice) raises -> Float32:
+def parse_csv_float32(text: StringSpan) raises -> Float32:
     """Parse a bounded CSV field at Float32 precision, preserving IEEE bits."""
     var bytes = text.as_bytes()
     var start = 0
@@ -173,7 +173,7 @@ def parse_csv_float32(text: StringSlice) raises -> Float32:
     return _adapt_csv_float32(text)
 
 
-def parse_csv_float64(text: StringSlice) raises -> Float64:
+def parse_csv_float64(text: StringSpan) raises -> Float64:
     """Validate CSV syntax and retain the standard Float64 conversion policy."""
     if not _special(text)[0]:
         _ = _scan(text)

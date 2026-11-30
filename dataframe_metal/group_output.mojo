@@ -89,11 +89,11 @@ struct GroupOutput(Movable):
             # wide accumulator is valid. Only a returned sum must fit.
             var total = integer if present else Int128(0)
             if self.dtype == DataType.INT32:
-                if total > Int128(Int32.MAX) or total < Int128(Int32.MIN):
+                if total > Int128(Int32.max) or total < Int128(Int32.min):
                     raise data_fault("int32 expression sum overflow")
                 self.narrow.append(total.cast[DType.int32]())
             else:
-                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                if total > Int128(Int64.max) or total < Int128(Int64.min):
                     raise data_fault("int64 expression sum overflow")
                 self.wide.append(total.cast[DType.int64]())
         self.valid.append(present)
@@ -123,11 +123,11 @@ def group_order(first: List[UInt32]) -> List[Int]:
 def group_order_words(first: Span[UInt32, _]) -> List[Int]:
     """Order occupied slots by unsigned first row, retaining slot order on ties."""
     var order = List[Int]()
-    var lowest = UInt32.MAX
+    var lowest = UInt32.max
     var highest = UInt32(0)
     for slot in range(len(first)):
         var row = first[slot]
-        if row != UInt32.MAX:
+        if row != UInt32.max:
             order.append(slot)
             lowest = min(lowest, row)
             highest = max(highest, row)

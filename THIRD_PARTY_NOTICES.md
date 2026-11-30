@@ -375,8 +375,8 @@ use Brian Grenier's
 under Apache-2.0. Their license texts remain in the upstream repositories
 and are retained in the forks.
 
-The Pixi manifest pins the [EmberJSON fork](https://github.com/randyzwitch/EmberJson/tree/d8d338e822252bc1108cd19d845d15a5413e8ee9),
-which pins the [EmberSerde fork](https://github.com/randyzwitch/EmberSerde/tree/c1eece7ac48e5cbde3e41dbf856ba0da5d56064c).
+The Pixi manifest pins the [EmberJSON fork](https://github.com/randyzwitch/EmberJson/tree/4d6195f14a02327cacc911c7f3cb88490b5f6848),
+which pins the [EmberSerde fork](https://github.com/randyzwitch/EmberSerde/tree/630ec1be21661fd24decef208f10daeb69b7271a).
 They build with the November 24 Mojo nightly. EmberJSON also carries parser
 and borrowed-reference changes for the dataframe integration. The forks
 preserve the upstream package names and carry notices on modified library

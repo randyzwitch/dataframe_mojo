@@ -22,7 +22,7 @@ from tests.support.group_strategy_reference import (
 )
 
 # Stands for a null in literal expectations.
-comptime NULL = Int64.MIN
+comptime NULL = Int64.min
 
 
 def sales() raises -> DataFrame:

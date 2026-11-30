@@ -38,7 +38,7 @@ def plan_fractional_means(
         return None
     ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
     ref key = agg.group_keys()[0]
-    if key not in frame.columns() or frame.height() >= Int(Int32.MAX):
+    if key not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
     var key_dtype = frame.column(key).dtype()
     if key_dtype != DataType.INT32 and key_dtype != DataType.INT64:

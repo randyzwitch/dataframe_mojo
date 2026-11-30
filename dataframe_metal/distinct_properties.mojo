@@ -15,7 +15,7 @@ def cardinality_key(plan: DistinctPlan, frame: DataFrame) raises -> String:
     if samples == 0:
         return ":distinct_cardinality=empty"
     var sets = List[Dict[UInt64, Bool]]()
-    for field in plan.fields:
+    for _ in plan.fields:
         sets.append(Dict[UInt64, Bool]())
     var state = UInt64(0x51A7D153)
     for i in range(samples):

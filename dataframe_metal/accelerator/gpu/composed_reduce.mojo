@@ -44,7 +44,7 @@ def segment_info(
     A batch keeps the original segment grids and reduction order. Only the
     submission is combined; no CPU pointer addresses enter this table.
     """
-    if offset != UInt32.MAX:
+    if offset != UInt32.max:
         var meta = root.unsafe_offset(Int(offset))
         return (meta, group, Int(meta[unsafe_offset=2]) + group, 0)
     var first = 0
@@ -75,7 +75,7 @@ def static_segment_info[
     # Separate entry points let the compiler erase the batch table and all
     # row-base pointer arithmetic for ordinary contiguous/copy inputs.
     comptime if batched:
-        return segment_info(root, UInt32.MAX, group)
+        return segment_info(root, UInt32.max, group)
     else:
         var meta = root.unsafe_offset(Int(offset))
         return (meta, group, Int(meta[unsafe_offset=2]) + group, 0)
@@ -305,7 +305,6 @@ def _composed_scan[
     var row_base = geometry[3]
     var rows = UInt32(meta[unsafe_offset=0])
     var stride = UInt32(meta[unsafe_offset=1])
-    var partial_offset = UInt32(meta[unsafe_offset=2])
     var predicate_tag = UInt32(meta[unsafe_offset=4])
     var predicate_offset = UInt32(meta[unsafe_offset=5]) + UInt32(row_base)
     var predicate_nullable = UInt32(meta[unsafe_offset=6])
@@ -382,8 +381,8 @@ def _composed_scan[
     var squares = SquareBins[max(1, float_fields), wide]()
     var integer_moments = IntegerMoments[max(1, arity - float_fields)]()
     var moment_flags = sum_flags >> UInt32(MOMENT_FLAG_SHIFT)
-    var ext_lo = SIMD[DType.int64, 4](Int64.MAX)
-    var ext_hi = SIMD[DType.int64, 4](Int64.MIN)
+    var ext_lo = SIMD[DType.int64, 4](Int64.max)
+    var ext_hi = SIMD[DType.int64, 4](Int64.min)
     var ext_count = SIMD[DType.uint32, 4](0)
     var ext_special = SIMD[DType.uint32, 4](0)
     var extent_flags = (sum_flags >> 4) | (sum_flags >> 8)
@@ -650,7 +649,7 @@ def _composed_scan[
                         and (extent_flags & (UInt32(1) << UInt32(field)))
                     ):
                         var raw = UInt32(0)
-                        var result = (Float32(0), False)
+                        var result: Tuple[Float32, Bool]
                         if fill or (trees and ops[field] == UInt32(TREE_OP)):
                             raw = UInt32(tree_bits)
                             result = (bitcast[DType.float32](raw), False)
@@ -746,7 +745,7 @@ def _composed_scan[
                             and (extent_flags & (UInt32(1) << UInt32(field)))
                         )
                     ):
-                        var result = (Int64(0), False)
+                        var result: Tuple[Int64, Bool]
                         if fill or (trees and ops[field] == UInt32(TREE_OP)):
                             result = (bitcast[DType.int64](tree_bits), False)
                         else:

@@ -18,7 +18,7 @@ def fixture(width: Int, scale: Int) raises -> DataFrame:
         magnitude + 1,
         -magnitude,
         5,
-        Int128.MIN,
+        Int128.min,
         -5,
         magnitude,
     ]

@@ -104,7 +104,7 @@ def test_metal_grouped_partial_finish_retains_wide_sums_and_null_group() raises:
         )
     )
     assert_true(Bool(matched))
-    var first = List[UInt32](length=GROUP_SLOTS, fill=UInt32.MAX)
+    var first = List[UInt32](length=GROUP_SLOTS, fill=UInt32.max)
     first[0] = 0
     first[9] = 1
     var counts = List[UInt32](length=GROUP_SLOTS * 2, fill=0)
@@ -121,12 +121,12 @@ def test_metal_grouped_partial_finish_retains_wide_sums_and_null_group() raises:
             var low = Int64(3)
             var high = Int64(3)
             if slot == 0:
-                sum = Int128(Int64.MAX) + 7 if block == 0 else -Int128(
-                    Int64.MAX
+                sum = Int128(Int64.max) + 7 if block == 0 else -Int128(
+                    Int64.max
                 )
                 count = 2 if block == 0 else 1
-                low = Int64(7) if block == 0 else -Int64.MAX
-                high = Int64.MAX if block == 0 else -Int64.MAX
+                low = Int64(7) if block == 0 else -Int64.max
+                high = Int64.max if block == 0 else -Int64.max
             counts[index] = UInt32(count)
             states[at] = UInt32(count)
             states[at + 1] = UInt32(sum)
@@ -144,8 +144,8 @@ def test_metal_grouped_partial_finish_retains_wide_sums_and_null_group() raises:
     assert_equal(answer.item(0, "s").int64(), Int64(7))
     assert_equal(answer.item(0, "n").int64(), Int64(3))
     assert_equal(answer.item(0, "avg").float64(), Float64(7) / 3)
-    assert_equal(answer.item(0, "lo").int64(), -Int64.MAX)
-    assert_equal(answer.item(0, "hi").int64(), Int64.MAX)
+    assert_equal(answer.item(0, "lo").int64(), -Int64.max)
+    assert_equal(answer.item(0, "hi").int64(), Int64.max)
     assert_equal(answer.item(1, "k").int64(), Int64(9))
     assert_equal(answer.item(1, "s").int64(), Int64(6))
     var original_keys = frame.column("k").numeric[DType.int64]()
@@ -217,8 +217,8 @@ def test_metal_grouped_final_keys_do_not_retain_source_buffers() raises:
         var states = List[UInt32](length=64, fill=0)
         states[0] = 1
         states[32] = 1
-        states[4] = UInt32.MAX
-        states[36] = UInt32.MAX
+        states[4] = UInt32.max
+        states[36] = UInt32.max
         var answer = finish_grouped(
             matched.value(),
             frame,
@@ -321,8 +321,8 @@ def test_metal_grouped_reductions_null_keys_values_extrema_and_order() raises:
     var runtime = require_metal()
     for kind in range(3):
         var key_kind = 0 if kind == 0 else 1
-        var low = Int64(Int32.MIN) if key_kind == 0 else Int64.MIN
-        var high = Int64(Int32.MAX) if key_kind == 0 else Int64.MAX
+        var low = Int64(Int32.min) if key_kind == 0 else Int64.min
+        var high = Int64(Int32.max) if key_kind == 0 else Int64.max
         var source = DataFrame(
             [
                 _numbers(
@@ -568,8 +568,8 @@ def test_metal_grouped_faults_predicate_masks_and_ieee_adjudication() raises:
     var runtime = require_metal()
     for kind in range(2):
         var value = Series(
-            "v", Column[Int32]([Int32.MAX, 1])
-        ) if kind == 0 else Series("v", Column[Int64]([Int64.MAX, 1]))
+            "v", Column[Int32]([Int32.max, 1])
+        ) if kind == 0 else Series("v", Column[Int64]([Int64.max, 1]))
         var frame = DataFrame(
             [
                 Series("k", Column[Int32]([0, 1])),
@@ -767,7 +767,7 @@ def test_metal_grouped_flat_outputs_keep_faults_and_row_counts() raises:
     var narrow = GroupOutput(
         ReductionOutput(0, "s", SUM, 4), DataType.INT32, False
     )
-    var overflowing = Int128(Int32.MAX) + 1
+    var overflowing = Int128(Int32.max) + 1
     narrow.append(overflowing, 0, 3, 0, 0, 0, 0, 3)
     with assert_raises(contains="int32 expression sum overflow"):
         narrow.append(overflowing, 0, 4, 0, 0, 0, 0, 4)
@@ -778,7 +778,7 @@ def test_metal_grouped_flat_outputs_keep_faults_and_row_counts() raises:
         ReductionOutput(0, "s", SUM, 0), DataType.INT64, False
     )
     with assert_raises(contains="int64 expression sum overflow"):
-        wide.append(Int128(Int64.MIN) - 1, 0, 1, 0, 0, 0, 0, 1)
+        wide.append(Int128(Int64.min) - 1, 0, 1, 0, 0, 0, 0, 1)
     var nan = GroupOutput(
         ReductionOutput(0, "lo", MIN, 0), DataType.FLOAT32, False
     )
@@ -795,7 +795,7 @@ def test_metal_grouped_large_result_order_uses_first_selected_row() raises:
     from dataframe_metal.group_output import group_order
 
     for groups in [0, 1, 16, 256, 257, 65536]:
-        var first = List[UInt32](length=groups * 2, fill=UInt32.MAX)
+        var first = List[UInt32](length=groups * 2, fill=UInt32.max)
         for i in range(groups):
             var ordinal = (i * 40503) % 65536
             first[i * 2] = (UInt32(ordinal) << 15) + 3
@@ -825,7 +825,7 @@ def test_metal_group_order_preserves_ties_across_unsigned_ticket_range() raises:
         0x8000_0000,
         0xFFFF_FFFE,
     ]
-    var first = List[UInt32](length=8192, fill=UInt32.MAX)
+    var first = List[UInt32](length=8192, fill=UInt32.max)
     for slot in range(1, len(first), 3):
         first[slot] = tickets[(slot // 3 * 5 + 2) % len(tickets)]
     var expected = List[Int]()

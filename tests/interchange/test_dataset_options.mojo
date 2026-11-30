@@ -42,8 +42,8 @@ def test_hive_percent_encoding_roundtrips_utf8_reserved_and_null_literal() raise
 
 
 def test_hive_integer_conversion_checks_signed_boundaries() raises:
-    assert_equal(hive_int64("9223372036854775807"), Int64.MAX)
-    assert_equal(hive_int64("-9223372036854775808"), Int64.MIN)
+    assert_equal(hive_int64("9223372036854775807"), Int64.max)
+    assert_equal(hive_int64("-9223372036854775808"), Int64.min)
     assert_equal(hive_int64("+001"), Int64(1))
     for invalid in [
         String("9223372036854775808"),

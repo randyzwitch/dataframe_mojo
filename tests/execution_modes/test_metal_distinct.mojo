@@ -56,13 +56,13 @@ def test_metal_distinct_float_classes_match_cpu_equality_with_nan_and_null() rai
 
 def test_metal_distinct_integer_classes_preserve_wide_values_and_resource_bounds() raises:
     var values: List[Int64] = [
-        Int64.MIN,
+        Int64.min,
         -1,
         0,
         1,
         Int64(1 << 60),
         Int64(1 << 60) + 1,
-        Int64.MAX,
+        Int64.max,
     ]
     for a in values:
         for b in values:
@@ -371,24 +371,24 @@ def _fragmented_distinct_input() raises -> DataFrame:
     var k1 = Series(
         "region",
         Column[Int32](
-            [1, 0, -7, 0, Int32.MAX], [True, True, True, False, True]
+            [1, 0, -7, 0, Int32.max], [True, True, True, False, True]
         ),
     )
     var k2 = Series(
         "region",
         Column[Int32](
-            [1, 0, 0, -7, Int32.MAX], [True, False, True, True, True]
+            [1, 0, 0, -7, Int32.max], [True, False, True, True, True]
         ),
     )
     var key = Series._from_chunks([k1.slice(1, 4), k2.slice(1, 4)])
     var v1 = Series(
         "value",
-        Column[Int64]([7, Int64.MIN, Int64.MAX, -5], [True, True, True, False]),
+        Column[Int64]([7, Int64.min, Int64.max, -5], [True, True, True, False]),
     )
     var v2 = Series(
         "value",
         Column[Int64](
-            [9, -1, 4, Int64.MIN, Int64.MAX, -1],
+            [9, -1, 4, Int64.min, Int64.max, -1],
             [True, True, False, True, True, True],
         ),
     )

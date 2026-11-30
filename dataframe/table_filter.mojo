@@ -182,7 +182,7 @@ def _rescale(value: Int128, from_scale: Int, to_scale: Int) -> Optional[Int128]:
         var factor = Int128(1)
         for _ in range(to_scale - from_scale):
             factor *= 10
-        if value > Int128.MAX // factor or value < Int128.MIN // factor:
+        if value > Int128.max // factor or value < Int128.min // factor:
             return None
         return value * factor
     var divisor = Int128(1)
@@ -352,7 +352,7 @@ def _key_bitmap_check(bitmap: KeyBitmap, stats: BaseStatistics) -> Int:
         return FILTER_ALWAYS_FALSE
     if not stats.has_min_max or stats.stats_type != NUMERIC_STATS:
         return NO_PRUNING_POSSIBLE
-    if stats.int_min < Int128(Int64.MIN) or stats.int_max > Int128(Int64.MAX):
+    if stats.int_min < Int128(Int64.min) or stats.int_max > Int128(Int64.max):
         return NO_PRUNING_POSSIBLE
     if bitmap.any_between(Int64(stats.int_min), Int64(stats.int_max)):
         return NO_PRUNING_POSSIBLE

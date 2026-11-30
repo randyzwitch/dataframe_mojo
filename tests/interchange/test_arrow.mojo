@@ -410,7 +410,7 @@ def test_arrow_temporal_formats_scale_units_and_retain_timezone_metadata() raise
 def test_arrow_null_seconds_payload_does_not_overflow_unit_conversion() raises:
     for format in ["tss:UTC", "tDs"]:
         var producer = fixed_foreign(
-            format, 8, [1, Int128(Int64.MAX), 2], 3, 0, [5], 1
+            format, 8, [1, Int128(Int64.max), 2], 3, 0, [5], 1
         )
         var result = import_arrow_series(
             producer.nodes[0].array, producer.nodes[0].schema
@@ -447,7 +447,7 @@ def test_arrow_malformed_formats_children_dictionaries_and_overflow_release_ever
     expect_rejection(decimal, "Invalid Arrow decimal format")
     var unit = fixed_foreign("tsx:", 8, [1], 1)
     expect_rejection(unit, "Unsupported Arrow time unit 'x'")
-    var seconds = fixed_foreign("tss:UTC", 8, [Int128(Int64.MAX)], 1)
+    var seconds = fixed_foreign("tss:UTC", 8, [Int128(Int64.max)], 1)
     expect_rejection(seconds, "Arrow seconds value overflows milliseconds")
     var list = nested_foreign(False)
     list.nodes[0].array.n_children = 0
@@ -694,8 +694,8 @@ comptime ARROW_NUMERIC_DTYPES = (
 
 
 def numeric_layout[D: DType](format: String, width: Int) raises:
-    var first = Scalar[D](1.25) if D.is_floating_point() else Scalar[D].MAX
-    var last = Scalar[D](-2.5) if D.is_floating_point() else Scalar[D].MIN
+    var first = Scalar[D](1.25) if D.is_floating_point() else Scalar[D].max
+    var last = Scalar[D](-2.5) if D.is_floating_point() else Scalar[D].min
     var raw_first: Int128
     var raw_last: Int128
     comptime if D == DType.float32:

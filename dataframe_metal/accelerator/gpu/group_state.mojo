@@ -34,7 +34,7 @@ def atomic_or(words: Pointer[UInt32, MutUntrackedOrigin], bits: UInt32):
 
 @always_inline
 def initial_group_word(offset: Int) -> UInt32:
-    return UInt32.MAX if offset == GROUP_MIN or offset == GROUP_MAX else (
+    return UInt32.max if offset == GROUP_MIN or offset == GROUP_MAX else (
         UInt32(512) if offset == GROUP_LEAST_BIT else UInt32(0)
     )
 

@@ -153,7 +153,7 @@ def test_float_integer_64bit_bounds_are_half_open_powers_of_two() raises:
     )
     _check[DType.int64](
         cast_series(f64, DataType.INT64, False, 91, []),
-        [Int64(9223372036854774784), 0, Int64.MIN, 0, 0, 0],
+        [Int64(9223372036854774784), 0, Int64.min, 0, 0, 0],
         [True, False, True, False, False, False],
     )
     _error(f64, DataType.INT64, 91, [], 92, "out of ")
@@ -181,7 +181,7 @@ def test_float_integer_64bit_bounds_are_half_open_powers_of_two() raises:
     )
     _check[DType.int64](
         cast_series(f32, DataType.INT64, False, 0, []),
-        [Int64(9223371487098961920), 0, Int64.MIN, 0, 0],
+        [Int64(9223371487098961920), 0, Int64.min, 0, 0],
         [True, False, True, False, False],
     )
     _check[DType.uint64](
@@ -225,7 +225,7 @@ def test_numeric_boolean_cast_nan_is_invalid_but_infinities_are_true() raises:
     )
     _check_bool(
         cast_series(
-            _source[DType.uint64]([UInt64.MAX, 0, 1], [True, True, False]),
+            _source[DType.uint64]([UInt64.max, 0, 1], [True, True, False]),
             DataType.BOOL,
             True,
             0,

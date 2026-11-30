@@ -29,7 +29,7 @@ def test_boolean_fill_and_numeric_membership_null_retention_match_scalar_states_
                             var strings = List[String]()
                             var valid = List[Bool]()
                             for row in range(lo + ln):
-                                integers.append(Int64.MAX)
+                                integers.append(Int64.max)
                                 strings.append("unused external string payload")
                                 valid.append(truth_state(row, lm, 0) >= 0)
                             var numeric = Series(

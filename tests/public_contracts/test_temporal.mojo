@@ -95,9 +95,9 @@ def test_temporal_units_calendar_fields_and_negative_epochs() raises:
             ticks.append(
                 dates[row] * (86400000000000 // divisor) + time // divisor
             )
-        dates.append(Int64.MAX)
-        ticks.append(Int64.MIN)
-        times.append(Int64.MAX)
+        dates.append(Int64.max)
+        ticks.append(Int64.min)
+        times.append(Int64.max)
         nanos.append(0)
         var original = DataFrame(
             [
@@ -194,7 +194,7 @@ def test_temporal_truncation_calendar_offsets_and_duration_totals() raises:
         civil_days(2023, 1, 31),
         civil_days(2024, 2, 29),
         -1,
-        Int64.MAX,
+        Int64.max,
     ]
     var valid: List[Bool] = [True, True, True, True, False]
     var source = DataFrame([tagged("d", DataType.DATE, dates, valid)])
@@ -299,7 +299,7 @@ def test_temporal_truncation_calendar_offsets_and_duration_totals() raises:
                 tagged(
                     "t",
                     DataType.datetime(unit),
-                    [-1, 0, 901 * per_second, Int64.MAX],
+                    [-1, 0, 901 * per_second, Int64.max],
                     [True, True, True, False],
                 ),
                 tagged(
@@ -309,7 +309,7 @@ def test_temporal_truncation_calendar_offsets_and_duration_totals() raises:
                         -90061 * per_second,
                         90061 * per_second,
                         -per_second + 1,
-                        Int64.MIN,
+                        Int64.min,
                     ],
                     [True, True, True, False],
                 ),
@@ -365,19 +365,19 @@ def test_temporal_arithmetic_retains_types_and_checks_overflow() raises:
                 tagged(
                     "t",
                     DataType.datetime(unit),
-                    [-5, 7, Int64.MAX],
+                    [-5, 7, Int64.max],
                     [True, True, False],
                 ),
                 tagged(
                     "u",
                     DataType.datetime(unit),
-                    [-8, 9, Int64.MIN],
+                    [-8, 9, Int64.min],
                     [True, True, False],
                 ),
                 tagged(
                     "delta",
                     DataType.duration(unit),
-                    [3, -2, Int64.MIN],
+                    [3, -2, Int64.min],
                     [True, True, False],
                 ),
                 Series("n", Column[Int64]([2, 0, -1])),
@@ -424,7 +424,7 @@ def test_temporal_arithmetic_retains_types_and_checks_overflow() raises:
         assert_ticks(total, "delta", DataType.duration(unit), [1])
         var overflow = DataFrame(
             [
-                tagged("d", DataType.duration(unit), [Int64.MAX]),
+                tagged("d", DataType.duration(unit), [Int64.max]),
                 tagged("one", DataType.duration(unit), [1]),
                 Series("two", Column[Int64]([2])),
             ]
@@ -434,7 +434,7 @@ def test_temporal_arithmetic_retains_types_and_checks_overflow() raises:
         with assert_raises():
             _ = overflow.select(col("d") * col("two"))
         var minimum = DataFrame(
-            [tagged("d", DataType.duration(unit), [Int64.MIN])]
+            [tagged("d", DataType.duration(unit), [Int64.min])]
         )
         with assert_raises():
             _ = minimum.select(-col("d"))
@@ -472,7 +472,7 @@ def test_temporal_dst_localization_conversion_and_calendar_shifts() raises:
             tagged(
                 "t",
                 DataType.datetime("us"),
-                [civil_ns(2024, 11, 3, 1, 30) // 1000, Int64.MIN],
+                [civil_ns(2024, 11, 3, 1, 30) // 1000, Int64.min],
                 [True, False],
             )
         ]
@@ -811,12 +811,12 @@ def test_temporal_binding_intervals_and_null_payload_errors() raises:
         with assert_raises():
             _ = frame.select(col("t").dt().truncate(interval))
     var overflow = DataFrame(
-        [tagged("t", DataType.datetime("ns"), [Int64.MAX])]
+        [tagged("t", DataType.datetime("ns"), [Int64.max])]
     )
     with assert_raises():
         _ = overflow.select(col("t").dt().offset_by("1ns"))
     var shielded = DataFrame(
-        [tagged("t", DataType.datetime("ns"), [Int64.MAX], [False])]
+        [tagged("t", DataType.datetime("ns"), [Int64.max], [False])]
     )
     assert_true(
         shielded.select(col("t").dt().offset_by("1ns")).item(0, "t").is_null()
@@ -1543,13 +1543,13 @@ def test_temporal_duration_totals_and_numeric_operators_include_negative_roundin
                 tagged(
                     "a",
                     DataType.duration(unit),
-                    [-3, 3, -per_second + 1, Int64.MIN],
+                    [-3, 3, -per_second + 1, Int64.min],
                     [True, True, True, False],
                 ),
                 tagged(
                     "b",
                     DataType.duration(unit),
-                    [2, -2, 1, Int64.MAX],
+                    [2, -2, 1, Int64.max],
                     [True, True, True, False],
                 ),
                 Series("n", Column[Int64]([2, -2, 2, -1])),
@@ -1616,18 +1616,18 @@ def test_temporal_subtraction_equal_minimum_ticks_cancel_exactly() raises:
                         "a",
                         dtype,
                         [
-                            Int64.MIN,
-                            Int64.MAX,
+                            Int64.min,
+                            Int64.max,
                             -1,
-                            Int64.MIN,
-                            Int64.MAX,
-                            Int64.MIN,
+                            Int64.min,
+                            Int64.max,
+                            Int64.min,
                         ],
                     ),
                     tagged(
                         "b",
                         dtype,
-                        [Int64.MIN, Int64.MAX, Int64.MIN, -1, 1, 1],
+                        [Int64.min, Int64.max, Int64.min, -1, 1, 1],
                         [True, True, True, True, True, False],
                     ),
                 ]
@@ -1643,15 +1643,15 @@ def test_temporal_subtraction_equal_minimum_ticks_cancel_exactly() raises:
                     actual,
                     "result",
                     DataType.duration(unit),
-                    [0, 0, Int64.MAX, Int64.MIN + 1, Int64.MAX - 1, 0],
+                    [0, 0, Int64.max, Int64.min + 1, Int64.max - 1, 0],
                     [True, True, True, True, True, False],
                 )
     # Date subtraction scales the difference only after the checked subtraction.
     for dtype in [DataType.DATE, DataType.TIME]:
         var frame = DataFrame(
             [
-                tagged("a", dtype, [Int64.MIN, Int64.MAX]),
-                tagged("b", dtype, [Int64.MIN, Int64.MAX]),
+                tagged("a", dtype, [Int64.min, Int64.max]),
+                tagged("b", dtype, [Int64.min, Int64.max]),
             ]
         )
         var actual = frame.select((col("a") - col("b")).alias("result"))
@@ -1666,8 +1666,8 @@ def test_temporal_subtraction_equal_minimum_ticks_cancel_exactly() raises:
 
 
 def test_temporal_subtraction_rejects_unrepresentable_minimum_rhs() raises:
-    var left: List[Int64] = [0, 1, Int64.MAX, Int64.MIN, Int64.MIN]
-    var right: List[Int64] = [Int64.MIN, Int64.MIN, Int64.MIN, 1, Int64.MAX]
+    var left: List[Int64] = [0, 1, Int64.max, Int64.min, Int64.min]
+    var right: List[Int64] = [Int64.min, Int64.min, Int64.min, 1, Int64.max]
     for unit in [String("ms"), String("us"), String("ns")]:
         for kind in range(2):
             var dtype = DataType.datetime(unit) if kind else DataType.duration(
@@ -1703,7 +1703,7 @@ def test_temporal_strftime_escaped_percent_formats_one_literal_percent() raises:
 
 
 def test_duration_minimum_tick_totals_keep_the_negative_sign() raises:
-    var source = DataFrame([tagged("d", DataType.duration("ns"), [Int64.MIN])])
+    var source = DataFrame([tagged("d", DataType.duration("ns"), [Int64.min])])
     var actual = source.select(col("d").dt().total_seconds())
     assert_true(
         actual.item(0, "d").int64() == Int64(-9223372036),
@@ -1728,17 +1728,17 @@ def test_temporal_offsets_skip_unobserved_overflow_in_conditional_branches() rai
         var frame = DataFrame(
             [
                 Series(
-                    "t", Column[Int64]([Int64.MAX, Int64.MIN, 0])
+                    "t", Column[Int64]([Int64.max, Int64.min, 0])
                 ).with_dtype(dtype)
             ]
         )
         var expression = (
-            when(col("t") < lit(Int64.MAX).cast(dtype))
+            when(col("t") < lit(Int64.max).cast(dtype))
             .then(col("t").dt().offset_by(tick))
             .otherwise(lit(Int64(0)).cast(dtype))
             .alias("v")
         )
-        var low = Int64.MIN + 1
+        var low = Int64.min + 1
         if dtype.is_time():
             low %= Int64(86400000000000)
         var expected: List[Int64] = [0, low, 1]
@@ -1758,7 +1758,7 @@ def test_temporal_offsets_skip_unobserved_overflow_in_conditional_branches() rai
             )
         var inactive = (
             when(lit(False))
-            .then(lit(Int64.MAX).cast(dtype).dt().offset_by(tick))
+            .then(lit(Int64.max).cast(dtype).dt().offset_by(tick))
             .otherwise(lit(Int64(0)).cast(dtype))
             .alias("v")
         )
@@ -1776,10 +1776,10 @@ def test_calendar_truncation_skips_unobserved_datetime_underflow() raises:
         ]
     ):
         var frame = DataFrame(
-            [Series("t", Column[Int64]([Int64.MIN, 0])).with_dtype(dtype)]
+            [Series("t", Column[Int64]([Int64.min, 0])).with_dtype(dtype)]
         )
         var expression = (
-            when(col("t") > lit(Int64.MIN).cast(dtype))
+            when(col("t") > lit(Int64.min).cast(dtype))
             .then(col("t").dt().truncate("1mo"))
             .otherwise(lit(Int64(0)).cast(dtype))
             .alias("v")
@@ -1816,7 +1816,7 @@ def test_temporal_multiplication_signed_extremes_and_null_payloads() raises:
                 tagged(
                     "d",
                     dtype,
-                    [Int64.MIN, -2, 1, 0, Int64.MIN, Int64.MAX, -1, Int64.MIN],
+                    [Int64.min, -2, 1, 0, Int64.min, Int64.max, -1, Int64.min],
                 ),
                 Series(
                     "n",
@@ -1824,11 +1824,11 @@ def test_temporal_multiplication_signed_extremes_and_null_payloads() raises:
                         [
                             1,
                             4611686018427387904,
-                            Int64.MIN,
-                            Int64.MIN,
+                            Int64.min,
+                            Int64.min,
                             0,
                             1,
-                            Int64.MAX,
+                            Int64.max,
                             -1,
                         ],
                         [True, True, True, True, True, True, True, False],
@@ -1837,12 +1837,12 @@ def test_temporal_multiplication_signed_extremes_and_null_payloads() raises:
             ]
         )
         var expected: List[Int64] = [
-            Int64.MIN,
-            Int64.MIN,
-            Int64.MIN,
+            Int64.min,
+            Int64.min,
+            Int64.min,
             0,
             0,
-            Int64.MAX,
+            Int64.max,
             -9223372036854775807,
             0,
         ]
@@ -1871,13 +1871,13 @@ def test_temporal_multiplication_signed_extremes_and_null_payloads() raises:
             assert_ticks(actual, "left", dtype, expected.copy(), valid.copy())
             assert_ticks(actual, "right", dtype, expected.copy(), valid.copy())
         var left: List[Int64] = [
-            Int64.MIN,
-            Int64.MAX,
-            Int64.MIN,
+            Int64.min,
+            Int64.max,
+            Int64.min,
             -4611686018427387904,
             -1,
         ]
-        var right: List[Int64] = [-1, 2, 2, 3, Int64.MIN]
+        var right: List[Int64] = [-1, 2, 2, 3, Int64.min]
         for row in range(len(left)):
             var frame = DataFrame(
                 [
@@ -1898,20 +1898,20 @@ def test_temporal_floor_division_signed_extremes_zero_and_null_payloads() raises
                     "d",
                     dtype,
                     [
-                        Int64.MIN,
-                        Int64.MIN,
-                        Int64.MIN,
-                        Int64.MAX,
+                        Int64.min,
+                        Int64.min,
+                        Int64.min,
+                        Int64.max,
                         -5,
                         5,
                         5,
-                        Int64.MIN,
+                        Int64.min,
                     ],
                 ),
                 Series(
                     "n",
                     Column[Int64](
-                        [1, 2, Int64.MAX, -1, 2, -2, 0, -1],
+                        [1, 2, Int64.max, -1, 2, -2, 0, -1],
                         [True, True, True, True, True, True, True, False],
                     ),
                 ),
@@ -1929,7 +1929,7 @@ def test_temporal_floor_division_signed_extremes_zero_and_null_payloads() raises
                 "result",
                 dtype,
                 [
-                    Int64.MIN,
+                    Int64.min,
                     -4611686018427387904,
                     -2,
                     -9223372036854775807,
@@ -1941,7 +1941,7 @@ def test_temporal_floor_division_signed_extremes_zero_and_null_payloads() raises
                 [True, True, True, True, True, True, False, False],
             )
         var overflow = DataFrame(
-            [tagged("d", dtype, [Int64.MIN]), Series("n", Column[Int64]([-1]))]
+            [tagged("d", dtype, [Int64.min]), Series("n", Column[Int64]([-1]))]
         )
         _assert_temporal_boundary_overflow(overflow, col("d") // col("n"))
 
@@ -1951,16 +1951,16 @@ def test_temporal_unit_casts_keep_minimum_ticks_when_no_scaling_is_needed() rais
         var source_type = DataType.datetime(unit)
         var target_type = DataType.datetime(unit, "UTC")
         var frame = DataFrame(
-            [tagged("t", source_type, [Int64.MIN, Int64.MAX, 0])]
+            [tagged("t", source_type, [Int64.min, Int64.max, 0])]
         )
         var actual = frame.select(col("t").cast(target_type).alias("result"))
-        assert_ticks(actual, "result", target_type, [Int64.MIN, Int64.MAX, 0])
+        assert_ticks(actual, "result", target_type, [Int64.min, Int64.max, 0])
         var restored = actual.select(
             col("result").cast(source_type).alias("result")
         )
-        assert_ticks(restored, "result", source_type, [Int64.MIN, Int64.MAX, 0])
+        assert_ticks(restored, "result", source_type, [Int64.min, Int64.max, 0])
     var frame = DataFrame(
-        [tagged("d", DataType.duration("ns"), [Int64.MIN, Int64.MAX])]
+        [tagged("d", DataType.duration("ns"), [Int64.min, Int64.max])]
     )
     var coarse = frame.select(
         col("d").cast(DataType.duration("us")).alias("result")
@@ -1978,7 +1978,7 @@ def test_temporal_binary_conditions_only_observe_selected_overflow() raises:
         var dtype = DataType.duration(unit)
         var source = DataFrame(
             [
-                tagged("t", dtype, [Int64.MAX, 3, Int64.MIN, 7]),
+                tagged("t", dtype, [Int64.max, 3, Int64.min, 7]),
                 tagged("plus", dtype, [1, 2, -1, -2]),
                 tagged("minus", dtype, [-1, 2, 1, -2]),
                 Series("n", Column[Int64]([2, 2, -1, -2])),
@@ -2037,10 +2037,10 @@ def test_temporal_binary_conditions_only_observe_selected_overflow() raises:
                 )
         # A scalar is observed iff ANY selected row observes it, not just row0.
         var scalars: List[Expr] = [
-            lit(Int64.MAX).cast(dtype) + lit(Int64(1)).cast(dtype),
-            lit(Int64.MIN).cast(dtype) - lit(Int64(1)).cast(dtype),
-            lit(Int64.MIN).cast(dtype) * lit(Int64(-1)),
-            lit(Int64.MIN).cast(dtype) // lit(Int64(-1)),
+            lit(Int64.max).cast(dtype) + lit(Int64(1)).cast(dtype),
+            lit(Int64.min).cast(dtype) - lit(Int64(1)).cast(dtype),
+            lit(Int64.min).cast(dtype) * lit(Int64(-1)),
+            lit(Int64.min).cast(dtype) // lit(Int64(-1)),
         ]
         for scalar_index in range(len(scalars)):
             var inactive = (
@@ -2059,7 +2059,7 @@ def test_temporal_binary_conditions_only_observe_selected_overflow() raises:
             )
     var dates = DataFrame(
         [
-            tagged("date", DataType.DATE, [Int64.MAX, 1, Int64.MIN, -1]),
+            tagged("date", DataType.DATE, [Int64.max, 1, Int64.min, -1]),
             tagged("d", DataType.duration("ns"), [1, 1, -1, -1]),
             Series("keep", Column[Int64]([0, 1, 0, 1])),
         ]
@@ -2088,7 +2088,7 @@ def test_temporal_cast_conditions_only_observe_selected_overflow() raises:
     var target = DataType.duration("ns")
     var source = DataFrame(
         [
-            tagged("t", DataType.duration("ms"), [Int64.MAX, 2, Int64.MIN, -3]),
+            tagged("t", DataType.duration("ms"), [Int64.max, 2, Int64.min, -3]),
             Series("keep", Column[Int64]([0, 1, 0, 1])),
         ]
     )
@@ -2135,7 +2135,7 @@ def test_temporal_cast_conditions_only_observe_selected_overflow() raises:
             .then(col("t").cast(target))
             .otherwise(lit(Int64(0)).cast(target)),
         )
-    var scalar = lit(Int64.MAX).cast(DataType.duration("ms")).cast(target)
+    var scalar = lit(Int64.max).cast(DataType.duration("ms")).cast(target)
     var unused = source.select(
         when(col("keep") < lit(Int64(0)))
         .then(scalar.copy())
@@ -2152,7 +2152,7 @@ def test_temporal_cast_conditions_only_observe_selected_overflow() raises:
     var relaxed = source.select(
         when(col("keep") == lit(Int64(1)))
         .then(
-            lit(Int64.MAX)
+            lit(Int64.max)
             .cast(DataType.duration("ms"))
             .cast(target, strict=False)
         )

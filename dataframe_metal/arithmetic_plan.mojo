@@ -89,7 +89,7 @@ def plan_arithmetic(region: LazyFrame) raises -> Optional[ArithmeticSum]:
                 return None
             integer = literal.integer
             if dtype == DataType.INT32 and (
-                integer < Int64(Int32.MIN) or integer > Int64(Int32.MAX)
+                integer < Int64(Int32.min) or integer > Int64(Int32.max)
             ):
                 return None
     var offered = frame.lazy()

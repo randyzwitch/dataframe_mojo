@@ -39,7 +39,7 @@ def _source(views: Bool, mode: Int) raises -> Series:
         var builder = StringViewBuilder()
         for row in range(len(values)):
             if valid[row]:
-                builder.append(StringSlice(values[row]))
+                builder.append(StringSpan(values[row]))
             else:
                 builder.append_null()
         source = Series("s", StringColumn(builder^.finish()))

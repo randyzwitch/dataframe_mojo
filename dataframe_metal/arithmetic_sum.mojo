@@ -90,7 +90,7 @@ def _run(
         var np = List[UInt32](length=total_parts, fill=0)
         var fp = List[UInt32](length=total_parts, fill=0)
         try:
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             var output = 0
             for segment in segments:
                 var a = segment[slots[0]].copy()
@@ -195,7 +195,7 @@ def execute_arithmetic(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     var scope = Scope(
@@ -214,7 +214,7 @@ def execute_arithmetic(
             Series(name, Column[Float32]([Float32(result[1])], [valid]))
         )
     elif dtype == DataType.INT64:
-        if result[0] < Int128(Int64.MIN) or result[0] > Int128(Int64.MAX):
+        if result[0] < Int128(Int64.min) or result[0] > Int128(Int64.max):
             raise data_fault("int64 expression sum overflow")
         columns.append(
             Series(
@@ -222,7 +222,7 @@ def execute_arithmetic(
             )
         )
     else:
-        if result[0] < Int128(Int32.MIN) or result[0] > Int128(Int32.MAX):
+        if result[0] < Int128(Int32.min) or result[0] > Int128(Int32.max):
             raise data_fault("int32 expression sum overflow")
         columns.append(
             Series(

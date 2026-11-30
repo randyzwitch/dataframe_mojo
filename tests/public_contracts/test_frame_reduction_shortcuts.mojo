@@ -249,7 +249,7 @@ def test_frame_reduction_quantile_defaults_ddof_and_invalid_options_are_explicit
             _ = strings.lazy().quantile(q)
     with assert_raises(contains="interpolation"):
         _ = strings.quantile(0.5, "bad")
-    var overflow = DataFrame([Series("x", Column[Int64]([Int64.MAX, 1]))])
+    var overflow = DataFrame([Series("x", Column[Int64]([Int64.max, 1]))])
     with assert_raises(contains="overflow"):
         _ = overflow.sum()
 

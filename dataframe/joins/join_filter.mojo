@@ -123,8 +123,8 @@ struct _BoundsJob(Job):
 
     def __init__(out self, var key: Series):
         self.key = key^
-        self.least = Int64.MAX
-        self.most = Int64.MIN
+        self.least = Int64.max
+        self.most = Int64.min
         self.found = False
 
     def run(mut self) raises:
@@ -173,8 +173,8 @@ def _bounds(key: Series) raises -> Optional[Tuple[Int64, Int64]]:
         jobs[0].run()
     elif len(jobs) > 1:
         run_jobs(jobs)
-    var least = Int64.MAX
-    var most = Int64.MIN
+    var least = Int64.max
+    var most = Int64.min
     var found = False
     for j in range(len(jobs)):
         if jobs[j].found:

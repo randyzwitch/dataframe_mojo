@@ -7,7 +7,7 @@ from .accelerator.gpu.erased_input import NumericView
 
 
 def distinct_descriptor(input: NumericView) raises -> UInt64:
-    if input.bit_offset < 0 or input.bit_offset + input.rows > Int(UInt32.MAX):
+    if input.bit_offset < 0 or input.bit_offset + input.rows > Int(UInt32.max):
         raise Error("Metal distinct bitmap span exceeds its index range")
     return (
         UInt64(input.bit_offset)
@@ -28,7 +28,7 @@ def distinct_metadata(
     layout.check()
     if (
         rows < 0
-        or rows >= Int(Int32.MAX)
+        or rows >= Int(Int32.max)
         or len(inputs) != len(plan.inputs)
         or layout.fields != len(plan.fields)
         or blocks < 1
@@ -55,7 +55,7 @@ def distinct_metadata(
         if (
             inputs[i].rows != rows
             or inputs[i].bit_offset < 0
-            or inputs[i].bit_offset + rows > Int(UInt32.MAX)
+            or inputs[i].bit_offset + rows > Int(UInt32.max)
         ):
             raise Error("Metal distinct bitmap span exceeds its index range")
     for i in range(len(keys)):
@@ -64,7 +64,7 @@ def distinct_metadata(
             key.rows != rows
             or key.tag not in [0, 1]
             or key.bit_offset < 0
-            or key.bit_offset + rows > Int(UInt32.MAX)
+            or key.bit_offset + rows > Int(UInt32.max)
         ):
             raise Error(
                 "Metal distinct tuple key is not a matching native view"

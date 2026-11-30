@@ -10,31 +10,31 @@ from tests.support.coverage_generators import offset_layout, chunk_layout
 
 def test_nested_and_chained_branch_masks_suppress_only_unselected_overflow() raises:
     var raw = DataFrame(
-        [Series("x", Column[Int64]([Int64.MIN, Int64.MAX, -2, 2]))]
+        [Series("x", Column[Int64]([Int64.min, Int64.max, -2, 2]))]
     )
     var expression = (
-        when(col("x") == lit(Int64.MIN))
+        when(col("x") == lit(Int64.min))
         .then(0)
         .when(col("x") > 0)
         .then(
-            when(col("x") == lit(Int64.MAX))
+            when(col("x") == lit(Int64.max))
             .then(col("x"))
-            .otherwise(lit(Int64.MAX - 2) + col("x"))
+            .otherwise(lit(Int64.max - 2) + col("x"))
         )
         .otherwise(-col("x"))
     )
     var scalar = (
-        when(col("x") < lit(Int64.MIN))
-        .then(lit(Int64.MAX) + 1)
+        when(col("x") < lit(Int64.min))
+        .then(lit(Int64.max) + 1)
         .otherwise(col("x"))
     )
     var quotient = (
-        when(col("x") == lit(Int64.MIN)).then(0).otherwise(col("x") // -1)
+        when(col("x") == lit(Int64.min)).then(0).otherwise(col("x") // -1)
     )
     var expected: List[List[Int64]] = [
-        [0, Int64.MAX, 2, Int64.MAX],
-        [Int64.MIN, Int64.MAX, -2, 2],
-        [0, -Int64.MAX, 2, -2],
+        [0, Int64.max, 2, Int64.max],
+        [Int64.min, Int64.max, -2, 2],
+        [0, -Int64.max, 2, -2],
     ]
     for layout in range(3):
         var frame = (
@@ -62,13 +62,13 @@ def test_nested_and_chained_branch_masks_suppress_only_unselected_overflow() rai
                     )
         with assert_raises(contains="overflow"):
             _ = frame.select(
-                when(col("x") > 0).then(lit(Int64.MAX) + col("x")).otherwise(0)
+                when(col("x") > 0).then(lit(Int64.max) + col("x")).otherwise(0)
             )
         assert_equal(frame.clear().select(expression.copy()).height(), 0)
 
 
 def test_binding_error_precedes_overflow_and_aggregate_conditions_keep_group_shapes() raises:
-    var dangerous = DataFrame([Series("x", Column[Int64]([Int64.MAX, 1]))])
+    var dangerous = DataFrame([Series("x", Column[Int64]([Int64.max, 1]))])
     for frame in [dangerous.copy(), dangerous.clear()]:
         with assert_raises(contains="Unknown expression column"):
             _ = frame.select_exprs(

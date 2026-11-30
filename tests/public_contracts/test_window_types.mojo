@@ -131,9 +131,9 @@ def test_window_sums_check_their_declared_width_after_narrow_integer_promotion()
     comptime for index in range(len(small)):
         comptime D = small[index]
         var frame = DataFrame(
-            [Series("x", Column[Scalar[D]]([Scalar[D].MAX, Scalar[D](1)]))]
+            [Series("x", Column[Scalar[D]]([Scalar[D].max, Scalar[D](1)]))]
         )
-        var expected = Scalar[D].MAX.cast[DType.int64]() + 1
+        var expected = Scalar[D].max.cast[DType.int64]() + 1
         for expression in [col("x").cum_sum(), col("x").rolling_sum(2, 1)]:
             var result = frame.select(expression)
             assert_true(result.column("x").dtype() == DataType.INT64)
@@ -142,7 +142,7 @@ def test_window_sums_check_their_declared_width_after_narrow_integer_promotion()
     comptime for index in range(len(retained)):
         comptime D = retained[index]
         var frame = DataFrame(
-            [Series("x", Column[Scalar[D]]([Scalar[D].MAX, Scalar[D](1)]))]
+            [Series("x", Column[Scalar[D]]([Scalar[D].max, Scalar[D](1)]))]
         )
         for expression in [col("x").cum_sum(), col("x").rolling_sum(2)]:
             with assert_raises():
@@ -150,18 +150,18 @@ def test_window_sums_check_their_declared_width_after_narrow_integer_promotion()
 
 
 def test_uint64_cumulative_sums_preserve_values_above_signed_range() raises:
-    var frame = DataFrame([Series("x", Column[UInt64]([UInt64.MAX, 0, 0]))])
+    var frame = DataFrame([Series("x", Column[UInt64]([UInt64.max, 0, 0]))])
     var result = frame.select(col("x").cum_sum())
     assert_true(result.column("x").dtype() == DataType.UINT64)
     for row in range(3):
-        assert_equal(result.item(row, "x").numeric[DType.uint64](), UInt64.MAX)
+        assert_equal(result.item(row, "x").numeric[DType.uint64](), UInt64.max)
 
 
 def test_uint64_rolling_sums_preserve_values_above_signed_range() raises:
-    var frame = DataFrame([Series("x", Column[UInt64]([UInt64.MAX, 0, 0]))])
+    var frame = DataFrame([Series("x", Column[UInt64]([UInt64.max, 0, 0]))])
     var result = frame.select(col("x").rolling_sum(2, 1))
     assert_true(result.column("x").dtype() == DataType.UINT64)
-    var expected: List[UInt64] = [UInt64.MAX, UInt64.MAX, 0]
+    var expected: List[UInt64] = [UInt64.max, UInt64.max, 0]
     for row in range(3):
         assert_equal(
             result.item(row, "x").numeric[DType.uint64](), expected[row]

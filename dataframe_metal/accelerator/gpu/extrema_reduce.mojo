@@ -44,8 +44,8 @@ def extrema_partials[
     var high = bitcast[DType.int64](meta[unsafe_offset=9])
     var low_float = bitcast[DType.float32](UInt32(meta[unsafe_offset=10]))
     var high_float = bitcast[DType.float32](UInt32(meta[unsafe_offset=11]))
-    var lo = SIMD[DType.int64, 4](Int64.MAX)
-    var hi = SIMD[DType.int64, 4](Int64.MIN)
+    var lo = SIMD[DType.int64, 4](Int64.max)
+    var hi = SIMD[DType.int64, 4](Int64.min)
     var count = SIMD[DType.uint32, 4](0)
     var special = SIMD[DType.uint32, 4](0)
     var row = global_idx.x
@@ -75,7 +75,7 @@ def extrema_partials[
                 )
             if valid:
                 var tag = UInt32(meta[unsafe_offset=base])
-                var value = Int64(0)
+                var value: Int64
                 var numeric = True
                 if tag == 2:
                     # Integer loads preserve subnormal payloads, NaNs and zero

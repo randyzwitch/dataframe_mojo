@@ -95,7 +95,7 @@ struct SelectionInputs(Movable):
             self.descriptors.append(UInt64(self.partials))
             group.grid = checked_add(group.grid, partials)
             self.partials = checked_add(self.partials, partials)
-        if group.first > Int(UInt32.MAX) or group.count > Int(UInt32.MAX):
+        if group.first > Int(UInt32.max) or group.count > Int(UInt32.max):
             raise Error("Metal selection segment table is too large")
         group.segments = List[UInt64]()
 
@@ -135,7 +135,7 @@ def _owner[
         raise Error("Metal selection input requires native primitive storage")
     ref column = series._data[Column[Scalar[D]]]
     var constant = column.is_constant()
-    if not constant and len(column._data[]) >= Int(Int32.MAX):
+    if not constant and len(column._data[]) >= Int(Int32.max):
         raise Error(
             "Metal selection source exceeds the native bitmap index range"
         )
@@ -172,7 +172,7 @@ def _supported_owner[D: DType](series: Series) -> Bool:
     if column.is_constant():
         return True
     return (
-        len(column._data[]) < Int(Int32.MAX)
+        len(column._data[]) < Int(Int32.max)
         and Int(column.unsafe_values()) % size_of[Scalar[D]]() == 0
     )
 
@@ -180,7 +180,7 @@ def _supported_owner[D: DType](series: Series) -> Bool:
 def selection_inputs_supported(
     plan: SelectionReduction, batches: SelectionBatches
 ) -> Bool:
-    if batches.rows >= Int(Int32.MAX):
+    if batches.rows >= Int(Int32.max):
         return False
     for batch_index in range(len(batches.batches)):
         ref batch = batches.batches[batch_index]
@@ -210,7 +210,7 @@ def _validated_selection_inputs(
     plan: SelectionReduction, batches: SelectionBatches
 ) raises -> SelectionInputs:
     # Callers validate before inspecting or packing any source mapping.
-    if batches.rows >= Int(Int32.MAX):
+    if batches.rows >= Int(Int32.max):
         raise Error("Metal selection reduction requires fewer than 2**31 rows")
     var result = SelectionInputs()
     var owners = Dict[Tuple[Int, Int, Int], Int]()
@@ -231,9 +231,9 @@ def _validated_selection_inputs(
             else:
                 source = _owner[DType.float32](series, result, owners, 2)
             var list = batch.lists[c]
-            var selection = UInt64.MAX
+            var selection = UInt64.max
             if source[2]:
-                selection = UInt64.MAX - 1
+                selection = UInt64.max - 1
             elif list >= 0:
                 if selections[list] < 0:
                     selections[list] = result.selection_count

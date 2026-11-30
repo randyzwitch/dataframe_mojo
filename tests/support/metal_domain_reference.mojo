@@ -42,7 +42,7 @@ def selected(n: Int, filtered: Bool = False) -> List[Int]:
 def slice_positions(rows: List[Int], offset: Int, length: Int) -> List[Int]:
     var start = min(max(offset, 0), len(rows))
     if offset < 0:
-        # Avoid negating Int.MIN or adding it to an unsigned quantity.
+        # Avoid negating Int.min or adding it to an unsigned quantity.
         start = 0 if offset < -len(rows) else len(rows) + offset
     var count = len(rows) - start if length == -1 else min(
         length, len(rows) - start

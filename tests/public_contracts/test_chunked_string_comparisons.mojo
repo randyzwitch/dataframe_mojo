@@ -67,7 +67,7 @@ def _master(
         codes.append(UInt32((row + phase) % 16))
         if views:
             if present:
-                builder.append(StringSlice(value))
+                builder.append(StringSpan(value))
             else:
                 builder.append_null()
     var column = StringColumn(values) if dense else StringColumn(values, valid)

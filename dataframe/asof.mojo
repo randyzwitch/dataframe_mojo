@@ -53,10 +53,10 @@ def _tolerance(
         floating = scalar._float
         if floating != floating or floating < 0:
             raise Error("join_asof tolerance must be nonnegative and not NaN")
-        # No supported key can have an integer distance above UInt64.MAX.
+        # No supported key can have an integer distance above UInt64.max.
         integer = (
-            Int128(UInt64.MAX) if floating
-            >= Float64(UInt64.MAX) else floating.cast[DType.int128]()
+            Int128(UInt64.max) if floating
+            >= Float64(UInt64.max) else floating.cast[DType.int128]()
         )
     else:
         raise Error("join_asof tolerance must be numeric or a Duration")

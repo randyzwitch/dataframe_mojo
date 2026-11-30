@@ -54,7 +54,7 @@ def test_selection_batch_rejects_invalid_maps_before_submission() raises:
     with assert_raises(contains="mapping"):
         batch.validate()
     batch.lists[1] = 1
-    batch.starts[0] = Int.MAX
+    batch.starts[0] = Int.max
     with assert_raises(contains="outside"):
         batch.validate()
     batch.starts[0] = 0

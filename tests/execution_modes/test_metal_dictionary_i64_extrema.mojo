@@ -27,11 +27,11 @@ def test_dictionary_i64_extrema_cross_word_ties_and_independent_spans() raises:
         -3 * unit + 7,
         -3 * unit + 2,
         -unit,
-        Int64.MIN,
-        Int64.MAX,
-        Int64.MAX,
+        Int64.min,
+        Int64.max,
+        Int64.max,
         0,
-        Int64.MIN,
+        Int64.min,
         15,
     ]
     # Winners for key 0 sit in different spans. Its largest unsigned low
@@ -171,11 +171,11 @@ def test_dictionary_i64_extrema_cross_word_ties_and_independent_spans() raises:
                         )
                         assert_equal(
                             output.get(1).int64(),
-                            Int64.MIN if min_first else Int64.MAX,
+                            Int64.min if min_first else Int64.max,
                         )
-                        assert_equal(output.get(2).int64(), Int64.MAX)
+                        assert_equal(output.get(2).int64(), Int64.max)
                         assert_true(output.get(3).is_null())
-                        assert_equal(output.get(4).int64(), Int64.MIN)
+                        assert_equal(output.get(4).int64(), Int64.min)
                         assert_true(obs[].completed_launches.load() >= 2)
                         if wrap:
                             assert_equal(obs[].upload_bytes.load(), Int64(0))

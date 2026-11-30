@@ -455,7 +455,6 @@ struct RangeJoinSink(Movable, Rounds):
         """The point side's sorted keys, and the count round over the
         interval side's rows."""
         var side = 0 if self.point_left else 1
-        ref keys = self.left_keys if self.point_left else self.right_keys
         var count = len(self.sorted_rows[side])
         self.points_int = List[Int64](length=count, fill=0)
         # The keys in sorted order, a range of positions a task.

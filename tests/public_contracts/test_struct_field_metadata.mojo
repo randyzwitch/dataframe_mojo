@@ -43,7 +43,7 @@ def _source() raises -> DataFrame:
     ]
     var value = Series(
         "value",
-        Column[Int64]([7, Int64.MAX, 11, 13], [True, True, False, True]),
+        Column[Int64]([7, Int64.max, 11, 13], [True, True, False, True]),
     )
     value._field_metadata = ArcPointer(metadata^)
     var fields: List[Series] = [value^]
@@ -113,7 +113,7 @@ def test_struct_field_metadata_empty_batched_nullable_and_computed_roots() raise
     assert_equal(running.item(3, "running").int64(), Int64(20))
     # Reserving/appending the metadata seed must not mutate shared inputs.
     assert_equal(child.int64()._get(0), Int64(7))
-    assert_equal(child.int64()._get(1), Int64.MAX)
+    assert_equal(child.int64()._get(1), Int64.max)
     assert_false(child.int64()._valid(2))
     assert_equal(child.int64()._get(3), Int64(13))
 
@@ -251,7 +251,7 @@ def test_struct_field_identity_cast_metadata_empty_batched_masks_and_computed() 
     assert_true(running.item(1, "running").is_null())
     assert_true(running.item(2, "running").is_null())
     assert_equal(running.item(3, "running").int64(), Int64(20))
-    assert_equal(child.int64()._get(1), Int64.MAX)
+    assert_equal(child.int64()._get(1), Int64.max)
     assert_false(child.int64()._valid(2))
 
 

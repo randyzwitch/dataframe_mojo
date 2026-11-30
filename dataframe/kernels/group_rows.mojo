@@ -31,7 +31,7 @@ def wide_row_indices(height: Int) -> Bool:
     row count, so the narrow type holds every index only while the count
     itself fits in 32 bits. The choice follows the input's actual row
     count, not a size picked for speed."""
-    return UInt64(height) > UInt64(UInt32.MAX)
+    return UInt64(height) > UInt64(UInt32.max)
 
 
 struct GroupRows(Copyable, Movable):

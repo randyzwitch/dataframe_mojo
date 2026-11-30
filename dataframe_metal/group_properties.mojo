@@ -264,7 +264,7 @@ def sample_group_stride_reuse(
         columns.append(frame.column(name))
     var repeated = 0
     var random = Random(seed=0xBADC0FFEE)
-    for i in range(128):
+    for _ in range(128):
         var draw = random.step()
         var value = (UInt64(draw[0]) << 32) | UInt64(draw[1])
         var row = Int(value % UInt64(frame.height() - stride))

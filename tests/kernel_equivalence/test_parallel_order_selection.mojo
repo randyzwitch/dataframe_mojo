@@ -47,7 +47,7 @@ def topk_frame(n: Int, groups: Int, offset: Int = 7) raises -> DataFrame:
     var ids = List[Int64]()
     for row in range(n + offset):
         var present = parallel_present(row)
-        values.append(parallel_value(row) if present else Float64.MAX)
+        values.append(parallel_value(row) if present else Float64.max)
         valid.append(present)
         keys.append(Int64(row % groups))
         key_valid.append(row % 97 != 3)
@@ -189,7 +189,7 @@ def test_partition_top_k_through_the_aggregate_table_matches_scalar_memberships(
 def test_partition_top_k_limit_extremes_and_shape_fallbacks_are_explicit() raises:
     var setting = WorkerSetting(1)
     var source = topk_frame(65, 4)
-    for limit in [Int64.MIN, Int64(-1), Int64(0), Int64(1), Int64.MAX]:
+    for limit in [Int64.min, Int64(-1), Int64(0), Int64(1), Int64.max]:
         for strict in [False, True]:
             for descending in [False, True]:
                 check_topk(source, 4, limit, strict, descending)

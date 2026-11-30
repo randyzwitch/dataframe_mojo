@@ -34,7 +34,7 @@ def initialize_general_groups[
                 (index - layout.states_offset()) % layout.value_words
             )
         elif index >= layout.first_offset() and index < layout.rows_offset():
-            scratch[unsafe_offset=index] = UInt32.MAX
+            scratch[unsafe_offset=index] = UInt32.max
         else:
             scratch[unsafe_offset=index] = 0
 
@@ -242,7 +242,7 @@ def resolve_general_int64[
                 var ticket = states[
                     unsafe_offset=index * layout.value_words + 4 + side
                 ]
-                if ticket != UInt32.MAX:
+                if ticket != UInt32.max:
                     var value = group_value[False, cases, simple_cases](
                         metadata,
                         field,

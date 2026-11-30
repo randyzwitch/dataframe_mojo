@@ -76,10 +76,10 @@ def _reference(rows: Int, nulls: Bool, mode: Int) raises -> DataFrame:
     var discount = Float64(0)
     var quantity_count = Int64(0)
     var sales_count = Int64(0)
-    var low = Int32.MAX
-    var high = Int32.MIN
-    var product_low = Float32.MAX_FINITE
-    var product_high = -Float32.MAX_FINITE
+    var low = Int32.max
+    var high = Int32.min
+    var product_low = Float32.max_finite
+    var product_high = -Float32.max_finite
     for row in range(32):
         var weight = Int64(rows // 32 + Int(row < rows % 32))
         var p = row % 4 != 0 and (not nulls or row % 16 != 5)

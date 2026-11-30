@@ -3426,8 +3426,8 @@ struct DataFrame(Copyable, Sized, Writable):
             comptime D = NUMERIC_DTYPES[k]
             comptime if D.is_integral():
                 if physical == DataType.of(D):
-                    var low = lit(Scalar[D].MIN)
-                    var high = lit(Scalar[D].MAX)
+                    var low = lit(Scalar[D].min)
+                    var high = lit(Scalar[D].max)
                     var value = (
                         when(mean >= high.cast(DataType.FLOAT64))
                         .then(high)

@@ -44,7 +44,7 @@ struct CardinalitySketch(Copyable, Movable):
         var estimate = (0.7213 / (1.0 + 1.079 / m)) * m * m / sum
         if estimate <= 2.5 * m and zeros > 0:
             estimate = m * log(m / Float64(zeros))
-        return max(1, Int(min(Float64(UInt32.MAX), estimate + 0.5)))
+        return max(1, Int(min(Float64(UInt32.max), estimate + 0.5)))
 
 
 @always_inline

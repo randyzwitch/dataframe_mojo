@@ -31,7 +31,7 @@ def _payload[
     var chunk = 0
     var start = 0
     for i in range(n):
-        if tickets[i] == UInt32.MAX:
+        if tickets[i] == UInt32.max:
             continue
         var row = Int(tickets[i])
         if row >= total:
@@ -99,27 +99,25 @@ def finish_ordered(
             valid.reserve(len(slots))
         for slot in slots:
             var at = (slot * len(plan.fields) + output.field) * 8
-            var ticket = UInt32.MAX
+            var ticket = UInt32.max
             if final:
                 ticket = ordered_ticket_row(
                     final[at + ordered_side(output.op)], output.op
                 )
             if indexed:
-                if ticket != UInt32.MAX and Int(ticket) >= frame.height():
+                if ticket != UInt32.max and Int(ticket) >= frame.height():
                     raise Error(
                         "Metal ordered ticket is outside its native input"
                     )
-                valid.append(ticket != UInt32.MAX)
+                valid.append(ticket != UInt32.max)
                 tickets.append(
                     final[at + 4 + Int(output.op == ARG_MAX)] if ticket
-                    != UInt32.MAX else UInt32(0)
+                    != UInt32.max else UInt32(0)
                 )
             else:
                 tickets.append(ticket)
         if indexed:
-            columns.append(
-                Series(output.name, Column[UInt32](tickets^, valid^))
-            )
+            columns.append(Series(output.name, Column[UInt32](tickets^, valid)))
             continue
         var source = frame.column(field.column)
         if field.dtype == DataType.INT32:

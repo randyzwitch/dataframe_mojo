@@ -286,7 +286,7 @@ def _numeric(kind: Int) -> Bool:
     return kind == 45 or (kind >= 48 and kind <= 57)
 
 
-def _int128(text: StringSlice) raises -> Int128:
+def _int128(text: StringSpan) raises -> Int128:
     var data = text.as_bytes()
     var negative = data[0] == 45
     var at = Int(negative)
@@ -348,7 +348,7 @@ def _number[
         return (Scalar[D](0), False)
 
 
-def _decimal_text(text: StringSlice, dtype: DataType) raises -> Int128:
+def _decimal_text(text: StringSpan, dtype: DataType) raises -> Int128:
     var bytes = text.as_bytes()
     var n = len(bytes)
     var at = 0

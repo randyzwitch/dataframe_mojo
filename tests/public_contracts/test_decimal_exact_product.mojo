@@ -94,7 +94,7 @@ def test_decimal_exact_product_precision_and_mask() raises:
 
 def test_decimal_product_physical_values_check_result_before_narrowing() raises:
     for nullable in [False, True]:
-        for raw in [Int64(99), Int64.MAX]:
+        for raw in [Int64(99), Int64.max]:
             var source = DataFrame(
                 [
                     Series(

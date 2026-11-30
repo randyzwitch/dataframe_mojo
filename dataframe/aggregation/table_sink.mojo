@@ -417,7 +417,7 @@ struct TableSinkInputs(Movable):
                                 Int(Pointer(to=dictionary)),
                                 0,
                                 0,
-                                UInt64.MAX,
+                                UInt64.max,
                             )
                         )
                         continue
@@ -834,7 +834,7 @@ struct TopRowsRounds(Movable, Rounds):
         self.stage = 0
         self.rows = List[Int]()
 
-    def __del__(deinit self):
+    def __deinit__(deinit self):
         if self.cursor.address != 0:
             self.cursor.free()
 

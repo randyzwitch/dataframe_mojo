@@ -194,7 +194,7 @@ def test_metal_dense_pair_domain_and_wide_sums() raises:
     var matched = plan_dictionary_group(plan)
     assert_true(matched.value().dense_dictionary(4))
     assert_false(matched.value().dense_dictionary(0))
-    assert_false(matched.value().dense_dictionary(Int(Int32.MAX)))
+    assert_false(matched.value().dense_dictionary(Int(Int32.max)))
     labels.append("outside")
     var wider = frame.with_column(
         _coded_key("a", labels, [1, 1, 1, 0], [True, True, True, True])
@@ -217,7 +217,7 @@ def test_metal_dense_pair_domain_and_wide_sums() raises:
             )
         )
         for negative in [False, True]:
-            var boundary = Int64.MIN if negative else Int64.MAX
+            var boundary = Int64.min if negative else Int64.max
             var delta = Int64(-1) if negative else Int64(1)
             var bad = frame.with_column(
                 Series("v", Column[Int64]([boundary, delta, 0, 0]))
@@ -232,7 +232,7 @@ def test_metal_dense_pair_domain_and_wide_sums() raises:
                     "v",
                     Column[Int32](
                         [
-                            Int32.MIN if negative else Int32.MAX,
+                            Int32.min if negative else Int32.max,
                             Int32(delta),
                             0,
                             0,
@@ -342,7 +342,7 @@ def test_single_dictionary_sum_combines_full_width_addends_without_overflow() ra
         var valid = List[Bool](length=129, fill=True)
         var values = List[Int64](capacity=129)
         for row in range(128):
-            values.append(Int64.MAX if row < 64 else -Int64.MAX)
+            values.append(Int64.max if row < 64 else -Int64.max)
         values.append(17)
         var key = _coded_key("key", ["hot"], keys^, valid^)
         var frame = DataFrame([key^, Series("v", Column[Int64](values^))])
@@ -577,7 +577,7 @@ def test_metal_dictionary_counts_and_fused_sums() raises:
             DataFrame(
                 [
                     k2^,
-                    Series("v", Column[Int64]([Int64.MAX, 1])),
+                    Series("v", Column[Int64]([Int64.max, 1])),
                 ]
             )
             .lazy()
@@ -646,7 +646,7 @@ def test_dictionary_fused_sparse_state_projection() raises:
             Series(
                 "v",
                 Column[Int64](
-                    [Int64.MAX, 2, 3, -Int64.MAX, -1, 9],
+                    [Int64.max, 2, 3, -Int64.max, -1, 9],
                     [True, True, False, True, True, False],
                 ),
             ),

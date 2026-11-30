@@ -68,7 +68,7 @@ def _gather_keys[D: DType](source: Series, indices: List[Int]) raises -> Series:
         return Series(source.name(), Column[Scalar[D]](List[Scalar[D]]()))
     if len(parts) == 1:
         return parts.pop()
-    return Series._from_chunks(parts^).rechunk()
+    return Series._from_chunks(parts).rechunk()
 
 
 def finish_grouped(
@@ -168,8 +168,8 @@ def append_group_values(
             var special = UInt32(0)
             var least = 512
             var greatest = 0
-            var minimum = Int64.MAX
-            var maximum = Int64.MIN
+            var minimum = Int64.max
+            var maximum = Int64.min
             var numeric = 0
             var dtype = bundle.fields[field].dtype
             for block in range(blocks):
@@ -223,7 +223,7 @@ def append_group_values(
                         )
                         numeric += Int(states[at + 7])
                     elif dtype == DataType.INT64 and count:
-                        if states[at + 4] != UInt32.MAX:
+                        if states[at + 4] != UInt32.max:
                             minimum = min(minimum, resolved[index * 2])
                             maximum = max(maximum, resolved[index * 2 + 1])
                             numeric += count

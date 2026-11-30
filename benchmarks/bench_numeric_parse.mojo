@@ -16,7 +16,7 @@ def timed(fields: List[String]) raises -> Int:
     var total = Float64(0)
     var start = monotonic()
     for i in range(ITERATIONS):
-        total += parse_float64(StringSlice(fields[i & 15]))
+        total += parse_float64(StringSpan(fields[i & 15]))
     var elapsed = monotonic() - start
     if total == Float64(0):
         raise Error("unexpected checksum")

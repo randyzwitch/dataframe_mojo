@@ -25,7 +25,7 @@ from dataframe.storage.column import (
 comptime STRING_VIEW_INLINE_BYTES = 12
 comptime STRING_VIEW_DEFAULT_BLOCK_SIZE = 8 * 1024
 comptime STRING_VIEW_MAX_EXP_BLOCK_SIZE = 16 * 1024 * 1024
-comptime _STRING_VIEW_BUFFER_LIMIT = Int(Int32.MAX)
+comptime _STRING_VIEW_BUFFER_LIMIT = Int(Int32.max)
 
 
 @fieldwise_init
@@ -284,7 +284,7 @@ struct StringViewStorage(Copyable, Sized):
         return self._length - _count_valid(self._bits[], 0, self._length)
 
     @always_inline
-    def _get_unchecked(self, row: Int) -> StringSlice[ImmutAnyOrigin]:
+    def _get_unchecked(self, row: Int) -> StringSpan[ImmutAnyOrigin]:
         """Borrow row bytes without a bounds check or payload copy."""
         var at = self._descriptor(row)
         var view = self._views[].unsafe_ptr()[unsafe_offset=at].copy()
@@ -294,7 +294,7 @@ struct StringViewStorage(Copyable, Sized):
             # the last three words exactly as Arrow's repr(C) View does.
             var start = self._views[].unsafe_ptr().unsafe_offset(at)
             var bytes = start.unsafe_bitcast[UInt8]().unsafe_offset(4)
-            return StringSlice[ImmutAnyOrigin](
+            return StringSpan[ImmutAnyOrigin](
                 unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                     unsafe_ptr=bytes.unsafe_mut_cast[
                         False
@@ -305,7 +305,7 @@ struct StringViewStorage(Copyable, Sized):
         # The storage already owns this immutable block. Borrowing avoids
         # an atomic Arc retain/release on every long-string read.
         ref buffer = self._buffers[][Int(view.buffer_index)]
-        return StringSlice[ImmutAnyOrigin](
+        return StringSpan[ImmutAnyOrigin](
             unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                 unsafe_ptr=buffer[]
                 .unsafe_ptr()
@@ -316,7 +316,7 @@ struct StringViewStorage(Copyable, Sized):
             )
         )
 
-    def get(self, row: Int) raises -> StringSlice[ImmutAnyOrigin]:
+    def get(self, row: Int) raises -> StringSpan[ImmutAnyOrigin]:
         if row < 0 or row >= self._length:
             raise Error("string view row index out of bounds")
         return self._get_unchecked(row)
@@ -653,7 +653,7 @@ struct StringViewBuilder(Movable):
     def _push_value_into_buffer(
         mut self, bytes: Span[UInt8, ImmutAnyOrigin]
     ) -> StringView:
-        assert len(bytes) <= Int(UInt32.MAX)
+        assert len(bytes) <= Int(UInt32.max)
         if len(bytes) <= STRING_VIEW_INLINE_BYTES:
             return _inline_view(bytes)
 
@@ -669,7 +669,7 @@ struct StringViewBuilder(Movable):
         self._in_progress.extend(bytes)
         return _external_view(bytes, index, offset)
 
-    def append(mut self, text: StringSlice):
+    def append(mut self, text: StringSpan):
         var input = text.as_bytes()
         var bytes = Span[UInt8, ImmutAnyOrigin](
             unsafe_ptr=input.unsafe_ptr()

@@ -48,7 +48,7 @@ def test_parallel_whole_row_unique_no_aggregate_route_preserves_complete_null_na
         var fc = set_float_class(row)
         var sc = set_text_class(row)
         var bc = row % 3
-        ints.append(Int64(row % 17) if ic < 17 else Int64.MAX)
+        ints.append(Int64(row % 17) if ic < 17 else Int64.max)
         iv.append(ic < 17)
         floats.append(
             (-Float64(0) if row % 7 == 0 else Float64(0)) if fc
@@ -56,7 +56,7 @@ def test_parallel_whole_row_unique_no_aggregate_route_preserves_complete_null_na
             == 1 else Float64(-1) if fc
             == 2 else Float64(0) / Float64(0) if fc
             == 3 else Float64(1) / Float64(0) if fc
-            == 4 else Float64.MAX
+            == 4 else Float64.max
         )
         fv.append(fc < 5)
         words.append(set_literal_text(row % 4))

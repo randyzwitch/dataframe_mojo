@@ -1,6 +1,6 @@
 """Mergeable reduction states, independent of execution scheduling.
 
-At most Int.MAX Int64 inputs fit exactly in a signed 128-bit accumulator.
+At most Int.max Int64 inputs fit exactly in a signed 128-bit accumulator.
 This allows arbitrary partitions and merge trees without intermediate overflow.
 """
 from std.collections import Optional

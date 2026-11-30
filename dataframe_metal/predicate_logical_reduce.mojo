@@ -64,7 +64,7 @@ def execute_predicate_logical(
         var timings = HandoffTimings()
         if frame.height() == 0:
             return (finish_predicate_logical(plan, 0, nt, nf), timings^)
-        if frame.height() >= Int(Int32.MAX):
+        if frame.height() >= Int(Int32.max):
             raise Error(
                 "Metal predicate logical reduction requires fewer than2**31 rows"
             )
@@ -150,7 +150,7 @@ def execute_predicate_logical(
             blocks.append(count)
             segments.append(segment^)
             consumed += length
-        if partial_words > Int(UInt32.MAX):
+        if partial_words > Int(UInt32.max):
             raise Error("Metal logical partial state exceeds its offset range")
         var metadata_words = 2 + fields * 2 + predicate_words(plan.selection)
         for field in range(fields):
@@ -161,7 +161,7 @@ def execute_predicate_logical(
             scope, partial_words * 4 + len(segments) * metadata_words * 8
         )
         var output = ctx.enqueue_create_buffer[DType.uint32](partial_words)
-        var host = List[UInt32](length=partial_words, fill=UInt32.MAX)
+        var host = List[UInt32](length=partial_words, fill=UInt32.max)
         var metadata = List[DeviceBuffer[DType.uint64]]()
         var host_metadata = List[List[UInt64]]()
         var at = 0

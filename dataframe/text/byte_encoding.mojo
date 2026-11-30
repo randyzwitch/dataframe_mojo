@@ -6,7 +6,7 @@ comptime _HEX = "0123456789abcdef"
 
 def encode_bytes(row: Span[UInt8, _], hex: Bool, mut out: List[UInt8]):
     """Append one byte span as hex/base64 without materializing a column."""
-    var hex_digits = StringSlice(_HEX).as_bytes()
+    var hex_digits = StringSpan(_HEX).as_bytes()
     var data = row.unsafe_ptr()
     if hex:
         for b in range(len(row)):

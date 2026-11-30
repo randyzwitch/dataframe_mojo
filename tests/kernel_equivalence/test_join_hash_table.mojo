@@ -36,7 +36,7 @@ def test_partitioned_build_keeps_every_duplicate_null_and_row() raises:
         100002,
         Int64(domain - 1),
         Int64(domain),
-        Int64.MAX,
+        Int64.max,
         -1,
         5,
     ]
@@ -221,7 +221,7 @@ def test_build_strings_stay_valid_after_the_build_frame_is_gone() raises:
             keys.append("key-number-" + String(i) + "-long")
             texts.append("payload string " + String(i * 7) + " past inline")
             valid.append(i % 11 != 4)
-            views.append(StringSlice("view value " + String(i) + " is long"))
+            views.append(StringSpan("view value " + String(i) + " is long"))
         var build = DataFrame(
             [
                 Series("k", StringColumn(keys^)),

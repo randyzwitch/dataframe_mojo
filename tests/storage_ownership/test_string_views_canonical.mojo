@@ -86,7 +86,7 @@ def strings(views: Bool, salt: Int) raises -> Series:
     var builder = StringViewBuilder(ROWS)
     for row in range(ROWS):
         if valid[row]:
-            builder.append(StringSlice(values[row]))
+            builder.append(StringSpan(values[row]))
         else:
             builder.append_null()
     return Series("s", StringColumn(builder^.finish()))

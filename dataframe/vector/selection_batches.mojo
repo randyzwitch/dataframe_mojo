@@ -92,7 +92,7 @@ struct SelectionBatches(Movable):
         self.fallback = None
 
     def append(mut self, var batch: SelectionBatch) raises:
-        if batch.count < 0 or batch.count > Int.MAX - self.rows:
+        if batch.count < 0 or batch.count > Int.max - self.rows:
             raise Error("selection batch cardinality overflow")
         self.rows += batch.count
         self.batches.append(batch^)
@@ -120,7 +120,7 @@ struct SelectionBatches(Movable):
                     raise Error(
                         "selection batch column type differs from its schema"
                     )
-            if batch.count > Int.MAX - rows:
+            if batch.count > Int.max - rows:
                 raise Error("selection batch cardinality overflow")
             rows += batch.count
         if rows != self.rows:

@@ -13,7 +13,7 @@ from dataframe.json.reader import (
 from dataframe.json.number import validate_json_numbers
 
 
-def _unhex(text: StringSlice) -> String:
+def _unhex(text: StringSpan) -> String:
     var data = text.as_bytes()
     var out = List[UInt8](capacity=len(data) // 2)
     for i in range(0, len(data), 2):

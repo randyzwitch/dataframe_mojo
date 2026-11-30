@@ -60,8 +60,8 @@ def _numeric_distinct[D: DType](rows: Int) raises:
             payload.append(
                 Scalar[D](0) if cls
                 == 0 else Scalar[D](1) if cls
-                == 1 else Scalar[D].MAX if cls
-                == 2 else Scalar[D].MIN
+                == 1 else Scalar[D].max if cls
+                == 2 else Scalar[D].min
             )
             # Unsigned MIN equals zero, so its canonical class is zero.
             comptime if D.is_unsigned():
@@ -108,7 +108,7 @@ def test_table_distinct_compares_native_view_string_bytes_across_pieces_and_coun
                 == 1 else "a common prefix extending beyond inline storage:"
                 + String(cls)
             )
-            builder.append(StringSlice(text))
+            builder.append(StringSpan(text))
         else:
             builder.append_null()
         labels.append(row % 1031)
@@ -147,8 +147,8 @@ struct HashStats(Copyable, Movable):
         self.rows = 0
         self.count = 0
         self.total = 0
-        self.least = Int64.MAX
-        self.most = Int64.MIN
+        self.least = Int64.max
+        self.most = Int64.min
         self.float_count = 0
         self.float_total = 0
         self.float_least = Float64("inf")

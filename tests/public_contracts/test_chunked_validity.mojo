@@ -1029,8 +1029,8 @@ def test_validity_results_own_buffers_after_sources_are_destroyed() raises:
 
 
 def _integer_extremes[D: DType]() raises:
-    var low = Scalar[D].MIN
-    var high = Scalar[D].MAX
+    var low = Scalar[D].min
+    var high = Scalar[D].max
     var av: List[Bool] = [True, True, True, False, False]
     var bv: List[Bool] = [True, True, True, True, False]
     var flat_a = Series("x", Column[Scalar[D]]([low, high, 1, high, low], av))
@@ -1065,12 +1065,12 @@ def test_missing_comparisons_preserve_full_integer_precision() raises:
         comptime if D.is_integral():
             _integer_extremes[D]()
     var a = _pieces(
-        Series("x", Column[UInt64]([UInt64(9007199254740992), UInt64.MAX, 7])),
+        Series("x", Column[UInt64]([UInt64(9007199254740992), UInt64.max, 7])),
         [1, 2],
     )
     var b = _pieces(
         Series(
-            "x", Column[UInt64]([UInt64(9007199254740993), UInt64.MAX - 1, 7])
+            "x", Column[UInt64]([UInt64(9007199254740993), UInt64.max - 1, 7])
         ),
         [2, 1],
     )

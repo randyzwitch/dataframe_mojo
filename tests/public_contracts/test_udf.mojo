@@ -94,7 +94,7 @@ def _select(
 
 
 # A null in `_ints` and `_check`.
-comptime N = Int64.MIN
+comptime N = Int64.min
 
 
 def _ints(frame: DataFrame, name: String) raises -> List[Int64]:

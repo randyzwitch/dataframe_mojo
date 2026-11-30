@@ -477,7 +477,7 @@ struct LimitBound(ImplicitlyCopyable, Movable):
     @staticmethod
     def new() -> LimitBound:
         var pointer = alloc(Layout[Atomic[Int64]](length=1)).unsafe_leak()
-        pointer.unsafe_write(Atomic[Int64](Int64.MAX))
+        pointer.unsafe_write(Atomic[Int64](Int64.max))
         return LimitBound(Int(pointer))
 
     @staticmethod
@@ -503,10 +503,10 @@ struct LimitBound(ImplicitlyCopyable, Movable):
         )[]
 
     def last(self) -> Int:
-        """The last morsel still needed (`Int64.MAX` while every morsel
+        """The last morsel still needed (`Int64.max` while every morsel
         may be)."""
         if self.address == 0:
-            return Int(Int64.MAX)
+            return Int(Int64.max)
         return Int(self._cell().load())
 
     def lower(self, morsel: Int):

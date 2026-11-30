@@ -115,7 +115,7 @@ def finish_global_moments_math(
         if output.op != VAR and output.op != STD:
             columns.append(ordinary.column(output.name).copy())
             continue
-        var answer = Optional[Float64]()
+        var answer: Optional[Float64]
         if sources[i] != i:
             answer = cached[sources[i]].copy()
         else:
@@ -179,7 +179,7 @@ def execute_global_moments_math(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     if frame.height() == 0:
@@ -189,8 +189,8 @@ def execute_global_moments_math(
         var extrema = List[Int64](length=nf * 4, fill=0)
         for field in range(nf):
             moments.append(List[Int128](length=28, fill=0))
-            extrema[field * 4] = Int64.MAX
-            extrema[field * 4 + 1] = Int64.MIN
+            extrema[field * 4] = Int64.max
+            extrema[field * 4 + 1] = Int64.min
         var empty = ComposedScan(
             List[Int128](length=nf, fill=0),
             List[Float64](length=nf, fill=0),

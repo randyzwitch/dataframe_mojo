@@ -49,7 +49,7 @@ def _master(views: Bool, n: Int) raises -> Series:
         valid.append(present)
         if views:
             if present:
-                builder.append(StringSlice(seed[row % 16]))
+                builder.append(StringSpan(seed[row % 16]))
             else:
                 builder.append_null()
     if views:

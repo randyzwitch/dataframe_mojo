@@ -40,8 +40,8 @@ def _frame() raises -> DataFrame:
                 ),
             ),
             Series("g", Column[Int64]([1, 2, 1, 2])),
-            Series("i", Column[Int64]([-1, 2, 3, Int64.MIN])),
-            Series("u", Column[UInt64]([UInt64.MAX, 1, 2, 3])),
+            Series("i", Column[Int64]([-1, 2, 3, Int64.min])),
+            Series("u", Column[UInt64]([UInt64.max, 1, 2, 3])),
         ]
     )
 
@@ -126,11 +126,11 @@ def test_int128_arithmetic_eager_and_lazy() raises:
 def test_int128_overflow_raises() raises:
     var top = DataFrame(
         [
-            Series("h", Column[Int128]([Int128.MAX, Int128.MIN])),
+            Series("h", Column[Int128]([Int128.max, Int128.min])),
             Series("one", Column[Int128]([1, 1])),
         ]
     )
-    var pair = DataFrame([Series("h", Column[Int128]([Int128.MAX, 2]))])
+    var pair = DataFrame([Series("h", Column[Int128]([Int128.max, 2]))])
     for lazy in [False, True]:
         with assert_raises(contains="overflow"):
             _ = _run(top, [col("h").head(1) + col("one").head(1)], lazy)
@@ -155,7 +155,7 @@ def test_int128_overflow_raises() raises:
 
 
 def test_uint64_beside_signed_promotes_to_int128() raises:
-    # -1 + UInt64.MAX needs 65 bits; the result type holds it exactly.
+    # -1 + UInt64.max needs 65 bits; the result type holds it exactly.
     var frame = _frame()
     for lazy in [False, True]:
         var out = _run(
@@ -181,12 +181,12 @@ def test_uint64_beside_signed_promotes_to_int128() raises:
         assert_true(out.column("float").dtype() == DataType.FLOAT64)
         assert_true(out.column("branch").dtype() == DataType.INT128)
         assert_equal(
-            _int128(out, 0, "add"), Int128(UInt64.MAX.cast[DType.int128]() - 1)
+            _int128(out, 0, "add"), Int128(UInt64.max.cast[DType.int128]() - 1)
         )
-        assert_equal(_int128(out, 0, "mul"), -UInt64.MAX.cast[DType.int128]())
+        assert_equal(_int128(out, 0, "mul"), -UInt64.max.cast[DType.int128]())
         assert_equal(
             _int128(out, 3, "mul"),
-            Int128(Int64.MIN) * Int128(3),
+            Int128(Int64.min) * Int128(3),
         )
         assert_true(out.item(0, "lt").bool())
         assert_equal(_int128(out, 1, "branch"), Int128(1))
@@ -215,13 +215,13 @@ def test_int128_casts() raises:
             out.item(0, "text").string(), "1267650600228229401496703205383"
         )
         assert_equal(out.item(0, "f64").float64(), Float64(_big()))
-        assert_equal(_int128(out, 3, "from_i64"), Int128(Int64.MIN))
+        assert_equal(_int128(out, 3, "from_i64"), Int128(Int64.min))
         assert_equal(
-            _int128(out, 0, "from_u64"), UInt64.MAX.cast[DType.int128]()
+            _int128(out, 0, "from_u64"), UInt64.max.cast[DType.int128]()
         )
         assert_true(out.item(0, "narrow").is_null())
         assert_equal(out.item(1, "narrow").int64(), -3)
-        assert_equal(_int128(out, 0, "parsed"), Int128.MIN)
+        assert_equal(_int128(out, 0, "parsed"), Int128.min)
         assert_equal(
             _int128(out, 0, "from_float"), Float64(2.5e30).cast[DType.int128]()
         )
@@ -345,18 +345,18 @@ def test_int128_join_keys_and_concat() raises:
         assert_equal(joined.item(1, "b").int64(), 20)
     # Int64 and UInt64 stack as Int128, which holds both.
     var a = DataFrame([Series("x", Column[Int64]([-1]))])
-    var b = DataFrame([Series("x", Column[UInt64]([UInt64.MAX]))])
+    var b = DataFrame([Series("x", Column[UInt64]([UInt64.max]))])
     var stacked = concat([a.copy(), b.copy()])
     assert_true(stacked.column("x").dtype() == DataType.INT128)
     assert_equal(_int128(stacked, 0, "x"), Int128(-1))
-    assert_equal(_int128(stacked, 1, "x"), UInt64.MAX.cast[DType.int128]())
+    assert_equal(_int128(stacked, 1, "x"), UInt64.max.cast[DType.int128]())
     var lazy_stacked = concat([a.lazy(), b.lazy()]).collect()
     assert_true(lazy_stacked.column("x").dtype() == DataType.INT128)
     # Int64 and UInt64 join keys match by value through Int128.
     var signed = DataFrame([Series("k", Column[Int64]([-1, 7]))])
     var unsigned = DataFrame(
         [
-            Series("k", Column[UInt64]([7, UInt64.MAX])),
+            Series("k", Column[UInt64]([7, UInt64.max])),
             Series("v", Column[Int64]([70, 1])),
         ]
     )

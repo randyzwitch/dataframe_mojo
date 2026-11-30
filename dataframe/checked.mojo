@@ -4,7 +4,7 @@ from std.sys.intrinsics import llvm_intrinsic, _RegisterPackType
 
 @always_inline
 def add[message: StaticString](a: Int64, b: Int64) raises -> Int64:
-    if (b > 0 and a > Int64.MAX - b) or (b < 0 and a < Int64.MIN - b):
+    if (b > 0 and a > Int64.max - b) or (b < 0 and a < Int64.min - b):
         raise Error(message)
     return a + b
 
@@ -12,7 +12,7 @@ def add[message: StaticString](a: Int64, b: Int64) raises -> Int64:
 @always_inline
 def sub[message: StaticString](a: Int64, b: Int64) raises -> Int64:
     # Test the difference directly: negating MIN would itself overflow.
-    if (b > 0 and a < Int64.MIN + b) or (b < 0 and a > Int64.MAX + b):
+    if (b > 0 and a < Int64.min + b) or (b < 0 and a > Int64.max + b):
         raise Error(message)
     return a - b
 

@@ -44,7 +44,7 @@ def _frame() raises -> DataFrame:
         price_valid.append(row % 11 != 3)
         units.append(Int64((row * 13) % 97) - 40)
         amount.append(Int64(row % 1000) * 7 - 2000)
-        big.append(Int64.MAX // 2 if q == 7 else Int64(row))
+        big.append(Int64.max // 2 if q == 7 else Int64(row))
     var amounts = Series("amount", Column[Int64](amount^)).cast(
         DataType.decimal(12, 2, 64)
     )

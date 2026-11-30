@@ -140,10 +140,10 @@ def test_native_extrema_integer_boundaries_and_four_distinct_fields() raises:
     _ = require_metal()
     var frame = DataFrame(
         [
-            Series("i", Column[Int32]([Int32.MIN, Int32.MAX, 0])),
-            Series("l", Column[Int64]([Int64.MIN, Int64.MAX, 0])),
+            Series("i", Column[Int32]([Int32.min, Int32.max, 0])),
+            Series("l", Column[Int64]([Int64.min, Int64.max, 0])),
             Series("f", Column[Float32]([-1, 1, 0])),
-            Series("j", Column[Int64]([Int64.MAX, Int64.MIN, 0])),
+            Series("j", Column[Int64]([Int64.max, Int64.min, 0])),
         ]
     )
     var query = frame.lazy().select_exprs(
@@ -545,8 +545,8 @@ def test_mixed_aggregate_empty_null_min_count_and_integer_overflow() raises:
             )
     var frame = DataFrame(
         [
-            Series("i", Column[Int32]([Int32.MAX, Int32.MAX])),
-            Series("l", Column[Int64]([Int64.MIN, Int64.MAX])),
+            Series("i", Column[Int32]([Int32.max, Int32.max])),
+            Series("l", Column[Int64]([Int64.min, Int64.max])),
         ]
     )
     var means = frame.lazy().select_exprs(
@@ -972,8 +972,8 @@ def test_arithmetic_extrema_overflow_masks_underflow_and_ieee_adjudication() rai
     var runtime = require_metal()
     var boundary = DataFrame(
         [
-            Series("i", Column[Int32]([Int32.MAX, Int32.MIN])),
-            Series("l", Column[Int64]([Int64.MAX, Int64.MIN])),
+            Series("i", Column[Int32]([Int32.max, Int32.min])),
+            Series("l", Column[Int64]([Int64.max, Int64.min])),
         ]
     )
     for name in ["i", "l"]:
@@ -981,21 +981,21 @@ def test_arithmetic_extrema_overflow_masks_underflow_and_ieee_adjudication() rai
         with assert_raises(contains="overflow"):
             _ = execute_timed(query)
         same_outcome(query)
-    var large = DataFrame([Series("i", Column[Int32]([Int32.MAX, Int32.MAX]))])
+    var large = DataFrame([Series("i", Column[Int32]([Int32.max, Int32.max]))])
     var extrema = large.lazy().select_exprs(
         [(col("i") - 1).min().alias("lo"), (col("i") - 1).max().alias("hi")]
     )
     assert_true(execute_timed(extrema)[0].equals(extrema.collect(engine="cpu")))
     var masked = DataFrame(
         [
-            Series("i", Column[Int32]([Int32.MAX, 1])),
+            Series("i", Column[Int32]([Int32.max, 1])),
             Series("p", Column[Int32]([0, 1])),
         ]
     )
     var query = masked.lazy().filter(col("p") > 0).select((col("i") + 1).min())
     assert_true(execute_timed(query)[0].equals(query.collect(engine="cpu")))
     var invalid = DataFrame(
-        [Series("i", Column[Int32]([Int32.MAX, 1], [False, True]))]
+        [Series("i", Column[Int32]([Int32.max, 1], [False, True]))]
     )
     var safe = invalid.lazy().select((col("i") + 1).max())
     assert_true(execute_timed(safe)[0].equals(safe.collect(engine="cpu")))

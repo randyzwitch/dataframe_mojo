@@ -169,7 +169,7 @@ def _null_value[D: DType]() -> Scalar[D]:
         var zero = Scalar[D](0)
         return zero / zero
     else:
-        return Scalar[D].MIN
+        return Scalar[D].min
 
 
 # ---------------------------------------------------------------------------
@@ -1800,7 +1800,7 @@ def _node_series(
             var entry = values + 16 * i
             var size = Int(_load[DType.uint32](entry))
             builder.append(
-                StringSlice[ImmutAnyOrigin](
+                StringSpan[ImmutAnyOrigin](
                     unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                         unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
                             unsafe_from_address=string_data(entry)

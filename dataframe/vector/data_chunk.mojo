@@ -530,7 +530,7 @@ def _from_unified(
             var entry = format.data + 16 * at
             var s = Pointer[StringT, MutAnyOrigin](unsafe_from_address=entry)[]
             builder.append(
-                StringSlice[ImmutAnyOrigin](
+                StringSpan[ImmutAnyOrigin](
                     unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                         unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
                             unsafe_from_address=string_data(entry)

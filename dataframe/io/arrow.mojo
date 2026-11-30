@@ -209,7 +209,7 @@ def _metadata_length(mut address: Int) raises -> Int:
     for i in range(4):
         length |= Int(_read[UInt8](address, i)) << (8 * i)
     address += 4
-    if length > Int(Int32.MAX):
+    if length > Int(Int32.max):
         raise Error("Negative Arrow metadata length")
     return length
 
@@ -257,7 +257,7 @@ def _metadata_value(schema: ArrowSchema, key: String) raises -> String:
             # Only the requested spatial metadata is textual. Unrelated
             # application metadata may contain arbitrary binary bytes.
             result = String(
-                StringSlice(from_utf8=_span[UInt8](address, 0, length))
+                StringSpan(from_utf8=_span[UInt8](address, 0, length))
             )
             found = True
         address += length
@@ -599,7 +599,7 @@ def _fill_array(
             if not column._valid(i):
                 continue
             var day = column._get(i)
-            if day < Int64(Int32.MIN) or day > Int64(Int32.MAX):
+            if day < Int64(Int32.min) or day > Int64(Int32.max):
                 raise Error("date outside the Arrow date32 range")
             out.unsafe_offset(i).unsafe_store(Int32(day))
         state.owned.append(
@@ -953,7 +953,7 @@ def _import_storage(
     var name = _read_c_string(schema.name)
     var length = Int(array.length)
     var offset = Int(array.offset)
-    if length < 0 or offset < 0 or offset > Int.MAX - length - 7:
+    if length < 0 or offset < 0 or offset > Int.max - length - 7:
         raise Error("Arrow array length and offset are invalid")
 
     var required_buffers = (
@@ -1242,7 +1242,7 @@ def _ticks(
     return values^
 
 
-def _unit(code: StringSlice) raises -> String:
+def _unit(code: StringSpan) raises -> String:
     if code == "s":
         # Seconds are read as milliseconds (see _ticks).
         return "ms"
@@ -1306,7 +1306,7 @@ def _foreign_values[
     if base == 0:
         raise Error("Arrow array has no values buffer")
     var stride = Int(_at[T](base).unsafe_offset(1)) - base
-    if offset > Int.MAX // stride - length:
+    if offset > Int.max // stride - length:
         raise Error("Arrow buffer range overflows")
     var address = base + offset * stride
     if address % stride == 0:
@@ -1341,7 +1341,7 @@ def _import_views(
     else:
         if address == 0:
             raise Error("Arrow view array has no descriptors")
-        if offset > Int.MAX // 16 - length:
+        if offset > Int.max // 16 - length:
             raise Error("Arrow view descriptor range overflows")
         address += (offset - prefix) * 16
         if owner and address % 4 == 0:
@@ -1371,7 +1371,7 @@ def _import_views(
                 break
     for k in range(Int(array.n_buffers) - 3 if external else 0):
         var size = Int(_read[Int64](sizes, k))
-        if size < 0 or size > Int.MAX - total:
+        if size < 0 or size > Int.max - total:
             raise Error("Arrow view buffer sizes are invalid")
         var buffer_address = _buffer(array, k + 2)
         if owner:
@@ -1397,7 +1397,7 @@ def _import_views(
             # descriptors while retaining all compatible byte blocks.
             if not view.is_inline():
                 var index = Int(view.buffer_index)
-                var invalid = view.length > UInt32(Int32.MAX) or index >= len(
+                var invalid = view.length > UInt32(Int32.max) or index >= len(
                     buffers
                 )
                 if not invalid:
@@ -1407,7 +1407,7 @@ def _import_views(
                 if invalid:
                     descriptors.writable()[i] = StringView(0, 0, 0, 0)
             continue
-        if view.length > UInt32(Int32.MAX):
+        if view.length > UInt32(Int32.max):
             raise Error("Arrow view length exceeds Int32")
         if view.is_inline():
             continue

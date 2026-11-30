@@ -152,7 +152,7 @@ def scan_general_groups[
             max(1, resolved_values)
         )
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
-        var hp = List[UInt32](length=capacity, fill=UInt32.MAX)
+        var hp = List[UInt32](length=capacity, fill=UInt32.max)
         var rp = List[UInt32](length=count_words, fill=0)
         var sp = List[UInt32](length=state_words, fill=0)
         var xp = List[Int64](length=resolved_values, fill=0)

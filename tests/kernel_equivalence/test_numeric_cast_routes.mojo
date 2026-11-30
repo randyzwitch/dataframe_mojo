@@ -60,7 +60,7 @@ def test_exact_numeric_cast_eligibility_and_masked_fallback_match_independent_ty
                         values.append(
                             Scalar[S]((row * 37) % 101) if present else Scalar[
                                 S
-                            ].MAX
+                            ].max
                         )
                         valid.append(present)
                     var source = Series(
@@ -148,8 +148,8 @@ def test_integer_cast_boundaries_decline_only_on_visible_out_of_range_values_and
             for offset in [0, 7]:
                 for hidden in [False, True]:
                     var raw: List[Scalar[S]] = [
-                        Scalar[S].MIN,
-                        Scalar[S].MAX,
+                        Scalar[S].min,
+                        Scalar[S].max,
                         0,
                         1,
                     ]
@@ -161,8 +161,8 @@ def test_integer_cast_boundaries_decline_only_on_visible_out_of_range_values_and
                         var observed = not hidden or i >= 2
                         var wide = Int128(raw[i])
                         var in_range = wide >= Int128(
-                            Scalar[T].MIN
-                        ) and wide <= Int128(Scalar[T].MAX)
+                            Scalar[T].min
+                        ) and wide <= Int128(Scalar[T].max)
                         fits = fits and (not observed or in_range)
                         expected_valid.append(observed and in_range)
                         values.append(raw[i])

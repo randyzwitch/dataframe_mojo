@@ -306,7 +306,7 @@ struct _Parser(Movable):
                 raise Error("Invalid JSONPath number")
             return self.add(_expr(0, number=number))
         if (
-            StringSlice(
+            StringSpan(
                 self.text[
                     byte = self.at : self.at
                     + min(4, self.text.byte_length() - self.at)
@@ -317,7 +317,7 @@ struct _Parser(Movable):
             self.at += 4
             return self.add(_expr(2, boolean=True))
         if (
-            StringSlice(
+            StringSpan(
                 self.text[
                     byte = self.at : self.at
                     + min(5, self.text.byte_length() - self.at)
@@ -1142,7 +1142,7 @@ def _quoted(reader: JsonReader, start: Int, mut out: List[UInt8]) raises:
         if b == 117:
             var cp = cursor.escaped_codepoint()
             if cp < 32:
-                var digits = StringSlice("0123456789abcdef")
+                var digits = StringSpan("0123456789abcdef")
                 # Serde prefers the short spelling for these five controls.
                 var short = 98 if cp == 8 else (
                     102 if cp
@@ -1157,7 +1157,7 @@ def _quoted(reader: JsonReader, start: Int, mut out: List[UInt8]) raises:
                     out.append(92)
                     out.append(UInt8(short))
                 else:
-                    out.extend(StringSlice("\\u00").as_bytes())
+                    out.extend(StringSpan("\\u00").as_bytes())
                     out.append(digits.as_bytes()[cp // 16])
                     out.append(digits.as_bytes()[cp % 16])
             elif cp == 34 or cp == 92:

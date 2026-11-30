@@ -48,19 +48,19 @@ def test_global_integer_statistics_and_quantile_methods() raises:
 
 
 def test_integer_sum_checks_final_total_not_partial_and_mean_is_wide() raises:
-    var frame = DataFrame([Series("i", Column[Int64]([Int64.MAX, 1, -1]))])
-    assert_equal(frame.select(col("i").sum()).item().int64(), Int64.MAX)
+    var frame = DataFrame([Series("i", Column[Int64]([Int64.max, 1, -1]))])
+    assert_equal(frame.select(col("i").sum()).item().int64(), Int64.max)
     assert_equal(
-        frame.select(col("i").mean()).item().float64(), Float64(Int64.MAX) / 3
+        frame.select(col("i").mean()).item().float64(), Float64(Int64.max) / 3
     )
-    var overflow_cases: List[List[Int64]] = [[Int64.MAX, 1], [Int64.MIN, -1]]
+    var overflow_cases: List[List[Int64]] = [[Int64.max, 1], [Int64.min, -1]]
     for values in overflow_cases:
         with assert_raises():
             _ = DataFrame([Series("i", Column[Int64](values.copy()))]).select(
                 col("i").sum()
             )
     var null_poison = DataFrame(
-        [Series("i", Column[Int64]([Int64.MAX, 1], [False, True]))]
+        [Series("i", Column[Int64]([Int64.max, 1], [False, True]))]
     )
     assert_equal(null_poison.select(col("i").sum()).item().int64(), Int64(1))
     assert_true(null_poison.select(col("i").sum(min_count=2)).item().is_null())

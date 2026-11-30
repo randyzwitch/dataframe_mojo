@@ -24,9 +24,9 @@ def test_metal_native_cast_rounding_and_float_integer_boundaries() raises:
         var wide = Float64(floating)
         for narrow in [False, True]:
             var valid = (
-                wide >= Float64(Int32.MIN)
+                wide >= Float64(Int32.min)
                 and wide
-                <= Float64(Int32.MAX) if narrow else wide
+                <= Float64(Int32.max) if narrow else wide
                 >= -Float64(9223372036854775808.0)
                 and wide < Float64(9223372036854775808.0)
             )
@@ -35,10 +35,10 @@ def test_metal_native_cast_rounding_and_float_integer_boundaries() raises:
             if valid:
                 assert_equal(bitcast[DType.int64](answer[0]), Int64(wide))
     for value in [
-        Int64.MIN,
-        Int64.MAX,
-        Int64(Int32.MIN),
-        Int64(Int32.MAX),
+        Int64.min,
+        Int64.max,
+        Int64(Int32.min),
+        Int64(Int32.max),
         Int64(0),
         Int64(16777217),
         Int64(-16777217),
@@ -73,12 +73,12 @@ def test_metal_native_cast_rounding_and_float_integer_boundaries() raises:
     assert_true(float32_integer_bits(0x4F000000, True)[1])
     assert_equal(
         bitcast[DType.int64](float32_integer_bits(0xCF000000, True)[0]),
-        Int64(Int32.MIN),
+        Int64(Int32.min),
     )
     assert_true(float32_integer_bits(0x5F000000, False)[1])
     assert_equal(
         bitcast[DType.int64](float32_integer_bits(0xDF000000, False)[0]),
-        Int64.MIN,
+        Int64.min,
     )
 
 
@@ -191,8 +191,8 @@ def test_metal_typed_value_program_preserves_faults_nulls_and_native_widths() ra
     )
     from dataframe_metal.accelerator.gpu.multi_reduce import Bytes
 
-    var n = List[Int32]([Int32(-2), 3, 0, Int32.MAX])
-    var w = List[Int64]([Int64(5), Int64.MAX, 8, 1])
+    var n = List[Int32]([Int32(-2), 3, 0, Int32.max])
+    var w = List[Int64]([Int64(5), Int64.max, 8, 1])
     var f = List[Float32](
         [
             Float32(2.75),
@@ -309,7 +309,7 @@ def test_metal_typed_value_program_preserves_faults_nulls_and_native_widths() ra
                     assert_equal(
                         bitcast[DType.int64](answer[0]),
                         Int64(2) if row
-                        == 0 else Int64.MIN if row
+                        == 0 else Int64.min if row
                         == 2 else Int64(0),
                     )
             elif row < 3:
@@ -507,8 +507,8 @@ def test_metal_cast_faults_and_non_strict_nulls_keep_cpu_outcomes() raises:
     var runtime = require_metal()
     var frame = DataFrame(
         [
-            Series("w", Column[Int64]([Int64(Int32.MAX) + 1, 2])),
-            Series("n", Column[Int32]([Int32.MAX, 1])),
+            Series("w", Column[Int64]([Int64(Int32.max) + 1, 2])),
+            Series("n", Column[Int32]([Int32.max, 1])),
             Series(
                 "f",
                 Column[Float32](

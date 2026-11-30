@@ -49,17 +49,17 @@ def test_group_indices_match_first_observed_scalar_keys_and_owned_memberships() 
         True,
     ]
     var integers: List[Int64] = [
-        Int64.MAX,
+        Int64.max,
         -1,
         -1,
-        Int64.MAX,
+        Int64.max,
         3,
         3,
-        Int64.MIN,
+        Int64.min,
         99,
         0,
         -1,
-        Int64.MIN,
+        Int64.min,
     ]
     var narrow = List[Float32]()
     var payload = List[Int64]()

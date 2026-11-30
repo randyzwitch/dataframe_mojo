@@ -224,7 +224,7 @@ def _emit_value(
         nodes.append(ValueNode(CASE_NULL, "", -1, 0))
     elif node.op == LIT_INT or node.op == LIT_FLOAT:
         ref literal = typed._nodes[at]
-        var bits = UInt64(0)
+        var bits: UInt64
         if dtype == DataType.FLOAT32:
             if node.op == LIT_INT and not _integer_fits_float32(
                 literal.integer
@@ -242,8 +242,8 @@ def _emit_value(
             if node.op != LIT_INT:
                 return False
             if dtype == DataType.INT32 and (
-                literal.integer < Int64(Int32.MIN)
-                or literal.integer > Int64(Int32.MAX)
+                literal.integer < Int64(Int32.min)
+                or literal.integer > Int64(Int32.max)
             ):
                 return False
             bits = bitcast[DType.uint64](literal.integer)

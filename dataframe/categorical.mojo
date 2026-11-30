@@ -75,7 +75,7 @@ def decode(values: Series) raises -> Series:
     var codes = values.rechunk() if values.is_chunked() else values.copy()
     ref column = codes._data[Column[UInt32]]
     var dictionary = values.dtype().dictionary()
-    if len(dictionary[].bytes) >= Int(UInt32.MAX):
+    if len(dictionary[].bytes) >= Int(UInt32.max):
         return _decode_copying(values.name(), column, dictionary)
     var buffer = dictionary[].bytes.copy()
     var entries = len(dictionary[])
@@ -647,7 +647,7 @@ struct ScanDictionary(Movable):
                 if found:
                     codes.append(found.value())
                     continue
-                if len(self.values) >= Int(UInt32.MAX):
+                if len(self.values) >= Int(UInt32.max):
                     raise Error("categorical dictionary exceeds UInt32 codes")
                 var added = UInt32(len(self.values))
                 self.values.append(value)

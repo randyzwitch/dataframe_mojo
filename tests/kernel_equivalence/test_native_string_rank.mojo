@@ -23,7 +23,7 @@ def test_native_inline_external_string_rank_specialization_and_partition_fallbac
                 for row in range(n + offset):
                     if selection_valid(row, mode):
                         var text = selection_text(row)
-                        builder.append(StringSlice(text))
+                        builder.append(StringSpan(text))
                     else:
                         builder.append_null()
                 var native = Series("x", StringColumn(builder^.finish())).slice(

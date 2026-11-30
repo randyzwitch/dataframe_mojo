@@ -151,7 +151,7 @@ def test_public_streaming_reductions_allow_partial_overflow_cancellation() raise
     var path = getenv("COVERAGE_TEST_TMP") + "/lifecycle-wide-partials.csv"
     with open(path, "w") as file:
         file.write("x,g\n")
-        for value in [Int64.MAX, Int64.MAX, -Int64.MAX, -Int64.MAX, 7]:
+        for value in [Int64.max, Int64.max, -Int64.max, -Int64.max, 7]:
             file.write(String(value) + ",a\n")
     var schema = CsvSchema([CsvField.int64("x"), CsvField.string("g")])
     for workers in [1, 2, 4]:
@@ -161,7 +161,7 @@ def test_public_streaming_reductions_allow_partial_overflow_cancellation() raise
                 Series(
                     "x",
                     Column[Int64](
-                        [Int64.MAX, Int64.MAX, -Int64.MAX, -Int64.MAX, 7]
+                        [Int64.max, Int64.max, -Int64.max, -Int64.max, 7]
                     ),
                 ),
                 Series("g", Column[String](["a", "a", "a", "a", "a"])),
@@ -240,7 +240,7 @@ def test_public_streaming_reductions_allow_partial_overflow_cancellation() raise
 def test_public_query_late_arithmetic_overflow_raises_and_retry_succeeds() raises:
     var setting = WorkerSetting(4)
     var values = List[Int64](length=131073, fill=1)
-    values[len(values) - 1] = Int64.MAX
+    values[len(values) - 1] = Int64.max
     var source = DataFrame([Series("x", Column[Int64](values^))])
     for streaming in [False, True]:
         for batch in [1, 65536, 131073]:
@@ -372,10 +372,10 @@ def test_public_dispatch_sized_partial_overflow_streams_and_merges_exactly() rai
 
     comptime ROWS = 196609
     var values = List[Int64](length=ROWS, fill=0)
-    values[0] = Int64.MAX
-    values[1] = Int64.MAX
-    values[65536] = -Int64.MAX
-    values[65537] = -Int64.MAX
+    values[0] = Int64.max
+    values[1] = Int64.max
+    values[65536] = -Int64.max
+    values[65537] = -Int64.max
     values[ROWS - 1] = 7
     var path = getenv("COVERAGE_TEST_TMP") + "/lifecycle-dispatch-partials.csv"
     with open(path, "w") as file:

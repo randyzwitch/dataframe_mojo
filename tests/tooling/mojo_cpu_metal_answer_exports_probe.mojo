@@ -16,7 +16,7 @@ def source() raises -> DataFrame:
         'quote"\nline',
     ]
     var valid: List[Bool] = [True, False, True]
-    var integers: List[Int64] = [Int64.MAX, -1, 0]
+    var integers: List[Int64] = [Int64.max, -1, 0]
     var integer_valid: List[Bool] = [True, True, False]
     var floats: List[Float32] = [1.25, 0, -0.5]
     var float_valid: List[Bool] = [True, False, True]

@@ -705,7 +705,7 @@ def allocate_native_column[
     with_errors: Bool = False,
 ) raises -> NativeColumn[dtype]:
     """Reserve a typed output owner after preflighting its whole footprint."""
-    if length < 0 or length > Int(Int32.MAX):
+    if length < 0 or length > Int(Int32.max):
         raise Error("Mojo GPU typed column length is invalid")
     if length == 0:
         return NativeColumn[dtype](scope, logical, 0)

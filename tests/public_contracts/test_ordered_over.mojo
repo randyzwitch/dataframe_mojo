@@ -328,7 +328,7 @@ def _rolling_reference(
     for k in range(n):
         var row = by_order[k]
         # A null key is a partition of its own.
-        var key = keys[row] if key_valid[row] else Int64.MIN
+        var key = keys[row] if key_valid[row] else Int64.min
         if key not in parts:
             parts[key] = List[Int]()
         parts[key].append(row)
@@ -425,7 +425,7 @@ def test_ordered_over_rolling_sum_overflow_raises_only_for_counted_frames() rais
         [
             Series("g", Column[Int64]([0, 0, 1, 1])),
             Series("t", Column[Int64]([0, 1, 2, 3])),
-            Series("x", Column[Int64]([Int64.MAX, 1, Int64.MIN, -1])),
+            Series("x", Column[Int64]([Int64.max, 1, Int64.min, -1])),
         ]
     )
     with assert_raises():

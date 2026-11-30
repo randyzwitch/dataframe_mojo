@@ -30,7 +30,7 @@ struct _Shift(Copyable):
         self.per_day = (
             Int64(1) if dtype.is_date() else Int64(86400) * dtype.per_second()
         )
-        self.day = Int64.MIN
+        self.day = Int64.min
         self.moved = 0
 
     @staticmethod
@@ -38,7 +38,7 @@ struct _Shift(Copyable):
         return Self(
             offset=Offset.unused(dtype),
             per_day=Int64(1),
-            day=Int64.MIN,
+            day=Int64.min,
             moved=0,
         )
 

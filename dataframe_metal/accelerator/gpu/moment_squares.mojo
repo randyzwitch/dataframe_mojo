@@ -162,7 +162,7 @@ def integer_square_words(
 struct IntegerMoments[slots: Int](Copyable, Movable):
     """Native integer moment partials; no floating arithmetic or atomics.
 
-    A block must process at most Int32.MAX rows so its signed 64-bit word
+    A block must process at most Int32.max rows so its signed 64-bit word
     partials cannot overflow. Existing bounded reduction grids satisfy this
     for every input that fits the UInt32 row counter.
     """

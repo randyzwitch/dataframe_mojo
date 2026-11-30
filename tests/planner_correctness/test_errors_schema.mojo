@@ -120,12 +120,12 @@ def test_optimizer_preserves_conditional_selected_rows_and_null_poison() raises:
             Series(
                 "i",
                 Column[Int64](
-                    [Int64.MAX, 1, -1, Int64.MAX], [True, True, True, False]
+                    [Int64.max, 1, -1, Int64.max], [True, True, True, False]
                 ),
             )
         ]
     )
-    var expected = DataFrame([Series("v", Column[Int64]([Int64.MAX, 2, 0]))])
+    var expected = DataFrame([Series("v", Column[Int64]([Int64.max, 2, 0]))])
     for layout in range(3):
         var frame = (
             source.copy() if layout
@@ -135,7 +135,7 @@ def test_optimizer_preserves_conditional_selected_rows_and_null_poison() raises:
         var safe = (
             frame.lazy()
             .select(
-                when(col("i") == lit(Int64.MAX))
+                when(col("i") == lit(Int64.max))
                 .then(col("i"))
                 .otherwise(col("i") + 1)
                 .alias("v")
@@ -148,7 +148,7 @@ def test_optimizer_preserves_conditional_selected_rows_and_null_poison() raises:
                 expected,
             )
             var bad = frame.lazy().select(
-                when(col("i") == lit(Int64.MAX))
+                when(col("i") == lit(Int64.max))
                 .then(col("i") + 1)
                 .otherwise(col("i"))
                 .alias("v")
@@ -185,11 +185,11 @@ def test_late_cast_errors_are_preserved_across_materialization_boundaries() rais
 
 
 def test_filter_pushdown_preserves_preceding_arithmetic_errors() raises:
-    var source = DataFrame([Series("i", Column[Int64]([1, Int64.MAX]))])
+    var source = DataFrame([Series("i", Column[Int64]([1, Int64.max]))])
     var plan = (
         source.lazy()
         .with_columns((col("i") + 1).alias("increment"))
-        .filter(col("i") < lit(Int64.MAX))
+        .filter(col("i") < lit(Int64.max))
     )
     _error(plan, False, False, "overflow")
     var rejected = False
@@ -269,7 +269,7 @@ def test_relational_schema_preserves_key_coalescing_suffixes_and_reduction_types
 def test_row_elimination_preserves_checked_projection_errors() raises:
     var source = DataFrame(
         [
-            Series("i", Column[Int64]([1, Int64.MAX])),
+            Series("i", Column[Int64]([1, Int64.max])),
             Series("s", Column[String](["1", "invalid"])),
         ]
     )
@@ -301,12 +301,12 @@ def test_row_elimination_preserves_checked_projection_errors() raises:
 def test_partial_filter_keeps_the_rows_selected_by_an_earlier_filter() raises:
     var source = DataFrame(
         [
-            Series("i", Column[Int64]([1, Int64.MAX])),
+            Series("i", Column[Int64]([1, Int64.max])),
         ]
     )
     var plan = (
         source.lazy()
-        .filter(col("i") < lit(Int64.MAX))
+        .filter(col("i") < lit(Int64.max))
         .filter((col("i") + 1) == 2)
     )
     for optimize in [False, True]:
@@ -317,10 +317,10 @@ def test_partial_filter_keeps_the_rows_selected_by_an_earlier_filter() raises:
 
 
 def test_splitting_predicates_preserves_errors_in_each_conjunct() raises:
-    var source = DataFrame([Series("i", Column[Int64]([1, Int64.MAX]))])
+    var source = DataFrame([Series("i", Column[Int64]([1, Int64.max]))])
     for predicate in [
-        ((col("i") + 1) == 2) & (col("i") < lit(Int64.MAX)),
-        (col("i") < lit(Int64.MAX)) & ((col("i") + 1) == 2),
+        ((col("i") + 1) == 2) & (col("i") < lit(Int64.max)),
+        (col("i") < lit(Int64.max)) & ((col("i") + 1) == 2),
     ]:
         for optimize in [False, True]:
             _error(source.lazy().filter(predicate), False, optimize, "overflow")
@@ -330,7 +330,7 @@ def test_key_filter_preserves_aggregate_overflow_in_a_discarded_group() raises:
     var source = DataFrame(
         [
             Series("g", Column[Int64]([0, 1, 1])),
-            Series("i", Column[Int64]([1, Int64.MAX, Int64.MAX])),
+            Series("i", Column[Int64]([1, Int64.max, Int64.max])),
         ]
     )
     var plan = (
@@ -403,7 +403,7 @@ def test_key_filter_moves_below_standard_deviations_and_variances() raises:
         [
             Series("g", Column[Int64]([0, 0, 0, 1, 1])),
             Series("x", Column[Float64]([1.0, 3.0, 5.0, 1.0e308, -1.0e308])),
-            Series("i", Column[Int32]([1, 3, 5, Int32.MAX, Int32.MIN])),
+            Series("i", Column[Int32]([1, 3, 5, Int32.max, Int32.min])),
         ]
     )
     var plan = (

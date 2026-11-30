@@ -25,7 +25,7 @@ struct DictionaryGroup(Copyable, Movable):
     var maps: List[DictionaryCodeMap]
 
     def dense_dictionary(self, rows: Int) -> Bool:
-        if rows <= 0 or rows >= Int(Int32.MAX):
+        if rows <= 0 or rows >= Int(Int32.max):
             return False
         if len(self.keys) == 1:
             return True
@@ -150,7 +150,7 @@ def plan_dictionary_group(
     if not translated:
         maps.clear()
     elif len(maps) == 2 and len(maps[0].values) + len(maps[1].values) >= Int(
-        UInt32.MAX
+        UInt32.max
     ):
         # The lookup offset occupies the low 32 bits of a device descriptor.
         return None
@@ -203,7 +203,7 @@ def execute_dictionary_group(
     var output = ReductionOutput(
         0, expr._name.copy(), SUM, expr._nodes[1].min_count
     )
-    if frame.height() == 0 or frame.height() >= Int(Int32.MAX):
+    if frame.height() == 0 or frame.height() >= Int(Int32.max):
         # The integer grouped reducer shares scans and state between outputs.
         # Dictionary code views retain the original key validity and offsets.
         var expressions = root.exprs.copy()

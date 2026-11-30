@@ -502,7 +502,7 @@ def test_metal_moment_empty_invalid_and_non_finite_adjudication() raises:
     with assert_raises(contains="scale"):
         _ = finish_variance(empty, empty, 2, 0, -150)
     with assert_raises(contains="ddof"):
-        _ = finish_variance(empty, empty, 2, Int(Int64.MIN), 0)
+        _ = finish_variance(empty, empty, 2, Int(Int64.min), 0)
 
 
 def test_metal_moment_signed_carries_and_integer_units() raises:
@@ -570,10 +570,10 @@ def test_metal_moment_integer_rounding_and_square_words() raises:
 
     var cases = List[Int64](
         [
-            Int64.MIN,
-            Int64.MIN + 1,
-            Int64.MAX,
-            Int64.MAX - 1,
+            Int64.min,
+            Int64.min + 1,
+            Int64.max,
+            Int64.max - 1,
             -9007199254740995,
             -9007199254740993,
             -9007199254740991,
@@ -597,7 +597,7 @@ def test_metal_moment_integer_rounding_and_square_words() raises:
     var state = UInt64(0x9E3779B97F4A7C15)
     for i in range(2048):
         state = state * UInt64(6364136223846793005) + 1
-        var value = UInt64.MAX if i == 0 else (UInt64(0) if i == 1 else state)
+        var value = UInt64.max if i == 0 else (UInt64(0) if i == 1 else state)
         var actual = integer_square_words(value)
         var reconstructed = (
             UInt128(actual[0])
@@ -985,7 +985,7 @@ def test_metal_grouped_moments_share_states_and_finish_all_native_types() raises
         assert_equal(
             layout.words(), layout.states_offset() + layout.entries() * 80
         )
-        var first = List[UInt32](length=512, fill=UInt32.MAX)
+        var first = List[UInt32](length=512, fill=UInt32.max)
         # Deliberately put the first input group after the next one in hash order.
         first[7] = 0
         first[2] = 1
@@ -1635,10 +1635,10 @@ def test_metal_moments_public_cancellation_subnormals_and_wide_retry() raises:
             population = bitcast[DType.float64](UInt64(725) << 52)
         elif family == 2:
             value = Series(
-                "v", Column[Float32]([Float32.MAX_FINITE, -Float32.MAX_FINITE])
+                "v", Column[Float32]([Float32.max_finite, -Float32.max_finite])
             )
-            population = Float64(Float32.MAX_FINITE) * Float64(
-                Float32.MAX_FINITE
+            population = Float64(Float32.max_finite) * Float64(
+                Float32.max_finite
             )
         var frame = DataFrame([value^, Series("key", Column[Int32]([7, 7]))])
         for grouped in [False, True]:

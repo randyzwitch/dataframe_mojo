@@ -367,7 +367,7 @@ struct TopNHeap(Movable):
         """The first key word no entering row can exceed: the full heap's
         worst key's, or the shared boundary's when tighter."""
         var has = False
-        var word = UInt64.MAX
+        var word = UInt64.max
         if self.full():
             has = True
             word = self.keys[W, VAR]().part0(0)

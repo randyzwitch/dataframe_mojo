@@ -175,8 +175,8 @@ def _stats[D: DType]() raises:
                 for start in [0, min(n, 1), min(n, 7)]:
                     var total = Int128(0)
                     var count = 0
-                    var least = Int64.MAX
-                    var most = Int64.MIN
+                    var least = Int64.max
+                    var most = Int64.min
                     for row in range(start, n):
                         if flags[row]:
                             total += values[row]
@@ -199,21 +199,21 @@ def test_simd_column_statistics_do_not_wrap_before_widening_to_int128() raises:
     for n in [8, 9, 16, 17, 65]:
         for same_lane in [False, True]:
             var payload = List[Int64](length=n, fill=0)
-            payload[0] = Int64.MAX
-            payload[8 if same_lane and n > 8 else 1] = Int64.MAX
+            payload[0] = Int64.max
+            payload[8 if same_lane and n > 8 else 1] = Int64.max
             var actual = _column_stats[DType.int64](
                 Column[Int64](payload^), 0, n
             )
             assert_true(
-                actual[0] == Int128(Int64.MAX) * 2,
+                actual[0] == Int128(Int64.max) * 2,
                 "SIMD column statistics must widen before summing overflowing lanes",
             )
 
 
 def test_shifted_sum_shortcut_preserves_final_overflow_and_wide_mean() raises:
     var payload = List[Int64](length=8, fill=0)
-    payload[0] = Int64.MAX
-    payload[1] = Int64.MAX
+    payload[0] = Int64.max
+    payload[1] = Int64.max
     var source = DataFrame([Series("x", Column[Int64](payload^))])
     var overflow = False
     try:
@@ -227,7 +227,7 @@ def test_shifted_sum_shortcut_preserves_final_overflow_and_wide_mean() raises:
     )
     assert_float(
         source.select((col("x") + 0).mean()).item().float64(),
-        Float64(Int128(Int64.MAX) * 2) / 8,
+        Float64(Int128(Int64.max) * 2) / 8,
     )
 
 
@@ -236,7 +236,7 @@ def test_reduction_specialization_eligibility_distinguishes_direct_indexed_and_f
         Series("x", Column[Int64]([1, 2])),
         Series("x", Column[Float32]([1, 2])),
         Series("x", Column[Float64]([1, 2])),
-        Series("x", Column[UInt64]([UInt64.MAX, 0])),
+        Series("x", Column[UInt64]([UInt64.max, 0])),
         Series("x", Column[Int128]([100, 200])).with_dtype(
             DataType.decimal(8, 2)
         ),

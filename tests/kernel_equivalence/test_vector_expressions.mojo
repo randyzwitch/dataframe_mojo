@@ -524,7 +524,7 @@ def test_a_dropped_rows_error_is_not_raised() raises:
 def test_abs_of_the_minimum_raises_as_the_column_kernel() raises:
     var values = List[Int64]()
     for row in range(100):
-        values.append(Int64.MIN if row == 57 else Int64(row - 50))
+        values.append(Int64.min if row == 57 else Int64(row - 50))
     var source = DataFrame([Series("m", Column[Int64](values^))])
     var schema = source.clear()._columns.copy()
     var arena = ColumnArena()

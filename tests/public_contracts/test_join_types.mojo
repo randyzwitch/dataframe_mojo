@@ -250,10 +250,10 @@ def test_categorical_join_keys_match_values_across_independent_dictionaries() ra
     assert_equal(String(left_key.dtype().dictionary()[].get(0)), "z")
     assert_equal(String(right_key.dtype().dictionary()[].get(0)), "a")
     var left = DataFrame(
-        [left_key^, Series("p", Column[UInt64]([0, 1, 2, 3, UInt64.MAX]))]
+        [left_key^, Series("p", Column[UInt64]([0, 1, 2, 3, UInt64.max]))]
     )
     var right = DataFrame(
-        [right_key^, Series("p", Column[UInt64]([10, 11, 12, 13, UInt64.MAX]))]
+        [right_key^, Series("p", Column[UInt64]([10, 11, 12, 13, UInt64.max]))]
     )
     var lr: List[Int] = [0, 1, 0, 2, -1]
     var rr: List[Int] = [1, 0, 0, 3, -1]

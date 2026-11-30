@@ -63,7 +63,7 @@ def test_json_writers_roundtrip_numeric_widths_and_float_bits() raises:
     var frame = DataFrame(
         [
             Series("signed", Column[Int64]([minimum, 9223372036854775807, 0])),
-            Series("unsigned", Column[UInt64]([UInt64.MAX, 0, 1])),
+            Series("unsigned", Column[UInt64]([UInt64.max, 0, 1])),
             Series(
                 "f",
                 Column[Float64](

@@ -100,7 +100,7 @@ def _run[
         var bp = List[Int64](length=size * BIN_COUNT if precise else 0, fill=0)
         var xp = List[UInt32](length=size * 6 if precise else 0, fill=0)
         try:
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             comptime if precise:
                 ctx.enqueue_memset(bins, Int64(0))
                 ctx.enqueue_memset(specials, UInt32(0))
@@ -326,7 +326,7 @@ def execute_bundle(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     var scope = Scope(
@@ -384,7 +384,7 @@ def execute_bundle(
         else:
             var total = result[0][field]
             if dtype == DataType.INT32:
-                if total > Int128(Int32.MAX) or total < Int128(Int32.MIN):
+                if total > Int128(Int32.max) or total < Int128(Int32.min):
                     raise data_fault("int32 expression sum overflow")
                 columns.append(
                     Series(
@@ -396,7 +396,7 @@ def execute_bundle(
                     )
                 )
             else:
-                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                if total > Int128(Int64.max) or total < Int128(Int64.min):
                     raise data_fault("int64 expression sum overflow")
                 columns.append(
                     Series(

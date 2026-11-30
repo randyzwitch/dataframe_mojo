@@ -137,7 +137,7 @@ def test_reducing_integer_scalar_expressions_preserves_row_errors_nulls_and_wide
 
 def test_reduction_arithmetic_has_literal_cancellation_and_empty_identity_anchors() raises:
     var source = DataFrame(
-        [Series("x", Column[Int64]([Int64.MAX, -Int64.MAX]))]
+        [Series("x", Column[Int64]([Int64.max, -Int64.max]))]
     )
     # The exact final sum would be two and its mean one; the first row's
     # checked addition must still raise before either reduction can finalize.

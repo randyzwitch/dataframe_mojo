@@ -320,7 +320,7 @@ def test_ranks_use_declared_ties_null_nan_and_descending_policy() raises:
     var exact = DataFrame(
         [
             Series(
-                "x", Column[UInt64]([UInt64.MAX, UInt64.MAX - 1, 0, UInt64.MAX])
+                "x", Column[UInt64]([UInt64.max, UInt64.max - 1, 0, UInt64.max])
             )
         ]
     )
@@ -470,7 +470,7 @@ def test_coordinate_interpolation_keeps_wide_integer_axis_exact() raises:
     )
     var extreme = DataFrame(
         [
-            Series("x", Column[Int64]([Int64.MIN, Int64.MIN + 1, Int64.MAX])),
+            Series("x", Column[Int64]([Int64.min, Int64.min + 1, Int64.max])),
             Series("y", Column[Int64]([0, 0, 10], [True, False, True])),
         ]
     )
@@ -478,7 +478,7 @@ def test_coordinate_interpolation_keeps_wide_integer_axis_exact() raises:
         [
             Series(
                 "x",
-                Column[UInt64]([UInt64.MAX - 2, UInt64.MAX - 1, UInt64.MAX]),
+                Column[UInt64]([UInt64.max - 2, UInt64.max - 1, UInt64.max]),
             ),
             Series("y", y.copy()),
         ]
@@ -834,22 +834,22 @@ def test_partition_windows_reset_reassociate_and_group_aggregates_broadcast() ra
 
 
 def test_cumulative_checks_each_prefix_rolling_checks_final_window_and_skips_nulls() raises:
-    var original = DataFrame([Series("x", Column[Int64]([Int64.MAX, 1, -1]))])
+    var original = DataFrame([Series("x", Column[Int64]([Int64.max, 1, -1]))])
     for layout in range(3):
         var frame = layout_of(original, layout)
         with assert_raises():
             _ = frame.select(col("x").cum_sum())
         assert_equal(
-            frame.select(col("x").cum_sum(True)).item(0, "x").int64(), Int64.MAX
+            frame.select(col("x").cum_sum(True)).item(0, "x").int64(), Int64.max
         )
         assert_equal(
             frame.select(col("x").rolling_sum(3)).item(2, "x").int64(),
-            Int64.MAX,
+            Int64.max,
         )
         with assert_raises():
             _ = frame.select(col("x").rolling_sum(2))
     var poisoned = DataFrame(
-        [Series("x", Column[Int64]([1, Int64.MAX, 2], [True, False, True]))]
+        [Series("x", Column[Int64]([1, Int64.max, 2], [True, False, True]))]
     )
     var expected = WindowCells([1, 0, 3], [True, False, True])
     assert_cells(

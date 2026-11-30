@@ -21,7 +21,7 @@ def ordered_metadata(
     layout.check()
     if (
         rows < 0
-        or rows >= Int(Int32.MAX)
+        or rows >= Int(Int32.max)
         or len(inputs) != len(plan.inputs)
         or layout.fields != len(plan.fields)
     ):

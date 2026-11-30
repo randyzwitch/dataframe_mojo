@@ -60,7 +60,7 @@ def strings(
         var builder = StringViewBuilder(count)
         for row in range(count):
             if valid[row]:
-                builder.append(StringSlice(values[row]))
+                builder.append(StringSpan(values[row]))
             else:
                 builder.append_null()
         return (Series("s", StringColumn(builder^.finish())), values^, valid^)

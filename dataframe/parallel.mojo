@@ -1462,7 +1462,7 @@ def run_jobs[J: Job](mut jobs: List[J]) raises:
     calling thread.
     """
     check_memory()
-    _run_jobs(jobs, Int.MAX)
+    _run_jobs(jobs, Int.max)
     check_memory()
 
 

@@ -133,7 +133,7 @@ def selection_float(row: Int) -> Float64:
 
 def selection_numeric[D: DType](row: Int, valid: Bool) -> Scalar[D]:
     if not valid:
-        return Scalar[D].MAX
+        return Scalar[D].max
     comptime if D.is_floating_point():
         return Scalar[D](selection_float(row))
     elif D == DType.uint64:
@@ -230,7 +230,7 @@ def selection_column(
         var codes: List[UInt32] = [1, 2, 3, 0, 4]
         for row in range(count):
             values.append(
-                codes[selection_rank(row)] if valid[row] else UInt32.MAX
+                codes[selection_rank(row)] if valid[row] else UInt32.max
             )
         result = Series("x", Column[UInt32](values^, valid.copy())).with_dtype(
             selection_dtype(kind)
@@ -242,7 +242,7 @@ def selection_column(
                 values.append(
                     Int32(selection_decimal(kind, row)) if valid[
                         row
-                    ] else Int32.MAX
+                    ] else Int32.max
                 )
             result = Series(
                 "x", Column[Int32](values^, valid.copy())
@@ -253,7 +253,7 @@ def selection_column(
                 values.append(
                     Int64(selection_decimal(kind, row)) if valid[
                         row
-                    ] else Int64.MAX
+                    ] else Int64.max
                 )
             result = Series(
                 "x", Column[Int64](values^, valid.copy())
@@ -262,7 +262,7 @@ def selection_column(
             var values = List[Int128]()
             for row in range(count):
                 values.append(
-                    selection_decimal(kind, row) if valid[row] else Int128.MAX
+                    selection_decimal(kind, row) if valid[row] else Int128.max
                 )
             result = Series(
                 "x", Column[Int128](values^, valid.copy())
@@ -271,7 +271,7 @@ def selection_column(
         var values = List[Int64]()
         for row in range(count):
             values.append(
-                selection_tick(kind, row) if valid[row] else Int64.MAX
+                selection_tick(kind, row) if valid[row] else Int64.max
             )
         result = Series("x", Column[Int64](values^, valid.copy())).with_dtype(
             selection_dtype(kind)

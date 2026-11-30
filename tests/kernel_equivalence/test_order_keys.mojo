@@ -139,7 +139,7 @@ def integer_key_encoding[D: DType]() raises:
                             == 1 else Int128(0)
                         )
                         data.append(
-                            value.cast[D]() if present else Scalar[D].MAX
+                            value.cast[D]() if present else Scalar[D].max
                         )
                         valid.append(present)
                         if physical >= offset:
@@ -219,7 +219,7 @@ def integer_sort_keys[D: DType]() raises:
                     values.append(
                         pattern[physical % 7]
                         .cast[D]() if present else Scalar[D]
-                        .MAX
+                        .max
                     )
                     valid.append(present)
                     if physical >= offset:
@@ -388,7 +388,7 @@ def test_composite_key_columns_preserve_boundaries_and_reject_packing_overflow()
                 assert_equal(
                     _rows(keys, [desc_a, desc_b], [False, True]), expected
                 )
-    var u = UInt64.MAX
+    var u = UInt64.max
     var wide = List[List[KeyCell]]()
     var first: List[UInt64] = [0, u, 0, u, 0]
     var second: List[UInt64] = [u, 0, 0, u, u]
@@ -638,7 +638,7 @@ def categorical_fixture(n: Int, offset: Int, mode: Int) raises -> Series:
     var valid = List[Bool]()
     for row in range(n + offset):
         var present = row_valid(row, mode)
-        codes.append(UInt32((row * 3 + 1) % 5) if present else UInt32.MAX)
+        codes.append(UInt32((row * 3 + 1) % 5) if present else UInt32.max)
         valid.append(present)
     return (
         Series("cat", Column[UInt32](codes^, valid))
@@ -740,7 +740,7 @@ def test_dictionary_key_specialization_and_decoded_string_views_match_values() r
     var malformed = Column[UInt32]([0, 5])
     with assert_raises():
         _ = _encode_categorical[checked=True](malformed, 5, True)
-    var hidden = Column[UInt32]([0, UInt32.MAX], [True, False])
+    var hidden = Column[UInt32]([0, UInt32.max], [True, False])
     var expected: List[List[KeyCell]] = [
         [KeyCell(0, integer=0)],
         [KeyCell(0, False, integer=0)],
@@ -767,7 +767,7 @@ def test_boolean_and_decimal_key_fallbacks_preserve_typed_membership_and_order()
                     var present = row_valid(physical, mode)
                     flags.append(physical % 3 == 0)
                     decimals.append(
-                        pattern[physical % 6] if present else Int128.MAX
+                        pattern[physical % 6] if present else Int128.max
                     )
                     valid.append(present)
                     if physical >= offset:
@@ -858,10 +858,10 @@ def test_dictionary_unification_preserves_values_and_remaps_only_codes() raises:
     for label in second_labels:
         second_dictionary.append(label)
     var first = Series(
-        "k", Column[UInt32]([0, 2, 1, UInt32.MAX], [True, True, True, False])
+        "k", Column[UInt32]([0, 2, 1, UInt32.max], [True, True, True, False])
     ).with_dtype(DataType.categorical(first_dictionary^))
     var second = Series(
-        "k", Column[UInt32]([2, 0, 1, UInt32.MAX], [True, True, True, False])
+        "k", Column[UInt32]([2, 0, 1, UInt32.max], [True, True, True, False])
     ).with_dtype(DataType.categorical(second_dictionary^))
     unify(first, second)
     assert_true(first.dtype() == second.dtype())

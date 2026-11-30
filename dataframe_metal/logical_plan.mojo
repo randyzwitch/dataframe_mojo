@@ -234,7 +234,7 @@ def finish_logical(plan: LogicalPlan, result: DataFrame) raises -> DataFrame:
                 )
         if output.op == ANY or output.op == ALL:
             columns.append(
-                Series(output.name.copy(), Column[Bool](booleans^, validity^))
+                Series(output.name.copy(), Column[Bool](booleans^, validity))
             )
         else:
             columns.append(Series(output.name.copy(), Column[Int64](values^)))

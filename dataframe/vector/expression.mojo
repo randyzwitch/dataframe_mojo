@@ -262,17 +262,17 @@ def _narrow_int_bounds(dtype: DataType) -> Optional[Tuple[Int64, Int64]]:
     """The range of an integer type narrower than 64 bits that computes in
     the 64-bit integer lanes, or None for any other type."""
     if dtype == DataType.INT8:
-        return (Int64(Int8.MIN), Int64(Int8.MAX))
+        return (Int64(Int8.min), Int64(Int8.max))
     if dtype == DataType.INT16:
-        return (Int64(Int16.MIN), Int64(Int16.MAX))
+        return (Int64(Int16.min), Int64(Int16.max))
     if dtype == DataType.INT32:
-        return (Int64(Int32.MIN), Int64(Int32.MAX))
+        return (Int64(Int32.min), Int64(Int32.max))
     if dtype == DataType.UINT8:
-        return (Int64(0), Int64(UInt8.MAX))
+        return (Int64(0), Int64(UInt8.max))
     if dtype == DataType.UINT16:
-        return (Int64(0), Int64(UInt16.MAX))
+        return (Int64(0), Int64(UInt16.max))
     if dtype == DataType.UINT32:
-        return (Int64(0), Int64(UInt32.MAX))
+        return (Int64(0), Int64(UInt32.max))
     return None
 
 
@@ -1073,7 +1073,7 @@ struct VectorExpression(Copyable, Movable):
                 return
             if self.kinds[i] == _KIND_CONSTANT:
                 var value = self.decimals[i]
-                if value > Int128(Int64.MAX) or value < -Int128(Int64.MAX):
+                if value > Int128(Int64.max) or value < -Int128(Int64.max):
                     return
         for i in range(len(self.kinds)):
             if self.kinds[i] == _KIND_UNUSED:
@@ -2564,16 +2564,16 @@ struct VectorExpression(Copyable, Movable):
             return
         var x = self._i64(left)
         var out = self._i64(index)
-        var low = Int64.MIN
+        var low = Int64.min
         var name = String("Int64")
         if dtype == DataType.INT32:
-            low = Int64(Int32.MIN)
+            low = Int64(Int32.min)
             name = String(DType.int32)
         elif dtype == DataType.INT16:
-            low = Int64(Int16.MIN)
+            low = Int64(Int16.min)
             name = String(DType.int16)
         elif dtype == DataType.INT8:
-            low = Int64(Int8.MIN)
+            low = Int64(Int8.min)
             name = String(DType.int8)
         var signed = lane == _LANE_DECIMAL64 or (
             dtype == DataType.INT64

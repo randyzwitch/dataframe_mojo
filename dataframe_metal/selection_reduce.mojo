@@ -61,8 +61,8 @@ struct _Total(Movable):
         self.integer = 0
         self.count = 0
         self.numeric = 0
-        self.minimum = Int64.MAX
-        self.maximum = Int64.MIN
+        self.minimum = Int64.max
+        self.maximum = Int64.min
         self.flags = 0
         self.bins = List[Int128](length=9, fill=0)
         self.nan = False
@@ -167,16 +167,16 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
                 )
             )
         elif dtype == DataType.INT32:
-            if total.integer > Int128(Int32.MAX) or total.integer < Int128(
-                Int32.MIN
+            if total.integer > Int128(Int32.max) or total.integer < Int128(
+                Int32.min
             ):
                 raise data_fault("int32 selected sum overflow")
             columns.append(
                 Series(output.name, Column[Int32]([Int32(total.integer)]))
             )
         else:
-            if total.integer > Int128(Int64.MAX) or total.integer < Int128(
-                Int64.MIN
+            if total.integer > Int128(Int64.max) or total.integer < Int128(
+                Int64.min
             ):
                 raise data_fault("int64 selected sum overflow")
             columns.append(

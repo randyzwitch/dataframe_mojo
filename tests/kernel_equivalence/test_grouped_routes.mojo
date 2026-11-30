@@ -25,13 +25,13 @@ def native_intervals[D: DType]() raises:
                     comptime if D.is_floating_point():
                         values.append(
                             Scalar[D](physical % 17) / 8
-                            - 1 if present else Scalar[D].MAX
+                            - 1 if present else Scalar[D].max
                         )
                     else:
                         values.append(
-                            Scalar[D].MAX if not present
+                            Scalar[D].max if not present
                             or physical % 3
-                            == 0 else Scalar[D].MIN if physical % 3
+                            == 0 else Scalar[D].min if physical % 3
                             == 1 else Scalar[D](physical % 100)
                         )
                     valid.append(present)
@@ -106,9 +106,9 @@ def native_intervals[D: DType]() raises:
                                     )
                                 else:
                                     integers[group] += (
-                                        Int128(Scalar[D].MAX) if physical % 3
+                                        Int128(Scalar[D].max) if physical % 3
                                         == 0 else Int128(
-                                            Scalar[D].MIN
+                                            Scalar[D].min
                                         ) if physical
                                         % 3
                                         == 1 else Int128(physical % 100)
@@ -207,7 +207,7 @@ def test_reductions_with_and_without_table_states_over_chunked_sources_complete_
     for row in range(n):
         var group = (row * 37) % groups
         ks.append(Int64(group))
-        xs.append(Int64(row % 31 - 15) if row % 11 != 2 else Int64.MAX)
+        xs.append(Int64(row % 31 - 15) if row % 11 != 2 else Int64.max)
         xv.append(row % 11 != 2)
         ys.append(
             Float64(group % 5) if row // groups > 1 else Float64(100 + row % 7)

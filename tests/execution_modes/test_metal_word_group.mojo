@@ -31,11 +31,11 @@ def test_metal_word_group_key_identity_and_capacity() raises:
     )
     var colliding = _colliding_keys()
     assert_equal(claim_word_group(1, False, t, 512, c), UInt32(0))
-    assert_equal(claim_word_group(UInt32.MAX, False, t, 512, c), UInt32(0))
+    assert_equal(claim_word_group(UInt32.max, False, t, 512, c), UInt32(0))
     assert_equal(claim_word_group(0, True, t, 512, c), UInt32(1))
     assert_equal(claim_word_group(colliding[0], True, t, 512, c), UInt32(511))
     assert_equal(claim_word_group(colliding[1], True, t, 512, c), UInt32(2))
-    var keys: List[UInt32] = [1, 0x8000_0000, UInt32.MAX]
+    var keys: List[UInt32] = [1, 0x8000_0000, UInt32.max]
     var slots = List[UInt32]()
     for key in keys:
         var slot = claim_word_group(key, True, t, 512, c)
@@ -72,7 +72,7 @@ def _claim_rows(
     if kind == 1:
         key = 0
     elif kind == 2:
-        key = UInt32.MAX
+        key = UInt32.max
     elif kind == 3:
         key = 0x8000_0000
     elif kind == 4:

@@ -1,7 +1,7 @@
 """Exact host subtraction for GPU sums and squared sums.
 
 Float32 values are integer multiples of 2**-149. Eighteen radix-2**32
-square bins cover their entire finite range. With at most UInt32.MAX rows,
+square bins cover their entire finite range. With at most UInt32.max rows,
 20 words hold n * sum(x*x) and sum(x)**2, including cancellation to zero.
 No floating arithmetic occurs until after their exact subtraction.
 """
@@ -30,8 +30,8 @@ struct MomentMagnitude(Copyable, Movable):
             if i < len(bins):
                 # Each row contributes at most one unsigned 32-bit word to
                 # a bin. This also makes signed normalization overflow-free.
-                if bins[i] < -Int128(UInt64.MAX) or bins[i] > Int128(
-                    UInt64.MAX
+                if bins[i] < -Int128(UInt64.max) or bins[i] > Int128(
+                    UInt64.max
                 ):
                     raise data_fault("moment bin exceeds the row-count bound")
                 value += bins[i]
@@ -153,12 +153,12 @@ def finish_variance(
     This is a mathematical variance; matching CPU accumulation behavior for
     supported input families remains the caller's responsibility.
     """
-    if count < 0 or count > Int(UInt32.MAX):
+    if count < 0 or count > Int(UInt32.max):
         raise data_fault("variance row count exceeds the GPU counter range")
     var denominator = Int128(count) - Int128(ddof)
     if denominator <= 0:
         return None
-    if denominator > Int128(Int64.MAX):
+    if denominator > Int128(Int64.max):
         raise data_fault("variance ddof needs CPU integer adjudication")
     if non_finite:
         raise data_fault("non-finite variance needs CPU adjudication")

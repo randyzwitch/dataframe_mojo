@@ -75,7 +75,7 @@ def main() raises:
     var dv = ctx.enqueue_create_buffer[DType.uint8](len(values))
     var db = ctx.enqueue_create_buffer[DType.uint8](len(bits))
     var output = ctx.enqueue_create_buffer[DType.uint32](len(descriptors) * 4)
-    var actual = List[UInt32](length=len(descriptors) * 4, fill=UInt32.MAX)
+    var actual = List[UInt32](length=len(descriptors) * 4, fill=UInt32.max)
     ctx.enqueue_copy(dv, values.unsafe_ptr())
     ctx.enqueue_copy(db, bits.unsafe_ptr())
     var kernel = ctx.compile_function[logical_word_partials]()

@@ -208,7 +208,7 @@ struct ScanSource(Movable):
 
     @staticmethod
     def take_at(
-        address: Int, last: Int = Int.MAX
+        address: Int, last: Int = Int.max
     ) raises -> Optional[ScanBatch]:
         """The next batch in source order from the source at `address`, for
         any thread; None once the source is done, or when the next batch

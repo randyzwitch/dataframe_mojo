@@ -64,7 +64,7 @@ def _integer_step(every: String) raises -> Int64:
     var step = Int64(0)
     for k in range(digits):
         var b = bytes[k]
-        if b < 48 or b > 57 or step > Int64.MAX // 10 - 9:
+        if b < 48 or b > 57 or step > Int64.max // 10 - 9:
             raise Error("upsample: invalid `every` '" + every + "'")
         step = step * 10 + Int64(b - 48)
     if step <= 0:
@@ -219,7 +219,7 @@ def upsampled_rows(
             var t = first
             while t <= last:
                 grid.append(t)
-                if t > Int64.MAX - step:
+                if t > Int64.max - step:
                     break
                 t += step
         else:

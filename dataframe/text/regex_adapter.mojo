@@ -462,7 +462,7 @@ struct _GroupsJob(Job):
                 else:
                     var end = matcher.slots[2 * (k + 1) + 1]
                     builders[k].append(
-                        StringSlice(unsafe_from_utf8=text[start:end])
+                        StringSpan(unsafe_from_utf8=text[start:end])
                     )
         var reversed = List[Series]()
         for k in range(len(names) - 1, -1, -1):

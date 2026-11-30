@@ -287,13 +287,13 @@ def test_drop_values_preserve_guarded_errors_and_lazy_order_boundaries() raises:
     var values = col("x").drop_nulls()
     var observed = (
         when(values == 1)
-        .then(values * lit(Int64.MAX))
+        .then(values * lit(Int64.max))
         .otherwise(lit(Int64(0)))
         .alias("x")
     )
     assert_frame(
         integers.select(observed, batch_size=1),
-        DataFrame([Series("x", Column[Int64]([Int64.MAX, 0]))]),
+        DataFrame([Series("x", Column[Int64]([Int64.max, 0]))]),
     )
     var ordered = DataFrame(
         [Series("x", Column[Int64]([3, 99, 1, 2], [True, False, True, True]))]

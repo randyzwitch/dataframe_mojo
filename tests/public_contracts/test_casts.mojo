@@ -314,7 +314,7 @@ def test_float_widths_boolean_and_typed_extraction_have_explicit_rules() raises:
             assert_equal(bools.get(row).bool(), values[row] != 0)
     with assert_raises():
         _ = source.cast(DataType.BOOL)
-    var integer = Series("u", Column[UInt64]([UInt64.MAX, 9007199254740993, 0]))
+    var integer = Series("u", Column[UInt64]([UInt64.max, 9007199254740993, 0]))
     var as_float = integer.cast(DataType.FLOAT64)
     assert_equal(as_float.get(0).float64(), Float64(Int128(1) << 64))
     assert_equal(as_float.get(1).float64(), Float64(9007199254740992))
@@ -381,7 +381,7 @@ def test_decimal_scale_precision_and_half_even_rounding_are_exact() raises:
     assert_equal(String(decimal.get(1)), "18446744073709551615.00")
     var wide = decimal.cast(DataType.UINT64)
     assert_equal(wide.get(0).uint64(), UInt64(9007199254740993))
-    assert_equal(wide.get(1).uint64(), UInt64.MAX)
+    assert_equal(wide.get(1).uint64(), UInt64.max)
 
 
 def test_temporal_units_and_nested_cast_rejections_preserve_contracts() raises:

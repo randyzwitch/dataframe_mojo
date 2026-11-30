@@ -6,7 +6,7 @@ from .group_hash import NO_GROUP, _key_hash, mark_capacity_fault
 
 @always_inline
 def claim_word_group[
-    abort_mask: UInt32 = UInt32.MAX
+    abort_mask: UInt32 = UInt32.max
 ](
     raw: UInt32,
     present: Bool,

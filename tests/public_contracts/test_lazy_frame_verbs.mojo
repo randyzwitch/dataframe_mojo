@@ -25,7 +25,7 @@ from tests.support.coverage_compare import assert_frame
 from tests.support.group_strategy_reference import ScopedEnvironment
 
 # Stands for a null Int64 in literal expectations.
-comptime NULL = Int64.MIN
+comptime NULL = Int64.min
 
 
 def source() raises -> DataFrame:

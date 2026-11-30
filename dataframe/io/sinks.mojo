@@ -34,7 +34,7 @@ struct _Turn(Movable):
     def __init__(out self):
         var pointer = alloc(Layout[Atomic[Int64]](length=2)).unsafe_leak()
         pointer.unsafe_write(Atomic[Int64](0))
-        (pointer + 1).unsafe_write(Atomic[Int64](0))
+        pointer.unsafe_offset(1).unsafe_write(Atomic[Int64](0))
         self.address = Int(pointer)
 
     def __deinit__(deinit self):

@@ -73,8 +73,8 @@ def _numeric_vector[
         return stats
     comptime W = 8
     # Infinities for floats.
-    var least = SIMD[D, W](Scalar[D].MAX)
-    var most = SIMD[D, W](Scalar[D].MIN)
+    var least = SIMD[D, W](Scalar[D].max)
+    var most = SIMD[D, W](Scalar[D].min)
     var nan = SIMD[DType.bool, W](fill=False)
     var any = SIMD[DType.bool, W](fill=False)
     var i = start
@@ -137,8 +137,8 @@ def _wide_vector(
     var stats = BaseStatistics.empty(NUMERIC_STATS)
     _null_flags(stats, bits, has_bits, start, end)
     var found = False
-    var low = Int128.MAX
-    var high = Int128.MIN
+    var low = Int128.max
+    var high = Int128.min
     for i in range(start, end):
         if has_bits and not Bool(
             (bits[unsafe_offset=i >> 3] >> UInt8(i & 7)) & 1
@@ -186,7 +186,7 @@ def _string_vector(
     var high = low
     var found = False
     var unicode = False
-    var shortest = Int.MAX
+    var shortest = Int.max
     var longest = 0
     for r in range(start, end):
         if has_bits and not Bool(

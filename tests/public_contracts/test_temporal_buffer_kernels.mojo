@@ -67,9 +67,9 @@ def test_business_calendar_index_matches_daily_model_for_unsorted_duplicate_holi
         text.append(format(day, DataType.DATE))
         if i % 7 == 0:
             text.append(format(day, DataType.DATE))
-    var starts: List[Int64] = [-100, -80, -1, 0, 1, 50, 90, 300, Int64.MAX]
-    var ends: List[Int64] = [300, -100, 90, 0, -80, 1, -1, -100, Int64.MIN]
-    var offsets: List[Int64] = [21, -21, 7, 0, -1, 1, -7, 14, Int64.MIN]
+    var starts: List[Int64] = [-100, -80, -1, 0, 1, 50, 90, 300, Int64.max]
+    var ends: List[Int64] = [300, -100, 90, 0, -80, 1, -1, -100, Int64.min]
+    var offsets: List[Int64] = [21, -21, 7, 0, -1, 1, -7, 14, Int64.min]
     var valid: List[Bool] = [
         True,
         True,
@@ -157,12 +157,12 @@ def test_temporal_typed_windows_keep_nulls_units_and_zone_across_chunks() raises
                 [
                     1710055800000000,
                     1730615400000000,
-                    Int64.MAX,
+                    Int64.max,
                     1705311000000000,
                 ],
                 valid,
             ),
-            Series("n", Column[Int64]([1001, -1001, Int64.MAX, -999], valid)),
+            Series("n", Column[Int64]([1001, -1001, Int64.max, -999], valid)),
         ]
     )
     for layout in range(3):

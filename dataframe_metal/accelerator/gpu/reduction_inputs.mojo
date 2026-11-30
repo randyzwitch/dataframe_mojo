@@ -94,7 +94,7 @@ def _check_ran(counts: List[UInt32]) raises:
     """Raise unless every block wrote its count: a block holds fewer than
     2**31 rows, so the sentinel can only remain where a block never ran."""
     for count in counts:
-        if count == UInt32.MAX:
+        if count == UInt32.max:
             raise Error(
                 "Mojo GPU hand-off kernel did not complete on the device"
             )

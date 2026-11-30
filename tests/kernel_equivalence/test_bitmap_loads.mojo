@@ -25,7 +25,7 @@ def check_words[D: DType]() raises:
                     for j in range(count):
                         mask |= Scalar[D](1) << Scalar[D](j)
                     assert_equal(
-                        _bitmap_word[D](Span(bytes), bit, count, Scalar[D].MAX),
+                        _bitmap_word[D](Span(bytes), bit, count, Scalar[D].max),
                         mask,
                     )
 

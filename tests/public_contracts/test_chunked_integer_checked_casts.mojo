@@ -113,10 +113,10 @@ def test_integer_checked_cast_global_error_offsets_and_relaxed_null_payloads() r
 def test_unsigned_bounds_and_direct_malformed_masks_keep_legacy_observation() raises:
     var source = _source[DType.uint64](
         [
-            UInt64.MAX,
+            UInt64.max,
             0,
             9007199254740993,
-            UInt64.MAX,
+            UInt64.max,
             UInt64(9223372036854775807),
         ],
         [False, True, True, True, True],
@@ -124,7 +124,7 @@ def test_unsigned_bounds_and_direct_malformed_masks_keep_legacy_observation() ra
     _error(source, DataType.INT64, 700, [], 703, "18446744073709551615")
     # A nonempty wrong-length mask disables fast conversion but observes all rows.
     _error(source, DataType.INT64, 700, [False], 703, "18446744073709551615")
-    var expected: List[Int64] = [0, 0, 9007199254740993, 0, Int64.MAX]
+    var expected: List[Int64] = [0, 0, 9007199254740993, 0, Int64.max]
     var valid: List[Bool] = [False, True, True, False, True]
     _check[DType.int64](
         cast_series(source, DataType.INT64, False, 700, []), expected, valid
@@ -167,10 +167,10 @@ def test_integer_float_casts_keep_single_and_double_rounding_modes() raises:
     var signed = (Int64(1) << 62) + (Int64(1) << 38) + Int64(1)
     var unsigned = (UInt64(1) << 63) + (UInt64(1) << 39) + UInt64(1)
     var s = _source[DType.int64](
-        [signed, -signed, Int64.MAX], [True, True, False]
+        [signed, -signed, Int64.max], [True, True, False]
     )
     var u = _source[DType.uint64](
-        [unsigned, UInt64.MAX, UInt64.MAX], [True, True, False]
+        [unsigned, UInt64.max, UInt64.max], [True, True, False]
     )
     var present: List[Bool] = [True, True, False]
     for strict in [False, True]:
@@ -196,7 +196,7 @@ def test_integer_float_casts_keep_single_and_double_rounding_modes() raises:
                 present,
             )
     var precise = _source[DType.uint64](
-        [UInt64.MAX, 9007199254740993, UInt64.MAX], present
+        [UInt64.max, 9007199254740993, UInt64.max], present
     )
     var f64 = cast_series(precise, DataType.FLOAT64, True, 0, [])
     var flat = f64.rechunk()
@@ -210,7 +210,7 @@ def test_integer_float_casts_keep_single_and_double_rounding_modes() raises:
 def test_public_cast_conditionals_preserve_actual_mask_and_total_cast_recipes() raises:
     var value = (Int64(1) << 62) + (Int64(1) << 38) + Int64(1)
     var source = _source[DType.int64](
-        [value, -value, Int64.MAX], [True, True, False]
+        [value, -value, Int64.max], [True, True, False]
     )
     var frame = DataFrame(
         [source.copy(), Series("keep", BoolColumn([True, False, True]))]

@@ -550,7 +550,7 @@ def test_borrowed_arrow_statistics_ignore_undeclared_prefix_slots() raises:
     foreign.nodes[0].describe("l", "x", 3, 2)
     foreign.nodes[0].buffer(List[UInt8]())
     foreign.nodes[0].buffer(
-        integers([Int128(Int64.MAX), Int128(Int64.MIN), 10, 20, 30], 8)
+        integers([Int128(Int64.max), Int128(Int64.min), 10, 20, 30], 8)
     )
     foreign.seal()
     exercise_declared_window_facts(foreign)

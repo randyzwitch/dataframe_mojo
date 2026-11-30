@@ -117,7 +117,7 @@ def test_decimal_means_allow_exact_totals_beyond_input_precision() raises:
 def test_decimal_distinct_counts_compare_full_int128_values() raises:
     # n_unique accepts any logical type; a Decimal128 value is not limited
     # to Int64. Independent equality over scaled integers counts null once.
-    var huge = Int128(Int64.MAX) * 1000
+    var huge = Int128(Int64.max) * 1000
     var values: List[Int128] = [huge, huge, huge + 1, -huge, 5, 0]
     var valid: List[Bool] = [True, True, True, True, True, False]
     var expected = 1

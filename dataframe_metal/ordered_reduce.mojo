@@ -132,7 +132,7 @@ def execute_ordered(
             )
             var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
             var scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
-            var first = List[UInt32](length=capacity, fill=UInt32.MAX)
+            var first = List[UInt32](length=capacity, fill=UInt32.max)
             var final = List[UInt32](
                 length=capacity * len(plan.fields) * 8, fill=0
             )
@@ -322,6 +322,8 @@ def execute_ordered(
                     pass
                 raise error^
             timings.kernel_ns += Int(perf_counter_ns()) - started
+            # Keep the reservation until the kernels using it are done.
+            _ = reservation^
             while len(inputs) > unpadded_inputs:
                 _ = inputs.pop()
             while len(keys) > unpadded_keys:

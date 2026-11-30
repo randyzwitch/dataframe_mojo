@@ -117,4 +117,4 @@ def text(
             if value < 0:
                 raise Error("Undefined Windows-1252 byte at " + String(at + i))
         unsafe_append_codepoint(bytes, value)
-    return String(StringSlice(from_utf8=Span(bytes)))
+    return String(StringSpan(from_utf8=Span(bytes)))

@@ -32,7 +32,7 @@ def row_payload[D: DType](row: Int, valid: Bool) -> Scalar[D]:
     comptime if D.is_floating_point():
         return Scalar[D](0) / Scalar[D](0)
     else:
-        return Scalar[D].MAX
+        return Scalar[D].max
 
 
 def integer_bounds[D: DType]() -> Tuple[Int128, Int128]:

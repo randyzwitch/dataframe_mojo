@@ -154,7 +154,7 @@ def test_ipc_scan_offsets_nested_slices_and_codecs_match_unoptimized_execution()
                 )
         assert_equal(
             scan_ipc(path)
-            .slice(Int.MAX)
+            .slice(Int.max)
             .slice(1)
             .collect(engine="cpu")
             .height(),

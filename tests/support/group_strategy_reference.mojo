@@ -106,7 +106,7 @@ struct GroupSample(Copyable, Movable):
         self.group = (row // stride + groups - 3) % groups
         var visit = row // (stride * groups)
         self.key_valid = self.group != 0
-        self.key = Int64(self.group) if self.key_valid else Int64.MAX
+        self.key = Int64(self.group) if self.key_valid else Int64.max
         self.string_key_valid = self.group % 11 != 0
         self.string_key = (
             "é:"
@@ -116,7 +116,7 @@ struct GroupSample(Copyable, Movable):
         self.integer_valid = row % 13 != 0 and self.group != groups - 1
         self.integer = Int64(
             self.group % 5 - 2 if self.group % 2 == 0 else visit % 7 - 3
-        ) if self.integer_valid else Int64.MAX
+        ) if self.integer_valid else Int64.max
         self.float_valid = row % 17 != 0 and self.group != groups - 1
         var code = visit % 7
         self.floating = -0.0 if visit % 2 == 0 else 0.0

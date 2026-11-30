@@ -53,7 +53,7 @@ def _combine(seed: UInt64, key: UInt64) -> UInt64:
 
 def _short_hash(word: UInt64, length: Int) -> UInt64:
     """Encode up to eight bytes and their length before the final mix."""
-    var mask = UInt64.MAX
+    var mask = UInt64.max
     if length < 8:
         mask = (UInt64(1) << UInt64(length * 8)) - 1
     return (word & mask) ^ (UInt64(length) << 56) ^ UInt64(0xCBF29CE484222325)
@@ -126,10 +126,13 @@ def _hash_column[
         raise Error(
             "list and struct columns cannot be keys yet: " + series.name()
         )
-    var p = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=out_address)
 
-    def write(i: Int, key: UInt64) {imm p, imm output_offset, imm first}:
-        var slot = p.unsafe_offset(i - output_offset)
+    def write(
+        i: Int, key: UInt64
+    ) {imm out_address, imm output_offset, imm first}:
+        var slot = Pointer[UInt64, MutAnyOrigin](
+            unsafe_from_address=out_address
+        ).unsafe_offset(i - output_offset)
         slot[] = _mix(key) if first else _combine(slot[], key)
 
     comptime for k in range(len(NUMERIC_DTYPES)):
