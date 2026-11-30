@@ -49,7 +49,10 @@ from dataframe.query_execution.materialize import (
     plan_take_prefetched,
     plan_union_children,
 )
+from dataframe.frame_udf import map_frame
+from dataframe.series import Series
 from dataframe.planning.model import (
+    MAP_FRAME,
     AGG,
     PlanNode,
     ASOF,
@@ -534,6 +537,14 @@ def plan_execute_node(
         return time_window(input^, node)
     if node.kind == GROUPING_SETS:
         return _run_grouping_sets(node, input)
+    if node.kind == MAP_FRAME:
+        var grouped = len(node.exprs) > 0
+        var keys = List[Series]()
+        if grouped and not empty and input.height() > 0:
+            keys = input._select_exprs(node.exprs)._columns.copy()
+        return map_frame(
+            input, keys, grouped, node.map_function(), node.map_schema(), empty
+        )
     if row_order_node(node.kind):
         return row_order(input^, node)
     return input.drop(node.names)

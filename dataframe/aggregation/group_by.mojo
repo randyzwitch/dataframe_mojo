@@ -53,6 +53,7 @@ from dataframe.kernels.gather import (
     can_filter_aligned_chunks,
     take_parallel,
 )
+from dataframe.frame_udf import FrameFunction, frame_address, map_frame
 from dataframe.kernels.hashing import (
     RowKeys,
     encode_rows,
@@ -220,6 +221,21 @@ struct GroupBy(Copyable):
         return plan._collect(
             optimize=False, streaming=True, batch_size=65536
         ).select(self._frame.columns())
+
+    def map_groups(self, function: FrameFunction) raises -> DataFrame:
+        """Call a Mojo function on each group's rows: `def(DataFrame)
+        raises -> DataFrame`, the results stacked in order of the groups'
+        first rows.
+
+        Each call sees the group's rows of every column, keys included, in
+        input order, one group at a time on the calling thread. Every
+        result must have the same columns (`concat`'s vertical rules). With
+        no rows the function is not called and the result is this frame
+        with none.
+        """
+        return map_frame(
+            self._frame, self._keys, True, frame_address(function), None, False
+        )
 
     def _key_names(self) -> Dict[String, Bool]:
         var names = Dict[String, Bool]()

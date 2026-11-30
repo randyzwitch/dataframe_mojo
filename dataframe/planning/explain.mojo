@@ -20,6 +20,7 @@ from dataframe.planning.model import (
     EXPLODE,
     FILL_NULL_STRATEGY,
     UPSAMPLE,
+    MAP_FRAME,
     FILTER,
     GATHER,
     GATHER_EVERY,
@@ -130,6 +131,8 @@ def plan_label(self: QueryContext, index: Int) -> String:
         label = "UPSAMPLE " + node.upsample_time() + " every " + node.text
         if len(node.names) > 1:
             label += " by " + _joined(node.upsample_groups())
+    elif node.kind == MAP_FRAME:
+        label = "MAP_GROUPS" if len(node.exprs) > 0 else "MAP_BATCHES"
     elif node.kind == UNIQUE:
         label = "UNIQUE " + _joined(node.names)
     elif node.kind == PIVOT:
