@@ -27,7 +27,10 @@ from .accelerator.gpu.query_scope import shared_service
 from .dictionary_properties import dictionary_layout
 
 comptime SCHEMA_VERSION = 2
-comptime RETAINED_KEY_PREFIX = "retained_reduction:"
+
+
+def retained_output_prefix(outputs: Int) -> String:
+    return "retained_reduction:v3:outputs=" + String(outputs) + ":plan"
 
 
 def identity_json() raises -> String:
@@ -226,6 +229,7 @@ struct _ProfileCache(Movable):
     var valid: Bool
     var last_probe_rows: Int
     var last_probe_chunks: Int
+    var last_outputs: Int
     var retained_possible: Bool
 
     def __init__(out self):
@@ -238,6 +242,7 @@ struct _ProfileCache(Movable):
         self.valid = False
         self.last_probe_rows = -1
         self.last_probe_chunks = -1
+        self.last_outputs = -1
         self.retained_possible = True
 
 
@@ -364,7 +369,7 @@ def _snapshot(
         raise error^
 
 
-def retained_may_improve(rows: Int, chunks: Int = 0) -> Bool:
+def retained_may_improve(rows: Int, chunks: Int, outputs: Int) -> Bool:
     """Skip matching a physical layout only when every possible retained
     model leaves the existing streaming CPU collect cheaper at this size."""
     var path = calibration_path()
@@ -374,14 +379,19 @@ def retained_may_improve(rows: Int, chunks: Int = 0) -> Bool:
         unlocked = 0
     var possible = True
     if cache.valid and cache.path == path:
-        if rows != cache.last_probe_rows or chunks != cache.last_probe_chunks:
+        if (
+            rows != cache.last_probe_rows
+            or chunks != cache.last_probe_chunks
+            or outputs != cache.last_outputs
+        ):
             # Every retained key includes shape_keys for all probe columns.
             # A token elsewhere in the key can only request a full comparison.
             var required = _chunk_layout_prefix(chunks) if chunks else String()
+            var prefix = retained_output_prefix(outputs)
             cache.retained_possible = False
             for item in cache.regions.items():
                 if (
-                    item.key.startswith(RETAINED_KEY_PREFIX)
+                    item.key.startswith(prefix)
                     and item.value.may_improve_streaming(rows)
                     and (not chunks or required in item.key)
                 ):
@@ -389,6 +399,7 @@ def retained_may_improve(rows: Int, chunks: Int = 0) -> Bool:
                     break
             cache.last_probe_rows = rows
             cache.last_probe_chunks = chunks
+            cache.last_outputs = outputs
         possible = cache.retained_possible
     cache.lock.store(0)
     return possible

@@ -538,26 +538,40 @@ def test_retained_cost_bounds_keep_any_competitive_layout() raises:
     )
     var text = String('{"schema_version":2,"identity":{},"operators":')
     text += '{"pipeline:r":{"cpu":{"fixed_ns":12,"row_ns":1}}},"regions":{'
-    text += '"retained_reduction:first:7:span=x":' + cheaper_at_small_sizes
-    text += ',"retained_reduction:second:1:span=x":' + cheaper_at_large_sizes
+    text += (
+        '"retained_reduction:v3:outputs=4:plan:first:7:span=x":'
+        + cheaper_at_small_sizes
+    )
+    text += (
+        ',"retained_reduction:v3:outputs=4:plan:second:1:span=x":'
+        + cheaper_at_large_sizes
+    )
+    text += (
+        ',"retained_reduction:v3:outputs=40:plan:third:7:span=x":'
+        + cheaper_at_large_sizes
+    )
     text += ',"unrelated":' + cheaper_at_large_sizes + "}}"
     _ = _snapshot(path, text, "", "", 0)
     # Materializing can win or tie at 2..6, and warm Metal at 8..9.
     for rows in [2, 6, 7, 8, 9, 10, 1, 2, 7, 7]:
         assert_equal(
-            retained_may_improve(rows), 2 <= rows <= 6 or 8 <= rows <= 9
+            retained_may_improve(rows, 0, 4), 2 <= rows <= 6 or 8 <= rows <= 9
         )
     # At the same row count a profitable seven-chunk layout cannot make
     # a single-chunk probe competitive. Alternate layouts to exercise reuse.
     for chunks in [1, 7, 1, 7, 11]:
-        assert_equal(retained_may_improve(4, chunks), chunks == 7)
-        assert_equal(retained_may_improve(8, chunks), chunks == 1)
+        assert_equal(retained_may_improve(4, chunks, 4), chunks == 7)
+        assert_equal(retained_may_improve(8, chunks, 4), chunks == 1)
+    # The four-output plan cannot use the competitive forty-output model.
+    # Recheck the bound when only the output count changes.
+    for outputs in [4, 40, 4, 1, 40]:
+        assert_equal(retained_may_improve(8, 7, outputs), outputs == 40)
     var other = path + ".other"
     var other_env = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", other)
-    assert_true(retained_may_improve(7))
+    assert_true(retained_may_improve(7, 0, 4))
     _ = _snapshot(
         other, text.replace("retained_reduction:", "unrelated:"), "", "", 0
     )
-    assert_true(not retained_may_improve(2))
+    assert_true(not retained_may_improve(2, 0, 4))
     _ = other_env^
     _ = env^

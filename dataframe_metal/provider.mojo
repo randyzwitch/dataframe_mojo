@@ -141,8 +141,11 @@ def pipeline_supports(pipeline: LazyFrame, device: Int) -> Bool:
             ref offer = pipeline._plan._retained_reduction.value()[]
             if offer.streaming_probe_slot >= 0:
                 ref probe = pipeline._plan._frames[offer.streaming_probe_slot]
+                ref nodes = pipeline._plan._nodes
                 if probe.width() and not retained_may_improve(
-                    probe.height(), probe._columns[0].n_chunks()
+                    probe.height(),
+                    probe._columns[0].n_chunks(),
+                    len(nodes[len(nodes) - 1].exprs),
                 ):
                     return False
             return retained_supports(pipeline)

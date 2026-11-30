@@ -219,7 +219,8 @@ probe input's row count, including when optimization reorders the sources.
 The ordinary placement rules apply with a missing measurement, a custom
 batch size or non-streaming execution. When the streaming CPU plan wins,
 a repeated collect can skip a full layout comparison if the fitted costs
-rule out both alternatives for the probe's row count and chunk layout.
+rule out both alternatives for the probe's row count, chunk layout and number
+of aggregate outputs.
 If a selected layout declines at execution, the CPU finishes the reduction
 from the batches already produced.
 

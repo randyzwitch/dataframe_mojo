@@ -31,7 +31,7 @@ from dataframe.query_execution.placement import (
 )
 from dataframe.vector.selection_batches import SelectionBatches
 from .accelerator.faults import is_data_fault
-from .calibration import RETAINED_KEY_PREFIX, shape_keys
+from .calibration import retained_output_prefix, shape_keys
 from dataframe.storage.string import StringColumn
 from .selection_reduce import selection_execute, selection_supports
 
@@ -102,9 +102,10 @@ def _bound_names(names: List[String], schema: DataFrame) raises -> String:
 def retained_key(plan: LazyFrame) raises -> String:
     """Capture and placement use the same producer, selection and layout facts."""
     ref ctx = plan._plan
-    var key = String(RETAINED_KEY_PREFIX + "v2")
+    var top = len(ctx._nodes) - 1
+    var key = retained_output_prefix(len(ctx._nodes[top].exprs))
     var stats = PlanStatistics()
-    var pending: List[Int] = [len(ctx._nodes) - 1]
+    var pending: List[Int] = [top]
     while pending:
         var index = pending.pop()
         ref node = ctx._nodes[index]
