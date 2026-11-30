@@ -1,8 +1,12 @@
 # Differential fuzzer
 
 Checks the engine against Polars on random inputs and random operation
-chains, outside the fixed benchmark queries and contract tests. It does not
-run in CI.
+chains, outside the fixed benchmark queries and contract tests. CI runs 300
+cases nightly with the date as the seed (`.github/workflows/fuzz.yml`), and 60
+on pull requests that change the fuzzer. A run with failures fails the job;
+the shrunk cases are uploaded as the `fuzz-failures` artifact, and replay
+locally as described under Running. Run it by hand with
+`gh workflow run fuzz.yml -f seed=N -f cases=N`.
 
 ## How it works
 

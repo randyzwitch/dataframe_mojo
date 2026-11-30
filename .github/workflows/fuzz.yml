@@ -1,0 +1,72 @@
+name: Fuzz
+
+# The differential fuzzer (tests/fuzz/README.md) checks random plans against
+# Polars. It runs nightly with a new seed each night, and on pull requests that
+# change the fuzzer itself.
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  pull_request:
+    paths:
+      - "tests/fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed (default: today's date as YYYYMMDD)"
+        required: false
+      cases:
+        description: "Number of cases"
+        required: false
+        default: "300"
+
+concurrency:
+  group: fuzz-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-pixi
+      - uses: ./.github/actions/setup-parquet
+      - name: Build the fuzz driver
+        run: >-
+          python3 scripts/ci_time.py --label fuzz-build --budget-seconds 1800 --
+          pixi run -e oracle fuzz-build
+      - name: Run cases
+        env:
+          SEED: ${{ inputs.seed }}
+          CASES: ${{ inputs.cases || (github.event_name == 'pull_request' && '60') || '300' }}
+          # The runner is disposable, and it has no systemd user manager for
+          # the per-case memory scope.
+          FUZZ_MEMORY_MAX: ""
+        run: |
+          seed="${SEED:-$(date -u +%Y%m%d)}"
+          echo "Seed $seed, $CASES cases"
+          pixi run -e oracle fuzz --cases "$CASES" --seed "$seed" --jobs 2 --shrink-budget 100
+      - name: Fail on findings
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          summary = json.load(open("build/fuzz/summary.json"))
+          print(json.dumps(summary, indent=1))
+          sys.exit(1 if summary["stats"]["fail"] else 0)
+          PY
+      - name: Upload failing cases
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-failures
+          path: |
+            build/fuzz/failures
+            build/fuzz/summary.json
+            build/fuzz/log.txt
+          if-no-files-found: ignore
+      - uses: ./.github/actions/ci-timings
+        if: always()
+        with:
+          name: ci-timings-fuzz
