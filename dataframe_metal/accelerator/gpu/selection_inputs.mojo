@@ -47,6 +47,7 @@ struct SelectionInputs(Movable):
     var _selection_lists: List[Tuple[Int, Int]]
     var descriptors: List[UInt64]
     var partials: Int
+    var exact_partials: Int
 
     def __init__(out self):
         self.owners = List[Series]()
@@ -56,6 +57,47 @@ struct SelectionInputs(Movable):
         self._selection_lists = List[Tuple[Int, Int]]()
         self.descriptors = List[UInt64]()
         self.partials = 0
+        self.exact_partials = 0
+
+    def _pack_groups(mut self, plan: SelectionReduction) raises:
+        # The same output index addresses the ordinary state and the Float32
+        # bins. Put only groups that write bins at the start of the state buffer.
+        # Kernel dispatch and host accumulation keep their original group order.
+        for phase in range(2):
+            var exact = phase == 0
+            for index in range(len(self.groups)):
+                ref field = plan.fields[self.groups[index].field]
+                if (
+                    field.dtype == DataType.FLOAT32 and field.needs_sum
+                ) == exact:
+                    self._pack_group(index)
+            if exact:
+                self.exact_partials = self.partials
+
+    def _pack_group(mut self, index: Int) raises:
+        ref group = self.groups[index]
+        group.first = len(self.descriptors) // SELECTION_WORDS
+        group.count = len(group.segments) // 3
+        group.partial = self.partials
+        for i in range(group.count):
+            var rows = Int(group.segments[i * 3])
+            # The grid budget belongs to the whole submission. A segment
+            # needs one workgroup at least, not a separate launch's floor.
+            var partials = min(
+                (rows + BLOCK_SIZE - 1) // BLOCK_SIZE,
+                max(1, (rows * MAX_PARTIALS + group.rows - 1) // group.rows),
+            )
+            self.descriptors.append(UInt64(group.grid))
+            self.descriptors.append(UInt64(partials))
+            self.descriptors.append(UInt64(rows))
+            self.descriptors.append(group.segments[i * 3 + 1])
+            self.descriptors.append(group.segments[i * 3 + 2])
+            self.descriptors.append(UInt64(self.partials))
+            group.grid = checked_add(group.grid, partials)
+            self.partials = checked_add(self.partials, partials)
+        if group.first > Int(UInt32.MAX) or group.count > Int(UInt32.MAX):
+            raise Error("Metal selection segment table is too large")
+        group.segments = List[UInt64]()
 
     def selection_layout_bytes(self) raises -> Int:
         return checked_mul(
@@ -217,30 +259,7 @@ def _validated_selection_inputs(
             result.groups[group].rows = checked_add(
                 result.groups[group].rows, batch.count
             )
-    for g in range(len(result.groups)):
-        ref group = result.groups[g]
-        group.first = len(result.descriptors) // SELECTION_WORDS
-        group.count = len(group.segments) // 3
-        group.partial = result.partials
-        for i in range(group.count):
-            var rows = Int(group.segments[i * 3])
-            # The grid budget belongs to the whole submission. A segment
-            # needs one workgroup at least, not a separate launch's floor.
-            var partials = min(
-                (rows + BLOCK_SIZE - 1) // BLOCK_SIZE,
-                max(1, (rows * MAX_PARTIALS + group.rows - 1) // group.rows),
-            )
-            result.descriptors.append(UInt64(group.grid))
-            result.descriptors.append(UInt64(partials))
-            result.descriptors.append(UInt64(rows))
-            result.descriptors.append(group.segments[i * 3 + 1])
-            result.descriptors.append(group.segments[i * 3 + 2])
-            result.descriptors.append(UInt64(result.partials))
-            group.grid = checked_add(group.grid, partials)
-            result.partials = checked_add(result.partials, partials)
-        if group.first > Int(UInt32.MAX) or group.count > Int(UInt32.MAX):
-            raise Error("Metal selection segment table is too large")
-        group.segments = List[UInt64]()
+    result._pack_groups(plan)
     return result^
 
 
