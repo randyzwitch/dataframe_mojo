@@ -216,6 +216,45 @@ def test_parquet_dictionary_and_plain_encodings_keep_strings_nulls_and_group_sem
             observer.assert_balanced()
 
 
+def test_lazy_parquet_preserves_per_batch_codes_and_plain_groups() raises:
+    from dataframe.categorical import decode
+
+    for encoded in [True, False]:
+        var path = fixture("dictionary" if encoded else "mixed-dictionary")
+        var schema = read_parquet(path, columns=["s"], row_groups=List[Int]())
+        var key = schema.column("s")
+        assert_equal(schema.height(), 0)
+        assert_equal(key.dtype(), DataType.STRING)
+        assert_equal(Bool(key._direct_dictionary()), encoded)
+
+    for groups in [List[Int]([0]), List[Int]([1]), List[Int]([0, 1])]:
+        var path = fixture("mixed-dictionary")
+        var eager = read_parquet(path, columns=["s"], row_groups=groups)
+        var cursor = _ParquetBatches(path, ["s"], groups, 113)
+        var seen = 0
+        while True:
+            var part = cursor.next()
+            if not part:
+                break
+            var keys = part.value().column("s")
+            assert_true(keys.equals(eager.column("s").slice(seen, len(keys))))
+            var codes = keys._dictionary_codes()
+            assert_equal(Bool(codes), groups == List[Int]([0]))
+            if codes:
+                assert_true(decode(codes.take()).equals(keys))
+            seen += len(keys)
+        assert_equal(seen, eager.height())
+
+    var path = fixture("dictionary")
+    var frame = (
+        scan_parquet(path).select(["s"]).collect(engine="cpu", batch_size=2)
+    )
+    assert_true(frame.equals(read_parquet(path, columns=["s"])))
+    for chunk in frame.column("s").chunks():
+        if len(chunk):
+            assert_true(Bool(chunk._direct_dictionary()))
+
+
 def test_parquet_empty_groups_and_empty_typed_files_preserve_schema_and_eof_cleanup() raises:
     var observer = Observer()
     var statistics = parquet_row_group_statistics(fixture("plain"))

@@ -129,8 +129,8 @@ arrow::Status Open(const char* path, bool use_threads,
   return builder.Build(reader);
 }
 
-// Open for dfq_read_parquet_dict: string leaves dictionary-encoded in every
-// selected row group read as dictionary arrays.
+// Read string leaves as dictionary arrays when every selected nonempty row
+// group has a dictionary page. Schema-only requests inspect all row groups.
 arrow::Status OpenDictionary(const char* path, bool use_threads,
                              const std::vector<int>& groups,
                              const char** columns, int n_columns, int* chosen,
@@ -152,7 +152,7 @@ arrow::Status OpenDictionary(const char* path, bool use_threads,
     const auto& logical = column->logical_type();
     bool text = (logical && logical->is_string()) ||
                 column->converted_type() == parquet::ConvertedType::UTF8;
-    if (!text || groups.empty()) continue;
+    if (!text) continue;
     if (n_columns > 0) {
       bool selected = false;
       for (int i = 0; i < n_columns; ++i) {
@@ -160,10 +160,17 @@ arrow::Status OpenDictionary(const char* path, bool use_threads,
       }
       if (!selected) continue;
     }
-    bool dictionary = true;
-    for (int g : groups) {
-      dictionary = dictionary &&
-                   metadata->RowGroup(g)->ColumnChunk(c)->has_dictionary_page();
+    // An explicitly empty selection requests the schema. Inspect the same
+    // file's encoding metadata without reading a data page. Empty row groups
+    // carry no values and cannot invalidate a dictionary in the other groups.
+    const int count = groups.empty() ? metadata->num_row_groups()
+                                     : static_cast<int>(groups.size());
+    bool dictionary = false;
+    for (int i = 0; i < count; ++i) {
+      auto group = metadata->RowGroup(groups.empty() ? i : groups[i]);
+      if (group->num_rows() == 0) continue;
+      dictionary = group->ColumnChunk(c)->has_dictionary_page();
+      if (!dictionary) break;
     }
     if (dictionary) {
       properties.set_read_dictionary(c, true);
