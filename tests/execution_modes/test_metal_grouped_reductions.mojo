@@ -813,6 +813,29 @@ def test_metal_grouped_large_result_order_uses_first_selected_row() raises:
             assert_true(present)
 
 
+def test_metal_group_order_preserves_ties_across_unsigned_ticket_range() raises:
+    from dataframe_metal.group_output import group_order
+
+    # Empty slots can appear anywhere. Equal first rows retain slot order.
+    var tickets: List[UInt32] = [
+        0,
+        0x0000_FF00,
+        0x00FF_0000,
+        0x7FFF_FFFF,
+        0x8000_0000,
+        0xFFFF_FFFE,
+    ]
+    var first = List[UInt32](length=8192, fill=UInt32.MAX)
+    for slot in range(1, len(first), 3):
+        first[slot] = tickets[(slot // 3 * 5 + 2) % len(tickets)]
+    var expected = List[Int]()
+    for ticket in tickets:
+        for slot in range(len(first)):
+            if first[slot] == ticket:
+                expected.append(slot)
+    assert_equal(group_order(first), expected)
+
+
 def test_grouped_float_bins_preserve_proven_sums_and_replay_boundary() raises:
     from std.testing import assert_raises
     from std.memory import bitcast
