@@ -824,3 +824,57 @@ def test_metal_mixed_dictionary_union_capacity() raises:
     assert_false(
         Bool(group_dictionary_domain(Series._from_chunks([full^, extra^])))
     )
+
+
+def test_dictionary_native_mappings_share_only_equal_page_ranges() raises:
+    from std.ffi import external_call
+    from std.memory import Pointer
+    from dataframe_metal.accelerator.gpu.native_page_inputs import (
+        NativePageInputs,
+    )
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.accelerator.gpu.shared_pages import SharedPages
+
+    comptime if METAL_TARGET:
+        var page = Int(external_call["getpagesize", Int32]())
+        var input = SharedPages(page * 2, page)
+        var bytes = Pointer[UInt8, MutAnyOrigin](
+            unsafe_from_address=input.address
+        )
+        var scope = Scope(budget=page * 2)
+        var cache = NativePageInputs()
+        bytes[unsafe_offset=3] = UInt8(21)
+        bytes[unsafe_offset=55] = UInt8(34)
+        bytes[unsafe_offset=page + 9] = UInt8(89)
+        var left = cache._map(scope, input.address + 3, 1)
+        var right = cache._map(scope, input.address + 55, 1)
+        assert_equal(len(cache.buffers), 1)
+        var other = cache._map(scope, input.address + page + 9, 1)
+        assert_equal(len(cache.buffers), 2)
+        var rejected = False
+        try:
+            _ = cache._map(scope, input.address + page - 2, 4)
+        except:
+            rejected = True
+        assert_true(rejected)
+        assert_equal(len(cache.buffers), 2)
+        assert_equal(Int(scope._state[].live.load()), page * 2)
+        assert_equal(
+            scope.read_control(
+                left[0].create_sub_buffer[DType.uint8](left[1], 1)
+            )[0],
+            UInt8(21),
+        )
+        assert_equal(
+            scope.read_control(
+                right[0].create_sub_buffer[DType.uint8](right[1], 1)
+            )[0],
+            UInt8(34),
+        )
+        assert_equal(
+            scope.read_control(
+                other[0].create_sub_buffer[DType.uint8](other[1], 1)
+            )[0],
+            UInt8(89),
+        )
+        _ = (left^, right^, other^, cache^, input^)

@@ -23,6 +23,7 @@ from .accelerator.gpu.dictionary_pair import (
     FUSED_PAIR_WORDS,
 )
 from .accelerator.gpu.erased_input import numeric_views
+from .accelerator.gpu.native_page_inputs import NativePageInputs
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -401,9 +402,21 @@ def execute_dictionary_sum[
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         var inputs = List[List[NumericView]]()
-        for name in frame.columns():
-            var views = numeric_views(
-                frame, name, scope, zero_copy, empty, owners, coalesce=True
+        var mappings = Optional[NativePageInputs]()
+        for source in frame._columns:
+            var mapped = Optional[List[NumericView]]()
+            if zero_copy and source.is_chunked():
+                if not mappings:
+                    mappings = NativePageInputs()
+                mapped = mappings.value().views(source, scope, empty)
+            var views = mapped.take() if mapped else numeric_views(
+                frame,
+                source.name(),
+                scope,
+                zero_copy,
+                empty,
+                owners,
+                coalesce=True,
             )
             var index = len(inputs)
             if index < len(maps) and maps[index].ends:
@@ -676,9 +689,17 @@ def execute_dictionary_sum[
                 scope.synchronize()
             except:
                 pass
-            _ = (state^, segments^, owners^, pages^, host^, reservation^)
+            _ = (
+                state^,
+                segments^,
+                owners^,
+                mappings^,
+                pages^,
+                host^,
+                reservation^,
+            )
             raise error^
-        _ = (state^, segments^, owners^)
+        _ = (state^, segments^, owners^, mappings^)
         timings.kernel_ns = Int(perf_counter_ns()) - started
         var result_words = Span[UInt32, ImmutAnyOrigin](
             unsafe_ptr=Pointer[UInt32, ImmutAnyOrigin](
