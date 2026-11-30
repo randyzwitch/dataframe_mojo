@@ -54,5 +54,4 @@ jobs:
             dist/dataframe.mojoc dist/dataframe_provider.mojoc \
             dist/cpu-build.json dist/provider.json \
             docs/api.md LICENSE THIRD_PARTY_NOTICES.md \
-            scripts/vendor/regex-LICENSE-MIT scripts/vendor/regex-LICENSE-APACHE \
             --title "$GITHUB_REF_NAME" --generate-notes

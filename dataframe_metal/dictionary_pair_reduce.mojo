@@ -6,7 +6,7 @@ from std.time import perf_counter_ns
 from std.random.philox import Random
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.execution_observation import DeviceObservation
-from dataframe.expr import MAX, MIN, SUM
+from dataframe.expr import MAX, MEAN, MIN, SUM
 from .accelerator.faults import data_fault
 from .accelerator.gpu.dictionary_pair import (
     PAIR_WORDS,
@@ -191,7 +191,7 @@ def _finish_dictionary[
                         item.field
                     ] else 0
                     at += Int(plan.needs_count[item.field])
-                    if item.op == SUM:
+                    if item.op == SUM or item.op == MEAN:
                         total = _read_sum(state, at)
                     elif item.op == MIN or item.op == MAX:
                         at += 3 * Int(plan.needs_sum[item.field])

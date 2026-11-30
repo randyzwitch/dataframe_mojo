@@ -288,7 +288,12 @@ def assert_typed_reductions(
             source.dtype().is_decimal() or source.dtype() == DataType.UINT64
         ):
             continue
-        assert_true(actual.column(name).dtype() == DataType.FLOAT64)
+        # A median or quantile of Float32 stays Float32; a mean is Float64.
+        var single = name != "mean" and source.dtype() == DataType.FLOAT32
+        assert_true(
+            actual.column(name).dtype()
+            == (DataType.FLOAT32 if single else DataType.FLOAT64)
+        )
         assert_equal(actual.item(output, name).is_null(), count == 0)
         if not count:
             continue
@@ -310,6 +315,21 @@ def assert_typed_reductions(
                 expected = Float64(sorted[Int(position + 0.5)]) / divisor
             if name == "midpoint":
                 expected = (a + b) / 2
+        if single:
+            # Computed in Float64 and rounded once to Float32.
+            var observed = Float64(actual.item(output, name).float32())
+            assert_true(
+                abs(observed - expected) <= 1e-6 * (1 + abs(expected)),
+                "typed reduction numeric mismatch "
+                + source.dtype().name()
+                + ":"
+                + name
+                + ": observed "
+                + String(observed)
+                + ", expected "
+                + String(expected),
+            )
+            continue
         near(
             actual.item(output, name).float64(),
             expected,

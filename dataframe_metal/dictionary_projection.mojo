@@ -1,6 +1,6 @@
 """Compact, shared state for direct grouped dictionary reductions."""
 from dataframe import DataFrame, Expr
-from dataframe.expr import COUNT, LEN, MAX, MIN, SUM
+from dataframe.expr import COUNT, LEN, MAX, MEAN, MIN, SUM
 from .multi_plan import ReductionOutput
 
 
@@ -37,9 +37,12 @@ def project_dictionary(
                 field = -2 - keys.index(name)
             else:
                 field = names.index(name) - len(keys)
-                if aggregate.op in [COUNT, MIN, MAX] or aggregate.min_count > 0:
+                if (
+                    aggregate.op in [COUNT, MEAN, MIN, MAX]
+                    or aggregate.min_count > 0
+                ):
                     counts[field] = True
-                if aggregate.op == SUM:
+                if aggregate.op == SUM or aggregate.op == MEAN:
                     sums[field] = True
                 elif aggregate.op == MIN:
                     minima[field] = True
