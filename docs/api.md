@@ -1145,6 +1145,10 @@ A flat, topologically ordered tree; composition never evaluates data.
   Remove NaNs while retaining nulls; a no-op for non-float values.
 - `def has_nulls(self) -> Self`
   Whether any value is null, as one Bool; false for empty input.
+- `def map_batches(self, function: def(Series) raises thin -> Series, return_dtype: DataType, *, is_elementwise: Bool = False, returns_scalar: Bool = False) -> Self`
+  Call a Mojo function on the whole column: `def(Series) raises -> Series`, such as a domain-specific parser or a call into another library.
+- `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
+  Call a Mojo function on each value: `def(In) raises -> Out`.
 - `def cast(self, dtype: DataType, strict: Bool = True) -> Self`
   Convert to dtype; see the String overload.
 - `def cast(self, dtype: String, strict: Bool = True) -> Self`
@@ -2268,6 +2272,8 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def ne(self, other: Self) -> Self`
 - `def apply(self, expr: Expr) -> Self`
   Evaluate any expression written against this series' name.
+- `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
+  Call a Mojo function on each value; see `Expr.map_elements`.
 - `def is_null(self) -> Self`
 - `def is_not_null(self) -> Self`
 - `def fill_null(self, value: Expr) -> Self`

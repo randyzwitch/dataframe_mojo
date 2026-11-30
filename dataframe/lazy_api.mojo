@@ -85,7 +85,9 @@ from std.time import perf_counter_ns
 from dataframe.execution_settings import (
     ExecutionSettings,
 )
+from dataframe.udf import UDF_SCHEMA_ONLY
 from dataframe.expr import (
+    is_udf,
     COL,
     Expr,
     group_sequence_rows,
@@ -2355,6 +2357,15 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         rows: every scan yields zero rows, then the plan runs as usual, so
         binding validates each expression exactly as collect would."""
         var plan = self._optimized()
+        # User functions are not called: their results are empty values of
+        # their declared types.
+        for i in range(len(plan._plan._nodes)):
+            for j in range(len(plan._plan._nodes[i].exprs)):
+                for k in range(len(plan._plan._nodes[i].exprs[j]._nodes)):
+                    if is_udf(plan._plan._nodes[i].exprs[j]._nodes[k].op):
+                        plan._plan._nodes[i].exprs[j]._nodes[
+                            k
+                        ].min_count |= UDF_SCHEMA_ONLY
         var frame = plan._execute(len(plan._plan._nodes) - 1, True)
         var out = List[String]()
         for field in frame.schema():

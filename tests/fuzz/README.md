@@ -111,4 +111,6 @@ comma-separated list of plan step kinds (for example
 `interpolate,time_window`) to make those steps 20 times as likely. Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most
-joins); use them with `join`.
+joins); use them with `join`. Set `FUZZ_UDF` (default 0.04) to how often an
+expression calls a user function (`map_batches`, `map_elements`); 0.5 fuzzes
+those calls.
