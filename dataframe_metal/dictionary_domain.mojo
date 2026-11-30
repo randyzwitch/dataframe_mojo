@@ -1,39 +1,25 @@
 """Translate bounded local string dictionaries without expanding their row codes."""
 from std.collections import Dict
+from std.memory import ArcPointer
 from dataframe import DataType, Series, StringColumn
 from dataframe.dtype import CategoricalDictionary
+from dataframe.storage.dictionary_domain import (
+    DictionaryCodeMap,
+    DictionarySnapshot,
+    ChunkDictionaryTranslation,
+)
 from .group_layout import GENERAL_GROUP_LIMIT
-
-
-struct DictionaryCodeMap(Copyable, Movable):
-    # Ends are exclusive logical row offsets. A descriptor stores the local
-    # label count above a one-based lookup offset (zero means identity).
-    var ends: List[Int]
-    var descriptors: List[UInt64]
-    var values: List[UInt32]
-
-    def __init__(out self):
-        self.ends = List[Int]()
-        self.descriptors = List[UInt64]()
-        self.values = List[UInt32]()
-
-    def span(self, row: Int) -> Int:
-        var lo = 0
-        var hi = len(self.ends)
-        while lo < hi:
-            var mid = lo + (hi - lo) // 2
-            if self.ends[mid] <= row:
-                lo = mid + 1
-            else:
-                hi = mid
-        return lo
 
 
 def group_dictionary_domain(
     source: Series,
-) raises -> Optional[Tuple[DataType, DictionaryCodeMap]]:
+) raises -> Optional[Tuple[DataType, Optional[ArcPointer[DictionaryCodeMap]]]]:
     if source.dtype() != DataType.STRING:
         return None
+    if source.is_chunked():
+        var saved = source._chunked.value()[].cache[].translation()
+        if saved and saved.value()[].current():
+            return (saved.value()[].dtype, Optional(saved.value()[].mapping))
     var shared = Optional[DataType]()
     var mixed = False
     for chunk in source.chunks():
@@ -59,7 +45,7 @@ def group_dictionary_domain(
     if not shared:
         return None
     if not mixed:
-        return (shared.take(), DictionaryCodeMap())
+        return (shared.take(), Optional[ArcPointer[DictionaryCodeMap]]())
     # The device's first-occurrence ticket and dense/sparse encodings have
     # fixed limits. Other physical plans may handle inputs outside them.
     if not len(source) or len(source) >= Int(Int32.max):
@@ -68,6 +54,7 @@ def group_dictionary_domain(
     var ids = Dict[String, UInt32]()
     var known = Dict[Int, UInt64]()
     var maps = DictionaryCodeMap()
+    var snapshots = List[DictionarySnapshot]()
     var end = 0
     for part in source.chunks():
         ref stored = part._data[StringColumn]._codes.value()[]
@@ -98,6 +85,7 @@ def group_dictionary_domain(
                 0 if direct else offset + 1
             )
             known[identity] = descriptor
+            snapshots.append(DictionarySnapshot(local))
         if len(part):
             end += len(part)
             if (
@@ -108,4 +96,12 @@ def group_dictionary_domain(
             else:
                 maps.ends.append(end)
                 maps.descriptors.append(descriptor)
-    return (DataType.categorical(common^, distinct=True), maps^)
+    var dtype = DataType.categorical(common^, distinct=True)
+    # The common dtype can also escape through the grouped output.
+    snapshots.append(DictionarySnapshot(dtype.dictionary()))
+    var mapping = ArcPointer(maps^)
+    var translation = ArcPointer(
+        ChunkDictionaryTranslation(dtype, mapping, snapshots^)
+    )
+    source._chunked.value()[].cache[].publish_translation(translation)
+    return (dtype, Optional(mapping))

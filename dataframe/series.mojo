@@ -2,6 +2,7 @@
 from dataframe.kernels.scalar_gather import gather_scalars
 from dataframe.storage.allocation import check_memory
 from dataframe.storage.buffer import _Buffer
+from dataframe.storage.dictionary_domain import ChunkDictionaryTranslation
 from std.sys import size_of
 from dataframe.storage.retained import RetainedBuffers
 from dataframe.storage.field_metadata import (
@@ -90,10 +91,36 @@ struct _MergedCache(Movable):
 
     var state: Atomic[Int64]
     var merged: Optional[Storage]
+    var translation_state: Atomic[Int64]
+    var saved_translation: Optional[ArcPointer[ChunkDictionaryTranslation]]
 
     def __init__(out self):
         self.state = Atomic[Int64](0)
         self.merged = None
+        self.translation_state = Atomic[Int64](0)
+        self.saved_translation = None
+
+    def translation(
+        mut self,
+    ) -> Optional[ArcPointer[ChunkDictionaryTranslation]]:
+        # Readers take an owned snapshot and inspect the immutable mappings
+        # outside the lock. A concurrent caller can always build its own.
+        var ready = Int64(2)
+        if self.translation_state.load() == 0:
+            return None
+        while not self.translation_state.compare_exchange(ready, 1):
+            ready = 2
+        var saved = self.saved_translation.copy()
+        self.translation_state.store(2)
+        return saved^
+
+    def publish_translation(
+        mut self, translation: ArcPointer[ChunkDictionaryTranslation]
+    ):
+        var state = self.translation_state.load()
+        if state != 1 and self.translation_state.compare_exchange(state, 1):
+            self.saved_translation = translation
+            self.translation_state.store(2)
 
 
 struct _SeriesChunks(Copyable, Deinitable, Movable):
@@ -2184,6 +2211,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                     _storage_retained_buffers(
                         chunks.cache[].merged.value(), usage
                     )
+                var translation = chunks.cache[].translation()
+                if translation:
+                    ref saved = translation.value()[]
+                    usage.list(saved.mapping[].ends)
+                    usage.list(saved.mapping[].descriptors)
+                    usage.list(saved.mapping[].values)
+                    usage.list(saved.sources)
+                    _dtype_retained_buffers(saved.dtype, usage)
+                    for snapshot in saved.sources:
+                        usage.buffer(snapshot.bytes)
+                        usage.buffer(snapshot.offsets)
         _storage_retained_buffers(self._data, usage)
 
     def _text_bytes(self) -> Int:
