@@ -626,6 +626,7 @@ def _calibrate(
     startup_ns: Int = 0,
     materialized_row_ns: Float64 = -1,
     materialized_family: String = "",
+    accel_fixed_ns: Int = 2_000_000,
 ) raises:
     from dataframe.json.value import json_quote
     from dataframe_metal.calibration import (
@@ -674,10 +675,70 @@ def _calibrate(
             + "}"
         )
     text += (
-        ',"accel":{"fixed_ns":2000000,"row_ns":' + String(accel_row_ns) + "}}}}"
+        ',"accel":{"fixed_ns":'
+        + String(accel_fixed_ns)
+        + ',"row_ns":'
+        + String(accel_row_ns)
+        + "}}}}"
     )
     with open(path, "w") as target:
         target.write(text)
+
+
+def test_sustained_cost_requires_recent_consistent_warm_work() raises:
+    from dataframe_metal.calibration import _SustainedCost
+
+    var cost = _SustainedCost()
+    # Neither a single spike nor repeated quotes can change placement.
+    cost.observe(1_000, 100, 1)
+    for now in range(2, 5):
+        assert_equal(cost.estimate(100, now), 100)
+        cost.observe(100, 100, now)
+    assert_equal(cost.estimate(100, 5), 100)
+    # Use normalized elapsed time, so different in-range input sizes can
+    # contribute without charging a small call the raw cost of a large one.
+    for i in range(4):
+        cost.observe(200 * (i + 1), Float64(100 * (i + 1)), 5 + i)
+    assert_equal(cost.estimate(200, 9), 360)
+    cost.observe(10_000, 100, 6)
+    assert_equal(cost.count, 0)
+    var expired = 8 + _SustainedCost.LIFETIME_NS
+    assert_equal(cost.estimate(100, expired), 100)
+    cost.observe(200, 100, expired)
+    cost.observe(200, 100, expired + _SustainedCost.LIFETIME_NS)
+    assert_equal(cost.count, 1)
+    cost.observe(0, 100, expired + _SustainedCost.LIFETIME_NS)
+    assert_equal(cost.count, 1)
+
+
+# requires: metal
+def test_sustained_automatic_cost_changes_a_measured_numeric_route() raises:
+    _ = require_metal()
+    from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+
+    if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
+        return
+    var plan = (
+        _columns(100_000, False)
+        .lazy()
+        .filter(col("i") > 0)
+        .select(col("i").sum())
+    )
+    var expected = plan.collect(engine="cpu")
+    var path = String("build/test-handoff-sustained-numeric.json")
+    # The calibrated comparison favors Metal by 999 ns. Actual successful
+    # scope execution always takes longer than the 1 us reference CPU time.
+    _calibrate(path, 0, 0, plan, accel_fixed_ns=1)
+    var configured = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+    assert_true(plan.collect(accelerator=MetalRuntime()).equals(expected))
+    for rep in range(6):
+        var result = plan.profile(engine="auto")
+        assert_true(result[0].equals(expected))
+        var launches = Int64(0)
+        for row in range(result[1].height()):
+            launches += result[1].item(row, "gpu_completed_launches").int64()
+        assert_equal(launches > 0, rep < 4)
+    _ = configured^
 
 
 # requires: metal
@@ -1307,6 +1368,17 @@ def test_late_metal_completion_preserves_the_warm_context_generation() raises:
         newest = max(newest, base + offset)
         var saved = _snapshot(path, profile, key, "", 5)
         assert_equal(saved[1].value().warm_generation, newest)
+    for i in range(4):
+        record_warm_region(path, key, newest, 5, 1_000, 101 + i)
+    var warmed = _snapshot(path, profile, key, "", 5)
+    var floor = warmed[1].value().sustained.floor_ratio
+    assert_true(floor > 1)
+    record_warm_region(path, key, newest - 1, 5, 1, 105)
+    var delayed = _snapshot(path, profile, key, "", 5)
+    assert_equal(delayed[1].value().sustained.floor_ratio, floor)
+    record_warm_region(path, key, newest + 1, 5, 1, 106)
+    var renewed = _snapshot(path, profile, key, "", 5)
+    assert_equal(renewed[1].value().sustained.floor_ratio, 0)
 
 
 def test_metal_calibration_validates_all_identity_dimensions_and_layouts() raises:
