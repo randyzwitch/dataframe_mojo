@@ -1283,6 +1283,32 @@ def test_metal_composition_checks_overflow_empty_and_exact_float_retry() raises:
     )
 
 
+def test_late_metal_completion_preserves_the_warm_context_generation() raises:
+    from dataframe_metal.calibration import _snapshot, record_warm_region
+
+    var path = String("test-late-metal-completion")
+    var key = String("region")
+    var model = String('{"fixed_ns":100,"row_ns":1}')
+    var profile = (
+        '{"schema_version":2,"identity":{},"operators":{"pipeline:test":{"cpu":'
+        + model
+        + '}},"regions":{"region":{"pipeline_key":"pipeline:test",'
+        + '"min_rows":1,"max_rows":100,"cpu":'
+        + model
+        + ',"accel":'
+        + model
+        + "}}}"
+    )
+    var initial = _snapshot(path, profile, key, "", 5)
+    var base = initial[1].value().warm_generation
+    var newest = base
+    for offset in [2, 1, 2, 3, 2]:
+        record_warm_region(path, key, base + offset)
+        newest = max(newest, base + offset)
+        var saved = _snapshot(path, profile, key, "", 5)
+        assert_equal(saved[1].value().warm_generation, newest)
+
+
 def test_metal_calibration_validates_all_identity_dimensions_and_layouts() raises:
     from dataframe.json.value import JsonValue
     from dataframe_metal.calibration import (
