@@ -170,9 +170,13 @@ def test_metal_selected_reductions_types_slices_nulls_duplicates_and_constants()
         var expressions = _expressions()
         var region = batches.schema.lazy().select_exprs(expressions)
         var expected = batches.materialize().select_exprs(expressions)
+        var observed = ArcPointer(DeviceObservation())
+        region._plan._device_observation = observed
         var measured = execute_selection_timed(region._plan, batches)
         assert_true(measured[0].equals(expected))
         assert_true(measured[1].kernel_ns > 0)
+        assert_true(observed[].completed_launches.load() > 0)
+        assert_equal(observed[].download_bytes.load(), Int64(0))
         # A second submission exercises retained sources after the first
         # queue has drained and its device views have been released.
         assert_true(
@@ -312,6 +316,9 @@ def _selection_report(report: DataFrame, joined: Bool) raises:
                 )
             else:
                 assert_equal(report.item(row, "executions").int64(), Int64(1))
+                assert_equal(
+                    report.item(row, "download_bytes").int64(), Int64(0)
+                )
     assert_true(
         found, "expected a native selection handoff in the execution report"
     )

@@ -39,6 +39,10 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
 
 
+def _page_bytes(count: Int, width: Int, page: Int) raises -> Int:
+    return checked_add(checked_mul(count, width), page - 1) // page * page
+
+
 struct _Total(Movable):
     var integer: Int128
     var count: Int
@@ -301,18 +305,20 @@ def _execute_selection_validated(
         timings.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var state_count = checked_mul(inputs.partials, SELECTION_STATE_WORDS)
-        var bin_count = checked_mul(inputs.partials, 9)
-        var special_count = checked_mul(inputs.partials, 6)
-        var state_bytes = checked_add(
-            checked_mul(state_count + bin_count, 8),
-            checked_mul(special_count, 4),
-        )
+        var exact_partials = 0
+        for field in plan.fields:
+            if field.dtype == DataType.FLOAT32 and field.needs_sum:
+                exact_partials = inputs.partials
+                break
+        var bin_count = checked_mul(exact_partials, 9)
+        var special_count = checked_mul(exact_partials, 6)
         var page = Int(external_call["getpagesize", Int32]())
-        var index_bytes = (
-            checked_add(checked_mul(inputs.selection_count, 4), page - 1)
-            // page
-            * page
+        var signed_bytes = _page_bytes(
+            checked_add(state_count, bin_count), 8, page
         )
+        var special_bytes = _page_bytes(special_count, 4, page)
+        var result_bytes = checked_add(signed_bytes, special_bytes)
+        var index_bytes = _page_bytes(inputs.selection_count, 4, page)
         var input_bytes = checked_add(
             max(index_bytes, 4),
             checked_mul(len(inputs.descriptors), 8),
@@ -322,12 +328,12 @@ def _execute_selection_validated(
             checked_mul(inputs.descriptors.capacity(), 8),
         )
         var reservations = List[_NativeReservation]()
-        # Host result arrays and device scratch coexist through the drain.
+        # The CPU reads the same result pages the device writes.
         reservations.append(
             _NativeReservation(
                 scope,
                 checked_add(
-                    checked_mul(state_bytes, 2),
+                    result_bytes,
                     checked_add(checked_add(input_bytes, host_input_bytes), 1),
                 ),
             )
@@ -361,18 +367,44 @@ def _execute_selection_validated(
         var descriptors = ctx.enqueue_create_buffer[DType.uint64](
             len(inputs.descriptors)
         )
-        var states = ctx.enqueue_create_buffer[DType.int64](state_count)
-        var bins = ctx.enqueue_create_buffer[DType.int64](bin_count)
-        var specials = ctx.enqueue_create_buffer[DType.uint32](special_count)
-        var host = List[Int64](length=state_count, fill=0)
-        var host_bins = List[Int64](length=bin_count, fill=0)
-        var host_specials = List[UInt32](length=special_count, fill=0)
+        var result_pages = SharedPages(result_bytes, page)
+        var signed_ptr = Pointer[Int64, MutAnyOrigin](
+            unsafe_from_address=result_pages.address
+        )
+        var host = Span(unsafe_ptr=signed_ptr, length=state_count)
+        var host_bins = Span(
+            unsafe_ptr=signed_ptr.unsafe_offset(state_count), length=bin_count
+        )
+        var signed_buffer = ctx.wrap_host_memory[DType.int64](
+            signed_ptr, signed_bytes // 8
+        )
+        var states = signed_buffer.create_sub_buffer[DType.int64](
+            0, state_count
+        )
+        # Only the Float32 sum kernel accesses its auxiliary arguments. Reuse
+        # bound argument buffers for the integer, count and extrema kernels.
+        var bins = states.copy()
+        var specials = selections.copy()
+        var special_ptr = Pointer[UInt32, MutAnyOrigin](
+            unsafe_from_address=result_pages.address + signed_bytes
+        )
+        var host_specials = Span(unsafe_ptr=special_ptr, length=special_count)
+        if bin_count:
+            bins = signed_buffer.create_sub_buffer[DType.int64](
+                state_count, bin_count
+            )
+            specials = ctx.wrap_host_memory[DType.uint32](
+                special_ptr, special_bytes // 4
+            )
+        # The kernel overwrites every state word. Only the completion sentinel
+        # needs initialization before its work is submitted.
+        for p in range(inputs.partials):
+            host[p * SELECTION_STATE_WORDS + 2] = -1
         timings.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
             ctx.enqueue_copy(descriptors, inputs.descriptors.unsafe_ptr())
             scope.record_upload(len(inputs.descriptors) * 8)
-            ctx.enqueue_memset(states, Int64(-1))
             for group_index in range(len(inputs.groups)):
                 ref group = inputs.groups[group_index]
                 comptime for t in range(3):
@@ -391,19 +423,21 @@ def _execute_selection_validated(
                             bins,
                             specials,
                         )
-            ctx.enqueue_copy(host.unsafe_ptr(), states)
-            ctx.enqueue_copy(host_bins.unsafe_ptr(), bins)
-            ctx.enqueue_copy(host_specials.unsafe_ptr(), specials)
-            scope.record_download(state_bytes)
             scope.synchronize()
         except error:
             try:
                 scope.synchronize()
             except:
                 pass
-            _ = (host^, host_bins^, host_specials^)
-            _ = (selections^, descriptors^, states^, bins^, specials^)
-            _ = (pages^, views^, empty^, inputs^, reservations^)
+            _ = (
+                selections^,
+                descriptors^,
+                states^,
+                bins^,
+                specials^,
+                signed_buffer^,
+            )
+            _ = (result_pages^, pages^, views^, empty^, inputs^, reservations^)
             raise error^
         timings.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
@@ -442,8 +476,15 @@ def _execute_selection_validated(
                     )
         # The source columns, selection arrays and reservations outlive the
         # last device read on both the normal and failed paths.
-        _ = (selections^, descriptors^, states^, bins^, specials^)
-        _ = (pages^, views^, empty^, inputs^, reservations^)
+        _ = (
+            selections^,
+            descriptors^,
+            states^,
+            bins^,
+            specials^,
+            signed_buffer^,
+        )
+        _ = (result_pages^, pages^, views^, empty^, inputs^, reservations^)
         var result = _finish(plan, totals)
         timings.finish_ns = Int(perf_counter_ns()) - started
         scope.mark_success()
