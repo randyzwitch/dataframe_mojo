@@ -36,6 +36,14 @@ from std.memory import (
 )
 
 
+@fieldwise_init
+struct RetainedReduction(Movable):
+    var key: String
+    # Probe frame slot when the ordinary collect already chose streaming CPU.
+    # A negative value requests the complete comparison, including diagnostics.
+    var streaming_probe_slot: Int
+
+
 struct FrameSlots(Copyable, Movable, Sized):
     """Share source frames across plan and job copies. Copying a reference
     avoids cloning every table's column metadata for every worker. The
@@ -240,6 +248,9 @@ struct QueryContext(Copyable, Deinitable, Movable):
     # HANDOFF_OFF, HANDOFF_FORCED (every node the provider supports, for
     # engine="accel"), or HANDOFF_AUTO (where measured costs favor it).
     var _handoff: Int
+    # Price the CPU producer and its retained-input reducer as one physical unit.
+    # Its provider can carry the layout priced by this collect into execution.
+    var _retained_reduction: Optional[ArcPointer[RetainedReduction]]
     # Mark an already-optimized plan so collecting an extracted shared subtree
     # does not optimize it a second time outside its original context.
     var _optimized: Bool
@@ -300,6 +311,7 @@ struct QueryContext(Copyable, Deinitable, Movable):
         self._schema_memo = None
         self._prefetched = None
         self._prefetched_indexes = None
+        self._retained_reduction = None
         self._handoff = HANDOFF_OFF
         self._optimized = False
         self._finish_above = None

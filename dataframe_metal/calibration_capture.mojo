@@ -8,6 +8,13 @@ as a GPU win. Failed/unsupported cases remain explicit capture records.
 from std.math import isfinite, isinf
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, LazyFrame
+from dataframe.devices import RETAINED_REDUCTION
+from dataframe.planning.graph import plan_resident_probe
+from .retained_placement import (
+    retained_key,
+    retained_supports,
+    execute_retained,
+)
 from dataframe.json.value import json_quote
 from .calibration import identity_json, pipeline_key
 from .accelerator.gpu.query_scope import shared_service
@@ -80,6 +87,12 @@ def _cpu_sample(
     return elapsed
 
 
+def _direct_sample(region: LazyFrame, retained: Bool) raises -> DataFrame:
+    if retained:
+        return execute_retained(region._optimized(), require_native=True)
+    return execute_timed(region)[0].copy()
+
+
 def capture(
     region: LazyFrame,
     expected: DataFrame,
@@ -91,15 +104,41 @@ def capture(
         raise Error("Metal calibration requires at least three repetitions")
     var identity = identity_json()
     var prefix = '{"schema_version":2,"identity":' + identity
-    if not supports(region):
-        return prefix + ',"status":"skipped","reason":"unsupported region"}'
-    var keys = layout_keys(region)
-    var rows = region._plan._frames[
-        region._plan._nodes[0].source_slot()
-    ].height()
+    var retained = not supports(region)
+    var keys: Tuple[String, String]
+    var cpu_pipeline: String
+    var rows: Int
+    if retained:
+        var optimized = region._optimized()
+        if not retained_supports(optimized):
+            return prefix + ',"status":"skipped","reason":"unsupported region"}'
+        var key: String
+        try:
+            key = retained_key(optimized)
+        except error:
+            return (
+                prefix
+                + ',"status":"skipped","reason":'
+                + json_quote(String(error))
+                + "}"
+            )
+        if not key:
+            return (
+                prefix
+                + ',"status":"skipped","reason":"unknown selection layout"}'
+            )
+        rows = plan_resident_probe(optimized._plan)[1]
+        keys = (key.copy(), key^)
+        cpu_pipeline = RETAINED_REDUCTION
+    else:
+        keys = layout_keys(region)
+        cpu_pipeline = pipeline_key(region)
+        rows = region._plan._frames[
+            region._plan._nodes[0].source_slot()
+        ].height()
     prefix += (
         ',"pipeline_key":'
-        + json_quote(pipeline_key(region))
+        + json_quote(cpu_pipeline)
         + ',"key":'
         + json_quote(keys[0])
         + ',"cpu_layout_family":'
@@ -122,8 +161,7 @@ def capture(
     var first_use = shared_service().cached_generations() == 0
     var started_first = Int(perf_counter_ns())
     try:
-        var measured = execute_timed(region)
-        warm = measured[0].copy()
+        warm = _direct_sample(region, retained)
     except error:
         return (
             prefix
@@ -155,8 +193,7 @@ def capture(
                 var started = Int(perf_counter_ns())
                 var result: DataFrame
                 try:
-                    var measured = execute_timed(region)
-                    result = measured[0].copy()
+                    result = _direct_sample(region, retained)
                 except error:
                     return (
                         prefix

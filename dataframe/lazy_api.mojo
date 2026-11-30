@@ -173,6 +173,7 @@ from dataframe.devices import (
 )
 from dataframe.planning.context import (
     QueryContext,
+    RetainedReduction,
     _ReadyIndex,
 )
 from dataframe.planning.explain import (
@@ -211,6 +212,7 @@ from dataframe.planning.graph import (
     plan_provider_scan,
     plan_remember_schemas,
     plan_reorder,
+    plan_resident_probe,
     plan_repeats_a_scan,
     plan_same_node,
     plan_share_copy_schemas,
@@ -2741,6 +2743,12 @@ trait AcceleratorBackend(Copyable):
         """Matched CPU/device costs; -1 CPU keeps the generic calibration."""
         return (Float64(-1), self.pipeline_estimate(pipeline, device, features))
 
+    def supports_retained_reduction(
+        self, pipeline: LazyFrame, device: Int
+    ) -> Bool:
+        """Whether this backend accepts a whole streaming producer and reducer."""
+        return False
+
     def run_pipeline(
         self, pipeline: LazyFrame, device: Int
     ) raises -> DataFrame:
@@ -2784,6 +2792,11 @@ struct _RegisteredProvider(AcceleratorBackend):
         self, pipeline: LazyFrame, device: Int, features: PipelineFeatures
     ) -> Tuple[Float64, Float64]:
         return _accel_pipeline_costs(pipeline, device, features)
+
+    def supports_retained_reduction(
+        self, pipeline: LazyFrame, device: Int
+    ) -> Bool:
+        return _accel_pipeline_supports(pipeline, device)
 
     def run_pipeline(
         self, pipeline: LazyFrame, device: Int
@@ -2861,6 +2874,106 @@ def _price_unit[
         run_ns[_PLACE_CPU] = matched_cpu
         return materialized
     return fallback_materialized
+
+
+def _retained_reduction_placement[
+    B: AcceleratorBackend
+](
+    plan: LazyFrame,
+    backend: B,
+    devices: List[DeviceInfo],
+    explain: Bool,
+    materialized_cpu: Bool,
+) raises -> Optional[_DevicePlacement]:
+    """The regular units stayed on CPU. Compare a measured complete streaming
+    alternative including the producer, before any of those units has run."""
+    from dataframe.devices import RETAINED_REDUCTION
+
+    ref nodes = plan._plan._nodes
+    if (
+        len(nodes) < 3
+        or nodes[len(nodes) - 1].kind != SELECT
+        or not len(plan._plan._frames)
+        or nodes[0].kind != SCAN_FRAME
+    ):
+        return None
+    var probe = plan_resident_probe(plan._plan, require_selection=True)
+    var rows = probe[1]
+    if rows < 0:
+        return None
+    var probe_slot = -1
+    if len(devices) == 1 and not (
+        explain or materialized_cpu or plan._plan._report
+    ):
+        probe_slot = plan._plan._nodes[probe[0]].source_slot()
+    var offered = plan.copy()
+    offered._plan._report = None
+    offered._plan._retained_reduction = ArcPointer(
+        RetainedReduction(String(), probe_slot)
+    )
+    var support = List[Bool]()
+    for device in devices:
+        support.append(
+            backend.supports_retained_reduction(offered, device.ordinal)
+        )
+    if True not in support:
+        return None
+    var bytes = 0
+    for i in range(len(offered._plan._frames)):
+        ref frame = offered._plan._frames[i]
+        bytes += _frame_bytes(frame)
+    var features = PipelineFeatures(rows, bytes, 1, -1, -1, not explain)
+    var problem = PlacementProblem(1, len(devices) + 1)
+    problem.source_bytes[0] = bytes
+    problem.output_bytes[0] = _frame_bytes(
+        offered._plan._execute(len(offered._plan._nodes) - 1, True)
+    )
+    # Source rows need not bound join matches. Leave working bytes unknown so
+    # a device with a finite placement budget declines this alternative.
+    for d in range(len(devices)):
+        var model = backend.transfer_model(devices[d].ordinal)
+        problem.transfers[d + 1] = model.copy()
+        problem.budgets[d + 1] = devices[d].budget_bytes
+        problem.startup_ns[d + 1] = model.startup_ns
+    var materialized = _price_unit(
+        backend,
+        offered,
+        devices,
+        support,
+        features.copy(),
+        True,
+        True,
+        RETAINED_REDUCTION,
+        problem.run_ns[0],
+    )
+    if problem.run_ns[0][_PLACE_CPU] < 0:
+        return None
+    var choice = solve_placement(problem)
+    var top = len(offered._plan._nodes) - 1
+    var unit = PlacementPipeline(
+        top,
+        top,
+        List[Int](),
+        probe[0],
+        probe[0],
+        List[Int](),
+        offered._plan.copy(),
+        RETAINED_REDUCTION,
+        features^,
+        problem.output_bytes[0],
+        bytes,
+        -1,
+    )
+    return _DevicePlacement(
+        devices.copy(),
+        [unit^],
+        problem^,
+        choice^,
+        [support^],
+        True,
+        materialized,
+        True,
+    )
 
 
 def _solve_devices[
@@ -2968,6 +3081,18 @@ def _solve_devices[
         )
     else:
         placement = solve_placement(problem)
+    from dataframe.devices import RETAINED_REDUCTION
+
+    if streaming and calibrated_settings and RETAINED_REDUCTION in cpu_costs:
+        var all_cpu = True
+        for chosen in placement.devices:
+            all_cpu &= chosen == _PLACE_CPU
+        if all_cpu:
+            var retained = _retained_reduction_placement(
+                plan, backend, devices, estimate_all, materialized_cpu
+            )
+            if retained:
+                return retained.take()
     return _DevicePlacement(
         devices^,
         units^,
@@ -3265,7 +3390,20 @@ def _collect_placed[
             var device = chosen[p]
             if device == _PLACE_CPU:
                 continue
-            var region = plan_unit_region(context, units[p])
+            var region = (
+                units[p]
+                .region.copy() if units[p]
+                .region._retained_reduction else plan_unit_region(
+                    context, units[p]
+                )
+            )
+            var input_rows = (
+                units[p]
+                .features.input_rows if region._retained_reduction else region._frames[
+                    0
+                ]
+                .height()
+            )
             var observed = plan_observe(context, units[p].top)
             region._device_observation = observed
             # Its inputs have run: decide again from exact rows, bytes and
@@ -3293,7 +3431,7 @@ def _collect_placed[
                     "dataframe-placement:",
                     units[p].key,
                     "rows",
-                    region._frames[0].height(),
+                    input_rows,
                     "planned",
                     labels[planned],
                     "at start",
@@ -3323,6 +3461,9 @@ def _collect_placed[
                     problem.startup_ns[d] = 0
             if observed:
                 observed.value()[].begin()
+            var algorithm = String(
+                "placed retained selections"
+            ) if region._retained_reduction else String("placed accelerator")
             var began = Int(perf_counter_ns())
             var result: DataFrame
             try:
@@ -3337,9 +3478,9 @@ def _collect_placed[
                     context,
                     units[p].top,
                     "accel",
-                    region._frames[0].height(),
+                    input_rows,
                     0,
-                    algorithm="placed accelerator",
+                    algorithm=algorithm,
                     wall_ns=Int(perf_counter_ns()) - began,
                 )
                 raise error^
@@ -3349,9 +3490,9 @@ def _collect_placed[
                 context,
                 units[p].top,
                 "accel",
-                region._frames[0].height(),
+                input_rows,
                 result.height(),
-                algorithm="placed accelerator",
+                algorithm=algorithm,
                 wall_ns=Int(perf_counter_ns()) - began,
             )
             context._reported_materializations.append(units[p].top)

@@ -15,11 +15,20 @@ from dataframe.devices import (
     TransferModel,
 )
 from dataframe.frame import DataFrame
+from dataframe.planning.graph import plan_resident_probe
 from dataframe.placement import calibration_path
 from dataframe.lazy import LazyFrame
 from .metal import MetalRuntime, default_runtime, metal_installed
 from . import handoff
-from .calibration import record_warm_region
+from .calibration import (
+    measured_costs,
+    record_warm_region,
+    retained_may_improve,
+)
+from .retained_placement import (
+    retained_key,
+    retained_supports,
+)
 from .accelerator.faults import is_data_fault
 from .accelerator.gpu.identity import runtime_build_id
 from dataframe.json.value import json_quote
@@ -85,21 +94,24 @@ def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
     var previous = observation.completed_launches.load()
     var result = handoff.execute(measured)
     var generation = observation.context_generation.load()
-    if generation > 0 and observation.completed_launches.load() > previous:
+    if (
+        generation > 0
+        and observation.completed_launches.load() > previous
+        and observation.status != "cpu_fallback"
+    ):
         # Placement accounting is optional, including on forced execution.
         # An unreadable calibration must not invalidate a successful collect.
         try:
             # This key and scope bookkeeping are work the CPU route avoids.
             # Include them in the automatic observation; exclude trace output.
             var key = handoff.layout_key(region)
+            var rows = _pipeline_input_rows(region) if automatic else 0
             var end = Int(perf_counter_ns()) if automatic else 0
             record_warm_region(
                 path,
                 key,
                 Int(generation),
-                region._plan._frames[
-                    region._plan._nodes[0].source_slot()
-                ].height() if automatic else 0,
+                rows,
                 end - start,
                 end,
             )
@@ -139,9 +151,31 @@ def pipeline_supports(pipeline: LazyFrame, device: Int) -> Bool:
     if device != 0:
         return False
     try:
+        if pipeline._plan._retained_reduction:
+            if not installed():
+                return False
+            ref offer = pipeline._plan._retained_reduction.value()[]
+            if offer.streaming_probe_slot >= 0:
+                ref probe = pipeline._plan._frames[offer.streaming_probe_slot]
+                ref nodes = pipeline._plan._nodes
+                if probe.width() and not retained_may_improve(
+                    probe.height(),
+                    probe._columns[0].n_chunks(),
+                    len(nodes[len(nodes) - 1].exprs),
+                ):
+                    return False
+            return retained_supports(pipeline)
         return handoff_supports(pipeline)
     except:
         return False
+
+
+def _pipeline_input_rows(pipeline: LazyFrame) -> Int:
+    if pipeline._plan._retained_reduction:
+        return plan_resident_probe(pipeline._plan)[1]
+    return pipeline._plan._frames[
+        pipeline._plan._nodes[0].source_slot()
+    ].height()
 
 
 def pipeline_costs(
@@ -153,12 +187,21 @@ def pipeline_costs(
         return (Float64(-1), Float64(-1))
     # A schema-only input cannot prove its physical layout. The pipeline
     # planner preserves actual in-memory scans; defer unknown inputs to CPU.
-    var frame_rows = pipeline._plan._frames[
-        pipeline._plan._nodes[0].source_slot()
-    ].height()
+    var frame_rows = _pipeline_input_rows(pipeline)
     if frame_rows != features.input_rows:
         return (Float64(-1), Float64(-1))
     try:
+        if pipeline._plan._retained_reduction:
+            var key = retained_key(pipeline)
+            if not key:
+                return (Float64(-1), Float64(-1))
+            pipeline._plan._retained_reduction.value()[].key = key.copy()
+            return measured_costs(
+                key,
+                features.input_rows,
+                features.collect_request,
+                features.cpu_executor,
+            )
         # The handoff matcher preserves logical moment operations while
         # normalizing their physical inputs for the same validated profile.
         var costs = handoff.estimate_costs(
@@ -199,7 +242,7 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
         _trace_placement(observed_pipeline, "metal")
         return result^
     except error:
-        if not is_data_fault(error):
+        if not is_data_fault(error) or pipeline._plan._retained_reduction:
             if observed:
                 observed.value()[].failed(String(error))
             raise error^
@@ -215,9 +258,7 @@ def _trace_placement(pipeline: LazyFrame, engine: String) raises:
     if not path:
         return
     var key = handoff.layout_key(pipeline)
-    var rows = pipeline._plan._frames[
-        pipeline._plan._nodes[0].source_slot()
-    ].height()
+    var rows = _pipeline_input_rows(pipeline)
     var observed = pipeline._plan._device_observation
     var actual = engine
     if observed:
