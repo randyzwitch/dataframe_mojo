@@ -9,10 +9,14 @@ from dataframe import (
     Expr,
     LazyFrame,
     Series,
+    StringColumn,
     col,
     len as row_len,
 )
-from tests.support.coverage_compare import assert_frame
+from tests.support.coverage_compare import (
+    assert_frame,
+    assert_frame_unordered,
+)
 from tests.support.group_strategy_reference import ScopedEnvironment
 
 comptime HOUR = 3600000
@@ -908,3 +912,92 @@ def test_calendar_window_starts_count_from_the_origin() raises:
         .collect(engine="cpu")
     )
     assert_frame(lazy, eager)
+
+
+def _crossed_source() raises -> DataFrame:
+    """Tied times; f holds NaN and a null; g a categorical with ""; d
+    Dates with nulls."""
+    var nan = Float64(0) / Float64(0)
+    var d: List[Int64] = [0, 0, 0, 3, 0, 5]
+    return DataFrame(
+        [
+            _times("t", [0, 0, 30000, 30000, 50000, 50000]),
+            Series(
+                "f",
+                Column[Float64](
+                    [1.0, nan, nan, 0, 2.0, 1.0],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+            Series("g", StringColumn(["", "a", "", "", "a", ""])).cast(
+                DataType.CATEGORICAL
+            ),
+            Series(
+                "d", Column[Int64](d^, [True, False, False, True, False, True])
+            ).with_dtype(DataType.DATE),
+        ]
+    )
+
+
+def test_dynamic_counts_after_a_filtered_cross_join_with_tied_times() raises:
+    """Issue #1530's plan: a cross join filtered by `!=` on a float column,
+    a stable sort on a tied time, then overlapping windows by a
+    categorical. NaN equals NaN and a null comparison drops the row, so
+    16 of the 36 pairs remain. Polars 2.0 gives the counts below."""
+    var source = _crossed_source()
+    var aggs: List[Expr] = [
+        col("d").null_count().alias("nulls"),
+        col("d").count().alias("values"),
+        row_len().alias("rows"),
+    ]
+    var expected = DataFrame(
+        [
+            Series("g", StringColumn(["", "", "", "a", "a", "a"])),
+            _times("t_right", [0, 30000, 50000, 0, 30000, 50000]),
+            Series("nulls", Column[Int64]([3, 2, 2, 7, 4, 3])),
+            Series("values", Column[Int64]([6, 4, 2, 0, 0, 0])),
+            Series("rows", Column[Int64]([9, 6, 4, 7, 4, 3])),
+        ]
+    )
+    for threads in ["1", "8"]:
+        var workers = ScopedEnvironment("DATAFRAME_THREADS", threads)
+        var crossed = source.join(source, how="cross").filter(
+            col("f") != col("f_right")
+        )
+        assert_equal(crossed.height(), 16)
+        var eager = (
+            crossed.sort(["t_right"], maintain_order=True)
+            .group_by_dynamic(
+                "t_right",
+                "30s",
+                period="6h",
+                closed="right",
+                label="datapoint",
+                group_by=["g"],
+            )
+            .agg(aggs)
+        )
+        var plan = (
+            source.lazy()
+            .join(source.lazy(), how="cross")
+            .filter(col("f") != col("f_right"))
+            .sort(["t_right"], maintain_order=True)
+            .group_by_dynamic(
+                "t_right",
+                "30s",
+                period="6h",
+                closed="right",
+                label="datapoint",
+                group_by=["g"],
+            )
+            .agg(aggs)
+        )
+        var results: List[DataFrame] = [eager.copy()]
+        for optimize in [False, True]:
+            results.append(plan.collect(optimize=optimize, engine="cpu"))
+        for result in results:
+            assert_frame_unordered(
+                result.with_column(result.column("g").cast(DataType.STRING)),
+                expected,
+            )
+        _ = workers^
