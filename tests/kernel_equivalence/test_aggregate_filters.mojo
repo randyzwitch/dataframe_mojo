@@ -61,9 +61,9 @@ def frame(rows: Int = ROWS) raises -> DataFrame:
     return DataFrame(
         [
             Series("k", Column[String](k^)),
-            Series("g", Column[Int64](g^, g_valid^)),
-            Series("x", Column[Int64](x^, x_valid^)),
-            Series("p", Column[Bool](p^, p_valid^)),
+            Series("g", Column[Int64](g^, g_valid)),
+            Series("x", Column[Int64](x^, x_valid)),
+            Series("p", Column[Bool](p^, p_valid)),
             Series("big", Column[Int64](big^)),
         ]
     )

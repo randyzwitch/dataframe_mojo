@@ -42,7 +42,7 @@ def _numbers[
         var bits = List[Bool]()
         for value in raw:
             bits.append(Bool(value))
-        var parent = Series("x", BoolColumn(bits^, flags.copy()))
+        var parent = Series("x", BoolColumn(bits, flags.copy()))
         return _pieces(parent.slice(13, len(values)))
     else:
         var parent = Series("x", Column[Scalar[D]](raw^, flags.copy()))

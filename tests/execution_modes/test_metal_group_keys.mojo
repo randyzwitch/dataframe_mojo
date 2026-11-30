@@ -1138,7 +1138,7 @@ def test_metal_group_stride_hint_requires_actual_repeated_tuples() raises:
         nulls.append(i % 8 != 3)
     var frame = DataFrame(
         [
-            Series("k", Column[Int32](periodic^, nulls^)),
+            Series("k", Column[Int32](periodic^, nulls)),
             Series("u", Column[Int64](unique^)),
         ]
     )

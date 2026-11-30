@@ -35,9 +35,9 @@ def _check[op: Int](offset: Int, dense: Bool, shape: Int, cache: Int) raises:
     elif shape == 4:
         right = Series("x", BoolColumn([True], [False]))
     if cache & 1 != 0:
-        var ready = left.rechunk()
+        _ = left.rechunk()
     if cache & 2 != 0:
-        var ready = right.rechunk()
+        _ = right.rechunk()
     var expected = List[Bool]()
     var valid = List[Bool]()
     for row in range(257):

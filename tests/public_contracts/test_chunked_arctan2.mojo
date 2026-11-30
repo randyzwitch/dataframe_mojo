@@ -45,7 +45,7 @@ def _parts(source: Series, right: Bool) raises -> Series:
 def _fixture[D: DType](right: Bool) raises -> Series:
     var inf = Float64(1) / Float64(0)
     var nan = Float64(0) / Float64(0)
-    var seed = List[Float64]()
+    var seed: List[Float64]
     if right:
         seed = [
             0.0,
@@ -86,7 +86,7 @@ def _fixture[D: DType](right: Bool) raises -> Series:
         ]
     var values = List[Scalar[D]]()
     var valid = List[Bool]()
-    for row in range(3):
+    for _ in range(3):
         values.append(0)
         valid.append(True)
     for row in range(16):

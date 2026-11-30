@@ -13,7 +13,7 @@ from dataframe_metal.accelerator.gpu.native_cast import (
 
 def test_metal_native_cast_rounding_and_float_integer_boundaries() raises:
     var state = UInt64(914318523)
-    for i in range(4096):
+    for _ in range(4096):
         state = state * 6364136223846793005 + 1442695040888963407
         var value = bitcast[DType.int64](state)
         assert_equal(

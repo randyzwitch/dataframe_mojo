@@ -76,9 +76,7 @@ def test_metal_logical_result_state_matches_all_small_boolean_multisets() raises
                 for i in range(true_count + false_count + null_count):
                     bits.append(i < true_count)
                     valid.append(i < true_count + false_count)
-                var frame = DataFrame(
-                    [Series("b", Column[Bool](bits^, valid^))]
-                )
+                var frame = DataFrame([Series("b", Column[Bool](bits^, valid))])
                 var query = frame.lazy().select_exprs(
                     _logical_outputs(col("b"))
                 )

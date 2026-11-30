@@ -207,35 +207,34 @@ def test_build_strings_stay_valid_after_the_build_frame_is_gone() raises:
         probe_numbers.append(Int64(i // 2))
     var probe = DataFrame(
         [
-            Series("k", StringColumn(probe_keys^)),
+            Series("k", StringColumn(probe_keys)),
             Series("n", Column[Int64](probe_numbers^)),
         ]
     )
     var joined: DataFrame
-    if True:
-        var keys = List[String]()
-        var texts = List[String]()
-        var valid = List[Bool]()
-        var views = StringViewBuilder()
-        for i in range(n):
-            keys.append("key-number-" + String(i) + "-long")
-            texts.append("payload string " + String(i * 7) + " past inline")
-            valid.append(i % 11 != 4)
-            views.append(StringSpan("view value " + String(i) + " is long"))
-        var build = DataFrame(
-            [
-                Series("k", StringColumn(keys^)),
-                Series("v", StringColumn(texts^, valid^)),
-                Series("w", StringColumn(views^.finish())),
-            ]
-        )
-        joined = (
-            probe.lazy()
-            .join(build.lazy(), on=["k"], how="left")
-            .collect()
-            .sort(["n"])
-        )
-        _ = build^
+    var keys = List[String]()
+    var texts = List[String]()
+    var valid = List[Bool]()
+    var views = StringViewBuilder()
+    for i in range(n):
+        keys.append("key-number-" + String(i) + "-long")
+        texts.append("payload string " + String(i * 7) + " past inline")
+        valid.append(i % 11 != 4)
+        views.append(StringSpan("view value " + String(i) + " is long"))
+    var build = DataFrame(
+        [
+            Series("k", StringColumn(keys)),
+            Series("v", StringColumn(texts, valid)),
+            Series("w", StringColumn(views^.finish())),
+        ]
+    )
+    joined = (
+        probe.lazy()
+        .join(build.lazy(), on=["k"], how="left")
+        .collect()
+        .sort(["n"])
+    )
+    _ = build^
     assert_equal(joined.height(), 2 * (n + 50))
     for row in range(joined.height()):
         var number = Int(joined.item(row, "n").int64())

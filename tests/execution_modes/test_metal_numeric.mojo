@@ -117,7 +117,7 @@ def test_metal_native_float_numeric_bits_keep_ieee_and_cpu_remainder() raises:
             assert_true(actual[1])
             assert_equal(actual[2], UInt32(0))
     var state = UInt64(9325421)
-    for i in range(8192):
+    for _ in range(8192):
         state = state * 6364136223846793005 + 1442695040888963407
         var a = UInt32(state)
         var b = UInt32(state >> 32)

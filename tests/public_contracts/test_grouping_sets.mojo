@@ -310,7 +310,7 @@ def facts() raises -> DataFrame:
     return DataFrame(
         [
             Series("item", Column[Int64](item^)),
-            Series("m", Column[Int64](m^, m_valid^)),
+            Series("m", Column[Int64](m^, m_valid)),
             Series("x", Column[Float64](x^)),
         ]
     )
@@ -330,7 +330,7 @@ def items() raises -> DataFrame:
         [
             Series("item", Column[Int64](item^)),
             Series("category", Column[String](category^)),
-            Series("class", Column[String](class_name^, class_valid^)),
+            Series("class", Column[String](class_name^, class_valid)),
         ]
     )
 

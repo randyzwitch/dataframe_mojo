@@ -811,7 +811,7 @@ def test_metal_mixed_dictionary_union_capacity() raises:
     var labels = List[String](capacity=GENERAL_GROUP_LIMIT - 1)
     for i in range(GENERAL_GROUP_LIMIT - 1):
         labels.append(String(i))
-    var full = _coded_key("k", labels^, [0], [True])
+    var full = _coded_key("k", labels, [0], [True])
     var shared = _coded_key("k", ["1"], [0], [True])
     var extra = _coded_key("k", ["new"], [0], [True])
     var admitted = group_dictionary_domain(

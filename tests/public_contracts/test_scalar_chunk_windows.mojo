@@ -180,7 +180,7 @@ def test_plan_errors_name_the_first_failing_row_of_the_frame() raises:
     text[90002] = "worse"
     var many = DataFrame(
         [
-            Series("s", StringColumn(text^)),
+            Series("s", StringColumn(text)),
             Series("i", Column[Int64](numbers^)),
         ]
     )

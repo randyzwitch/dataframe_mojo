@@ -21,7 +21,7 @@ def _frame(n: Int) raises -> DataFrame:
         i.append(Int32(r))
     return DataFrame(
         [
-            Series("x", Column[Float32](x^, valid^)),
+            Series("x", Column[Float32](x^, valid)),
             Series("g", Column[Int64](g^)),
             Series("i", Column[Int32](i^)),
         ]

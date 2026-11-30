@@ -68,7 +68,7 @@ def names(nulls: Bool) raises -> Series:
         codes.append(UInt32(k % LABELS))
         valid.append(name_valid(k, nulls))
     var categorical = Series(
-        "name", Column[UInt32](codes.copy(), valid^)
+        "name", Column[UInt32](codes.copy(), valid)
     ).with_dtype(DataType.categorical(dictionary^))
     var text = decode(categorical)
     var strings = text._data[StringColumn].copy()

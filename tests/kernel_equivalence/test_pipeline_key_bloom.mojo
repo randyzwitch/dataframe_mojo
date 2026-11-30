@@ -290,7 +290,7 @@ def test_a_source_filter_runs_among_the_join_filters() raises:
             [
                 Series("id", Column[Int64](probe_ids^)),
                 Series("k", Column[Int64](probe_keys^)),
-                Series("m", Column[Int64](marks^, marked^)),
+                Series("m", Column[Int64](marks^, marked)),
             ]
         )
         var keys = List[Int64]()

@@ -439,6 +439,7 @@ def test_coalesced_key_takes_the_left_key_field_metadata() raises:
                         _same_metadata(lazy.column("k"), want),
                         how + " lazy " + String(l) + String(r),
                     )
+        _ = workers^
 
 
 def test_join_with_an_empty_left_keeps_the_left_field_metadata() raises:

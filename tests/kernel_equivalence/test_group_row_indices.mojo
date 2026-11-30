@@ -66,7 +66,7 @@ def _int_keys(n: Int) raises -> List[Series]:
     for row in range(n):
         values.append(Int64((row * 7919) % 37 - 18))
         valid.append(row % 11 != 3)
-    return [Series("k", Column[Int64](values^, valid^))]
+    return [Series("k", Column[Int64](values^, valid))]
 
 
 def _string_keys(n: Int) raises -> List[Series]:

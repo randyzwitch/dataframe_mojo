@@ -524,7 +524,7 @@ def test_first_last_ignore_nulls_ordered_all_null_partitions() raises:
                 mapped_values = [10, 30, 0, 10, 30, 10, 30, 10, 10]
                 mapped_valid = valid.copy()
             var mapped_expected = DataFrame(
-                [Series("out", Column[Int64](mapped_values^, mapped_valid^))]
+                [Series("out", Column[Int64](mapped_values^, mapped_valid))]
             )
             assert_frame(source.select(expression), mapped_expected)
             assert_frame(

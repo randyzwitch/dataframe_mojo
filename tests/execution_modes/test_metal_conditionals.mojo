@@ -423,7 +423,7 @@ def test_metal_conditional_constants_limits_and_ninth_predicate_binding() raises
         )
     )
     var deep = col("v0")
-    for i in range(7):
+    for _ in range(7):
         deep = col("v1") + deep
     assert_true(
         Bool(

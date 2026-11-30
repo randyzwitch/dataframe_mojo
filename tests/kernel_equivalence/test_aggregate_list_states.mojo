@@ -47,7 +47,7 @@ def frame(rows: Int, groups: Int) raises -> DataFrame:
     return DataFrame(
         [
             Series("k", Column[Int64](k^)),
-            Series("x", Column[Int64](x^, xv^)),
+            Series("x", Column[Int64](x^, xv)),
             Series("r", Column[Int64](r^)),
         ]
     )

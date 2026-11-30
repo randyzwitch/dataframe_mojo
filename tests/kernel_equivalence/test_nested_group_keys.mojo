@@ -129,7 +129,7 @@ def string_lists() raises -> Tuple[Series, List[Int]]:
         True,
         True,
     ]
-    var child = Series("item", Column[String](values^, valid^))
+    var child = Series("item", Column[String](values^, valid))
     var lengths: List[Int] = [1, 1, 1, 2, 2, 0, 0, 1, 1, 1, 1, 2]
     var rows: List[Bool] = [
         True,

@@ -52,7 +52,7 @@ def test_metal_expression_tree_schema_and_shared_states() raises:
     assert_false(Bool(compile_expression(col("a") / col("b"), frame)))
     assert_false(Bool(compile_expression(col("missing") + col("b"), frame)))
     var bounded = col("a")
-    for i in range(8):
+    for _ in range(8):
         bounded = bounded + col("b")
     assert_false(Bool(compile_expression(bounded, frame)))
     var invalid = (col("a") + col("b")) * col("c")

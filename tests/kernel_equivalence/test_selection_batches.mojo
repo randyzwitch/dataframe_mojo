@@ -67,7 +67,7 @@ def test_selection_batches_empty_output_preserves_schema() raises:
     var schema = DataFrame([Series("a", Column[Int64](List[Int64]()))])
     var batches = SelectionBatches(schema)
     with assert_raises(contains="ready"):
-        batches.materialize()
+        _ = batches.materialize()
     batches.ready = True
     assert_true(batches.materialize().equals(schema))
 

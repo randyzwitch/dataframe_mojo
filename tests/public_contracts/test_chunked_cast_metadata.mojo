@@ -562,7 +562,7 @@ def test_chunked_string_to_binary_shares_offset_and_view_owners_but_drops_field_
 
 def test_chunked_geometry_identity_requires_complete_normalized_metadata() raises:
     var values = List[List[UInt8]]()
-    for row in range(8):
+    for _ in range(8):
         values.append(point([1, 2]))
     var master = _metadata(
         from_wkb(
@@ -575,7 +575,7 @@ def test_chunked_geometry_identity_requires_complete_normalized_metadata() raise
         )
     )
     var expected_values = List[List[UInt8]]()
-    for row in range(6):
+    for _ in range(6):
         expected_values.append(point([1, 2]))
     var expected = from_wkb(
         Series.binary(

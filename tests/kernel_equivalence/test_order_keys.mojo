@@ -1061,7 +1061,7 @@ def test_decimal_keys_order_by_value_at_every_storage_width() raises:
         Series._wrap("d", Column[Int64](middle^, valid.copy())).with_dtype(
             DataType.decimal(18, 2, 64)
         ),
-        Series._wrap("d", Column[Int128](wide^, valid^)).with_dtype(
+        Series._wrap("d", Column[Int128](wide^, valid)).with_dtype(
             DataType.decimal(38, 2, 128)
         ),
     ]

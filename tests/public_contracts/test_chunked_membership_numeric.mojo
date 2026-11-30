@@ -300,8 +300,8 @@ def test_integer_membership_private_parser_and_temporal_fallback_are_unchanged()
 
 
 def _bool_source(right: Bool, n: Int) raises -> Series:
-    var seed = List[Bool]()
-    var valid = List[Bool]()
+    var seed: List[Bool]
+    var valid: List[Bool]
     if right:
         seed = [True, False, True, True, False, True, True, False, True]
         valid = [True, True, False, True, True, False, True, True, False]

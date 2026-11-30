@@ -39,7 +39,7 @@ def test_metal_ordered_float_comparison_preserves_nan_zero_and_first_ties() rais
                     UInt32(Int32.max - 1),
                 ]:
                     var old_row = UInt32(64)
-                    var expected = False
+                    var expected: Bool
                     if isnan(x) or isnan(y):
                         expected = row < old_row if isnan(x) and isnan(
                             y

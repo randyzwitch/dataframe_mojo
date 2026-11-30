@@ -111,8 +111,8 @@ def test_single_dictionary_cost_identity_tracks_stripes_and_value_boundaries() r
         for j in range(32):
             block.append(Int64((i + j) % 32))
         independent.append(Series("v", Column[Int64](block^)))
-    var joined = frame.with_column(Series._from_chunks(shared^))
-    var split = frame.with_column(Series._from_chunks(independent^))
+    var joined = frame.with_column(Series._from_chunks(shared))
+    var split = frame.with_column(Series._from_chunks(independent))
     var shared_query = joined.lazy().group_by("k").agg([col("v").sum()])
     var separate_query = split.lazy().group_by("k").agg([col("v").sum()])
     assert_true(String(":kernel=striped") in region_key(shared_query))
@@ -131,8 +131,8 @@ def test_dictionary_histogram_matches_observed_tuple_samples() raises:
         b.append(Int32((i // 19) % 7))
         a_valid.append(i % 9 != 0)
         b_valid.append(i % 13 != 0)
-    var left = Series("a", Column[Int32](a^, a_valid^))
-    var right = Series("b", Column[Int32](b^, b_valid^))
+    var left = Series("a", Column[Int32](a^, a_valid))
+    var right = Series("b", Column[Int32](b^, b_valid))
     for chunked in [False, True]:
         var frame = DataFrame([left.copy(), right.copy()])
         if chunked:

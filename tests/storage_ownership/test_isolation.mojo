@@ -93,7 +93,7 @@ def test_streamed_row_local_steps_keep_untouched_columns_as_views() raises:
         floats.append(Float64(row) * 0.5)
     var frame = DataFrame(
         [
-            Series("i", Column[Int64](ints^, valid^)),
+            Series("i", Column[Int64](ints^, valid)),
             Series("f", Column[Float64](floats^)),
         ]
     )

@@ -569,8 +569,8 @@ def test_interpolation_fills_long_gaps_in_one_pass() raises:
     axis_valid[500] = False
     var frame = DataFrame(
         [
-            Series("x", Column[Int64](values^, valid^)),
-            Series("axis", Column[Int64](axis^, axis_valid^)),
+            Series("x", Column[Int64](values^, valid)),
+            Series("axis", Column[Int64](axis^, axis_valid)),
         ]
     )
     var actual = frame.select_exprs(

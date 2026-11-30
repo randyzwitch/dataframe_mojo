@@ -23,10 +23,10 @@ def _parts(
             data.append(raw[i])
             bits.append(valid[i])
         chunks.append(
-            Series(name, Column[Int32](data^, bits^)).slice(prefix, end - start)
+            Series(name, Column[Int32](data^, bits)).slice(prefix, end - start)
         )
         start = end
-    return Series._from_chunks(chunks^)
+    return Series._from_chunks(chunks)
 
 
 def _ordered_inputs() raises -> DataFrame:
