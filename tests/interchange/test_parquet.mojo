@@ -229,8 +229,8 @@ def test_lazy_parquet_preserves_per_batch_codes_and_plain_groups() raises:
 
     for groups in [List[Int]([0]), List[Int]([1]), List[Int]([0, 1])]:
         var path = fixture("mixed-dictionary")
-        var eager = read_parquet(path, columns=["s"], row_groups=groups)
-        var cursor = _ParquetBatches(path, ["s"], groups, 113)
+        var eager = read_parquet(path, columns=["s"], row_groups=groups.copy())
+        var cursor = _ParquetBatches(path, ["s"], groups.copy(), 113)
         var seen = 0
         while True:
             var part = cursor.next()
