@@ -13,9 +13,10 @@ var placed = plan.collect()  # engine="auto": by measured cost, see below
 print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
-Metal supports fused global reductions, bounded integer-key grouped
-reductions, and counts, integer sums and means, and Int32 extrema grouped by one or two
-dictionary-backed string keys. Numeric value programs read Int32, Int64 and Float32 inputs. Direct
+Metal supports fused global reductions and bounded integer-key grouped
+reductions. With one or two dictionary-backed string keys, it supports
+counts and direct Int32 or Int64 sums, means, minima and maxima.
+Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
 Accepted expressions and predicates run within the reduction scan.
@@ -31,10 +32,9 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums and means, and Int32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, means, minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
-| Wide integer extrema | The same dictionary string-key groups also support signed Int64 minima and maxima. |
 
 Supported regions still require matching measurements before automatic
 placement selects Metal. The existing filtered-SUM fast path compares a
@@ -774,7 +774,8 @@ share a scan with four keys and row-count aliases. Empty inputs produce typed
 empty columns; all-null groups preserve reduction and minimum-count rules.
 
 For one or two dictionary-backed string keys, signed Int64 minima and maxima
-can share a projection with counts, integer sums and Int32 extrema. The first pass reduces the signed high word across
+can share a projection with counts, integer sums and means, and Int32 extrema.
+The first pass reduces the signed high word across
 all spans. A second pass reduces the unsigned low word among rows with that
 winning high word. This reconstructs a value present in the group even when
 the maximum high and low words occur in different rows. Counts, sums and
