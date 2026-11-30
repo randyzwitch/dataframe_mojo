@@ -346,7 +346,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     """A deferred query; build it with DataFrame.lazy() or scan_csv()."""
 
     var _plan: QueryContext
-    var _layout: Optional[_BoundResidentLayout]
+    var _layout: Optional[ArcPointer[_BoundResidentLayout]]
 
     def __init__(out self, frame: DataFrame):
         self._layout = None
@@ -369,8 +369,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self, physical: Bool
     ) -> Optional[ArcPointer[_ResidentLayout]]:
         if self._layout:
-            if physical and self._layout.value().matches(self._plan):
-                return self._layout.value().layout.copy()
+            if physical and self._layout.value()[].matches(self._plan):
+                return self._layout.value()[].layout.copy()
             return None
         if physical:
             return None
@@ -455,24 +455,9 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         )
 
     def _push(self, var node: PlanNode) -> Self:
-        var source = Optional[FrameSlots]()
-        if node.right < 0 and (
-            (
-                len(self._plan._nodes) == 1
-                and self._plan._nodes[0].kind == SCAN_FRAME
-                and len(self._plan._frames) == 1
-            )
-            or (
-                not self._layout
-                and self._plan._nodes._shared[].matches_source(
-                    self._plan._frames
-                )
-            )
-        ):
-            source = self._plan._frames.copy()
         var result = self.copy()
         node.left = len(result._plan._nodes) - 1
-        result._plan._nodes.append(node^, source^)
+        result._plan._nodes.append(node^, logical=True)
         result._layout = None
         return result^
 
@@ -4051,10 +4036,12 @@ def _from_context(
     )
     result._plan = context^
     if layout and layout.value()[].accepts_input(result._plan._frames):
-        result._layout = _BoundResidentLayout(
-            result._plan._nodes.copy(),
-            result._plan._frames.copy(),
-            layout.value(),
+        result._layout = ArcPointer(
+            _BoundResidentLayout(
+                result._plan._nodes.copy(),
+                result._plan._frames.copy(),
+                layout.value(),
+            )
         )
     return result^
 

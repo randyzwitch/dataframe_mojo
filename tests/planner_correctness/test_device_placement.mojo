@@ -822,18 +822,26 @@ def test_active_profile_discovery_reads_the_content_addressed_filename() raises:
 
 
 def test_resident_layout_tracks_plan_owners_and_exact_source_windows() raises:
+    from dataframe.planning.context import FrameSlots
+
     var frame = DataFrame([Series("v", Column[Int64]([1, 2, 3, 4]))])
     var query = frame.slice(0, 2).lazy().select(col("v").sum())
     var other = frame.slice(2, 2).lazy().select(col("v").sum())
     assert_false(Bool(query._plan._nodes._shared[].layout))
     assert_equal(query.collect(engine="cpu")["v"].get(0).int64(), Int64(3))
     assert_false(Bool(query._plan._nodes._shared[].layout))
+    # Ordinary construction and an explicit CPU collect need only the
+    # context's reference to its source slots.
+    assert_equal(query._plan._frames._shared.count(), 1)
     var original = query._resident_layout(False)
     assert_true(Bool(query._plan._nodes._shared[].layout))
     var second = other._resident_layout(False)
     assert_true(Bool(original))
     assert_true(Bool(second))
     assert_true(original.value().ptr() != second.value().ptr())
+    var rebound = query.copy()
+    rebound._plan._frames = FrameSlots([frame.slice(2, 2)])
+    assert_false(Bool(rebound._resident_layout(False)))
     assert_true(
         query.copy()._resident_layout(False).value().ptr()
         == original.value().ptr()

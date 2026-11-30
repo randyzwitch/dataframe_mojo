@@ -140,39 +140,53 @@ struct _PlanNodeStorage(Movable):
     """The graph owns a placement cell only after a backend asks to use it."""
 
     var nodes: List[PlanNode]
-    var source: Optional[FrameSlots]
+    var logical: Bool
     var initialized: Atomic[Int64]
     var layout: Optional[ArcPointer[_ResidentLayout]]
 
     def __init__(out self, var nodes: List[PlanNode]):
         self.nodes = nodes^
-        self.source = None
+        self.logical = False
         self.initialized = Atomic[Int64](0)
         self.layout = None
 
-    def matches_source(self, frames: FrameSlots) -> Bool:
-        return (
-            self.source
-            and self.source.value()._shared.ptr() == frames._shared.ptr()
-        )
+    def _single_resident_source(self) -> Bool:
+        if len(self.nodes) < 2:
+            return False
+        ref scan = self.nodes[0]
+        if scan.kind != SCAN_FRAME or scan.source_slot() != 0:
+            return False
+        for i in range(1, len(self.nodes)):
+            if self.nodes[i].right >= 0 or self.nodes[i].left != i - 1:
+                return False
+        return True
 
     def resident_layout(
         self, frames: FrameSlots
     ) -> Optional[ArcPointer[_ResidentLayout]]:
-        if not self.matches_source(frames):
+        if not self.logical or len(frames) != 1:
             return None
         var state = Pointer(to=self.initialized).unsafe_mut_cast[True]()
         if state[].load() != 2:
             var empty = Int64(0)
             if state[].compare_exchange(empty, 1):
-                Pointer(to=self.layout).unsafe_mut_cast[True]()[] = ArcPointer(
-                    _ResidentLayout(frames)
-                )
+                # A final unary operator can follow a join or a file scan.
+                # Check the complete logical spine once, on provider demand.
+                if self._single_resident_source():
+                    Pointer(to=self.layout).unsafe_mut_cast[
+                        True
+                    ]()[] = ArcPointer(_ResidentLayout(frames))
                 state[].store(2)
             else:
                 while state[].load() != 2:
                     pass
-        return self.layout.copy()
+        if (
+            self.layout
+            and self.layout.value()[].source._shared.ptr()
+            == frames._shared.ptr()
+        ):
+            return self.layout.copy()
+        return None
 
 
 struct PlanNodes(Copyable, Movable, Sized):
@@ -206,9 +220,9 @@ struct PlanNodes(Copyable, Movable, Sized):
             self._shared = ArcPointer(
                 _PlanNodeStorage(self._shared[].nodes.copy())
             )
-        elif self._shared[].source:
+        elif self._shared[].logical:
             # A graph edited through a unique handle also loses its binding.
-            self._shared[].source = None
+            self._shared[].logical = False
             self._shared[].layout = None
             self._shared[].initialized.store(0)
 
@@ -236,12 +250,10 @@ struct PlanNodes(Copyable, Movable, Sized):
         """The nodes in order, to read."""
         return self.list().__iter__()
 
-    def append(
-        mut self, var node: PlanNode, var source: Optional[FrameSlots] = None
-    ):
+    def append(mut self, var node: PlanNode, logical: Bool = False):
         self._own()
         self._shared[].nodes.append(node^)
-        self._shared[].source = source^
+        self._shared[].logical = logical
 
     def pop(mut self) -> PlanNode:
         self._own()
