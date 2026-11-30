@@ -98,6 +98,37 @@ def test_bin_slices_and_bytes() raises:
             _ = _run(frame, [col("b").bin().get(10)], lazy)
 
 
+def test_bin_slice_window_starting_before_the_value_keeps_its_end() raises:
+    # A window that starts before the value is clipped there, not shifted:
+    # slice(-2, 1) of "b" covers [-1, 0) and is empty.
+    var frame = DataFrame(
+        [Series("s", Column[String](["", "b", "abc", "abcde"]))]
+    ).with_columns([col("s").cast(DataType.BINARY)])
+    var offsets: List[Int] = [-2, -5, -5, -5, -1, 1, 7, -7, -3]
+    var lengths: List[Int] = [1, 2, 4, -1, 5, -1, 1, 9, 0]
+    var expected: List[List[String]] = [
+        ["", "", "b", "d"],
+        ["", "", "", "ab"],
+        ["", "", "ab", "abcd"],
+        ["", "b", "abc", "abcde"],
+        ["", "b", "c", "e"],
+        ["", "", "bc", "bcde"],
+        ["", "", "", ""],
+        ["", "b", "abc", "abcde"],
+        ["", "", "", ""],
+    ]
+    for lazy in [False, True]:
+        for k in range(len(offsets)):
+            var out = _run(
+                frame,
+                [col("s").bin().slice(offsets[k], lengths[k]).alias("x")],
+                lazy,
+            )
+            for row in range(4):
+                var want = List[UInt8](expected[k][row].as_bytes())
+                assert_equal(_bytes(out, row, "x"), want)
+
+
 def test_bin_encode_and_decode() raises:
     var frame = _frame()
     for lazy in [False, True]:
