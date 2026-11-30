@@ -846,7 +846,7 @@ struct _ParquetBatches(Movable):
                     # Later row groups can extend the dictionary. Bind this
                     # batch to its own snapshot before emitting its slices.
                     column = _decode_coded_strings(column, column.dtype())
-            self.pending = _narrow_decimals(frame^, parallel=False)
+            self.pending = _narrow_decimals(frame, parallel=False)
             var batch = self.pending.value().slice(0, self.size)
             self.offset = batch.height()
             return batch^
