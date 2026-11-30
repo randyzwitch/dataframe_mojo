@@ -485,3 +485,95 @@ def test_uint64_quantiles_preserve_full_domain_values_and_interpolation() raises
                     assert_equal(
                         actual.item(0, "midpoint").float64(), linear[q]
                     )
+
+
+def _same(actual: Float64, expected: Float64, what: String) raises:
+    if expected != expected:
+        assert_true(actual != actual, what + ": expected NaN")
+    else:
+        assert_equal(actual, expected, what)
+
+
+def test_median_and_quantiles_between_equal_infinities_keep_them() raises:
+    # Two equal values give that value, even infinities (inf - inf is NaN);
+    # unequal infinite ends interpolate as numbers do.
+    var nan = Float64(0) / Float64(0)
+    var inf = Float64(1) / Float64(0)
+    var examples: List[List[Float64]] = [
+        [inf, inf],
+        [-inf, -inf],
+        [-inf, inf],
+        [1, inf],
+        [-inf, 1],
+        [1, 2, inf, inf],
+        [-inf, -inf, 1],
+    ]
+    var medians: List[Float64] = [inf, -inf, nan, inf, nan, inf, -inf]
+    var linear_30: List[Float64] = [inf, -inf, nan, inf, nan, 1.9, -inf]
+    var midpoints: List[Float64] = [inf, -inf, nan, inf, -inf, inf, -inf]
+    for k in range(len(examples)):
+        var n = len(examples[k])
+        var hours = List[Int64]()
+        for i in range(n):
+            hours.append(Int64(i) * 3600000)
+        var frame = DataFrame(
+            [
+                Series("g", Column[Int64](List[Int64](length=n, fill=1))),
+                Series("t", Column[Int64](hours^)).with_dtype(
+                    DataType.datetime("ms")
+                ),
+                Series("k", Column[Float64](examples[k].copy())),
+            ]
+        )
+        var aggregates: List[Expr] = [
+            col("k").median().alias("m"),
+            col("k").quantile(0.3, "linear").alias("q"),
+            col("k").quantile(0.5, "midpoint").alias("p"),
+        ]
+        for lazy in [False, True]:
+            var what = "example " + String(k) + (" lazy" if lazy else "")
+            var whole = (
+                frame.lazy()
+                .select_exprs(aggregates)
+                .collect() if lazy else frame.select_exprs(aggregates)
+            )
+            var grouped = (
+                frame.lazy()
+                .group_by(["g"])
+                .agg(aggregates)
+                .collect() if lazy else frame.group_by(["g"])
+                .agg(aggregates)
+            )
+            var windowed = (
+                frame.lazy()
+                .group_by_dynamic("t", "1d")
+                .agg(aggregates)
+                .collect() if lazy else frame.group_by_dynamic("t", "1d")
+                .agg(aggregates)
+            )
+            for result in [whole^, grouped^, windowed^]:
+                _same(result.item(0, "m").float64(), medians[k], what)
+                _same(result.item(0, "q").float64(), linear_30[k], what)
+                _same(result.item(0, "p").float64(), midpoints[k], what)
+            var listed: List[Expr] = [
+                col("k").implode().list().median().alias("m")
+            ]
+            var lists = (
+                frame.lazy()
+                .select_exprs(listed)
+                .collect() if lazy else frame.select_exprs(listed)
+            )
+            _same(lists.item(0, "m").float64(), medians[k], what + " list")
+    # A rolling window interpolates its two values, so two infinities give
+    # NaN there.
+    var pair = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 3600000])).with_dtype(
+                DataType.datetime("ms")
+            ),
+            Series("k", Column[Float64]([inf, inf])),
+        ]
+    )
+    var rolled = pair.rolling("t", "2h").agg([col("k").median().alias("m")])
+    _same(rolled.item(0, "m").float64(), inf, "rolling first")
+    _same(rolled.item(1, "m").float64(), nan, "rolling second")

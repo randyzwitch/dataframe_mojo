@@ -47,7 +47,40 @@ from dataframe import (
     scan_parquet,
     when,
     write_ipc,
+    Series,
 )
+
+# User functions the fuzzer calls through map_batches and map_elements
+# (fuzz.py runs the same functions in Polars).
+def _udf_half(x: Float64) -> Float64:
+    return x * 0.5
+
+
+def _udf_bang(text: String) -> String:
+    return text + "!"
+
+
+def _udf_half_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64) * 0.5)
+
+
+def _udf_cum_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64).cum_sum())
+
+
+def _udf_sum_batch(values: Series) raises -> Series:
+    return values.apply(col(values.name()).cast(DataType.FLOAT64).sum())
+
+
+def _udf_frame(frame: DataFrame) raises -> DataFrame:
+    """Keeps a frame of at least 3 rows, else none of it."""
+    return frame.copy() if frame.height() >= 3 else frame.head(0)
+
+
+def _udf_group(frame: DataFrame) raises -> DataFrame:
+    """Keeps a group of at least 2 rows, else none of it."""
+    return frame.copy() if frame.height() >= 2 else frame.head(0)
+
 
 comptime LIST = 0
 comptime SYM = 1
@@ -413,6 +446,22 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).str().to_uppercase()
     if op == "str.to_lowercase":
         return ea(t, i, 1).str().to_lowercase()
+    if op == "udf.elem_half":
+        return ea(t, i, 1).map_elements(_udf_half)
+    if op == "udf.elem_bang":
+        return ea(t, i, 1).map_elements(_udf_bang)
+    if op == "udf.batch_half":
+        return ea(t, i, 1).map_batches(
+            _udf_half_batch,
+            DataType.FLOAT64,
+            is_elementwise=t.int(t.kid(i, 2)) != 0,
+        )
+    if op == "udf.batch_cum":
+        return ea(t, i, 1).map_batches(_udf_cum_batch, DataType.FLOAT64)
+    if op == "udf.batch_sum":
+        return ea(t, i, 1).map_batches(
+            _udf_sum_batch, DataType.FLOAT64, returns_scalar=True
+        )
     if op == "bin.size":
         return ea(t, i, 1).bin().size()
     if op == "bin.contains":
@@ -858,6 +907,10 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
         return df.drop(t.strings(t.kid(i, 2)))
     if op == "reverse":
         return df.reverse()
+    if op == "map_frame":
+        return _udf_frame(df)
+    if op == "map_groups":
+        return df.group_by(t.strings(t.kid(i, 2))).map_groups(_udf_group)
     if op == "with_row_index":
         return df.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":
@@ -981,6 +1034,10 @@ def run_lazy(
         return lf.drop(t.strings(t.kid(i, 2)))
     if op == "reverse":
         return lf.reverse()
+    if op == "map_frame":
+        return lf.map_batches(_udf_frame)
+    if op == "map_groups":
+        return lf.group_by(t.strings(t.kid(i, 2))).map_groups(_udf_group)
     if op == "with_row_index":
         return lf.with_row_index(t.text(t.kid(i, 2)))
     if op == "unnest":

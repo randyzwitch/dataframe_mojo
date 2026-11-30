@@ -53,6 +53,7 @@ from dataframe.kernels.gather import (
     can_filter_aligned_chunks,
     take_parallel,
 )
+from dataframe.frame_udf import FrameFunction, frame_address, map_frame
 from dataframe.kernels.hashing import (
     RowKeys,
     encode_rows,
@@ -220,6 +221,21 @@ struct GroupBy(Copyable):
         return plan._collect(
             optimize=False, streaming=True, batch_size=65536
         ).select(self._frame.columns())
+
+    def map_groups(self, function: FrameFunction) raises -> DataFrame:
+        """Call a Mojo function on each group's rows: `def(DataFrame)
+        raises -> DataFrame`, the results stacked in order of the groups'
+        first rows.
+
+        Each call sees the group's rows of every column, keys included, in
+        input order, one group at a time on the calling thread. Every
+        result must have the same columns (`concat`'s vertical rules). With
+        no rows the function is not called and the result is this frame
+        with none.
+        """
+        return map_frame(
+            self._frame, self._keys, True, frame_address(function), None, False
+        )
 
     def _key_names(self) -> Dict[String, Bool]:
         var names = Dict[String, Bool]()
@@ -570,7 +586,8 @@ struct GroupBy(Copyable):
         return self._each("max")
 
     def median(self) raises -> DataFrame:
-        """Each other column's median per group, as Float64."""
+        """Each other column's median per group, as Float64 (Float32 for a
+        Float32 column)."""
         return self._each("median")
 
     def first(self) raises -> DataFrame:
@@ -591,8 +608,8 @@ struct GroupBy(Copyable):
     def quantile(
         self, quantile: Float64, interpolation: String = "nearest"
     ) raises -> DataFrame:
-        """Each other column's quantile per group, as Float64; interpolation
-        defaults to "nearest"."""
+        """Each other column's quantile per group, as Float64 (Float32 for a
+        Float32 column); interpolation defaults to "nearest"."""
         return self._each("quantile", quantile, interpolation)
 
 

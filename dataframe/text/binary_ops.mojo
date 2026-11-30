@@ -129,9 +129,11 @@ def binary_slice(input: Series, offset: Int, length: Int) raises -> Series:
             continue
         var row = rows.get(i)
         var size = len(row)
-        var start = offset if offset >= 0 else max(0, size + offset)
-        start = min(start, size)
-        var end = size if length < 0 else min(size, start + length)
+        # The window [first, first + length) is clipped to the row; a start
+        # before the row is not moved forward, so its end stays put.
+        var first = offset if offset >= 0 else size + offset
+        var start = min(max(0, first), size)
+        var end = size if length < 0 else max(start, min(size, first + length))
         out._bytes.extend(row[start:end])
         _end_row(out)
     return Series("", out^.finish()).with_dtype(DataType.BINARY)

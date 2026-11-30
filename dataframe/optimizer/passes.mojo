@@ -87,6 +87,7 @@ from dataframe.planning.graph import (
 )
 from dataframe.planning.model import (
     PlanNode,
+    MAP_FRAME,
     AGG,
     ASOF,
     CONCAT,
@@ -1803,6 +1804,10 @@ def plan_push_projections(
         if node.kind == UNNEST:
             reads.append(node.text)
         if node.kind == UNIQUE and len(node.names) == 0:
+            reads_all = True
+        if node.kind == MAP_FRAME:
+            # A user's function may read any column, whatever is read
+            # above it.
             reads_all = True
         if node.kind == UNPIVOT:
             # Its output is the index columns and the `on` columns'

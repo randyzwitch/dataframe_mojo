@@ -106,6 +106,7 @@ from dataframe.planning.model import (
     EXPLODE,
     FILL_NULL_STRATEGY,
     UPSAMPLE,
+    MAP_FRAME,
     FILTER,
     GATHER_EVERY,
     GROUP_BY_DYNAMIC,
@@ -641,7 +642,8 @@ def _chain_member(node: PlanNode) -> Bool:
 
 def _row_order_step(kind: Int) -> Bool:
     """Whether `kind` is a row-order operator (tail, reverse, shift,
-    with_row_index): run whole, in input order, by its eager method."""
+    with_row_index) or a user's frame function: run whole, in input order,
+    by its eager method, reading every input column."""
     return (
         kind == TAIL
         or kind == REVERSE
@@ -651,6 +653,7 @@ def _row_order_step(kind: Int) -> Bool:
         or kind == INSERT_COLUMN
         or kind == FILL_NULL_STRATEGY
         or kind == UPSAMPLE
+        or kind == MAP_FRAME
     )
 
 

@@ -66,8 +66,9 @@ the oracle is adjusted, or the error is allowed:
   Int16 there); values are compared, not widths.
 - String functions on a categorical read its labels; the oracle casts to
   String first.
-- Mean, median, std and var of Float32 are Float64 here; the generator does
-  not build them on Float32 columns, so later steps type alike.
+- Mean, std and var of Float32 are Float64 here (Float32 in Polars); the
+  generator does not build them on Float32 columns, so later steps type
+  alike. Median and quantile of Float32 are Float32, as in Polars.
 - Polars' streaming engine gives a grouped `var`/`std` with `ddof=0` of an
   all-null group as 0.0 (its eager and in-memory engines and DuckDB give
   null, as we do), so the oracle runs on the in-memory engine.
@@ -110,4 +111,6 @@ comma-separated list of plan step kinds (for example
 `interpolate,time_window`) to make those steps 20 times as likely. Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most
-joins); use them with `join`.
+joins); use them with `join`. Set `FUZZ_UDF` (default 0.04) to how often an
+expression calls a user function (`map_batches`, `map_elements`); 0.5 fuzzes
+those calls.

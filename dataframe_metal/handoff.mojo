@@ -206,7 +206,7 @@ def region_key(region: LazyFrame) raises -> String:
     var dictionary = plan_dictionary_group(region)
     if dictionary:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
-        if not dictionary.value().single_sum:
+        if not dictionary.value().single_sum or dictionary.value().maps:
             return dictionary.value().grouped_key(region)
         var identity = String("dictionary_group_sum:v2:")
         if dictionary.value().dense_dictionary(frame.height()):

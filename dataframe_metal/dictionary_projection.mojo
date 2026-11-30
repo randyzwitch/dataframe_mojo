@@ -1,6 +1,6 @@
 """Compact, shared state for direct grouped dictionary reductions."""
 from dataframe import DataFrame, Expr
-from dataframe.expr import COUNT, LEN, MAX, MIN, SUM
+from dataframe.expr import COUNT, LEN, MAX, MEAN, MIN, SUM
 from .multi_plan import ReductionOutput
 
 
@@ -13,6 +13,7 @@ struct DictionaryProjection(Copyable, Movable):
     var needs_min: List[Bool]
     var needs_max: List[Bool]
     var needs_rows: Bool
+    var wide_extrema: Bool
     var stride: Int
 
 
@@ -36,9 +37,12 @@ def project_dictionary(
                 field = -2 - keys.index(name)
             else:
                 field = names.index(name) - len(keys)
-                if aggregate.op in [COUNT, MIN, MAX] or aggregate.min_count > 0:
+                if (
+                    aggregate.op in [COUNT, MEAN, MIN, MAX]
+                    or aggregate.min_count > 0
+                ):
                     counts[field] = True
-                if aggregate.op == SUM:
+                if aggregate.op == SUM or aggregate.op == MEAN:
                     sums[field] = True
                 elif aggregate.op == MIN:
                     minima[field] = True
@@ -53,13 +57,25 @@ def project_dictionary(
     var offsets = List[Int]()
     # Each occupied slot has a first-row ticket and an optional row count.
     var stride = 1 + Int(needs_rows)
+    var wide_extrema = False
     for i in range(len(sums)):
         offsets.append(stride)
-        # Non-null count distinguishes all-null groups from Int32 endpoints.
-        # Each requested extremum uses one word, shared across aliases.
-        stride += (
-            Int(counts[i]) + 3 * Int(sums[i]) + Int(minima[i]) + Int(maxima[i])
+        var extrema = Int(minima[i]) + Int(maxima[i])
+        var wide = (
+            extrema > 0
+            and frame._columns[len(keys) + i].dtype().bit_width() == 64
         )
+        wide_extrema = wide_extrema or wide
+        # Aliases share the same extrema and the same non-null count.
+        stride += Int(counts[i]) + 3 * Int(sums[i]) + (1 + Int(wide)) * extrema
     return DictionaryProjection(
-        outputs^, offsets^, sums^, counts^, minima^, maxima^, needs_rows, stride
+        outputs^,
+        offsets^,
+        sums^,
+        counts^,
+        minima^,
+        maxima^,
+        needs_rows,
+        wide_extrema,
+        stride,
     )
