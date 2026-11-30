@@ -55,12 +55,12 @@ def initialize_ordered(
         return
     var value = UInt32(0)
     if row >= layout.first_offset() and row < layout.rows_offset():
-        value = UInt32.MAX
+        value = UInt32.max
     elif row >= layout.states_offset() and row < layout.words():
         if (row - layout.states_offset()) % 32 == 0:
-            value = UInt32.MAX
+            value = UInt32.max
     elif row >= layout.words() and (row - layout.words()) % 8 == 0:
-        value = UInt32.MAX
+        value = UInt32.max
     scratch[unsafe_offset=row] = value
 
 
@@ -265,7 +265,7 @@ def merge_ordered(
         predicate,
     )
     var tag = UInt32(metadata[unsafe_offset=at + 1] >> 33)
-    var first = UInt32.MAX
+    var first = UInt32.max
     var last = UInt32(0)
     var smallest = UInt32(0)
     var largest = UInt32(0)

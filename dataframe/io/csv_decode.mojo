@@ -166,7 +166,7 @@ def decode_chunk(
     # handoff. Numeric-only projections retain raw byte parsing.
     if needs_utf8 and options.encoding == "utf8":
         try:
-            _ = StringSlice(from_utf8=bytes)
+            _ = StringSpan(from_utf8=bytes)
         except:
             raise Error("CSV input is not valid UTF-8")
 

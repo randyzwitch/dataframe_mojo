@@ -1,6 +1,6 @@
 """String columns compared with literal values, and `is_in` (#373).
 
-Comparing a string column with a literal used to build a `StringSlice` per
+Comparing a string column with a literal used to build a `StringSpan` per
 row, append to a `List[Bool]` of results and another of validity, and pack
 both afterwards, on one thread: about 60 ns a row. `is_in` was a chain of
 `==`, `fill_null` and `|` per value. Here each worker takes a range of rows
@@ -465,7 +465,7 @@ def _flip(op: Int) -> Int:
 
 
 def compare_with_literal(
-    column: StringColumn, op: Int, literal: StringSlice, literal_left: Bool
+    column: StringColumn, op: Int, literal: StringSpan, literal_left: Bool
 ) raises -> Series:
     """`column <op> literal` (or `literal <op> column` with `literal_left`)
     for a valid literal; null rows stay null."""
@@ -541,7 +541,7 @@ def is_in_literals(input: Series, values: List[String]) raises -> Series:
 
 
 def compare_with_literal(
-    input: Series, op: Int, literal: StringSlice, literal_left: Bool
+    input: Series, op: Int, literal: StringSpan, literal_left: Bool
 ) raises -> Series:
     """Retain the contiguous literal kernel or consume owned chunk spans."""
     if not input.is_chunked():

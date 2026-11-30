@@ -624,7 +624,7 @@ struct TimeWindowSink(Movable, Rounds):
             # A wide decimal: its extremes are its stored integers'.
             ref wide = column._data[Column[Int128]]
             var low = kind == _MIN
-            var identity = Int128.MAX if low else Int128.MIN
+            var identity = Int128.max if low else Int128.min
             var leaves = List[Int128](capacity=self.height)
             for rows in self.groups:
                 for row in rows:
@@ -655,7 +655,7 @@ struct TimeWindowSink(Movable, Rounds):
                         self.int_sums[e] = running^
                     else:
                         var low = kind == _MIN
-                        var identity = Int128.MAX if low else Int128.MIN
+                        var identity = Int128.max if low else Int128.min
                         var at = 0
                         for rows in self.groups:
                             for row in rows:
@@ -1168,8 +1168,8 @@ struct TimeWindowSink(Movable, Rounds):
                                 continue
                             var total = sums[highs[w]] - sums[lows[w]]
                             if (
-                                total > Scalar[D].MAX.cast[DType.int128]()
-                                or total < Scalar[D].MIN.cast[DType.int128]()
+                                total > Scalar[D].max.cast[DType.int128]()
+                                or total < Scalar[D].min.cast[DType.int128]()
                             ):
                                 raise Error(
                                     dtype.name() + " expression sum overflow"
@@ -1180,7 +1180,7 @@ struct TimeWindowSink(Movable, Rounds):
         if len(self.int_trees[e]) > 0:
             ref tree = self.int_trees[e]
             var low = kind == _MIN
-            var identity = Int128.MAX if low else Int128.MIN
+            var identity = Int128.max if low else Int128.min
             ref source = self.input._columns[c]
             if dtype.is_decimal() and source._data.isa[Column[Int128]]():
                 var wide = List[Int128](length=n, fill=0)

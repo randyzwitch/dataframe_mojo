@@ -45,7 +45,7 @@ def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
     if root.kind != SELECT and root.kind != AGG:
         return None
     ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         return None
     var keys = Optional[GroupKeys]()
     if root.kind == AGG:

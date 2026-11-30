@@ -157,7 +157,7 @@ def test_metal_reports_unsupported_cpu_and_selected_cpu_producers() raises:
 def test_metal_adjudication_preserves_discarded_gpu_attempt() raises:
     var runtime = require_metal()
     var query = (
-        DataFrame([Series("v", Column[Float32]([Float32.MAX_FINITE]))])
+        DataFrame([Series("v", Column[Float32]([Float32.max_finite]))])
         .lazy()
         .select((col("v") * 2).sum())
     )

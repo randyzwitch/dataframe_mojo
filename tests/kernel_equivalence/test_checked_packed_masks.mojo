@@ -19,7 +19,7 @@ def _input[
             mode == 0 or mode == 3 or (mode == 2 and (row + side) % 3 != 0)
         )
         var value = row % 7 + 10 if side == 0 else row % 7 + 1
-        values.append(Scalar[D](value) if present else Scalar[D].MAX)
+        values.append(Scalar[D](value) if present else Scalar[D].max)
         flags.append(present)
     var column = Column[Scalar[D]](values^) if mode == 0 else Column[Scalar[D]](
         values^, flags
@@ -103,7 +103,7 @@ def _overflow[op: Int, D: DType]() raises:
     for bad in [0, 15, 16, 17, 31, 32]:
         var xs = List[Scalar[D]](length=33, fill=2)
         var ys = List[Scalar[D]](length=33, fill=1)
-        xs[bad] = Scalar[D].MIN if op == SUB else Scalar[D].MAX
+        xs[bad] = Scalar[D].min if op == SUB else Scalar[D].max
         ys[bad] = Scalar[D](2 if op == MUL else 1)
         var mask = List[Bool](length=33, fill=True)
         mask[bad] = False
@@ -135,8 +135,8 @@ def test_nullable_simd_overflow_checks_mask_poison_inactive_lanes_and_preserve_o
 def _unary_masks[op: Int, D: DType]() raises:
     var input = Column[Scalar[D]](
         [
-            Scalar[D].MIN,
-            Scalar[D].MIN,
+            Scalar[D].min,
+            Scalar[D].min,
             Scalar[D](-3),
             Scalar[D](5),
             Scalar[D](5),
@@ -152,7 +152,7 @@ def _unary_masks[op: Int, D: DType]() raises:
     assert_equal(out._get(2), Scalar[D](3))
     assert_equal(out._valid(4), True)
     assert_equal(out._get(4), Scalar[D](5 if op == ABS else -5))
-    var scalar = Column[Scalar[D]]([Scalar[D].MIN])
+    var scalar = Column[Scalar[D]]([Scalar[D].min])
     var unseen = _unary_int[op, D](scalar, [False, False, False])
     assert_equal(unseen._data[Column[Scalar[D]]]._valid(0), False)
     assert_equal(unseen._data[Column[Scalar[D]]]._get(0), Scalar[D](0))

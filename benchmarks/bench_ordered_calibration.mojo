@@ -15,8 +15,8 @@ def _case(
     var counts = List[UInt32](length=groups, fill=0)
     var first = List[Int32](length=groups, fill=0)
     var last = List[Int32](length=groups, fill=0)
-    var minimum = List[Int32](length=groups, fill=Int32.MAX)
-    var maximum = List[Int32](length=groups, fill=Int32.MIN)
+    var minimum = List[Int32](length=groups, fill=Int32.max)
+    var maximum = List[Int32](length=groups, fill=Int32.min)
     var arg_min = List[UInt32](length=groups, fill=0)
     var arg_max = List[UInt32](length=groups, fill=0)
     var order = List[Int]()
@@ -42,9 +42,9 @@ def _case(
             # Scalar oracle retains the first tied extremum in each group's
             # encounter order. Chunk boundaries never reset its local rank.
             if counts[k] == 0:
-                first[k] = v if present else Int32.MIN
+                first[k] = v if present else Int32.min
                 order.append(k)
-            last[k] = v if present else Int32.MIN
+            last[k] = v if present else Int32.min
             if present and v < minimum[k]:
                 minimum[k] = v
                 arg_min[k] = counts[k]
@@ -63,9 +63,9 @@ def _case(
     var last_valid = List[Bool]()
     var any_valid = List[Bool]()
     for k in order:
-        first_valid.append(first[k] != Int32.MIN)
-        last_valid.append(last[k] != Int32.MIN)
-        any_valid.append(minimum[k] != Int32.MAX)
+        first_valid.append(first[k] != Int32.min)
+        last_valid.append(last[k] != Int32.min)
+        any_valid.append(minimum[k] != Int32.max)
         group_keys.append(Int32(300 - 7 * k if held_out else k))
         first_values.append(first[k])
         last_values.append(last[k])

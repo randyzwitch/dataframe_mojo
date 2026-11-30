@@ -180,19 +180,19 @@ def test_frame_mean_fill_clamps_integer_boundaries_truncates_decimal_and_keeps_t
             Series(
                 "u",
                 Column[UInt64](
-                    [UInt64.MAX, 0, UInt64.MAX], [True, False, True]
+                    [UInt64.max, 0, UInt64.max], [True, False, True]
                 ),
             ),
             Series(
                 "i",
-                Column[Int64]([Int64.MAX, 0, Int64.MAX], [True, False, True]),
+                Column[Int64]([Int64.max, 0, Int64.max], [True, False, True]),
             ),
         ]
     )
     var expected = DataFrame(
         [
-            Series("u", Column[UInt64]([UInt64.MAX, UInt64.MAX, UInt64.MAX])),
-            Series("i", Column[Int64]([Int64.MAX, Int64.MAX, Int64.MAX])),
+            Series("u", Column[UInt64]([UInt64.max, UInt64.max, UInt64.max])),
+            Series("i", Column[Int64]([Int64.max, Int64.max, Int64.max])),
         ]
     )
     assert_frame(high.fill_null(strategy="mean"), expected)

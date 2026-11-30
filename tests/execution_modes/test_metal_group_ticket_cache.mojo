@@ -13,10 +13,10 @@ from dataframe_metal.accelerator.gpu.group_reduce import update_int64_ticket
 
 def test_metal_group_ticket_cache_keeps_fields_and_external_updates_separate() raises:
     var left = List[Int64](
-        [Int64.MIN, Int64.MAX, 0, -1, 1, Int64(1) << 60, -(Int64(1) << 60), 1]
+        [Int64.min, Int64.max, 0, -1, 1, Int64(1) << 60, -(Int64(1) << 60), 1]
     )
     var right = List[Int64](
-        [Int64.MAX, Int64.MIN, 1, 0, -1, -(Int64(1) << 60), Int64(1) << 60, 1]
+        [Int64.max, Int64.min, 1, 0, -1, -(Int64(1) << 60), Int64(1) << 60, 1]
     )
     var words = List[UInt64](length=32, fill=0)
     for field in range(2):
@@ -28,8 +28,8 @@ def test_metal_group_ticket_cache_keeps_fields_and_external_updates_separate() r
     var a = Bytes(unsafe_from_address=Int(left.unsafe_ptr()))
     var b = Bytes(unsafe_from_address=Int(right.unsafe_ptr()))
     var empty = a
-    var actual = List[UInt32](length=4, fill=UInt32.MAX)
-    var expected = List[UInt32](length=4, fill=UInt32.MAX)
+    var actual = List[UInt32](length=4, fill=UInt32.max)
+    var expected = List[UInt32](length=4, fill=UInt32.max)
     var ap = Pointer[UInt32, MutUntrackedOrigin](
         unsafe_from_address=Int(actual.unsafe_ptr())
     )
@@ -40,8 +40,8 @@ def test_metal_group_ticket_cache_keeps_fields_and_external_updates_separate() r
     var max_cache = TicketCache()
     for phase in range(4):
         for i in range(4):
-            actual[i] = UInt32.MAX
-            expected[i] = UInt32.MAX
+            actual[i] = UInt32.max
+            expected[i] = UInt32.max
         for step in range(64):
             var row = (step * 5 + phase) % len(left)
             for field in range(2):

@@ -47,7 +47,7 @@ def read_unsigned(address: Int, index: Int, width: Int) -> UInt128:
 def read_signed(address: Int, index: Int, width: Int) -> Int128:
     var raw = read_unsigned(address, index, width)
     if width < 16 and (raw & (UInt128(1) << UInt128(8 * width - 1))) != 0:
-        raw |= UInt128.MAX << UInt128(8 * width)
+        raw |= UInt128.max << UInt128(8 * width)
     return raw.cast[DType.int128]()
 
 

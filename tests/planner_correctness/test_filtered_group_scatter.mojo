@@ -133,8 +133,8 @@ def test_grouped_scatter_updates_counts_sums_and_extremes_beside_filters() raise
         var lengths = List[Int64](length=4, fill=0)
         var sums = List[Int64](length=4, fill=0)
         var filtered = List[Int64](length=4, fill=0)
-        var minimum = List[Int64](length=4, fill=Int64.MAX)
-        var maximum = List[Int64](length=4, fill=Int64.MIN)
+        var minimum = List[Int64](length=4, fill=Int64.max)
+        var maximum = List[Int64](length=4, fill=Int64.min)
         for row in range(rows):
             var group = row % 4
             var value = Int64(row % 19 - 9)

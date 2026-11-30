@@ -16,7 +16,7 @@ from tests.support.parser_reference import (
 )
 
 
-def _integer[D: DType](field: StringSlice) raises:
+def _integer[D: DType](field: StringSpan) raises:
     var expected = integer_reference[D](field)
     var actual = Scalar[D](0)
     var error = String()
@@ -48,7 +48,7 @@ def _integer_field(text: String) raises:
         for _ in range(offset):
             prefix += "9"
         var padded = prefix + text + "999e999"
-        var field = StringSlice(
+        var field = StringSpan(
             unsafe_from_utf8=padded.as_bytes()[
                 offset : offset + text.byte_length()
             ]
@@ -58,7 +58,7 @@ def _integer_field(text: String) raises:
         _ = padded^
 
 
-def _float(field: StringSlice, text: String) raises:
+def _float(field: StringSpan, text: String) raises:
     var expected = Float64(0)
     var refused = False
     try:

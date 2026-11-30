@@ -106,7 +106,7 @@ def test_grouped_feed_input_batch_precedes_decimal_update_same_batch_only() rais
             _ = (
                 decimal_feed_frame(-1)
                 .group_by("k")
-                .agg(decimal_feed_operand().sum(min_count=Int.MAX))
+                .agg(decimal_feed_operand().sum(min_count=Int.max))
             )
         _ = setting^
 
@@ -114,7 +114,7 @@ def test_grouped_feed_input_batch_precedes_decimal_update_same_batch_only() rais
 def integer_feed_frame(fault_row: Int) raises -> DataFrame:
     var rows = 1025
     var values = List[Int64](length=rows, fill=0)
-    values[0] = Int64.MAX
+    values[0] = Int64.max
     values[1] = 1
     var integers = List[Int64](length=rows, fill=0)
     if fault_row >= 0:

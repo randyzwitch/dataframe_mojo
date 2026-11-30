@@ -218,7 +218,7 @@ def region_key(region: LazyFrame) raises -> String:
             )
         elif (
             frame.height() > 0
-            and frame.height() < Int(Int32.MAX)
+            and frame.height() < Int(Int32.max)
             and len(dictionary.value().keys) == 2
         ):
             identity = "dictionary_pair_sum:sparse:v2:"
@@ -410,7 +410,7 @@ def _integer_launch[
         )
         var count_parts = List[UInt32](length=total_parts, fill=0)
         try:
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             var offset = 0
             for column in columns:
                 var partials = _chunk_partials(column.length, total_rows)
@@ -588,7 +588,7 @@ def _float32_launch(
         )
         var count_parts = List[UInt32](length=total_parts, fill=0)
         try:
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             var offset = 0
             for column in columns:
                 var partials = _chunk_partials(column.length, total_rows)
@@ -783,7 +783,7 @@ def _execute_on_device(
         region._plan._nodes[0].source_slot()
     ].copy()
     var series = frame.column(plan.column)
-    if len(series) >= Int(Int32.MAX):
+    if len(series) >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var started = Int(perf_counter_ns())
     var scope = Scope(
@@ -793,7 +793,7 @@ def _execute_on_device(
     timings.context_ns = Int(perf_counter_ns()) - started
     var integer = Int128(0)
     var floating = Float64(0)
-    var count = 0
+    var count: Int
     if plan.filter_column != plan.column:
         var result = reduce_cross(plan, frame, scope, zero_copy, timings)
         integer = result[0]
@@ -823,13 +823,13 @@ def _execute_on_device(
             Column[Float32]([floating.cast[DType.float32]()], [valid]),
         )
     elif plan.dtype == DataType.INT32:
-        if integer > Int128(Int32.MAX) or integer < Int128(Int32.MIN):
+        if integer > Int128(Int32.max) or integer < Int128(Int32.min):
             raise data_fault("int32 expression sum overflow")
         output = Series(
             plan.output, Column[Int32]([integer.cast[DType.int32]()], [valid])
         )
     else:
-        if integer > Int128(Int64.MAX) or integer < Int128(Int64.MIN):
+        if integer > Int128(Int64.max) or integer < Int128(Int64.min):
             raise data_fault("int64 expression sum overflow")
         output = Series(
             plan.output, Column[Int64]([integer.cast[DType.int64]()], [valid])

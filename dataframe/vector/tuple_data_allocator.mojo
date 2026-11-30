@@ -164,7 +164,7 @@ struct TupleDataAllocator(Copyable, Movable):
         self.heap_blocks = List[TupleDataBlock]()
         self.block_allocation_size = 0
 
-    def __del__(deinit self):
+    def __deinit__(deinit self):
         # Row blocks nothing else holds go back to the pool.
         for b in range(len(self.row_blocks)):
             ref block = self.row_blocks[b]

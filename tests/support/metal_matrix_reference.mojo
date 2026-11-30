@@ -122,8 +122,8 @@ def _typed(
 def matrix_reference(grouped: Bool) raises -> DataFrame:
     var sums = List[Float64](length=20, fill=0)
     var counts = List[Int64](length=20, fill=0)
-    var low = List[Float64](length=20, fill=Float64.MAX_FINITE)
-    var high = List[Float64](length=20, fill=-Float64.MAX_FINITE)
+    var low = List[Float64](length=20, fill=Float64.max_finite)
+    var high = List[Float64](length=20, fill=-Float64.max_finite)
     var seen = List[Bool](length=5, fill=False)
     var order = List[Int]()
     for row in range(32):

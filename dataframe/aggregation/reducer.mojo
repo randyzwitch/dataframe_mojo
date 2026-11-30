@@ -412,9 +412,9 @@ def _checked_product(
         if product[1]:
             raise Error("Int128 product overflow")
         return product[0]
-    var widest = UInt64.MAX.cast[DType.int128]()
-    var high = widest if unsigned else Int64.MAX.cast[DType.int128]()
-    var low = Int128(0) if unsigned else Int64.MIN.cast[DType.int128]()
+    var widest = UInt64.max.cast[DType.int128]()
+    var high = widest if unsigned else Int64.max.cast[DType.int128]()
+    var low = Int128(0) if unsigned else Int64.min.cast[DType.int128]()
     if a != 0 and b != 0 and abs(a) > widest // abs(b):
         raise Error(("UInt64" if unsigned else "Int64") + " product overflow")
     var product = a * b
@@ -768,7 +768,7 @@ def _decimal_keys(chunk: Series) raises -> Series:
     for i in range(n):
         var ok = wide._valid(i)
         var value = wide._get(i) if ok else Int128(0)
-        if value > Int128(Int64.MAX) or value < Int128(Int64.MIN):
+        if value > Int128(Int64.max) or value < Int128(Int64.min):
             raise Error(
                 "n_unique of a decimal value beyond 64 bits is not supported"
             )
@@ -1238,11 +1238,11 @@ def _canonical_key(value: Int128, unsigned: Bool) -> Int64:
 @always_inline
 def _vector_string(
     format: UnifiedVectorFormat, i: Int
-) -> StringSlice[ImmutAnyOrigin]:
+) -> StringSpan[ImmutAnyOrigin]:
     """Row i's string, read in place from its string_t."""
     var entry = format.data + 16 * format.sel.get_index(i)
     var s = Pointer[StringT, MutAnyOrigin](unsafe_from_address=entry)[]
-    return StringSlice[ImmutAnyOrigin](
+    return StringSpan[ImmutAnyOrigin](
         unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
             unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
                 unsafe_from_address=string_data(entry)
@@ -1640,7 +1640,7 @@ struct Reducer(Movable):
                     total += data.unsafe_offset(
                         Int(members[unsafe_offset=j])
                     )[].cast[DType.int128]()
-                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                if total > Int128(Int64.max) or total < Int128(Int64.min):
                     raise Error("Int64 expression sum overflow")
                 to[unsafe_offset=g - first] = total.cast[D]()
         if short:
@@ -3096,7 +3096,7 @@ struct Reducer(Movable):
         if op == APPROX_N_UNIQUE:
             var counts = List[UInt32](capacity=self.group_count)
             for sketch in self.sketches:
-                counts.append(UInt32(min(Int(UInt32.MAX), sketch.estimate())))
+                counts.append(UInt32(min(Int(UInt32.max), sketch.estimate())))
             return Series("", Column[UInt32](counts^))
         if op == PRODUCT:
             # Never null: an empty or all-null group's product is 1.
@@ -3460,8 +3460,8 @@ struct Reducer(Movable):
                             continue
                         var total = self.int_sums[g].total
                         if (
-                            total > Scalar[D].MAX.cast[DType.int128]()
-                            or total < Scalar[D].MIN.cast[DType.int128]()
+                            total > Scalar[D].max.cast[DType.int128]()
+                            or total < Scalar[D].min.cast[DType.int128]()
                         ):
                             raise Error(
                                 target.name() + " expression sum overflow"

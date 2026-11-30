@@ -28,7 +28,7 @@ def columns(rows: Int) raises -> Tuple[Series, Series, List[Bool]]:
         values.append(text_of(row))
         valid.append(row % 13 != 6)
         if valid[row]:
-            builder.append(StringSlice(values[row]))
+            builder.append(StringSpan(values[row]))
         else:
             builder.append_null()
     return (

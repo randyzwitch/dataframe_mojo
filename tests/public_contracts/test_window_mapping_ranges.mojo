@@ -151,15 +151,15 @@ def test_range_exclusive_bounds_steps_empty_and_checked_scalar_inputs() raises:
     )
     assert_frame(
         empty.select(
-            int_range(lit(Int64.MAX - 1), lit(Int64.MAX), step=2).alias("i")
+            int_range(lit(Int64.max - 1), lit(Int64.max), step=2).alias("i")
         ),
-        DataFrame([Series("i", Column[Int64]([Int64.MAX - 1]))]),
+        DataFrame([Series("i", Column[Int64]([Int64.max - 1]))]),
     )
     assert_frame(
         empty.select(
-            int_range(lit(Int64.MIN + 1), lit(Int64.MIN), step=-2).alias("i")
+            int_range(lit(Int64.min + 1), lit(Int64.min), step=-2).alias("i")
         ),
-        DataFrame([Series("i", Column[Int64]([Int64.MIN + 1]))]),
+        DataFrame([Series("i", Column[Int64]([Int64.min + 1]))]),
     )
     with assert_raises(contains="nonzero"):
         _ = int_range(0, 3, step=0)

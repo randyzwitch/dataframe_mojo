@@ -79,7 +79,7 @@ struct _LocalTopKJob[D: DType](Job):
         var data = column._ptr()
         # One unsigned comparison tests 0 <= g < owned; without ownership
         # every group id passes.
-        var limit = UInt(self.owned) if self.owned > 0 else UInt.MAX
+        var limit = UInt(self.owned) if self.owned > 0 else UInt.max
         for row in range(self.first, self.last):
             var g = ids[unsafe_offset=row] - self.group_offset
             if UInt(g) >= limit:
@@ -114,7 +114,7 @@ struct _MergeTopKJob(Job):
                 ref heap = heaps[unsafe_offset=g]
                 while len(heap):
                     var item = heap.pop()
-                    mask[unsafe_offset=Int(item & UInt128(UInt64.MAX))] = True
+                    mask[unsafe_offset=Int(item & UInt128(UInt64.max))] = True
             return
         var heap = BinaryHeap[UInt128](capacity=self.k)
         for g in range(self.first, self.last):
@@ -124,7 +124,7 @@ struct _MergeTopKJob(Job):
                     _retain_best(heap, self.k, local.pop())
             while len(heap):
                 var item = heap.pop()
-                mask[unsafe_offset=Int(item & UInt128(UInt64.MAX))] = True
+                mask[unsafe_offset=Int(item & UInt128(UInt64.max))] = True
 
 
 @fieldwise_init
@@ -177,7 +177,7 @@ struct _TopKJob[D: DType](Job):
                 _retain_best(heap, self.k, item)
             while len(heap):
                 var item = heap.pop()
-                mask[unsafe_offset=Int(item & UInt128(UInt64.MAX))] = True
+                mask[unsafe_offset=Int(item & UInt128(UInt64.max))] = True
 
 
 def _pattern(bound: BoundExpr) -> Tuple[Int, Int, Int]:
@@ -205,7 +205,7 @@ def _pattern(bound: BoundExpr) -> Tuple[Int, Int, Int]:
     if nodes[rank.left].op != COL:
         return miss
     # Negative limits cannot keep a positive ordinal rank. Clamp before
-    # subtracting so `< Int64.MIN` cannot wrap to a huge positive k.
+    # subtracting so `< Int64.min` cannot wrap to a huge positive k.
     var k = max(0, Int(limit.integer))
     if compare.op == LT and k > 0:
         k -= 1
@@ -326,7 +326,7 @@ def top_k_mask(
                 # slot (slots <= N), and at most N merge entries. Check the
                 # linear byte bound before multiplying slot counts.
                 comptime BYTES_PER_ROW = 32 + size_of[BinaryHeap[UInt128]]()
-                if height > Int.MAX // BYTES_PER_ROW:
+                if height > Int.max // BYTES_PER_ROW:
                     raise Error("grouped top-k scratch size overflow")
                 var heaps = List[BinaryHeap[UInt128]](capacity=slots)
                 for _ in range(slots):
@@ -389,10 +389,10 @@ def top_k_mask(
             # all worker heaps together use <= N UInt128 slots (each heap
             # is bounded by its worker's largest group).
             # Check the linear scratch bound before any of these allocations.
-            if count == Int.MAX or count + 1 > Int.MAX // 16:
+            if count == Int.max or count + 1 > Int.max // 16:
                 raise Error("grouped top-k scratch size overflow")
             var group_bytes = (count + 1) * 16
-            if height > (Int.MAX - group_bytes) // 24:
+            if height > (Int.max - group_bytes) // 24:
                 raise Error("grouped top-k scratch size overflow")
             var starts = List[Int](length=count + 1, fill=0)
             for id in partitions.ids:

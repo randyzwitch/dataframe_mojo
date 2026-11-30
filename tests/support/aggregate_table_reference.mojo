@@ -157,8 +157,8 @@ struct GroupModel(Copyable, Movable):
         self.rows = 0
         self.x_count = 0
         self.x_total = 0
-        self.x_min = Int32.MAX
-        self.x_max = Int32.MIN
+        self.x_min = Int32.max
+        self.x_max = Int32.min
         self.w_count = 0
         self.w_nulls = 0
         self.w_total = 0

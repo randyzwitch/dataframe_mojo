@@ -40,13 +40,13 @@ def _native_number(
 
 def test_metal_membership_typed_integer_sets_canonicalize_order_and_duplicates() raises:
     var frame = DataFrame(
-        [Series("v", Column[Int64]([Int64.MIN, -1, 0, 1, Int64.MAX]))]
+        [Series("v", Column[Int64]([Int64.min, -1, 0, 1, Int64.max]))]
     )
     var expression = col("v").is_in(
         [
-            lit(Int64.MAX),
+            lit(Int64.max),
             lit(Int64(1)),
-            lit(Int64.MIN),
+            lit(Int64.min),
             lit(Int64(-1)),
             lit(Int64(1)),
         ]
@@ -57,10 +57,10 @@ def test_metal_membership_typed_integer_sets_canonicalize_order_and_duplicates()
     assert_true(Bool(compiled))
     assert_equal(
         compiled.value().keys,
-        List[UInt64]([UInt64(0), integer_key(-1), integer_key(1), UInt64.MAX]),
+        List[UInt64]([UInt64(0), integer_key(-1), integer_key(1), UInt64.max]),
     )
     var other = col("v").is_in(
-        [lit(Int64(-1)), lit(Int64.MIN), lit(Int64.MAX), lit(Int64(1))]
+        [lit(Int64(-1)), lit(Int64.min), lit(Int64.max), lit(Int64(1))]
     )
     var query = frame.lazy().filter(expression).select(col("v").count())
     var matched = plan_predicates(query)
@@ -458,7 +458,7 @@ def test_metal_membership_ieee_empty_and_large_sets() raises:
             Series(
                 "p",
                 Column[Int64](
-                    [Int64(-1), 0, 7, 4095, 4096, Int64.MAX, 0],
+                    [Int64(-1), 0, 7, 4095, 4096, Int64.max, 0],
                     [True, True, True, True, True, True, False],
                 ),
             ),

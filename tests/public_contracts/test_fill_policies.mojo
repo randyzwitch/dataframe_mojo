@@ -11,7 +11,7 @@ from tests.support.coverage_compare import assert_float
 def test_dataframe_fill_null_resolves_untyped_values_per_column_and_subset() raises:
     var raw = DataFrame(
         [
-            Series("i", Column[Int64]([1, Int64.MAX], [True, False])),
+            Series("i", Column[Int64]([1, Int64.max], [True, False])),
             Series("u", Column[UInt8]([1, 255], [True, False])),
             Series("f", Column[Float32]([1, 0], [True, False])),
             Series("s", Column[String](["a", "hidden"], [True, False])),

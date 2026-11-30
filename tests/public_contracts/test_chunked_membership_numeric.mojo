@@ -66,14 +66,14 @@ def _integer_window[D: DType](offset: Int, n: Int) raises:
         1,
         2,
         7,
-        Scalar[D].MIN,
-        Scalar[D].MAX,
+        Scalar[D].min,
+        Scalar[D].max,
         1,
-        Scalar[D].MAX,
+        Scalar[D].max,
         0,
         2,
         _wide[D](),
-        Scalar[D].MIN,
+        Scalar[D].min,
     ]
     var flags: List[Bool] = [
         False,
@@ -102,7 +102,7 @@ def _integer_window[D: DType](offset: Int, n: Int) raises:
     var source = _pieces(flat)
     var text = (
         String("1,")
-        + String(Scalar[D].MAX.cast[DType.int64]())
+        + String(Scalar[D].max.cast[DType.int64]())
         + ","
         + String(_wide[D]().cast[DType.int64]())
     )
@@ -122,7 +122,7 @@ def _integer_window[D: DType](offset: Int, n: Int) raises:
     _cold(source)
     var members: List[Expr] = [
         lit(Scalar[D](1)),
-        lit(Scalar[D].MAX),
+        lit(Scalar[D].max),
         null(DataType.of(D)),
         lit(_wide[D]()),
         lit(Scalar[D](1)),
@@ -163,11 +163,11 @@ def _owned_membership() raises -> Series:
         "x",
         Column[UInt64](
             [
-                UInt64.MAX,
+                UInt64.max,
                 (UInt64(1) << 63) + 5,
                 (UInt64(1) << 63) + 6,
                 0,
-                UInt64.MAX,
+                UInt64.max,
             ],
             [True, True, True, True, False],
         ),
@@ -191,7 +191,7 @@ def test_integer_membership_exact_uint64_ownership_and_published_cache() raises:
     var flat = Series(
         "x",
         Column[Int64](
-            [9007199254740993, 9007199254740992, Int64.MAX, Int64.MIN]
+            [9007199254740993, 9007199254740992, Int64.max, Int64.min]
         ),
     )
     var source = _pieces(flat)
@@ -300,8 +300,8 @@ def test_integer_membership_private_parser_and_temporal_fallback_are_unchanged()
 
 
 def _bool_source(right: Bool, n: Int) raises -> Series:
-    var seed = List[Bool]()
-    var valid = List[Bool]()
+    var seed: List[Bool]
+    var valid: List[Bool]
     if right:
         seed = [True, False, True, True, False, True, True, False, True]
         valid = [True, True, False, True, True, False, True, True, False]

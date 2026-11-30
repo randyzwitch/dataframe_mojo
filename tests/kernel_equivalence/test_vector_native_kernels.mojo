@@ -337,7 +337,7 @@ def test_arithmetic_over_columns_read_in_place_keeps_overflow_errors() raises:
     var values = List[Int64]()
     var valid = List[Bool]()
     for row in range(1000):
-        values.append(Int64.MAX if row == 517 else Int64(row))
+        values.append(Int64.max if row == 517 else Int64(row))
         valid.append(row != 900)
     var source = DataFrame(
         [
@@ -356,14 +356,14 @@ def test_arithmetic_over_columns_read_in_place_keeps_overflow_errors() raises:
             "Int64 multiplication overflow",
         )
         assert_equal(
-            _raised((col("x") - lit(Int64.MIN)).alias("p"), source, 1),
+            _raised((col("x") - lit(Int64.min)).alias("p"), source, 1),
             "Int64 subtraction overflow",
         )
     # The null row of y holds a value that would overflow: no error.
     var big = List[Int64]()
     var big_valid = List[Bool]()
     for row in range(1000):
-        big.append(Int64.MAX if row == 3 else Int64(row))
+        big.append(Int64.max if row == 3 else Int64(row))
         big_valid.append(row != 3)
     var nulls = DataFrame([Series("z", Column[Int64](big^, big_valid))])
     assert_equal(

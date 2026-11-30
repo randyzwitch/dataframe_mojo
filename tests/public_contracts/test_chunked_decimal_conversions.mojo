@@ -42,7 +42,7 @@ def _numbers[
         var bits = List[Bool]()
         for value in raw:
             bits.append(Bool(value))
-        var parent = Series("x", BoolColumn(bits^, flags.copy()))
+        var parent = Series("x", BoolColumn(bits, flags.copy()))
         return _pieces(parent.slice(13, len(values)))
     else:
         var parent = Series("x", Column[Scalar[D]](raw^, flags.copy()))
@@ -206,13 +206,13 @@ def test_integer_boolean_and_uint64_sources_keep_decimal_exactness() raises:
             [0, 9007199, 0],
             [True, True, False],
         )
-    var large: List[UInt64] = [UInt64(9007199254740993), UInt64.MAX, UInt64(7)]
+    var large: List[UInt64] = [UInt64(9007199254740993), UInt64.max, UInt64(7)]
     var wide = DataType.decimal(20, 0, 128)
     var result = _numbers[DType.uint64](large, [True, True, False]).cast(wide)
     _check_decimal(
         result,
         wide,
-        [Int128(9007199254740993), UInt64.MAX.cast[DType.int128](), 0],
+        [Int128(9007199254740993), UInt64.max.cast[DType.int128](), 0],
         [True, True, False],
     )
     assert_frame(
@@ -702,7 +702,7 @@ def _integer_decimal_bitmap_source[
             pattern < 2 or pattern == 4 or (pattern == 2 and row % 3 != 1)
         )
         var value = row % (10 if pattern < 2 else 11)
-        raw.append(Scalar[S](value) if present else Scalar[S].MAX)
+        raw.append(Scalar[S](value) if present else Scalar[S].max)
         valid.append(present)
     var parent = Series(
         "x", Column[Scalar[S]](raw.copy())

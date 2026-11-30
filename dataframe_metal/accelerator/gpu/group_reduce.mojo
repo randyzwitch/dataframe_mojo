@@ -199,7 +199,7 @@ def update_int64_ticket[
 ):
     var expected = Atomic[UInt32].load(ticket)
     while True:
-        if expected != UInt32.MAX:
+        if expected != UInt32.max:
             var previous = group_value[False, cases, simple_cases](
                 metadata,
                 field,
@@ -604,7 +604,7 @@ def resolve_int64_extrema[
                 var ticket = states[
                     unsafe_offset=index * GROUP_STATE_WORDS + GROUP_MIN + side
                 ]
-                if ticket != UInt32.MAX:
+                if ticket != UInt32.max:
                     var value = group_value[False, cases, simple_cases](
                         metadata,
                         field,

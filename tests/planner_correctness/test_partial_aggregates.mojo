@@ -66,7 +66,7 @@ def facts(overflow_key: Int64 = -1) raises -> DataFrame:
     """Keys 0..449, so 400..449 match nothing; `v` and `f` null for key 7
     and every 17th row. Floats are multiples of 1/8, so every sum of them
     is exact whatever the order. With `overflow_key`, two more rows under
-    that key hold Int64.MAX in `v`."""
+    that key hold Int64.max in `v`."""
     var keys = List[Int64]()
     var values = List[Int64]()
     var value_valid = List[Bool]()
@@ -82,7 +82,7 @@ def facts(overflow_key: Int64 = -1) raises -> DataFrame:
     if overflow_key >= 0:
         for _ in range(2):
             keys.append(overflow_key)
-            values.append(Int64.MAX)
+            values.append(Int64.max)
             value_valid.append(True)
             floats.append(1.0)
             years.append(2000)
@@ -219,7 +219,7 @@ def test_unsplittable_functions_and_groups_keep_the_plan() raises:
 
 
 def test_overflow_in_a_dropped_row_does_not_raise() raises:
-    """Two rows of Int64.MAX under key 450, which the join drops: the
+    """Two rows of Int64.max under key 450, which the join drops: the
     unsplit plan never sums them.
     An integer sum stays above the join and does not raise; a sum of the
     values cast to float cannot raise, splits, and does not raise either.
@@ -247,7 +247,7 @@ def test_overflow_in_a_dropped_row_does_not_raise() raises:
 
 
 def test_overflow_in_a_discarded_group_still_raises() raises:
-    """Two rows of Int64.MAX under key 1 overflow the integer sum of region
+    """Two rows of Int64.max under key 1 overflow the integer sum of region
     "region 1", and a later filter discards that region: the overflow still raises, split or not."""
     var plan = (
         facts(overflow_key=1)

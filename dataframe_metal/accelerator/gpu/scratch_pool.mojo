@@ -95,7 +95,7 @@ struct ScratchPool(Movable):
             ):
                 raise Error("Mojo GPU scratch pool context mismatch")
             var length = len(buffer)
-            if length > Int.MAX // size_of[Scalar[dtype]]():
+            if length > Int.max // size_of[Scalar[dtype]]():
                 raise Error("Mojo GPU scratch pool allocation size overflow")
             var bytes = length * size_of[Scalar[dtype]]()
             if (

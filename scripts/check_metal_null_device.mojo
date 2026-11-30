@@ -61,7 +61,7 @@ def main() raises:
             UInt64(0x7FC12345),
             UInt64(0xFFC54321),
             UInt64(0x8000000000000000),
-            UInt64.MAX,
+            UInt64.max,
         ]
     )
     var left = List[UInt64]()

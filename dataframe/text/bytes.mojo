@@ -1,6 +1,6 @@
 """Raw row bytes of string columns, for kernels that compare many rows.
 
-`StringColumn._get` re-checks the storage kind and builds a `StringSlice`
+`StringColumn._get` re-checks the storage kind and builds a `StringSpan`
 for every row, and `Span`'s `==` checks the bounds of every byte; in a loop
 over every row those checks cost more than the comparison itself. `_Bytes`
 reads offsets and bytes (or view storage) directly, and `_same_bytes` and

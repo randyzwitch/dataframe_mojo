@@ -4,7 +4,7 @@ from dataframe.text.parse import parse_integer
 
 
 def duration_text(value: Int64, dtype: DataType) -> String:
-    """ISO 8601 seconds, using unsigned magnitude even for Int64.MIN."""
+    """ISO 8601 seconds, using unsigned magnitude even for Int64.min."""
     var negative = value < 0
     var magnitude = UInt64(-(value + 1)) + 1 if negative else UInt64(value)
     var per_second = UInt64(dtype.per_second())

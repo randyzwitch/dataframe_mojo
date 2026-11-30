@@ -116,7 +116,7 @@ def add_total(
     return sum[0]
 
 
-def parse_decimal(text: StringSlice, dtype: DataType) raises -> Int128:
+def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
     """Parse plain decimal text exactly at dtype.scale(); excess digits fail."""
     var bytes = text.as_bytes()
     if len(bytes) == 0:
@@ -185,7 +185,7 @@ def decimal_mean(total: Int128, count: Int64, scale: Int) -> Float64:
     """
     # Work on the magnitude so the whole and fractional parts share a sign;
     # floor division of a negative total would subtract them and cancel
-    # digits. Int128.MIN has no magnitude, but check_precision keeps sums
+    # digits. Int128.min has no magnitude, but check_precision keeps sums
     # within 38 digits, far from it.
     var negative = total < 0
     var magnitude = -total if negative else total
@@ -224,7 +224,7 @@ def divide_half_even(numerator: Int128, divisor: Int128) -> Int128:
     var negative = numerator < 0
     var magnitude = -numerator if negative else numerator
     # Both fit 64 bits: one hardware division, not a 128-bit library call.
-    if magnitude <= Int128(Int64.MAX) and divisor <= Int128(Int64.MAX):
+    if magnitude <= Int128(Int64.max) and divisor <= Int128(Int64.max):
         var m = Int64(magnitude)
         var d = Int64(divisor)
         var q = m // d

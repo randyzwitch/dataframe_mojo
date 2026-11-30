@@ -12,7 +12,7 @@ from tests.support.coverage_generators import offset_layout, chunk_layout
 def _source() raises -> DataFrame:
     var value = Series(
         "value",
-        Column[Int64]([7, Int64.MAX, -3, 11], [True, False, True, True]),
+        Column[Int64]([7, Int64.max, -3, 11], [True, False, True, True]),
     )
     # Packed Arrow application metadata: tag -> raw.
     var metadata: List[UInt8] = [
@@ -109,7 +109,7 @@ def test_implode_field_metadata_scalar_empty_batches_identity_and_computed() rai
                         [True, False, True, True],
                     )
     # Metadata and raw null payload owners remain unchanged by seed append.
-    assert_equal(owner.int64()._get(1), Int64.MAX)
+    assert_equal(owner.int64()._get(1), Int64.max)
     _owner(original.column("value"), owner)
 
 

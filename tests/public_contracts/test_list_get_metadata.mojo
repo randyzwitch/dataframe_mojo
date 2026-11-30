@@ -9,7 +9,7 @@ from tests.support.coverage_generators import offset_layout, chunk_layout
 
 
 def _source() raises -> DataFrame:
-    var child = Series("item", Column[Int64]([7, 8, Int64.MAX, 13, 17]))
+    var child = Series("item", Column[Int64]([7, 8, Int64.max, 13, 17]))
     var metadata: List[UInt8] = [1, 0, 0, 0, 1, 0, 0, 0, 107, 1, 0, 0, 0, 118]
     child._field_metadata = ArcPointer(metadata^)
     var offsets: List[Int64] = [0, 2, 3, 3, 5]

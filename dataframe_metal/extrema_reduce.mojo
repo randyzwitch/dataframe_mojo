@@ -28,8 +28,8 @@ def _run[
     zero_copy: Bool,
     mut timings: HandoffTimings,
 ) raises -> Tuple[List[Int64], List[Int64], List[Int], List[UInt32]]:
-    var minima = List[Int64](length=arity, fill=Int64.MAX)
-    var maxima = List[Int64](length=arity, fill=Int64.MIN)
+    var minima = List[Int64](length=arity, fill=Int64.max)
+    var maxima = List[Int64](length=arity, fill=Int64.min)
     var counts_out = List[Int](length=arity, fill=0)
     var specials_out = List[UInt32](length=arity, fill=0)
     if frame.height() == 0:
@@ -130,7 +130,7 @@ def _run[
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
         try:
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             for index in range(len(segments)):
                 ref segment = segments[index]
                 var values = List[NumericView]()
@@ -223,7 +223,7 @@ def execute_extrema(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     var started = Int(perf_counter_ns())

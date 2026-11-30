@@ -359,7 +359,7 @@ def held_to_host(context: Int, address: Int, bytes: Int) abi("C") -> Int:
 
 def held_release(context: Int) abi("C"):
     var pointer = Pointer[Held, MutUntrackedOrigin](unsafe_from_address=context)
-    _ = pointer.unsafe_take_pointee()^
+    _ = pointer.unsafe_take_pointee()
     dealloc(
         Allocation[Held](
             unsafe_owned_ptr=pointer, layout=Layout[Held](length=1)

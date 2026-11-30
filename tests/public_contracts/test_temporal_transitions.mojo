@@ -125,7 +125,7 @@ def test_time_zone_transition_models_cover_political_half_hour_historical_footer
                     temporal_series(
                         "t",
                         DataType.datetime(unit),
-                        [midpoint * per, Int64.MIN],
+                        [midpoint * per, Int64.min],
                         [True, False],
                     )
                 ]

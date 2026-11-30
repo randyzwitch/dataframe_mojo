@@ -24,11 +24,11 @@ from tests.support.coverage_generators import offset_layout, chunk_layout
 def _source() raises -> DataFrame:
     var magnitude = Int128(1) << 80
     var fields: List[Series] = [
-        Series("i", Column[Int64]([-7, Int64.MAX, 11], [True, False, True])),
+        Series("i", Column[Int64]([-7, Int64.max, 11], [True, False, True])),
         Series(
             "u",
             Column[UInt64](
-                [UInt64.MAX, 0, UInt64(1) << 63], [True, False, True]
+                [UInt64.max, 0, UInt64(1) << 63], [True, False, True]
             ),
         ),
         Series(
@@ -58,16 +58,16 @@ def _source() raises -> DataFrame:
             ),
         ).with_dtype(DataType.decimal(38, 2, 128)),
         Series(
-            "date", Column[Int64]([0, Int64.MIN, 1], [True, False, True])
+            "date", Column[Int64]([0, Int64.min, 1], [True, False, True])
         ).with_dtype(DataType.DATE),
         Series(
-            "datetime", Column[Int64]([-1, Int64.MIN, 1], [True, False, True])
+            "datetime", Column[Int64]([-1, Int64.min, 1], [True, False, True])
         ).with_dtype(DataType.datetime("ns", "UTC")),
         Series(
-            "duration", Column[Int64]([-1, Int64.MIN, 1], [True, False, True])
+            "duration", Column[Int64]([-1, Int64.min, 1], [True, False, True])
         ).with_dtype(DataType.duration("us")),
         Series(
-            "time", Column[Int64]([0, Int64.MIN, 17], [True, False, True])
+            "time", Column[Int64]([0, Int64.min, 17], [True, False, True])
         ).with_dtype(DataType.TIME),
     ]
     for at in range(len(fields)):

@@ -13,7 +13,7 @@ from ...group_layout import GROUP_CAPACITY_FAULT
 comptime GROUP_LIMIT = 256
 comptime HASH_CAPACITY = 512
 comptime GROUP_SLOTS = HASH_CAPACITY + 1
-comptime NO_GROUP = UInt32.MAX
+comptime NO_GROUP = UInt32.max
 
 
 @always_inline
@@ -160,7 +160,7 @@ def atomic_add_signed96(
     # Fold the carry into the middle limb before updating the shared word.
     # Small positive addends usually touch just the low limb.
     middle += carry
-    var upper = (UInt32.MAX if value < 0 else UInt32(0)) + UInt32(
+    var upper = (UInt32.max if value < 0 else UInt32(0)) + UInt32(
         middle < carry
     )
     if middle:

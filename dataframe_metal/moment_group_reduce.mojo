@@ -195,7 +195,7 @@ def execute_grouped_moments_math(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     if frame.height() == 0:

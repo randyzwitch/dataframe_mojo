@@ -137,7 +137,7 @@ struct HyperLogLog(Copyable, Movable):
 
 def _sigma(value: Float64) -> Float64:
     if value == 1.0:
-        return Float64.MAX
+        return Float64.max
     var x = value
     var y = 1.0
     var z = x

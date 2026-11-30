@@ -165,7 +165,7 @@ def main() raises:
         raise Error("Usage: bench_gpu_host_buffers.mojo [rows [repetitions]]")
     if reps < 1:
         raise Error("Repetitions must be positive")
-    var max_rows = Int(Int32.MAX) // 16
+    var max_rows = Int(Int32.max) // 16
     for i in range(len(rows)):
         if rows[i] < 1:
             raise Error("Rows must be positive")

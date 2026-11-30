@@ -171,9 +171,9 @@ struct JsonReader(Movable):
     ](mut self, bytes: JsonBytes, base: Int, depth: Int) raises -> Int:
         # The upstream structural index stores byte offsets in UInt32 and
         # rounds its last block to 64 bytes. Reject overflow before reading.
-        if len(bytes) > Int(UInt32.MAX) - 64:
+        if len(bytes) > Int(UInt32.max) - 64:
             raise Error("JSON value exceeds EmberJSON's 32-bit index")
-        if not is_valid_utf8(StringSlice(unsafe_from_utf8=bytes)):
+        if not is_valid_utf8(StringSpan(unsafe_from_utf8=bytes)):
             raise Error("Invalid UTF-8 in JSON string")
         var cursor = _Cursor(bytes)
         var index = self._walk[store, unique_keys](cursor, base, depth)
@@ -228,10 +228,10 @@ struct JsonReader(Movable):
             length=self.size,
         )
 
-    def slice(self, start: Int, end: Int) -> StringSlice[ImmutAnyOrigin]:
-        return StringSlice(unsafe_from_utf8=self.span()[start:end])
+    def slice(self, start: Int, end: Int) -> StringSpan[ImmutAnyOrigin]:
+        return StringSpan(unsafe_from_utf8=self.span()[start:end])
 
-    def raw(self, index: Int) -> StringSlice[ImmutAnyOrigin]:
+    def raw(self, index: Int) -> StringSpan[ImmutAnyOrigin]:
         return self.slice(self.nodes[index].start, self.nodes[index].end)
 
     def append_string(self, start: Int, mut out: List[UInt8]) raises:

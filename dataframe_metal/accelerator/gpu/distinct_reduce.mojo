@@ -45,7 +45,7 @@ def initialize_distinct(
     if index < layout.words():
         scratch[
             unsafe_offset=index
-        ] = UInt32.MAX if index >= layout.first_offset() and index < layout.counts_offset() else UInt32(
+        ] = UInt32.max if index >= layout.first_offset() and index < layout.counts_offset() else UInt32(
             0
         )
 

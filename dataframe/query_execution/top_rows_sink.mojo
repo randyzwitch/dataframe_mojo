@@ -319,7 +319,7 @@ struct TopRowsSink(Movable, Rounds):
             for i in range(
                 n * task // self.tasks, n * (task + 1) // self.tasks
             ):
-                flags[rows[i]] = 1
+                flags[unsafe_offset=rows[unsafe_offset=i]] = 1
             return
         if self.stage == _GATHER_RANGES:
             var flags = self.marks.unsafe_ptr()
@@ -339,7 +339,7 @@ struct TopRowsSink(Movable, Rounds):
                         word &= word - 1
                     i += 8
                 while i < end:
-                    if flags[i] != 0:
+                    if flags[unsafe_offset=i] != 0:
                         rows.append(i)
                     i += 1
                 if len(rows) == 0:

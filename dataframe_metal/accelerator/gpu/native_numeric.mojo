@@ -80,7 +80,7 @@ def integer_unary_bits(
 ) -> Tuple[UInt64, Bool]:
     var value = bitcast[DType.int64](bits)
     if op == NEG or op == ABS:
-        if value == (Int64(Int32.MIN) if tag == 0 else Int64.MIN):
+        if value == (Int64(Int32.min) if tag == 0 else Int64.min):
             return (UInt64(0), True)
         if op == NEG or value < 0:
             return (UInt64(0) - bits, False)
@@ -112,17 +112,17 @@ def integer_divmod_bits(
     """Floor quotient/remainder: result bits, validity, checked fault."""
     if b == 0:
         return (UInt64(0), False, False)
-    if a == Int64.MIN and b == -1:
+    if a == Int64.min and b == -1:
         return (UInt64(0), True, op == FLOORDIV)
     var x = UInt64(0) - UInt64(a) if a < 0 else UInt64(a)
     var y = UInt64(0) - UInt64(b) if b < 0 else UInt64(b)
-    var quotient = UInt64(0)
-    var remainder = UInt64(0)
+    var quotient: UInt64
+    var remainder: UInt64
     if (y & (y - 1)) == 0:
         quotient = x >> count_trailing_zeros(y)
         remainder = x & (y - 1)
     elif tag == 0:
-        # Int32 magnitudes fit UInt32, including abs(Int32.MIN).
+        # Int32 magnitudes fit UInt32, including abs(Int32.min).
         var narrow = UInt32(x) // UInt32(y)
         quotient = UInt64(narrow)
         remainder = UInt64(UInt32(x) - narrow * UInt32(y))
@@ -130,7 +130,7 @@ def integer_divmod_bits(
         quotient = x // y
         remainder = x - quotient * y
     var opposite = (a < 0) != (b < 0)
-    var result = UInt64(0)
+    var result: UInt64
     if op == FLOORDIV:
         result = (
             UInt64(0)
@@ -143,7 +143,7 @@ def integer_divmod_bits(
             result = UInt64(0) - result
     var value = bitcast[DType.int64](result)
     var fault = tag == 0 and (
-        value < Int64(Int32.MIN) or value > Int64(Int32.MAX)
+        value < Int64(Int32.min) or value > Int64(Int32.max)
     )
     return (result, True, fault)
 

@@ -90,7 +90,7 @@ def execute_packed_logical(
         raise Error("Metal packed logical reductions require an Apple target")
     else:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
-        if frame.height() >= Int(Int32.MAX):
+        if frame.height() >= Int(Int32.max):
             raise Error(
                 "Metal packed logical reductions require fewer than 2**31 rows"
             )
@@ -155,7 +155,7 @@ def execute_packed_logical(
         var result = ctx.enqueue_create_buffer[DType.uint32](
             max(1, partials * 2)
         )
-        var host = List[UInt32](length=partials * 2, fill=UInt32.MAX)
+        var host = List[UInt32](length=partials * 2, fill=UInt32.max)
         started = Int(perf_counter_ns())
         try:
             var offset = 0
@@ -218,7 +218,7 @@ def execute_packed_logical(
             var n = Int64(0)
             var t = Int64(0)
             for chunk in range(len(inputs[field])):
-                for part in range(blocks[field][chunk]):
+                for _ in range(blocks[field][chunk]):
                     n += Int64(host[at])
                     t += Int64(host[at + 1])
                     at += 2

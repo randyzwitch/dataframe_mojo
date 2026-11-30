@@ -3,7 +3,7 @@ from std.utils.numerics import isinf
 from std.sys import size_of
 
 
-def parse_int64(text: StringSlice) raises -> Int64:
+def parse_int64(text: StringSpan) raises -> Int64:
     """Parse decimal Int64 with the standard parser after lexical validation."""
     var bytes = text.as_bytes()
     var start = 0
@@ -21,14 +21,14 @@ def parse_int64(text: StringSlice) raises -> Int64:
         raise Error("Int64 overflow")
 
 
-def parse_integer[D: DType](text: StringSlice) raises -> Scalar[D]:
+def parse_integer[D: DType](text: StringSpan) raises -> Scalar[D]:
     """Parse a strict decimal integer, range-checked for Scalar[D] on the
     digits themselves (no floating-point round trip). "-0" is 0 for
     unsigned types."""
     comptime assert D.is_integral(), "parse_integer needs an integer dtype"
     comptime if size_of[Scalar[D]]() < 8 or D == DType.int64:
         var value = parse_int64(text)
-        if value < Int64(Scalar[D].MIN) or value > Int64(Scalar[D].MAX):
+        if value < Int64(Scalar[D].min) or value > Int64(Scalar[D].max):
             raise Error(String(D) + " overflow")
         return value.cast[D]()
     var bytes = text.as_bytes()
@@ -44,7 +44,7 @@ def parse_integer[D: DType](text: StringSlice) raises -> Scalar[D]:
     # Magnitudes accumulate unsigned at the type's width: 64 bits, or 128
     # for the 128-bit integers.
     comptime U = DType.uint128 if size_of[Scalar[D]]() == 16 else DType.uint64
-    var high = Scalar[D].MAX.cast[U]()
+    var high = Scalar[D].max.cast[U]()
     var limit = high
     comptime if D.is_signed():
         limit = high + Scalar[U](Int(negative))
@@ -69,7 +69,7 @@ def parse_integer[D: DType](text: StringSlice) raises -> Scalar[D]:
     return magnitude.cast[D]()
 
 
-def edge_ascii_whitespace(text: StringSlice) -> Bool:
+def edge_ascii_whitespace(text: StringSpan) -> Bool:
     var bytes = text.as_bytes()
     if len(bytes) == 0:
         return False
@@ -87,7 +87,7 @@ def edge_ascii_whitespace(text: StringSlice) -> Bool:
     )
 
 
-def _is_decimal(text: StringSlice) -> Bool:
+def _is_decimal(text: StringSpan) -> Bool:
     """[+-]? (digits [. digits?] | . digits) ([eE] [+-]? digits)?"""
     var b = text.as_bytes()
     var i = 0
@@ -118,10 +118,10 @@ def _is_decimal(text: StringSlice) -> Bool:
     return i == n
 
 
-def _is_special_float(text: StringSlice) -> Bool:
+def _is_special_float(text: StringSpan) -> Bool:
     """Recognize the explicitly supported spellings without slicing text.
 
-    A StringSlice is the representation CSV already has, so a byte-level
+    A StringSpan is the representation CSV already has, so a byte-level
     check avoids allocating an owned suffix for signed infinity values.
     NaN deliberately has no sign, matching the historical contract.
     """
@@ -152,7 +152,7 @@ def _is_special_float(text: StringSlice) -> Bool:
     return False
 
 
-def parse_float64(text: StringSlice) raises -> Float64:
+def parse_float64(text: StringSpan) raises -> Float64:
     """Validate the field grammar, then use the standard Float64 parser."""
     return _checked_float64(text)
 
@@ -161,10 +161,10 @@ def parse_float64(text: String) raises -> Float64:
     """Decimal text with an optional exponent, "nan"/"NaN", or an explicit
     infinity spelling. Mojo's own parser is more lenient (it reads
     "2024-02-28" as a number), so the grammar is checked first."""
-    return parse_float64(StringSlice(text))
+    return parse_float64(StringSpan(text))
 
 
-def _checked_float64(text: StringSlice) raises -> Float64:
+def _checked_float64(text: StringSpan) raises -> Float64:
     """Validate field grammar and overflow around standard conversion."""
     if edge_ascii_whitespace(text):
         raise Error("Float64 fields cannot have surrounding whitespace")
@@ -180,7 +180,7 @@ def _checked_float64(text: StringSlice) raises -> Float64:
     return value
 
 
-def parse_bool(text: StringSlice) raises -> Bool:
+def parse_bool(text: StringSpan) raises -> Bool:
     if text == "true":
         return True
     if text == "false":

@@ -81,7 +81,7 @@ def main() raises:
             UInt64(0x7FC12345),
             UInt64(0xFFC54321),
             UInt64(0x8000000000000000),
-            UInt64.MAX,
+            UInt64.max,
         ]
     )
     var left = List[UInt64]()
@@ -100,7 +100,7 @@ def main() raises:
     var b = ctx.enqueue_create_buffer[DType.uint64](n)
     var masks = ctx.enqueue_create_buffer[DType.uint32](n)
     var result = ctx.enqueue_create_buffer[DType.uint64](n * 80)
-    var actual = List[UInt64](length=n * 80, fill=UInt64.MAX)
+    var actual = List[UInt64](length=n * 80, fill=UInt64.max)
     ctx.enqueue_copy(a, left.unsafe_ptr())
     ctx.enqueue_copy(b, right.unsafe_ptr())
     ctx.enqueue_copy(masks, flags.unsafe_ptr())

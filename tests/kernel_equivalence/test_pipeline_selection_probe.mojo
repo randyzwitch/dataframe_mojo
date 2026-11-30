@@ -63,8 +63,8 @@ def probe() raises -> DataFrame:
     return DataFrame(
         [
             Series("id", Column[Int64](ids^)),
-            Series("ak", Column[Int64](a^, valid^)),
-            Series("sk", StringColumn(names^, named^)),
+            Series("ak", Column[Int64](a^, valid)),
+            Series("sk", StringColumn(names, named)),
             Series("dk", Column[Int32](small^)),
             Series("ck", Column[Int64](c^)),
         ]
@@ -97,7 +97,7 @@ def build_b() raises -> DataFrame:
         payload.append(Int64(m))
     return DataFrame(
         [
-            Series("sk", StringColumn(names^)),
+            Series("sk", StringColumn(names)),
             Series("dk", Column[Int32](small^)),
             Series("b_v", Column[Int64](payload^)),
         ]

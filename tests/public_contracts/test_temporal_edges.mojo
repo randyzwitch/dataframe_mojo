@@ -148,7 +148,7 @@ def test_time_windows_unsigned_extreme_totals_and_null_payloads_keep_exact_width
             Series(
                 "v",
                 Column[UInt64](
-                    [UInt64.MAX - 1, 1, UInt64.MAX, 0],
+                    [UInt64.max - 1, 1, UInt64.max, 0],
                     [True, True, False, True],
                 ),
             ),
@@ -162,7 +162,7 @@ def test_time_windows_unsigned_extreme_totals_and_null_payloads_keep_exact_width
         )
         var result = frame.select(col("v").rolling_sum_by("t", "2d"))
         assert_equal(result.column("v").dtype(), DataType.UINT64)
-        var expected: List[UInt64] = [UInt64.MAX - 1, UInt64.MAX, UInt64.MAX, 1]
+        var expected: List[UInt64] = [UInt64.max - 1, UInt64.max, UInt64.max, 1]
         for row in range(4):
             assert_equal(result.item(row, "v").uint64(), expected[row])
         var grouped = frame.rolling("t", "2d").agg(col("v").sum())

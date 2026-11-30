@@ -76,9 +76,7 @@ def test_metal_logical_result_state_matches_all_small_boolean_multisets() raises
                 for i in range(true_count + false_count + null_count):
                     bits.append(i < true_count)
                     valid.append(i < true_count + false_count)
-                var frame = DataFrame(
-                    [Series("b", Column[Bool](bits^, valid^))]
-                )
+                var frame = DataFrame([Series("b", Column[Bool](bits^, valid))])
                 var query = frame.lazy().select_exprs(
                     _logical_outputs(col("b"))
                 )
@@ -380,7 +378,7 @@ def test_metal_logical_length_and_null_count_preserve_checked_value_work() raise
     from tests.support.metal_outcomes import require_metal, same_outcome
 
     _ = require_metal()
-    var frame = DataFrame([Series("w", Column[Int64]([Int64.MAX]))])
+    var frame = DataFrame([Series("w", Column[Int64]([Int64.max]))])
     var value = col("w") + 1
     same_outcome(frame.lazy().select(value.len()))
     same_outcome(frame.lazy().select(value.null_count()))

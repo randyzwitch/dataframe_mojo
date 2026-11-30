@@ -23,7 +23,7 @@ struct TicketCache(Movable):
 
     @always_inline
     def __init__(out self):
-        self.rows = SIMD[DType.uint32, 4](UInt32.MAX)
+        self.rows = SIMD[DType.uint32, 4](UInt32.max)
         self.values = SIMD[DType.int64, 4](0)
 
 
@@ -58,8 +58,8 @@ def update_ticket[
 ):
     var expected = Atomic[UInt32].load(ticket)
     while True:
-        if expected != UInt32.MAX:
-            var previous = Int64(0)
+        if expected != UInt32.max:
+            var previous: Int64
             if cache.rows[field] == expected:
                 previous = cache.values[field]
             else:
@@ -169,7 +169,7 @@ def cached_grouped_partials[
     var states = scratch.unsafe_offset(layout.states_offset())
     var flags = UInt32(metadata[unsafe_offset=9])
     var cached_slot = NO_GROUP
-    var cached_first = UInt32.MAX
+    var cached_first = UInt32.max
     var cached_rows = UInt32(0)
     var min_cache = TicketCache()
     var max_cache = TicketCache()

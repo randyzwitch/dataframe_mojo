@@ -86,7 +86,7 @@ def compile_membership(
             except:
                 return None
             if dtype == DataType.INT32 and (
-                value < Int64(Int32.MIN) or value > Int64(Int32.MAX)
+                value < Int64(Int32.min) or value > Int64(Int32.max)
             ):
                 return None
             values.append(integer_key(value))
@@ -173,8 +173,8 @@ def compile_membership(
                 if literal.op != LIT_INT:
                     return None
                 if dtype == DataType.INT32 and (
-                    literal.integer < Int64(Int32.MIN)
-                    or literal.integer > Int64(Int32.MAX)
+                    literal.integer < Int64(Int32.min)
+                    or literal.integer > Int64(Int32.max)
                 ):
                     return None
                 values.append(integer_key(literal.integer))

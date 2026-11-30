@@ -130,7 +130,7 @@ def execute_distinct(
             var scratch = ctx.enqueue_create_buffer[DType.uint32](
                 layout.words()
             )
-            var first = List[UInt32](length=capacity, fill=UInt32.MAX)
+            var first = List[UInt32](length=capacity, fill=UInt32.max)
             var counts = List[UInt32](
                 length=capacity * len(plan.fields), fill=0
             )
@@ -219,6 +219,8 @@ def execute_distinct(
                     pass
                 raise error^
             timings.kernel_ns += Int(perf_counter_ns()) - started
+            # Keep the reservation until the kernels using it are done.
+            _ = reservation^
             while len(inputs) > original_inputs:
                 _ = inputs.pop()
             while len(keys) > original_keys:

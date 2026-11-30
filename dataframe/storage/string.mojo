@@ -8,7 +8,7 @@ text, matching Arrow `large_utf8`. Validity is the same LSB-first bitmap that
 copies, slices, and projections are O(1); like `Column`, buffers are never
 mutated while shared.
 
-Internal kernels read rows as borrowed `StringSlice`s via `_get`; public
+Internal kernels read rows as borrowed `StringSpan`s via `_get`; public
 accessors return owned `String`s.
 """
 from dataframe.storage.buffer import _Buffer
@@ -398,12 +398,12 @@ struct StringColumn(Copyable, Sized):
             )
         return self._end(i) - self._start(i)
 
-    def _get(self, i: Int) -> StringSlice[ImmutAnyOrigin]:
+    def _get(self, i: Int) -> StringSpan[ImmutAnyOrigin]:
         """Unchecked borrowed read of a conventional or native view row."""
         if self._is_view_storage():
             return self._view_storage.value()._get_unchecked(self._offset + i)
         var start = self._start(i)
-        return StringSlice[ImmutAnyOrigin](
+        return StringSpan[ImmutAnyOrigin](
             unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                 unsafe_ptr=self._base().unsafe_offset(start),
                 length=self._end(i) - start,
@@ -941,7 +941,7 @@ struct StringColumn(Copyable, Sized):
         the bytes are shared, not copied), the in-memory string layout used
         for fast kernel reads. A column whose bytes exceed a view's 32-bit
         offsets stays as it is."""
-        if self._is_view_storage() or len(self._bytes[]) > Int(Int32.MAX):
+        if self._is_view_storage() or len(self._bytes[]) > Int(Int32.max):
             return self.copy()
         var rows = List[Int](capacity=self._length)
         for r in range(self._length):
@@ -1080,13 +1080,13 @@ struct StringBuilder(Copyable):
         )
         self._length += 1
 
-    def append(mut self, text: StringSlice):
+    def append(mut self, text: StringSpan):
         self._bytes.extend(text.as_bytes())
         self._offsets.append(Int64(len(self._bytes)))
         self._push_bit(True)
 
     def append(mut self, text: String):
-        self.append(StringSlice(text))
+        self.append(StringSpan(text))
 
     def append_null(mut self):
         self._offsets.append(Int64(len(self._bytes)))

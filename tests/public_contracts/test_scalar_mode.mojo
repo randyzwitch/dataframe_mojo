@@ -75,7 +75,7 @@ def mode_sources() raises -> List[Series]:
                     -magnitude,
                     magnitude + 1,
                     -magnitude,
-                    Int128.MIN,
+                    Int128.min,
                     0,
                 ],
                 valid.copy(),

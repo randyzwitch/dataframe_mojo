@@ -90,7 +90,7 @@ def test_gather_keeps_its_numeric_merge_for_later_gathers() raises:
     for row in range(n):
         ints.append(Int64(row * 7 - 11))
         valid.append(row % 9 != 4)
-    var source = Series("ints", Column[Int64](ints^, valid^))
+    var source = Series("ints", Column[Int64](ints^, valid))
     var cuts: List[Int] = [0, 3, 65_537, 130_000, n]
     var parts = List[Series]()
     for c in range(len(cuts) - 1):

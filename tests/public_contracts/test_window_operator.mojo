@@ -118,8 +118,8 @@ def test_rolling_frames_match_a_scalar_model() raises:
             var names: List[String] = ["sum", "min", "max", "mean"]
             for c in range(4):
                 var total = Int64(0)
-                var low = Int64.MAX
-                var high = Int64.MIN
+                var low = Int64.max
+                var high = Int64.min
                 var count = 0
                 for k in range(max(0, len(before) - windows[c]), len(before)):
                     var at = before[k]

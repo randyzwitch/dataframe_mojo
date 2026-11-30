@@ -202,7 +202,7 @@ def test_constant_columns_in_arithmetic() raises:
 
 
 def test_constant_columns_keep_overflow_errors() raises:
-    var frame = _frame().with_columns(lit(Int64.MAX).alias("c"))
+    var frame = _frame().with_columns(lit(Int64.max).alias("c"))
     assert_true(frame.column("c").is_constant())
     with assert_raises():
         _ = frame.select((col("c") + lit(Int64(1))).alias("r"))
@@ -214,7 +214,7 @@ def test_constant_columns_keep_overflow_errors() raises:
         _ = frame.lazy().select((col("c") + col("x")).alias("r")).collect()
     # Row 0 adds zero: no overflow there, and only there.
     var first = frame.head(1).select((col("c") + col("x")).alias("r"))
-    assert_equal(first.column("r").get(0).int64(), Int64.MAX)
+    assert_equal(first.column("r").get(0).int64(), Int64.max)
 
 
 def test_scalar_aggregate_broadcast_is_constant() raises:

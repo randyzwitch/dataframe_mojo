@@ -68,8 +68,8 @@ def _valid(series: Series, row: Int) -> Bool:
 
 def _to_integer[D: DType](value: Int128) raises -> Scalar[D]:
     if (
-        value < Scalar[D].MIN.cast[DType.int128]()
-        or value > Scalar[D].MAX.cast[DType.int128]()
+        value < Scalar[D].min.cast[DType.int128]()
+        or value > Scalar[D].max.cast[DType.int128]()
     ):
         raise Error("out of " + String(D) + " range")
     return value.cast[D]()
@@ -209,7 +209,7 @@ def _scaled_integers[
     # overflow, so the scaling is one unchecked pass over every slot,
     # which vectorizes, and the source's validity is copied as it is.
     # Determine conversion eligibility from the types before reading values.
-    var bound = Scalar[D].MAX.cast[DType.int128]() + 1
+    var bound = Scalar[D].max.cast[DType.int128]() + 1
     if bound <= (limit - 1) // factor:
         var scaled = Scalar[W](factor.cast[W]())
         for i in range(n):
@@ -403,7 +403,7 @@ def _chunk_format_strings[
     var masked = len(mask) == len(input)
     var base = 0
     for array in input._chunked.value()[].arrays:
-        var count = 0
+        var count: Int
         comptime if S == DType.bool:
             ref column = array[BoolColumn]
             count = len(column)
@@ -484,7 +484,7 @@ struct _ChunkParseJob[D: DType](Job):
             if not span[].column._valid(local) or (masked and not mask[row]):
                 valid.unsafe_offset(row)[] = False
                 continue
-            var text = StringSlice[ImmutAnyOrigin](
+            var text = StringSpan[ImmutAnyOrigin](
                 unsafe_from_utf8=span[].get(local)
             )
             try:
@@ -508,7 +508,7 @@ struct _ChunkParseJob[D: DType](Job):
 
 @no_inline
 def _chunk_string_error(
-    target: DataType, row: Int, text: StringSlice, cause: String
+    target: DataType, row: Int, text: StringSpan, cause: String
 ) raises:
     raise Error(
         "cast from string to "
@@ -556,7 +556,7 @@ def _chunk_parse_strings[
                 var base = 0
                 for span in spans[]:
                     if row < base + len(span.column):
-                        var text = StringSlice[ImmutAnyOrigin](
+                        var text = StringSpan[ImmutAnyOrigin](
                             unsafe_from_utf8=span.get(row - base)
                         )
                         _chunk_string_error(
@@ -583,7 +583,7 @@ def _chunk_parse_bools(
             var row = base + local
             if not span.column._valid(local) or (masked and not mask[row]):
                 continue
-            var text = StringSlice[ImmutAnyOrigin](
+            var text = StringSpan[ImmutAnyOrigin](
                 unsafe_from_utf8=span.get(local)
             )
             try:
@@ -664,7 +664,7 @@ def _cast_binary(
             out.append_null()
             continue
         try:
-            out.append(String(StringSlice(from_utf8=column._row_bytes(i))))
+            out.append(String(StringSpan(from_utf8=column._row_bytes(i))))
         except:
             if strict:
                 raise Error(
@@ -740,12 +740,12 @@ struct _ParseJob[D: DType](Job):
             ):
                 valid.unsafe_offset(i)[] = False
                 continue
-            var text: StringSlice[ImmutAnyOrigin]
+            var text: StringSpan[ImmutAnyOrigin]
             if views:
                 text = self.column._get(i)
             else:
                 var start = Int(offsets.unsafe_offset(i)[])
-                text = StringSlice[ImmutAnyOrigin](
+                text = StringSpan[ImmutAnyOrigin](
                     unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
                         unsafe_ptr=data.unsafe_offset(start)
                         .unsafe_mut_cast[False]()
@@ -881,7 +881,7 @@ def _decimal_float_host[D: DType](input: Series) -> Bool:
             end // 8 + Int(end % 8 != 0) > len(column._bits)
         ):
             return False
-        if length > Int.MAX - total:
+        if length > Int.max - total:
             return False
         total += length
         if chunks.ends[i] != total:
@@ -1290,8 +1290,8 @@ def _cast_exact(input: Series, target: DataType) raises -> Optional[Series]:
                     and not T.is_floating_point()
                 ):
                     if target == DataType.of(T):
-                        var low = Scalar[T].MIN.cast[DType.int128]()
-                        var high = Scalar[T].MAX.cast[DType.int128]()
+                        var low = Scalar[T].min.cast[DType.int128]()
+                        var high = Scalar[T].max.cast[DType.int128]()
                         var out = List[Scalar[T]](unsafe_uninit_length=n)
                         var to = out.unsafe_ptr()
                         var source = column._ptr()
@@ -1418,8 +1418,8 @@ def _cast_checked_chunk_values[
             comptime if T.is_integral():
                 var wide = value.cast[DType.int128]()
                 if (
-                    wide < Scalar[T].MIN.cast[DType.int128]()
-                    or wide > Scalar[T].MAX.cast[DType.int128]()
+                    wide < Scalar[T].min.cast[DType.int128]()
+                    or wide > Scalar[T].max.cast[DType.int128]()
                 ):
                     if strict:
                         raise Error(
@@ -1578,7 +1578,7 @@ def _decimal_cast_storage_count(storage: Storage, source: DataType) -> Int:
         if not column._data.on_host() or not column._bits.on_host():
             return -1
         var count = len(column)
-        if count <= 0 or column._offset < 0 or count > Int.MAX - column._offset:
+        if count <= 0 or column._offset < 0 or count > Int.max - column._offset:
             return -1
         var end = column._offset + count
         var bytes = end // 8 + Int(end % 8 != 0)
@@ -1636,7 +1636,7 @@ def _decimal_cast_chunks_host(input: Series, source: DataType) -> Bool:
     var total = 0
     for k in range(len(chunks.arrays)):
         var count = _decimal_cast_storage_count(chunks.arrays[k], source)
-        if count <= 0 or count > Int.MAX - total:
+        if count <= 0 or count > Int.max - total:
             return False
         total += count
         if chunks.ends[k] != total:
@@ -1807,7 +1807,7 @@ struct _DecimalCastPlan(Copyable):
         # Preserve original-width scalar formatting and the exact parser,
         # including exponent/excess-digit errors and Int128 accumulation wrap.
         var rendered = window.text(row)
-        var value = parse_decimal(StringSlice(rendered), self.target)
+        var value = parse_decimal(StringSpan(rendered), self.target)
         _ = rendered^
         return value
 
@@ -2272,7 +2272,7 @@ def cast_series(
                     )
                 else:
                     decimal_values[i] = parse_decimal(
-                        StringSlice(String(_text(input, i))), target
+                        StringSpan(String(_text(input, i))), target
                     )
                 valid[i] = True
             except e:

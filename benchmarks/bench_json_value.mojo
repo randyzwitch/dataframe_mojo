@@ -20,9 +20,9 @@ def main() raises:
             keys.append(key)
             source += json_quote(key) + ":" + String(i)
         source += "}"
-        var parse_ns = Int.MAX
-        var lookup_ns = Int.MAX
-        var canonical_ns = Int.MAX
+        var parse_ns = Int.max
+        var lookup_ns = Int.max
+        var canonical_ns = Int.max
         for _ in range(3):
             var start = perf_counter_ns()
             var value = JsonValue(source)

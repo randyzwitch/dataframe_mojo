@@ -420,7 +420,7 @@ def _wide_type(D: DType) -> DType:
 def _narrow[
     D: DType, W: DType
 ](value: Scalar[W], what: String) raises -> Scalar[D]:
-    if value > Scalar[D].MAX.cast[W]() or value < Scalar[D].MIN.cast[W]():
+    if value > Scalar[D].max.cast[W]() or value < Scalar[D].min.cast[W]():
         raise Error(String(D) + " " + what + " overflow")
     return value.cast[D]()
 
@@ -511,7 +511,7 @@ def _int128_binary[
     elif op == FLOORDIV:
         comptime if D.is_signed():
             if y == -1:
-                if x == Scalar[D].MIN:
+                if x == Scalar[D].min:
                     raise Error(String(D) + " floor division overflow")
                 return -x
         return x // y
@@ -578,8 +578,8 @@ def _vector_int[
     var b = right._ptr()
     var a_scalar = len(left) == 1
     var b_scalar = len(right) == 1
-    var low = SIMD[L, lanes](Scalar[L](Scalar[D].MIN))
-    var high = SIMD[L, lanes](Scalar[L](Scalar[D].MAX))
+    var low = SIMD[L, lanes](Scalar[L](Scalar[D].min))
+    var high = SIMD[L, lanes](Scalar[L](Scalar[D].max))
     var i = 0
     while i + lanes <= n:
         var x = SIMD[L, lanes](Scalar[L](a[])) if a_scalar else a.unsafe_load[
@@ -870,7 +870,7 @@ def _compare_strings[
         if valid[i]:
             var x = left._get(a)
             var y = right._get(b)
-            # StringSlice lacks a slice-to-slice >=, so derive it from <.
+            # StringSpan lacks a slice-to-slice >=, so derive it from <.
             comptime if op == GT:
                 values[i] = y < x
             elif op == LT:
@@ -980,10 +980,10 @@ def _decimal_quotient(left: Series, right: Series) raises -> Series:
 
 def _decimal_mul(a: Int128, b: Int128) raises -> Int128:
     # Factors that fit 64 bits cannot overflow 128: skip the division (#385).
-    comptime limit = Int128(Int64.MAX)
+    comptime limit = Int128(Int64.max)
     if a <= limit and a >= -limit and b <= limit and b >= -limit:
         return a * b
-    if a != 0 and (b > Int128.MAX / abs(a) or b < Int128.MIN / abs(a)):
+    if a != 0 and (b > Int128.max / abs(a) or b < Int128.min / abs(a)):
         raise Error("decimal multiplication overflow")
     return a * b
 
@@ -994,7 +994,7 @@ def _round_div[divisor: Int](numerator: Int128) -> Int128:
     quotient that fits 64 bits is a multiply and shift, not a division."""
     var negative = numerator < 0
     var magnitude = -numerator if negative else numerator
-    if magnitude > Int128(Int64.MAX):
+    if magnitude > Int128(Int64.max):
         return divide_half_even(numerator, Int128(divisor))
     comptime d = Int64(divisor)
     var m = Int64(magnitude)
@@ -1026,9 +1026,9 @@ def _decimal_mul_narrow[
     overflow."""
     var x_most = _largest_magnitude(a)
     var y_most = _largest_magnitude(b)
-    if x_most > Int128(Int64.MAX) or y_most > Int128(Int64.MAX):
+    if x_most > Int128(Int64.max) or y_most > Int128(Int64.max):
         return None
-    if x_most * y_most >= Int128(Int64.MAX):
+    if x_most * y_most >= Int128(Int64.max):
         return None
     var values = List[Int128](unsafe_uninit_length=n)
     var out = values.unsafe_ptr()
@@ -1264,7 +1264,7 @@ def _decimal_side64(series: Series) -> Optional[Column[Int64]]:
     if len(series) != 1 or not series._data.isa[Column[Int128]]():
         return None
     var value = series._data[Column[Int128]]._get(0)
-    if value > Int128(Int64.MAX) or value < -Int128(Int64.MAX):
+    if value > Int128(Int64.max) or value < -Int128(Int64.max):
         return None
     return Column[Int64]([Int64(value)])
 
@@ -1323,7 +1323,7 @@ def _decimal_dense64[
         # otherwise use the checked Int128 path (including its error order).
         var left_most = _largest_magnitude(a) * Int128(lf)
         var right_most = _largest_magnitude(b) * Int128(rf)
-        if left_most > Int128(Int64.MAX) - right_most:
+        if left_most > Int128(Int64.max) - right_most:
             return None
         for i in range(n):
             var x = xs[unsafe_offset=0 if left_one else i] * lf
@@ -1358,7 +1358,7 @@ def _decimal_side(
     if not column._valid(0):
         return Column[Int64]([Int64(0)], [False])
     var value = column._get(0) * pow10(common - scale)
-    if value > Int128(Int64.MAX) or value < Int128(Int64.MIN):
+    if value > Int128(Int64.max) or value < Int128(Int64.min):
         return None
     return Column[Int64]([Int64(value)])
 
@@ -1679,7 +1679,7 @@ def _write_unary_int[
                 if op == ABS and x >= 0:
                     values[i] = x
                 else:
-                    if x == Scalar[D].MIN:
+                    if x == Scalar[D].min:
                         raise Error(
                             ("Int64" if D == DType.int64 else String(D))
                             + " "
@@ -2082,7 +2082,7 @@ def math_unary[
 
 
 def arctan2_series(y: Series, x: Series, dtype: DataType) raises -> Series:
-    """atan2(y, x) per row in `dtype` (Float32 or Float64); either side may
+    """`atan2(y, x)` per row in `dtype` (Float32 or Float64); either side may
     be one row, broadcast. Null when either side is null."""
     if dtype != DataType.FLOAT32 and dtype != DataType.FLOAT64:
         # Preserve the existing conversion and failure path for private
@@ -2964,8 +2964,8 @@ def _chunk_binary_block[
             y = active.select(y, SIMD[L, W](0))
         var result = _lane_op[op, L, W](x, y)
         if (
-            result.lt(SIMD[L, W](Scalar[L](Scalar[D].MIN)))
-            | result.gt(SIMD[L, W](Scalar[L](Scalar[D].MAX)))
+            result.lt(SIMD[L, W](Scalar[L](Scalar[D].min)))
+            | result.gt(SIMD[L, W](Scalar[L](Scalar[D].max)))
         ).reduce_or():
             for lane in range(W):
                 if len(valid) == 0 or _bit(Span(valid), output + lane):

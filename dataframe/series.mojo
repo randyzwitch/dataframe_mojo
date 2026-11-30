@@ -542,7 +542,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             if not part.is_chunked():
                 if len(part) == 0:
                     continue
-                if len(part) > Int.MAX - height:
+                if len(part) > Int.max - height:
                     raise Error("Chunked series length overflows")
                 height += len(part)
                 arrays.append(part._data.copy())
@@ -551,7 +551,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             for chunk in part.chunks():
                 if len(chunk) == 0:
                     continue
-                if len(chunk) > Int.MAX - height:
+                if len(chunk) > Int.max - height:
                     raise Error("Chunked series length overflows")
                 height += len(chunk)
                 arrays.append(chunk._data.copy())

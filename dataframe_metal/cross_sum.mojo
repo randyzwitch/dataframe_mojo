@@ -79,7 +79,7 @@ def _run[
         var cp = List[Float32](length=total_parts, fill=0)
         var np = List[UInt32](length=total_parts, fill=0)
         try:
-            ctx.enqueue_memset(counts, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
             var offset = 0
             for i in range(len(aligned_values)):
                 var value = aligned_values[i].copy()

@@ -52,7 +52,7 @@ def test_metal_expression_tree_schema_and_shared_states() raises:
     assert_false(Bool(compile_expression(col("a") / col("b"), frame)))
     assert_false(Bool(compile_expression(col("missing") + col("b"), frame)))
     var bounded = col("a")
-    for i in range(8):
+    for _ in range(8):
         bounded = bounded + col("b")
     assert_false(Bool(compile_expression(bounded, frame)))
     var invalid = (col("a") + col("b")) * col("c")
@@ -62,12 +62,12 @@ def test_metal_expression_tree_schema_and_shared_states() raises:
 
 def test_metal_expression_tree_literals_are_exact() raises:
     var frame = DataFrame([Series("f", Column[Float32]([1, 2]))])
-    assert_true(_integer_fits_float32(Int64.MIN))
-    assert_false(_integer_fits_float32(Int64.MAX))
+    assert_true(_integer_fits_float32(Int64.min))
+    assert_false(_integer_fits_float32(Int64.max))
     assert_true(_integer_fits_float32(Int64(1) << 62))
     assert_false(_integer_fits_float32((Int64(1) << 24) + 1))
     assert_true(Bool(compile_expression((col("f") * 2) - 1, frame)))
-    assert_false(Bool(compile_expression(col("f") + lit(Int64.MAX), frame)))
+    assert_false(Bool(compile_expression(col("f") + lit(Int64.max), frame)))
     assert_false(Bool(compile_expression(col("f") + 0.1, frame)))
     assert_false(Bool(compile_expression((lit(2) + lit(3)) * col("f"), frame)))
 
@@ -269,8 +269,8 @@ def test_metal_expression_tree_checked_faults_masks_ieee_and_rounding() raises:
     var runtime = require_metal()
     for kind in range(2):
         var a = Series(
-            "a", Column[Int32]([Int32.MAX, 1])
-        ) if kind == 0 else Series("a", Column[Int64]([Int64.MAX, 1]))
+            "a", Column[Int32]([Int32.max, 1])
+        ) if kind == 0 else Series("a", Column[Int64]([Int64.max, 1]))
         var b = Series(
             "b", Column[Int32]([0, 2], [False, True])
         ) if kind == 0 else Series("b", Column[Int64]([0, 2], [False, True]))

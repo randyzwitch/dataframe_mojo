@@ -15,13 +15,13 @@ comptime ContextCell = Optional[DeviceContext]
 
 
 def checked_add(a: Int, b: Int) raises -> Int:
-    if a < 0 or b < 0 or a > Int.MAX - b:
+    if a < 0 or b < 0 or a > Int.max - b:
         raise Error("Mojo GPU resident allocation size overflow")
     return a + b
 
 
 def checked_mul(a: Int, b: Int) raises -> Int:
-    if a < 0 or b < 0 or (b and a > Int.MAX // b):
+    if a < 0 or b < 0 or (b and a > Int.max // b):
         raise Error("Mojo GPU resident allocation size overflow")
     return a * b
 

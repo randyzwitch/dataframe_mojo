@@ -95,7 +95,7 @@ def _owned_choice() raises -> Series:
         ),
         [1, 1, 0, 3],
     )
-    var null = Series("x", Column[Int64]([Int64.MIN], [False]))
+    var null = Series("x", Column[Int64]([Int64.min], [False]))
     var actual = choose([True, False, True, False, False], null, input)
     assert_equal(input._chunked.value()[].cache[].state.load(), Int64(0))
     return actual^
@@ -315,8 +315,8 @@ def test_chunked_binary_arithmetic_comparisons_and_masks_at_every_numeric_width(
 
 def _binary_poison[D: DType]() raises:
     var values = List[Scalar[D]](length=41, fill=3)
-    values[17] = Scalar[D].MAX
-    values[23] = Scalar[D].MAX
+    values[17] = Scalar[D].max
+    values[23] = Scalar[D].max
     var valid = List[Bool](length=41, fill=True)
     valid[23] = False
     var source = _pieces(
@@ -372,7 +372,7 @@ def test_chunked_binary_zero_divisors_powers_and_one_row_physical_chunks() raise
         DataFrame([binary[POW](base, exponent).renamed("x")]),
         DataFrame([Series("x", Column[Int64]([8, 9, 1, 5]))]),
     )
-    var poison = _pieces(Series("x", Column[Int64]([3, Int64.MIN, 5])), [1, 2])
+    var poison = _pieces(Series("x", Column[Int64]([3, Int64.min, 5])), [1, 2])
     var minus_one = Series("x", Column[Int64]([-1]))
     var safe = binary[FLOORDIV](poison, minus_one, [True, False, True])
     assert_frame(

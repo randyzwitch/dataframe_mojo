@@ -221,7 +221,7 @@ def predicate_matches(
                 )
         elif kind == 3:
             if valid:
-                var key = UInt64(0)
+                var key: UInt64
                 var comparable = True
                 if tag == 2:
                     var raw = values.unsafe_bitcast[UInt32]()[unsafe_offset=row]

@@ -54,7 +54,7 @@ def test_selection_batch_rejects_invalid_maps_before_submission() raises:
     with assert_raises(contains="mapping"):
         batch.validate()
     batch.lists[1] = 1
-    batch.starts[0] = Int.MAX
+    batch.starts[0] = Int.max
     with assert_raises(contains="outside"):
         batch.validate()
     batch.starts[0] = 0
@@ -67,7 +67,7 @@ def test_selection_batches_empty_output_preserves_schema() raises:
     var schema = DataFrame([Series("a", Column[Int64](List[Int64]()))])
     var batches = SelectionBatches(schema)
     with assert_raises(contains="ready"):
-        batches.materialize()
+        _ = batches.materialize()
     batches.ready = True
     assert_true(batches.materialize().equals(schema))
 

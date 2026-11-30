@@ -135,7 +135,7 @@ def test_decimal_duration_sums_check_observed_prefixes_without_wrapping() raises
             Series(
                 "x",
                 Column[Int128](
-                    [maximum, Int128.MIN, -maximum], [True, False, True]
+                    [maximum, Int128.min, -maximum], [True, False, True]
                 ),
             ).with_dtype(DataType.decimal(38, 0))
         )
@@ -152,7 +152,7 @@ def test_decimal_duration_sums_check_observed_prefixes_without_wrapping() raises
             Series(
                 "x",
                 Column[Int128](
-                    [Int128.MIN, Int128.MAX, 0], [False, False, False]
+                    [Int128.min, Int128.max, 0], [False, False, False]
                 ),
             ).with_dtype(DataType.decimal(38, 0))
         )
@@ -167,7 +167,7 @@ def test_decimal_duration_sums_check_observed_prefixes_without_wrapping() raises
             )
     var narrow = DataFrame(
         [
-            Series("x", Column[Int64]([Int64.MAX, Int64.MIN])).with_dtype(
+            Series("x", Column[Int64]([Int64.max, Int64.min])).with_dtype(
                 DataType.decimal(3, 0, 64)
             ),
             Series("t", Column[Int64]([0, 0])).with_dtype(DataType.DATE),

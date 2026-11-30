@@ -36,10 +36,10 @@ def test_metal_ordered_float_comparison_preserves_nan_zero_and_first_ties() rais
                     UInt32(0),
                     UInt32(1),
                     UInt32(128),
-                    UInt32(Int32.MAX - 1),
+                    UInt32(Int32.max - 1),
                 ]:
                     var old_row = UInt32(64)
-                    var expected = False
+                    var expected: Bool
                     if isnan(x) or isnan(y):
                         expected = row < old_row if isnan(x) and isnan(
                             y
@@ -57,7 +57,7 @@ def test_metal_ordered_float_comparison_preserves_nan_zero_and_first_ties() rais
 
 
 def test_metal_ordered_integer_tickets_keep_full_width_and_empty_sentinels() raises:
-    var values: List[Int64] = [Int64.MIN, -1, 0, 1, Int64.MAX]
+    var values: List[Int64] = [Int64.min, -1, 0, 1, Int64.max]
     for a in values:
         for b in values:
             for minimum in [False, True]:
@@ -73,7 +73,7 @@ def test_metal_ordered_integer_tickets_keep_full_width_and_empty_sentinels() rai
                         ),
                         row < 64 if a == b else a < b if minimum else a > b,
                     )
-    var narrow: List[Int32] = [Int32.MIN, -1, 0, 1, Int32.MAX]
+    var narrow: List[Int32] = [Int32.min, -1, 0, 1, Int32.max]
     for a in narrow:
         for b in narrow:
             assert_equal(
@@ -93,8 +93,8 @@ def test_metal_ordered_integer_tickets_keep_full_width_and_empty_sentinels() rai
                 ordered_better(a, 1, b, 2, 3, True), not Bool(a) or Bool(b)
             )
     for op in [FIRST, LAST, ARG_MIN, ARG_MAX]:
-        assert_equal(ordered_ticket_row(ordered_empty(op), op), UInt32.MAX)
-        for row in [UInt32(0), UInt32(127), UInt32(Int32.MAX - 1)]:
+        assert_equal(ordered_ticket_row(ordered_empty(op), op), UInt32.max)
+        for row in [UInt32(0), UInt32(127), UInt32(Int32.max - 1)]:
             assert_equal(ordered_ticket_row(row + 1, op), row)
 
 
@@ -269,7 +269,7 @@ def test_metal_ordered_payload_gather_preserves_bits_and_arbitrary_chunk_rows() 
     var left = Series("f", Column[Float32]([1, nan, 2], [True, True, False]))
     var right = Series("f", Column[Float32]([9, 8, zero]))
     var source = Series._from_chunks([left.slice(1, 2), right.slice(2, 1)])
-    var tickets: List[UInt32] = [2, 0, UInt32.MAX, 1, 2]
+    var tickets: List[UInt32] = [2, 0, UInt32.max, 1, 2]
     var result = _payload[DType.float32]("output", source, tickets)
     assert_equal(result.name(), "output")
     assert_equal(
@@ -296,7 +296,7 @@ def test_metal_ordered_payload_gather_packs_sliced_booleans_and_constant_chunks(
     )
     var tail = Series("b", BoolColumn._repeated(True, 1_000_000, True))
     var source = Series._from_chunks([head.slice(1, 3), tail^])
-    var tickets: List[UInt32] = [500_000, 0, 1, UInt32.MAX, 2, 1, 0, 500_000, 1]
+    var tickets: List[UInt32] = [500_000, 0, 1, UInt32.max, 2, 1, 0, 500_000, 1]
     var result = _payload[DType.bool]("winner", source, tickets)
     var expected = Series(
         "winner",

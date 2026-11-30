@@ -65,8 +65,8 @@ def test_metal_missing_float_equality_and_fill_bits_cover_nan_null_and_zero() ra
                     var replace = av and isnan(x)
                     assert_equal(nan[0], UInt64(b if replace else a))
                     assert_equal(nan[1], bv if replace else av)
-    for a in [Int64.MIN, Int64(-1), Int64(0), Int64(1), Int64.MAX]:
-        for b in [Int64.MIN, Int64(-1), Int64(0), Int64(1), Int64.MAX]:
+    for a in [Int64.min, Int64(-1), Int64(0), Int64(1), Int64.max]:
+        for b in [Int64.min, Int64(-1), Int64(0), Int64(1), Int64.max]:
             for av in [False, True]:
                 for bv in [False, True]:
                     assert_equal(
@@ -349,7 +349,7 @@ def test_metal_null_fills_keep_eager_checked_operands_and_lazy_case_branches() r
     var frame = DataFrame(
         [
             Series("a", Column[Int64]([-1, -2])),
-            Series("b", Column[Int64]([Int64.MAX, Int64.MAX])),
+            Series("b", Column[Int64]([Int64.max, Int64.max])),
         ]
     )
     same_outcome(frame.lazy().select(col("a").fill_null(col("b") + 1).count()))

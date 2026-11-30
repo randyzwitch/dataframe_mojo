@@ -136,7 +136,7 @@ def _scan_grouped[
         var states = ctx.enqueue_create_buffer[DType.uint32](state_words)
         var extrema = ctx.enqueue_create_buffer[DType.int64](entries * 2)
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
-        var hp = List[UInt32](length=GROUP_SLOTS, fill=UInt32.MAX)
+        var hp = List[UInt32](length=GROUP_SLOTS, fill=UInt32.max)
         var rp = List[UInt32](length=count_words, fill=0)
         var sp = List[UInt32](length=state_words, fill=0)
         var xp = List[Int64](length=entries * 2, fill=0)
@@ -147,7 +147,7 @@ def _scan_grouped[
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
             ctx.enqueue_memset(table, UInt32(0))
             ctx.enqueue_memset(control, UInt32(0))
-            ctx.enqueue_memset(first, UInt32.MAX)
+            ctx.enqueue_memset(first, UInt32.max)
             ctx.enqueue_memset(rows, UInt32(0))
             ctx.enqueue_memset(extrema, Int64(0))
             ctx.enqueue_function[initialize_group_states](
@@ -304,7 +304,7 @@ def execute_grouped(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     if frame.height() == 0:

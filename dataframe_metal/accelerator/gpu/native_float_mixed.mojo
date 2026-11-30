@@ -74,7 +74,7 @@ def native_float_mixed_partials[
     var total = Float32(0)
     var correction = Float32(0)
     var count = UInt32(0)
-    var minimum = UInt32.MAX
+    var minimum = UInt32.max
     var maximum = UInt32(0)
     var numeric = UInt32(0)
     var flags = UInt32(0)

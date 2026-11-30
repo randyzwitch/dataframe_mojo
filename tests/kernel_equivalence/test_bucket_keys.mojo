@@ -77,7 +77,7 @@ def test_bucket_string_storage_inline_external_growth_and_repeated_selection_com
         values.append(text.copy())
         valid.append(present)
         if present:
-            builder.append(StringSlice(text))
+            builder.append(StringSpan(text))
         else:
             builder.append_null()
         if physical >= 7:
@@ -116,7 +116,7 @@ def category_codes(domain: Int, poison_visible: Bool = False) raises -> Series:
     var values: List[UInt32] = [
         0,
         UInt32(domain - 1),
-        UInt32.MAX,
+        UInt32.max,
         0,
         UInt32(domain - 1),
         1,

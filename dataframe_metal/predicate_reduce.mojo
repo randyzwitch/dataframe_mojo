@@ -51,7 +51,7 @@ def execute_predicates(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var scope = Scope(
         service=shared_service(), observation=region._plan._device_observation

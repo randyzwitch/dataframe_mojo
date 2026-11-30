@@ -95,7 +95,7 @@ def run_check[
     words[90] = 2
     words[98] = 1
     words[100] = 0
-    words[101] = UInt64(Int32.MAX)
+    words[101] = UInt64(Int32.max)
     words[103] = 3
     # Typed Int32 ABS/CLIP.
     words[104] = UInt64(TYPED_HEADER)
@@ -244,7 +244,7 @@ def run_check[
         grid_dim=(layout.entries() + 255) // 256,
         block_dim=256,
     )
-    var first = List[UInt32](length=512, fill=UInt32.MAX)
+    var first = List[UInt32](length=512, fill=UInt32.max)
     var counts = List[UInt32](length=512 * blocks, fill=0)
     var states = List[UInt32](length=layout.entries() * 32, fill=0)
     var extrema = List[Int64](length=layout.entries() * 2, fill=0)
@@ -284,7 +284,7 @@ def run_check[
     var expected_count = 8 if nullable else 16
     var groups = 0
     for slot in range(512):
-        if first[slot] == UInt32.MAX:
+        if first[slot] == UInt32.max:
             continue
         groups += 1
         var p = Int(first[slot]) % 32

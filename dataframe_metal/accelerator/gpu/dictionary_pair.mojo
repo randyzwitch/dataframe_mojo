@@ -25,7 +25,7 @@ def _claim_dictionary_codes(
     var probes = 0
     while probes < Int(capacity):
         if Atomic[UInt32].load(control.unsafe_offset(3)):
-            return UInt32.MAX
+            return UInt32.max
         var address = table.unsafe_offset(Int(index))
         var found = Atomic[UInt32].load(address)
         if found == codes:
@@ -41,7 +41,7 @@ def _claim_dictionary_codes(
                     >= 65536
                 ):
                     _ = Atomic[UInt32].max(control.unsafe_offset(3), UInt32(1))
-                    return UInt32.MAX
+                    return UInt32.max
                 return index + 1
             if found == 0:
                 continue
@@ -50,7 +50,7 @@ def _claim_dictionary_codes(
         probes += 1
         index = (index + 1) & (capacity - 1)
     _ = Atomic[UInt32].max(control.unsafe_offset(3), UInt32(1))
-    return UInt32.MAX
+    return UInt32.max
 
 
 # Each lane scans a stripe. Adjacent lanes still read neighboring rows, while
@@ -99,7 +99,7 @@ def _single_sum_stripe(
     var control = state.unsafe_offset(Int(slots) * PAIR_WORDS)
     if first == 0:
         _ = Atomic[UInt32].fetch_add(control, UInt32(1))
-    var pivot = UInt32.MAX
+    var pivot = UInt32.max
     var pivot_first = UInt32(0)
     var count = UInt32(0)
     var total = Int64(0)
@@ -113,7 +113,7 @@ def _single_sum_stripe(
             if code >= labels:
                 _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
                 continue
-        if pivot == UInt32.MAX:
+        if pivot == UInt32.max:
             pivot = code
             pivot_first = base + UInt32(row)
         var valid = not (flags & 4) or _valid(value_bits, value_offset, row)
@@ -137,7 +137,7 @@ def _single_sum_stripe(
                 total = value
             else:
                 total = updated
-    if pivot != UInt32.MAX:
+    if pivot != UInt32.max:
         _publish_sum(
             state.unsafe_offset(Int(pivot) * PAIR_WORDS),
             pivot_first,
@@ -161,7 +161,7 @@ def _mapped_code(
     code: UInt32, domain: UInt64, lookup: Pointer[UInt32, MutUntrackedOrigin]
 ) -> UInt32:
     if code >= UInt32(domain >> 32):
-        return UInt32.MAX
+        return UInt32.max
     var start = UInt32(domain)
     return lookup[unsafe_offset=Int(start - 1) + Int(code)] if start else code
 
@@ -195,7 +195,7 @@ def _dictionary_slot[
             )
         if a >= left_labels:
             _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
-            return UInt32.MAX
+            return UInt32.max
     var b = right_labels
     comptime if not single_key:
         if not (flags & 2) or _valid(right_bits, right_offset, i):
@@ -206,8 +206,8 @@ def _dictionary_slot[
                 )
             if b >= right_labels:
                 _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
-                return UInt32.MAX
-    var index = UInt32(0)
+                return UInt32.max
+    var index: UInt32
     comptime if sparse:
         var ca = a + 1 if a < left_labels else UInt32(0)
         var cb = b + 1 if b < right_labels else UInt32(0)
@@ -282,7 +282,7 @@ def _dictionary_sum_row[
         table,
         control,
     )
-    if index == UInt32.MAX:
+    if index == UInt32.max:
         return
     var slot = state.unsafe_offset(Int(index) * PAIR_WORDS)
     var ticket = ~(base + UInt32(i))
@@ -535,7 +535,7 @@ def _fused_row[
         left_domain,
         right_domain,
     )
-    if index == UInt32.MAX:
+    if index == UInt32.max:
         return
     var slot = state.unsafe_offset(Int(index) * Int(stride))
     var resolve_low = Bool(flags & FUSED_LOW_WORDS)

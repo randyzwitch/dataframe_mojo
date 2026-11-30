@@ -1216,7 +1216,7 @@ struct Expr(Copyable):
         return self.log(10.0)
 
     def log1p(self) -> Self:
-        """ln(1 + x), accurate near zero; -inf at -1, NaN below."""
+        """Log of (1 + x), accurate near zero; -inf at -1, NaN below."""
         return self._unary(LOG1P)
 
     def sign(self) -> Self:
@@ -1735,7 +1735,7 @@ struct Expr(Copyable):
         statistical estimate, with no hard error bound. Null counts as one
         value, NaNs as one value, and signed zeros as equal. Empty input
         returns zero. Uses 256 bytes of sketch state per group, independent
-        of cardinality, and saturates at UInt32.MAX.
+        of cardinality, and saturates at UInt32.max.
         """
         return self._unary(APPROX_N_UNIQUE)
 

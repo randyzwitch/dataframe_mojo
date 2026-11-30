@@ -54,8 +54,8 @@ struct FilterSum(Copyable, Movable):
         self.dtype = dtype
         self.min_count = 0
         self.filtered = False
-        self.low = Int64.MIN
-        self.high = Int64.MAX
+        self.low = Int64.min
+        self.high = Int64.max
         self.low_float = -inf[DType.float32]()
         self.high_float = inf[DType.float32]()
         self.inclusive = 3
@@ -93,11 +93,11 @@ struct FilterSum(Copyable, Movable):
                     )
             return True
         var lowest = Int64(
-            Int32.MIN
-        ) if self.filter_dtype == DataType.INT32 else (Int64.MIN)
+            Int32.min
+        ) if self.filter_dtype == DataType.INT32 else (Int64.min)
         var highest = Int64(
-            Int32.MAX
-        ) if self.filter_dtype == DataType.INT32 else (Int64.MAX)
+            Int32.max
+        ) if self.filter_dtype == DataType.INT32 else (Int64.max)
         if integer < lowest or integer > highest:
             return False
         if op == GT:

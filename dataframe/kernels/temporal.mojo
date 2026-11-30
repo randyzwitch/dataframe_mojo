@@ -629,7 +629,7 @@ struct BusinessCalendar(Copyable):
             while not self.contains(day):
                 day = checked_add(day, direction)
         var direction = Int64(1 if n >= 0 else -1)
-        # Keep the magnitude wide so Int64.MIN is also representable.
+        # Keep the magnitude wide so Int64.min is also representable.
         var remaining = Int128(n)
         if remaining < 0:
             remaining = -remaining

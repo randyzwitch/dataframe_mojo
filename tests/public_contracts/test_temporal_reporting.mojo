@@ -47,7 +47,7 @@ def test_reporting_calendar_fields_iso_boundaries_and_nulls() raises:
                     civil_days(2021, 1, 1),
                     civil_days(2024, 2, 29),
                     civil_days(1900, 3, 1),
-                    Int64.MAX,
+                    Int64.max,
                 ],
                 [True, True, True, True, False],
             )
@@ -124,7 +124,7 @@ def test_reporting_constructors_typed_literals_and_composition() raises:
     var frame = DataFrame(
         [
             Series(
-                "y", Column[Int64]([2024, 2023, Int64.MAX], [True, True, False])
+                "y", Column[Int64]([2024, 2023, Int64.max], [True, True, False])
             )
         ]
     )
@@ -205,7 +205,7 @@ def test_reporting_epoch_subseconds_and_unit_retagging() raises:
         var frame = DataFrame(
             [
                 tagged(
-                    "t", dtype, [-1, 0, 1, Int64.MAX], [True, True, True, False]
+                    "t", dtype, [-1, 0, 1, Int64.max], [True, True, True, False]
                 )
             ]
         )
@@ -335,7 +335,7 @@ def test_reporting_business_calendars_count_roll_holidays_and_nulls() raises:
             tagged(
                 "d",
                 DataType.DATE,
-                [19727, 19728, 19730, Int64.MAX],
+                [19727, 19728, 19730, Int64.max],
                 [True, True, True, False],
             ),
             tagged("end", DataType.DATE, [19734, 19727, 19727, 0]),
@@ -439,7 +439,7 @@ def test_reporting_extended_format_directives_and_validation() raises:
     var frame = DataFrame(
         [
             Series(
-                "s", Column[Int64]([ticks, Int64.MAX], [True, False])
+                "s", Column[Int64]([ticks, Int64.max], [True, False])
             ).with_dtype(dtype)
         ]
     )
@@ -485,7 +485,7 @@ def test_reporting_errors_and_unobserved_invalid_constructors() raises:
         with assert_raises(contains="time of day out of range"):
             _ = reporting_select(frame, [time(-1)], mode)
         with assert_raises(contains="overflows"):
-            _ = reporting_select(frame, [duration(weeks=lit(Int64.MAX))], mode)
+            _ = reporting_select(frame, [duration(weeks=lit(Int64.max))], mode)
         with assert_raises(contains="subsecond fields"):
             _ = reporting_select(
                 frame, [date(2024, 1, 1).dt().microsecond()], mode
@@ -514,15 +514,15 @@ def test_reporting_duration_subunit_truncation_and_minimum_datetime() raises:
             result, "d", DataType.duration("us"), [999, 1000, 1000, 1001]
         )
     var dtype = DataType.datetime("ns")
-    assert_equal(parse("1677-09-21 00:12:43.145224192", dtype), Int64.MIN)
-    var invalid = DataFrame([Series("year", Column[Int64]([Int64.MAX]))])
+    assert_equal(parse("1677-09-21 00:12:43.145224192", dtype), Int64.min)
+    var invalid = DataFrame([Series("year", Column[Int64]([Int64.max]))])
     with assert_raises(contains="overflows"):
         _ = invalid.select_exprs([date(col("year"), 1, 1)])
 
 
 def test_reporting_rounding_checks_boundaries_without_wrapping() raises:
     var dtype = DataType.datetime("ns")
-    for value in [Int64.MIN, Int64.MAX]:
+    for value in [Int64.min, Int64.max]:
         var frame = DataFrame([tagged("t", dtype, [value])])
         for mode in range(3):
             assert_ticks(
@@ -548,14 +548,14 @@ def test_reporting_filters_read_every_constructor_field() raises:
             Series(
                 "m",
                 Column[Int64](
-                    [1, 3, 2, 3, 5, Int64.MAX],
+                    [1, 3, 2, 3, 5, Int64.max],
                     [True, True, True, True, True, False],
                 ),
             ),
             Series(
                 "day",
                 Column[Int64](
-                    [1, 1, 29, 1, 1, Int64.MAX],
+                    [1, 1, 29, 1, 1, Int64.max],
                     [True, True, True, True, True, False],
                 ),
             ),

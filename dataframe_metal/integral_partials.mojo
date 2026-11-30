@@ -53,7 +53,7 @@ def combine_integrals(
             not width
             or not words
             or len(words) % width
-            or len(words) > Int(UInt32.MAX)
+            or len(words) > Int(UInt32.max)
         ):
             raise Error("Invalid integer aggregate state dimensions")
         var timings = HandoffTimings()

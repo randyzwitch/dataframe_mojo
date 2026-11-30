@@ -41,7 +41,7 @@ def _number[D: DType](address: Int, row: Int) -> String:
 def _quote(bytes: Span[UInt8, _], mut out: List[UInt8]):
     """Copy UTF-8 runs; JSON escaping changes only ASCII control bytes."""
     out.append(34)
-    var hex = StringSlice("0123456789abcdef").as_bytes()
+    var hex = StringSpan("0123456789abcdef").as_bytes()
     var start = 0
     for at in range(len(bytes)):
         var byte = bytes[at]
@@ -61,7 +61,7 @@ def _quote(bytes: Span[UInt8, _], mut out: List[UInt8]):
             elif byte == 13:
                 out.append(114)
             else:
-                out.extend(StringSlice("u00").as_bytes())
+                out.extend(StringSpan("u00").as_bytes())
                 out.append(hex[Int(byte) >> 4])
                 out.append(hex[Int(byte) & 15])
             start = at + 1
@@ -202,7 +202,7 @@ def _emit(mut nodes: List[_Node], index: Int, row: Int, mut out: List[UInt8]):
         _emit(nodes, child, row - nodes[index].first, out)
         return
     if kind == 10 or not nodes[index].valid(row):
-        out.extend(StringSlice("null").as_bytes())
+        out.extend(StringSpan("null").as_bytes())
         return
     if kind == 0:
         var text = nodes[index].number(nodes[index].values, row)
@@ -213,7 +213,7 @@ def _emit(mut nodes: List[_Node], index: Int, row: Int, mut out: List[UInt8]):
             unsafe_from_address=nodes[index].values
         )[unsafe_offset=at // 8]
         out.extend(
-            StringSlice(
+            StringSpan(
                 "true" if byte & (UInt8(1) << UInt8(at % 8)) else "false"
             ).as_bytes()
         )

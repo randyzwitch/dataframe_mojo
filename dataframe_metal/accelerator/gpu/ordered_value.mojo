@@ -66,12 +66,12 @@ def ordered_better(
 
 @always_inline
 def ordered_empty(op: Int) -> UInt32:
-    return UInt32.MAX if op == FIRST else UInt32(0)
+    return UInt32.max if op == FIRST else UInt32(0)
 
 
 @always_inline
 def ordered_ticket_row(ticket: UInt32, op: Int) -> UInt32:
-    return UInt32.MAX if ticket == ordered_empty(op) else ticket - 1
+    return UInt32.max if ticket == ordered_empty(op) else ticket - 1
 
 
 @always_inline

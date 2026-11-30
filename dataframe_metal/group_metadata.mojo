@@ -104,7 +104,7 @@ def general_group_metadata(
         if (
             keys[i].tag != expected_tag
             or keys[i].bit_offset < 0
-            or keys[i].bit_offset > Int(UInt32.MAX)
+            or keys[i].bit_offset > Int(UInt32.max)
         ):
             raise Error("Metal general group key has invalid native metadata")
         words[12 + i] = (

@@ -5,7 +5,7 @@ from dataframe.json.reader import JsonReader
 from dataframe.text.parse import parse_float64, parse_integer
 
 
-def parse_json_float(text: StringSlice) raises -> Float64:
+def parse_json_float(text: StringSpan) raises -> Float64:
     """Convert a validated JSON number using EmberJSON's Float64 rounding."""
     var parser = Parser(text)
     var value = parser.expect_float[DType.float64]()
@@ -19,20 +19,20 @@ def is_json_number(kind: Int) -> Bool:
     return kind == 45 or (kind >= 48 and kind <= 57)
 
 
-def is_json_fraction(text: StringSlice) -> Bool:
+def is_json_fraction(text: StringSpan) -> Bool:
     for byte in text.as_bytes():
         if byte == 46 or byte == 101 or byte == 69:
             return True
     return False
 
 
-def _wide_integer(text: StringSlice) -> Bool:
+def _wide_integer(text: StringSpan) -> Bool:
     var data = text.as_bytes()
     var negative = data[0] == 45
     var at = Int(negative)
-    var limit = StringSlice(
+    var limit = StringSpan(
         "170141183460469231731687303715884105728"
-    ) if negative else StringSlice("340282366920938463463374607431768211455")
+    ) if negative else StringSpan("340282366920938463463374607431768211455")
     var digits = len(data) - at
     if digits != limit.byte_length():
         return digits < limit.byte_length()

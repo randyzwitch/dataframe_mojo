@@ -220,9 +220,9 @@ def plan_composition(
                 return None
             var conditional = compile_conditional(expression, frame, size - 2)
             var conditions = List[PredicateProgram]()
-            var tree_nodes = List[ValueNode]()
-            var seed = String()
-            var dtype = DataType.INT32
+            var tree_nodes: List[ValueNode]
+            var seed: String
+            var dtype: DataType
             if conditional:
                 var conditional_value = conditional.take()
                 seed = conditional_value.seed.copy()

@@ -77,12 +77,12 @@ def _repeat_bools(values: List[Bool], offset: Int, n: Int) -> List[Bool]:
 
 
 def _numeric_source[D: DType](right: Bool) raises -> Series:
-    var seed = List[Int]()
+    var seed: List[Int]
     if right:
         seed = [9, 4, 88, 87, 7, 86, 5, 85]
     else:
         seed = [2, 99, 0, 98, 7, 9, 97, 96]
-    var valid = List[Bool]()
+    var valid: List[Bool]
     if right:
         valid = [True, True, False, False, True, False, True, False]
     else:
@@ -105,12 +105,12 @@ def _numeric_windows[
         comptime op = ops[k]
         var actual = binary[op](a, b, mask)
         comptime if op == FILL_NULL or op == KEEP_NULLS:
-            var payload = List[Int]()
+            var payload: List[Int]
             comptime if op == FILL_NULL:
                 payload = [2, 4, 0, 87, 7, 9, 5, 85]
             else:
                 payload = [9, 4, 88, 87, 7, 86, 5, 85]
-            var valid = List[Bool]()
+            var valid: List[Bool]
             comptime if op == FILL_NULL:
                 valid = [True, True, True, False, True, True, True, False]
             else:
@@ -135,7 +135,7 @@ def _numeric_windows[
                     raw._get(row), Scalar[D](payload[(offset + row) % 8])
                 )
         else:
-            var flags = List[Bool]()
+            var flags: List[Bool]
             comptime if op == EQ_MISSING:
                 flags = [False, False, False, True, True, False, False, True]
             else:
@@ -237,12 +237,12 @@ def test_numeric_scalars_broadcast_whole_operands_not_single_row_chunks() raises
 
 def _boolean_source(right: Bool) raises -> Series:
     # Invalid rows deliberately contain a true value bit.
-    var values = List[Bool]()
+    var values: List[Bool]
     if right:
         values = [True, False, True, True, False, True, True, False, True]
     else:
         values = [True, True, True, False, False, False, True, True, True]
-    var valid = List[Bool]()
+    var valid: List[Bool]
     if right:
         valid = [True, True, False, True, True, False, True, True, False]
     else:
@@ -254,7 +254,7 @@ def _boolean_source(right: Bool) raises -> Series:
 
 
 def _boolean_expected(op: Int, offset: Int, n: Int) raises -> Series:
-    var values = List[Bool]()
+    var values: List[Bool]
     var valid = List[Bool](length=9, fill=True)
     if op == AND:
         values = [True, False, False, False, False, False, False, False, False]
@@ -410,7 +410,7 @@ def _float_windows[
     comptime predicates = (IS_NAN, IS_NOT_NAN, IS_FINITE, IS_INFINITE)
     comptime for k in range(len(predicates)):
         comptime op = predicates[k]
-        var flags = List[Bool]()
+        var flags: List[Bool]
         comptime if op == IS_NAN:
             flags = [
                 True,
@@ -508,7 +508,7 @@ def _float_windows[
     comptime missing_ops = (EQ_MISSING, NE_MISSING)
     comptime for k in range(len(missing_ops)):
         comptime op = missing_ops[k]
-        var flags = List[Bool]()
+        var flags: List[Bool]
         comptime if op == EQ_MISSING:
             flags = [
                 False,
@@ -592,11 +592,9 @@ def _null_windows(flat: Series, seed: List[Bool]) raises:
         var absent = List[Bool]()
         for row in range(41):
             absent.append(not present[row])
+        _bool_result(unary[IS_NULL](source, 0), Series("x", BoolColumn(absent)))
         _bool_result(
-            unary[IS_NULL](source, 0), Series("x", BoolColumn(absent^))
-        )
-        _bool_result(
-            unary[IS_NOT_NULL](source, 0), Series("x", BoolColumn(present^))
+            unary[IS_NOT_NULL](source, 0), Series("x", BoolColumn(present))
         )
         _same(unary[IS_NULL](source, 0), unary[IS_NULL](control, 0))
         _same(unary[IS_NOT_NULL](source, 0), unary[IS_NOT_NULL](control, 0))
@@ -613,9 +611,9 @@ def test_null_predicates_read_parent_validity_across_storage_and_logical_tags() 
     for row in range(60):
         strings.append("red" if row % 2 == 0 else "blue")
         bytes.append([UInt8(255), 0, UInt8(row)])
-    var text = Series("x", StringColumn(strings^, valid))
+    var text = Series("x", StringColumn(strings, valid))
     _null_windows(text, seed)
-    _null_windows(Series.binary("x", bytes^, valid), seed)
+    _null_windows(Series.binary("x", bytes, valid), seed)
     _null_windows(text.cast("categorical"), seed)
     var numeric = _numeric_source[DType.int64](False)
     _null_windows(numeric.with_dtype(DataType.DATE), seed)
@@ -1029,8 +1027,8 @@ def test_validity_results_own_buffers_after_sources_are_destroyed() raises:
 
 
 def _integer_extremes[D: DType]() raises:
-    var low = Scalar[D].MIN
-    var high = Scalar[D].MAX
+    var low = Scalar[D].min
+    var high = Scalar[D].max
     var av: List[Bool] = [True, True, True, False, False]
     var bv: List[Bool] = [True, True, True, True, False]
     var flat_a = Series("x", Column[Scalar[D]]([low, high, 1, high, low], av))
@@ -1065,12 +1063,12 @@ def test_missing_comparisons_preserve_full_integer_precision() raises:
         comptime if D.is_integral():
             _integer_extremes[D]()
     var a = _pieces(
-        Series("x", Column[UInt64]([UInt64(9007199254740992), UInt64.MAX, 7])),
+        Series("x", Column[UInt64]([UInt64(9007199254740992), UInt64.max, 7])),
         [1, 2],
     )
     var b = _pieces(
         Series(
-            "x", Column[UInt64]([UInt64(9007199254740993), UInt64.MAX - 1, 7])
+            "x", Column[UInt64]([UInt64(9007199254740993), UInt64.max - 1, 7])
         ),
         [2, 1],
     )
@@ -1085,8 +1083,8 @@ def test_missing_comparisons_preserve_full_integer_precision() raises:
 
 
 def _large_bool_source(right: Bool, n: Int) raises -> Series:
-    var values = List[Bool]()
-    var valid = List[Bool]()
+    var values: List[Bool]
+    var valid: List[Bool]
     if right:
         values = [True, False, True, True, False, True, True, False, True]
         valid = [True, True, False, True, True, False, True, True, False]
@@ -1114,7 +1112,7 @@ def _large_scalar_expected(
         )
         values.append(truth._get(index))
         valid.append(truth._valid(index))
-    return Series("x", BoolColumn(values^, valid))
+    return Series("x", BoolColumn(values, valid))
 
 
 def test_large_packed_boolean_windows_and_scalar_truth_tables() raises:

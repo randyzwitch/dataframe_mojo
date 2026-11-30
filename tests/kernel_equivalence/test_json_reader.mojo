@@ -140,7 +140,7 @@ def test_json_index_overflow_is_rejected_before_accessing_input() raises:
     # This view intentionally describes inaccessible bytes. The adapter must
     # reject the unsupported size before UTF-8 validation or indexing reads it.
     var oversized = Span(
-        unsafe_ptr=json_bytes(empty).unsafe_ptr(), length=Int(UInt32.MAX)
+        unsafe_ptr=json_bytes(empty).unsafe_ptr(), length=Int(UInt32.max)
     )
     with assert_raises(contains="32-bit index"):
         reader.parse(oversized)

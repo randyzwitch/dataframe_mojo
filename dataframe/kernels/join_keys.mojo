@@ -165,13 +165,13 @@ def _perfect_slots(key: Series) -> Optional[Tuple[Int64, List[Int32]]]:
     """A build key's rows by `key - least`, when its values are integers,
     never null, unique, and span at most `_PERFECT_SPAN` in slots that stay
     in cache; None otherwise."""
-    if key.null_count() > 0 or len(key) == 0 or len(key) > Int(Int32.MAX):
+    if key.null_count() > 0 or len(key) == 0 or len(key) > Int(Int32.max):
         return None
     ref column = key._data[Column[Int64]]
     var values = column._ptr()
     var n = len(column)
-    var least = Int64.MAX
-    var most = Int64.MIN
+    var least = Int64.max
+    var most = Int64.min
     for i in range(n):
         var v = values[unsafe_offset=i]
         least = min(least, v)

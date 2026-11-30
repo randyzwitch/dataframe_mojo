@@ -1940,7 +1940,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         # written here.
         var crew = Crew.start()
         try:
-            var final = Optional[DataFrame]()
+            var final: Optional[DataFrame]
             if len(shared) > 0:
                 final = plan_run_shared(
                     plan._plan,
@@ -3645,7 +3645,7 @@ struct LazyGroupBy(Copyable):
             for name in self._keys:
                 keys.append(col(name))
         return self._frame._push(
-            _map_frame_node(frame_address(function), keys^, schema, True)
+            _map_frame_node(frame_address(function), keys, schema, True)
         )
 
     def _grouped(

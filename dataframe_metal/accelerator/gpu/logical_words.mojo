@@ -38,7 +38,7 @@ def logical_word_partials(
     if need_values or nullable:
         var row = UInt32(global_idx.x) * 32
         while row < rows:
-            var mask = UInt32.MAX >> (32 - min(UInt32(32), rows - row))
+            var mask = UInt32.max >> (32 - min(UInt32(32), rows - row))
             var present = bitmap_word(
                 validity, validity_offset, row, rows
             ) if nullable else mask

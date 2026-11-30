@@ -67,7 +67,7 @@ def _columns() raises -> List[Series]:
     var v19 = List[Bool]()
     for i in range(_ROWS):
         i8.append(Int8((i * 7) % 200 - 100))
-        u64.append(UInt64.MAX - UInt64(i % 97) * 1_000_000_007)
+        u64.append(UInt64.max - UInt64(i % 97) * 1_000_000_007)
         f32.append(Float32(i % 101) * 0.25 - 3.0)
         f64.append(
             nan[DType.float64]() if i % 29

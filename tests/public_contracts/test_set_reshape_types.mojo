@@ -536,10 +536,10 @@ def dictionary_series(
 
 def test_categorical_concat_unifies_different_code_orders_and_new_labels_without_changing_sources() raises:
     var left = dictionary_series(
-        ["b", "a"], [0, 1, UInt32.MAX, 0], [True, True, False, True]
+        ["b", "a"], [0, 1, UInt32.max, 0], [True, True, False, True]
     )
     var right = dictionary_series(
-        ["a", "c", "b"], [0, 1, 2, UInt32.MAX], [True, True, True, False]
+        ["a", "c", "b"], [0, 1, 2, UInt32.max], [True, True, True, False]
     )
     var actual = concat([DataFrame([left.copy()]), DataFrame([right.copy()])])
     var expected: List[String] = ["b", "a", "", "b", "a", "c", "b", ""]

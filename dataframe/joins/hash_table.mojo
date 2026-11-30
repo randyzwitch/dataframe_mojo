@@ -470,7 +470,7 @@ def _same_text(a: Int, b: Int) -> Bool:
         return False
     if n <= _INLINE:
         var rest = n - 4
-        var mask = UInt64.MAX if rest == 8 else (
+        var mask = UInt64.max if rest == 8 else (
             (UInt64(1) << UInt64(8 * rest)) - 1
         )
         return (_load64(a + 8) ^ _load64(b + 8)) & mask == 0
@@ -792,8 +792,8 @@ struct JoinBuildSink(Sink):
         self.strings = List[_Buffer[UInt8]]()
         self.held = List[Int]()
         var keys = len(layout[].key_columns)
-        self.least = List[Int64](length=keys, fill=Int64.MAX)
-        self.most = List[Int64](length=keys, fill=Int64.MIN)
+        self.least = List[Int64](length=keys, fill=Int64.max)
+        self.most = List[Int64](length=keys, fill=Int64.min)
         self.seen = List[Bool](length=keys, fill=False)
         self.exact = layout[].bounded.copy()
 
@@ -928,7 +928,7 @@ struct JoinBuildSink(Sink):
                             continue
                         var value = values[unsafe_offset=i]
                         comptime if D == DType.uint64:
-                            if UInt64(value) > UInt64(Int64.MAX):
+                            if UInt64(value) > UInt64(Int64.max):
                                 self.exact[k] = False
                                 return
                         least = min(least, Int64(value))
@@ -1133,7 +1133,7 @@ def build_from_columns(
     build order. The table keeps the key columns, which its key filters
     read."""
     var count = len(columns[0]) if len(columns) > 0 else 0
-    if count > Int(Int32.MAX):
+    if count > Int(Int32.max):
         raise Error("A join build exceeds 2^31 - 1 rows")
     var workers = worker_count(count)
     var bounds = partitions(count, workers, STANDARD_VECTOR_SIZE)
@@ -1656,8 +1656,8 @@ struct JoinHashTable(Copyable, Movable):
         var invalid = 0
         var count = 0
         var strings = List[_Buffer[UInt8]]()
-        self.least = List[Int64](length=fields, fill=Int64.MAX)
-        self.most = List[Int64](length=fields, fill=Int64.MIN)
+        self.least = List[Int64](length=fields, fill=Int64.max)
+        self.most = List[Int64](length=fields, fill=Int64.min)
         self.bounded = shape.bounded.copy()
         var seen = List[Bool](length=fields, fill=False)
         for w in range(len(sinks)):
@@ -1674,7 +1674,7 @@ struct JoinHashTable(Copyable, Movable):
                     self.most[k] = max(self.most[k], sinks[w].most[k])
         for k in range(fields):
             self.bounded[k] = self.bounded[k] and seen[k]
-        if shape.numbered and count > Int(Int32.MAX):
+        if shape.numbered and count > Int(Int32.max):
             # Its rows hold 32-bit build row numbers.
             raise Error("A join build exceeds 2^31 - 1 rows")
         var sink_threads = max(len(sinks), 1)
@@ -1995,7 +1995,7 @@ struct JoinHashTable(Copyable, Movable):
     ):
         """The probe emits `columns`, each decoded once here unless
         `decoded` holds its values decoded already."""
-        for c in range(len(decoded), len(columns)):
+        for _ in range(len(decoded), len(columns)):
             decoded.append(List[UInt8]())
         for c in range(len(columns)):
             if len(decoded[c]) == 0:

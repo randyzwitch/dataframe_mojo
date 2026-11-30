@@ -932,7 +932,7 @@ def _add_operator(
     for p in schedule.reads(self, index):
         if p not in deps:
             deps.append(p)
-    schedule.metas.append(MetaPipeline(type, -1, deps^))
+    schedule.metas.append(MetaPipeline(type, -1, deps))
     schedule.pipelines.append(
         _StreamPipeline(
             _OperatorPipeline(
@@ -2061,7 +2061,7 @@ struct _OperatorPipeline(Movable):
                     nulls_last,
                     node.maintain_order,
                     node.sort_limit(),
-                    gathered^,
+                    gathered,
                 )
             )
             return
@@ -3200,7 +3200,7 @@ def _open_scan_source(
 def _slice_end(skip: Int, limit: Int) -> Int:
     """The rows a slice of `limit` rows (-1: to the end) after the first
     `skip` reads from the start: -1 when it reads to the end."""
-    if limit < 0 or skip > Int.MAX - limit:
+    if limit < 0 or skip > Int.max - limit:
         return -1
     return skip + limit
 
@@ -3219,7 +3219,6 @@ def _probe_finish(
     var grouping = piped.grouping
     ref set_indices = piped.set_indices
     ref keys = piped.keys
-    ref expressions = piped.expressions
     var top = piped.top
     var skip = piped.skip
     var limit = piped.limit

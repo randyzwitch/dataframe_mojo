@@ -133,7 +133,7 @@ def test_every_row_matching_keeps_its_order() raises:
 
 
 def test_keys_spanning_the_whole_int64_range_join_in_every_kind() raises:
-    # Random 64-bit ids span more than 2**63 (Int64.MIN and Int64.MAX
+    # Random 64-bit ids span more than 2**63 (Int64.min and Int64.max
     # among them): a signed `most - least` overflows, which once sized
     # the direct slots from a negative span.
     var probe_keys = List[Int64]()
@@ -148,9 +148,9 @@ def test_keys_spanning_the_whole_int64_range_join_in_every_kind() raises:
             build_keys.append(Int64(Int(x)))
         else:
             build_keys.append(Int64(Int(~x)))
-    probe_keys[0] = Int64.MIN
-    build_keys[0] = Int64.MIN
-    build_keys[1] = Int64.MAX
+    probe_keys[0] = Int64.min
+    build_keys[0] = Int64.min
+    build_keys[1] = Int64.max
     var ids = List[Int64]()
     for row in range(300):
         ids.append(Int64(row))

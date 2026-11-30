@@ -26,24 +26,24 @@ backend = { name = "pixi-build-rattler-build", version = ">=0.4.8,<1" }
 source = { path = "." }
 
 [package.host-dependencies]
-regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "f24ac3aa0a9b77a3a613c6cb52b32836dd6f5271" }
+regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "3650df1bd2cce4de488a1ea4e4f12cfd2e5d2040" }
 unicode_mojo = { git = "https://github.com/randyzwitch/unicode_mojo.git", rev = "7bd6ed0d6a7ca180846fd5ef09b74ed63e1dc4fa" }
-emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "d8d338e822252bc1108cd19d845d15a5413e8ee9" }
+emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "4d6195f14a02327cacc911c7f3cb88490b5f6848" }
 
 [package.run-dependencies]
-regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "f24ac3aa0a9b77a3a613c6cb52b32836dd6f5271" }
+regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "3650df1bd2cce4de488a1ea4e4f12cfd2e5d2040" }
 unicode_mojo = { git = "https://github.com/randyzwitch/unicode_mojo.git", rev = "7bd6ed0d6a7ca180846fd5ef09b74ed63e1dc4fa" }
-emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "d8d338e822252bc1108cd19d845d15a5413e8ee9" }
+emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "4d6195f14a02327cacc911c7f3cb88490b5f6848" }
 
 [dependencies]
-regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "f24ac3aa0a9b77a3a613c6cb52b32836dd6f5271" }
+regex_mojo = { git = "https://github.com/randyzwitch/regex_mojo.git", rev = "3650df1bd2cce4de488a1ea4e4f12cfd2e5d2040" }
 unicode_mojo = { git = "https://github.com/randyzwitch/unicode_mojo.git", rev = "7bd6ed0d6a7ca180846fd5ef09b74ed63e1dc4fa" }
-emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "d8d338e822252bc1108cd19d845d15a5413e8ee9" }
+emberjson = { git = "https://github.com/randyzwitch/EmberJson.git", rev = "4d6195f14a02327cacc911c7f3cb88490b5f6848" }
 # What CI runs, matching the package's host and run dependencies above.
-mojo = "==1.3.0.dev2026112405"
+mojo = "==1.3.0.dev2026113005"
 # Mojo's GPU APIs live in max-core. Package/doc compilation resolves these
 # imports even for CPU execution, so every environment needs the matching SDK.
-max-core = "==26.8.0.dev2026112405"
+max-core = "==26.8.0.dev2026113005"
 
 [tasks]
 test = "bash tests/run_tests.sh"

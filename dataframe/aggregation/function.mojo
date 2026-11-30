@@ -921,7 +921,7 @@ def _value_words(
                 var keep = 8 * max(length - 4, 0)
                 rest &= (
                     UInt64(1) << UInt64(keep)
-                ) - 1 if keep < 64 else UInt64.MAX
+                ) - 1 if keep < 64 else UInt64.max
             first[unsafe_offset=k] = UInt64(length) | (prefix << 32)
             second[unsafe_offset=k] = rest
         return
@@ -2267,7 +2267,7 @@ def _listed_rows(
         var left = total
         while left > 0:
             var best = -1
-            var second = Int.MAX
+            var second = Int.max
             for k in range(runs):
                 var head = heads[k]
                 if best < 0 or head < heads[best]:
@@ -2289,7 +2289,7 @@ def _listed_rows(
                 r += 1
                 left -= 1
                 if r == end:
-                    head = Int.MAX
+                    head = Int.max
                     break
                 head = chosen.sequences[chosen.rows[r]]
                 if head > second:
@@ -2811,8 +2811,8 @@ struct _Finalizer(Movable):
                     )
                     var ok = count >= self.min_count
                     if ok and (
-                        wide > Int64.MAX.cast[DType.int128]()
-                        or wide < Int64.MIN.cast[DType.int128]()
+                        wide > Int64.max.cast[DType.int128]()
+                        or wide < Int64.min.cast[DType.int128]()
                     ):
                         raise Error("Int64 expression sum overflow")
                     total = wide.cast[DType.int64]()
@@ -2928,9 +2928,9 @@ def _sum_typed(
                     var total = totals[g]
                     if (
                         total.cast[DType.int128]()
-                        > Scalar[D].MAX.cast[DType.int128]()
+                        > Scalar[D].max.cast[DType.int128]()
                         or total.cast[DType.int128]()
-                        < Scalar[D].MIN.cast[DType.int128]()
+                        < Scalar[D].min.cast[DType.int128]()
                     ):
                         raise Error(target.name() + " expression sum overflow")
                     at[unsafe_offset=g] = total.cast[D]()

@@ -265,14 +265,14 @@ def test_chunked_identity_casts_preserve_temporal_and_decimal_logical_dtypes() r
     var master = Series(
         "value",
         Column[Int64](
-            [0, -1, Int64.MIN, 17, 29, 99, 31, 0],
+            [0, -1, Int64.min, 17, 29, 99, 31, 0],
             [True, True, False, True, True, False, True, True],
         ),
     )
     var expected = Series(
         "value",
         Column[Int64](
-            [-1, Int64.MIN, 17, 29, 99, 31],
+            [-1, Int64.min, 17, 29, 99, 31],
             [True, False, True, True, False, True],
         ),
     )
@@ -449,7 +449,7 @@ def _text_master(views: Bool) raises -> Series:
         var builder = StringViewBuilder()
         for row in range(len(words)):
             if valid[row]:
-                builder.append(StringSlice(words[row]))
+                builder.append(StringSpan(words[row]))
             else:
                 builder.append_null()
         return _metadata(Series("value", StringColumn(builder^.finish())))
@@ -562,7 +562,7 @@ def test_chunked_string_to_binary_shares_offset_and_view_owners_but_drops_field_
 
 def test_chunked_geometry_identity_requires_complete_normalized_metadata() raises:
     var values = List[List[UInt8]]()
-    for row in range(8):
+    for _ in range(8):
         values.append(point([1, 2]))
     var master = _metadata(
         from_wkb(
@@ -575,7 +575,7 @@ def test_chunked_geometry_identity_requires_complete_normalized_metadata() raise
         )
     )
     var expected_values = List[List[UInt8]]()
-    for row in range(6):
+    for _ in range(6):
         expected_values.append(point([1, 2]))
     var expected = from_wkb(
         Series.binary(

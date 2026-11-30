@@ -407,7 +407,7 @@ def test_metal_fused_sum_count_mean_share_predicate_with_mixed_nulls() raises:
 # requires: metal
 def test_metal_bundle_empty_min_count_and_integer_mean_without_sum_overflow() raises:
     var runtime = require_metal()
-    var frame = DataFrame([Series("i", Column[Int32]([Int32.MAX, Int32.MAX]))])
+    var frame = DataFrame([Series("i", Column[Int32]([Int32.max, Int32.max]))])
     var mean = frame.lazy().select_exprs(
         [col("i").mean().alias("m"), col("i").count().alias("c")]
     )
@@ -436,7 +436,7 @@ def test_metal_bundle_empty_min_count_and_integer_mean_without_sum_overflow() ra
 # requires: metal
 def test_metal_float32_mean_preserves_range_specials_and_cpu_order_adjudication() raises:
     var runtime = require_metal()
-    var maximum = Float32.MAX_FINITE
+    var maximum = Float32.max_finite
     var nan = Float32(0) / Float32(0)
     for values in [
         [maximum, maximum],
@@ -533,7 +533,7 @@ def test_metal_bundle_count_only_and_all_supported_field_arities() raises:
                     Series(
                         floats[i],
                         Column[Float32](
-                            List[Float32](length=3, fill=Float32.MAX_FINITE)
+                            List[Float32](length=3, fill=Float32.max_finite)
                         ),
                     )
                 )
@@ -544,8 +544,8 @@ def test_metal_bundle_count_only_and_all_supported_field_arities() raises:
     # The exact Int64 total requires cancellation across distinct chunks.
     var extremes = concat(
         [
-            DataFrame([Series("l", Column[Int64]([Int64.MIN, 0]))]),
-            DataFrame([Series("l", Column[Int64]([Int64.MAX, 0]))]),
+            DataFrame([Series("l", Column[Int64]([Int64.min, 0]))]),
+            DataFrame([Series("l", Column[Int64]([Int64.max, 0]))]),
         ]
     )
     var plan = extremes.lazy().select(col("l").sum())
@@ -557,7 +557,7 @@ def test_metal_bundle_count_only_and_all_supported_field_arities() raises:
 def test_metal_handoff_overflow_raises_the_cpu_error() raises:
     var runtime = require_metal()
     var frame = DataFrame(
-        [Series("i", Column[Int32](List[Int32](length=3, fill=Int32.MAX)))]
+        [Series("i", Column[Int32](List[Int32](length=3, fill=Int32.max)))]
     )
     var plan = frame.lazy().select(col("i").sum())
     with assert_raises(contains="int32 expression sum overflow"):
@@ -565,7 +565,7 @@ def test_metal_handoff_overflow_raises_the_cpu_error() raises:
     with assert_raises(contains="int32 expression sum overflow"):
         _ = plan.collect(accelerator=runtime)
     var extremes = DataFrame(
-        [Series("l", Column[Int64]([Int64.MAX, Int64.MIN, Int64.MAX, -1]))]
+        [Series("l", Column[Int64]([Int64.max, Int64.min, Int64.max, -1]))]
     )
     var exact = extremes.lazy().select(col("l").sum())
     assert_true(
@@ -1043,7 +1043,7 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
         if dtype == DataType.INT32:
             frame = DataFrame(
                 [
-                    Series("a", Column[Int32]([Int32.MAX, Int32.MAX])),
+                    Series("a", Column[Int32]([Int32.max, Int32.max])),
                     Series("b", Column[Int32]([2, -2])),
                     Series("p", Column[Int32]([0, 0])),
                 ]
@@ -1051,7 +1051,7 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
         else:
             frame = DataFrame(
                 [
-                    Series("a", Column[Int64]([Int64.MAX, Int64.MAX])),
+                    Series("a", Column[Int64]([Int64.max, Int64.max])),
                     Series("b", Column[Int64]([2, -2])),
                     Series("p", Column[Int32]([0, 0])),
                 ]
@@ -1077,7 +1077,7 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
             )
     var extremes = DataFrame(
         [
-            Series("a", Column[Int64]([Int64.MIN, Int64.MIN, Int64.MAX])),
+            Series("a", Column[Int64]([Int64.min, Int64.min, Int64.max])),
             Series("b", Column[Int64]([1, -1, 1])),
             Series("p", Column[Int32]([1, 0, 1])),
         ]
@@ -1091,7 +1091,7 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
         _ = invalid.collect(accelerator=runtime)
     var skipped = DataFrame(
         [
-            Series("a", Column[Int32]([Int32.MAX, Int32.MIN], [False, False])),
+            Series("a", Column[Int32]([Int32.max, Int32.min], [False, False])),
             Series("b", Column[Int32]([2, -1])),
         ]
     )
@@ -1101,7 +1101,7 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
         var empty = frame.lazy().select((col("a") * col("b")).sum())
         _close_bundle(execute_timed(empty)[0], empty.collect(engine="cpu"))
     var large_float = DataFrame(
-        [Series("f", Column[Float32]([Float32.MAX_FINITE]))]
+        [Series("f", Column[Float32]([Float32.max_finite]))]
     )
     var nonfinite = large_float.lazy().select((col("f") * 2).sum())
     _close_bundle(
@@ -1113,8 +1113,8 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
 
 def test_metal_arithmetic_overflow_flags_match_wide_integer_oracle() raises:
     var values: List[Int64] = [
-        Int64.MIN,
-        Int64.MIN + 1,
+        Int64.min,
+        Int64.min + 1,
         -4_000_000_000,
         -3_037_000_500,
         -2,
@@ -1124,8 +1124,8 @@ def test_metal_arithmetic_overflow_flags_match_wide_integer_oracle() raises:
         2,
         3_037_000_500,
         4_000_000_000,
-        Int64.MAX - 1,
-        Int64.MAX,
+        Int64.max - 1,
+        Int64.max,
     ]
     for a in values:
         for b in values:
@@ -1137,8 +1137,8 @@ def test_metal_arithmetic_overflow_flags_match_wide_integer_oracle() raises:
                 )
                 var computed = integer_binary(a, b, UInt32(op), UInt32(1))
                 var overflow = expected < Int128(
-                    Int64.MIN
-                ) or expected > Int128(Int64.MAX)
+                    Int64.min
+                ) or expected > Int128(Int64.max)
                 assert_equal(computed[1], overflow)
                 if not overflow:
                     assert_equal(computed[0], expected.cast[DType.int64]())
@@ -1300,14 +1300,14 @@ def test_metal_composition_checks_overflow_empty_and_exact_float_retry() raises:
         if wide:
             frame = DataFrame(
                 [
-                    Series("a", Column[Int64]([Int64.MAX, Int64.MAX])),
+                    Series("a", Column[Int64]([Int64.max, Int64.max])),
                     Series("b", Column[Int64]([2, -2])),
                 ]
             )
         else:
             frame = DataFrame(
                 [
-                    Series("a", Column[Int32]([Int32.MAX, Int32.MAX])),
+                    Series("a", Column[Int32]([Int32.max, Int32.max])),
                     Series("b", Column[Int32]([2, -2])),
                 ]
             )
@@ -1338,7 +1338,7 @@ def test_metal_composition_checks_overflow_empty_and_exact_float_retry() raises:
         )
         _close_bundle(execute_timed(empty)[0], empty.collect(engine="cpu"))
     var frame = DataFrame(
-        [Series("f", Column[Float32]([Float32.MAX_FINITE, Float32.MAX_FINITE]))]
+        [Series("f", Column[Float32]([Float32.max_finite, Float32.max_finite]))]
     )
     var value = col("f") * 1
     var exact = frame.lazy().select_exprs(

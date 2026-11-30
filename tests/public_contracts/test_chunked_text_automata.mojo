@@ -49,7 +49,7 @@ def _master(views: Bool, offset: Int) raises -> Series:
         var builder = StringViewBuilder()
         for i in range(len(values)):
             if valid[i]:
-                builder.append(StringSlice(values[i]))
+                builder.append(StringSpan(values[i]))
             else:
                 builder.append_null()
         return Series("a", StringColumn(builder^.finish()))

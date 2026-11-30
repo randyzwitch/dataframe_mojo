@@ -43,7 +43,7 @@ def test_splitmix_finalizer_and_public_rng_match_fixed_bit_vectors() raises:
 
 
 def test_group_word_hash_keeps_seed_and_signed_word_encoding() raises:
-    var words: List[List[Int]] = [[0, 1, -1, Int.MIN], [42, -42, Int.MAX, 1]]
+    var words: List[List[Int]] = [[0, 1, -1, Int.min], [42, -42, Int.max, 1]]
     var expected: List[UInt64] = [
         0x4579B960BB007F46,
         0x8D78E1FBF0BD6706,

@@ -99,7 +99,7 @@ struct OrderedWindowSink(Movable, Rounds):
         if self.stage == _START:
             var names = List[String]()
             for expr in self.exprs:
-                var found = False
+                var found: Bool
                 if len(expr._nodes) == 1:
                     found = expr._nodes[0].text in self.input.columns()
                 else:

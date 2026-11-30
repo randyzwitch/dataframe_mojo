@@ -70,7 +70,7 @@ def dictionary_properties(
     if (
         len(plan.keys) != 2
         or frame.height() <= 0
-        or frame.height() >= Int(Int32.MAX)
+        or frame.height() >= Int(Int32.max)
         or plan.dense_dictionary(frame.height())
     ):
         return String()

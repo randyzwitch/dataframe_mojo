@@ -96,7 +96,7 @@ def main() raises:
             program[at + 15] = 1
             program[at + 16] = UInt64(7) | (UInt64(1) << 32)
             program[at + 17] = 1
-            program[at + 18] = UInt64(Int32.MAX)
+            program[at + 18] = UInt64(Int32.max)
             program[at + 20] = UInt64(
                 3 | (Int(scenario == 6 or scenario == 7) << 4)
             )

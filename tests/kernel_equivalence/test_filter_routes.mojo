@@ -54,7 +54,7 @@ def fused_dtype[D: DType]() raises:
                 for row in range(n + offset):
                     var present = mode == 0 or (mode == 1 and row % 5 != 2)
                     values.append(
-                        Scalar[D](row % 11) if present else Scalar[D].MAX
+                        Scalar[D](row % 11) if present else Scalar[D].max
                     )
                     valid.append(present)
                 var column = Series(

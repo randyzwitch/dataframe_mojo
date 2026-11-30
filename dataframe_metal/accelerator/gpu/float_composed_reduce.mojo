@@ -62,7 +62,6 @@ def float_composed_partials[
     var row_base = geometry[3]
     var rows = Int(meta[unsafe_offset=0])
     var stride = Int(meta[unsafe_offset=1])
-    var output_offset = Int(meta[unsafe_offset=2])
     var predicate_tag = UInt32(
         native_predicate
     ) if native_predicate >= 0 else UInt32(meta[unsafe_offset=4])
@@ -79,8 +78,8 @@ def float_composed_partials[
     comptime if native_predicate == 0:
         # An absent bound retains an Int64 sentinel in the matcher. Clamp
         # once before narrowing, without retaining Int64 state in the scan.
-        low_int32 = max(low_bound, Int64(Int32.MIN)).cast[DType.int32]()
-        high_int32 = min(high_bound, Int64(Int32.MAX)).cast[DType.int32]()
+        low_int32 = max(low_bound, Int64(Int32.min)).cast[DType.int32]()
+        high_int32 = min(high_bound, Int64(Int32.max)).cast[DType.int32]()
     var sum_flags = UInt32(meta[unsafe_offset=14])
     var predicate_slot = UInt32(meta[unsafe_offset=15])
     var predicate_values = predicate.unsafe_offset(
@@ -165,7 +164,7 @@ def float_composed_partials[
             if valid:
                 count[field] += 1
                 if sum_flags & (UInt32(1) << UInt32(field)):
-                    var value = Float32(0)
+                    var value: Float32
                     comptime if field == 0:
                         var computed = float_value(
                             values[0],

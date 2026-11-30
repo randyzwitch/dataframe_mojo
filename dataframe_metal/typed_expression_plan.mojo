@@ -114,7 +114,7 @@ def compile_typed_expression(
         elif node.op == LIT_INT or node.op == LIT_FLOAT:
             if node.left >= 0 or node.right >= 0:
                 return None
-            var bits = UInt64(0)
+            var bits: UInt64
             if tag == 2:
                 var value = Float32(
                     node.floating

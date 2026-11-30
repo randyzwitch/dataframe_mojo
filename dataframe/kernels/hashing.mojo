@@ -249,7 +249,7 @@ def _encode_string_rows(series: Series, nulls_equal: Bool) -> RowKeys:
     var ids = List[Int](capacity=len(series))
     var representatives = List[Int]()
     var inline = _InlineStringCodes()
-    var long_lookup = Dict[StringSlice[ImmutAnyOrigin], Int]()
+    var long_lookup = Dict[StringSpan[ImmutAnyOrigin], Int]()
     var null_code = -1
     var row = 0
     for chunk in series.chunks():
@@ -872,7 +872,7 @@ def encode_rows(keys: List[Series], nulls_equal: Bool) raises -> RowKeys:
         # Reserve code `distinct` for null so it is one ordinary value.
         var radix = UInt64(distinct + 1)
         if folded >= 2 and (
-            span > UInt64.MAX // radix
+            span > UInt64.max // radix
             or (span <= limit and span * radix > limit)
         ):
             span = UInt64(

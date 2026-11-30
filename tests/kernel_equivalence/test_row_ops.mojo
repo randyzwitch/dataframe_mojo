@@ -245,12 +245,12 @@ def integer_row_kernels[D: DType, operation: Int]() raises:
                         a.append(
                             Scalar[D](left_value) if left_valid else Scalar[
                                 D
-                            ].MAX
+                            ].max
                         )
                         b.append(
                             Scalar[D](right_value) if right_valid else Scalar[
                                 D
-                            ].MAX
+                            ].max
                         )
                         av.append(left_valid)
                         bv.append(right_valid)
@@ -898,7 +898,7 @@ def integer_division_boundaries[D: DType]() raises:
         # Zero divisors become null; poison zero at an already-null row
         # must follow exactly the same validity rule without evaluating it.
         var left = Column[Scalar[D]](
-            [Scalar[D](5), Scalar[D].MAX, Scalar[D](7)], [True, False, True]
+            [Scalar[D](5), Scalar[D].max, Scalar[D](7)], [True, False, True]
         )
         var right = Column[Scalar[D]](
             [Scalar[D](0), Scalar[D](0), Scalar[D](2)]
@@ -937,12 +937,12 @@ def integer_division_boundaries[D: DType]() raises:
             )
         with assert_raises():
             _ = _numeric_int[FLOORDIV, D](
-                Column[Scalar[D]]([Scalar[D].MIN]),
+                Column[Scalar[D]]([Scalar[D].min]),
                 Column[Scalar[D]]([Scalar[D](-1)]),
                 List[Bool](),
             )
         var mod_min = _numeric_int[MOD, D](
-            Column[Scalar[D]]([Scalar[D].MIN]),
+            Column[Scalar[D]]([Scalar[D].min]),
             Column[Scalar[D]]([Scalar[D](-1)]),
             List[Bool](),
         )
@@ -971,7 +971,7 @@ def decimal_series_for_rows[
     for row in range(n + offset):
         var present = row_valid(row + (1 if right else 0), mode)
         var value = ys[row % 8] if right else xs[row % 8]
-        values.append(value.cast[D]() if present else Scalar[D].MAX)
+        values.append(value.cast[D]() if present else Scalar[D].max)
         valid.append(present)
     var dtype = DataType.decimal(
         9 if width == 32 else 18 if width == 64 else 38, scale, width
@@ -1135,7 +1135,7 @@ def test_decimal_precision_overflow_never_evaluates_null_or_inactive_slots() rai
         assert_true(guarded.get(at).is_null())
         var present = List[Bool](length=17, fill=True)
         present[at] = False
-        values[at] = Int128.MAX
+        values[at] = Int128.max
         var hidden = Series._wrap(
             "a", Column[Int128](values^, present)
         ).with_dtype(dtype)

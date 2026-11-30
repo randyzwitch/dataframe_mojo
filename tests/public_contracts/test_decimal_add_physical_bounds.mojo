@@ -12,7 +12,7 @@ def test_decimal_add_subtract_dense_and_nullable_precision_and_alignment() raise
     # Raw physical values can exceed the logical precision. Dense CPU kernels
     # must give the same precision failures as their nullable counterpart.
     for valid in List[List[Bool]]([List[Bool](), List[Bool]([True, False])]):
-        var values: List[Int64] = [Int64.MAX, 0]
+        var values: List[Int64] = [Int64.max, 0]
         var zeros: List[Int64] = [1, 0]
         var a = Series("a", Column[Int64](values.copy())) if len(
             valid

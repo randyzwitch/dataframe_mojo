@@ -52,7 +52,7 @@ def main() raises:
         0x7FFFFFFFFFFFFFFF,
         UInt64(1 << 60),
         UInt64(1 << 60) + 1,
-        UInt64.MAX,
+        UInt64.max,
     ]
     var left = List[UInt64]()
     var right = List[UInt64]()

@@ -4,7 +4,7 @@ from tests.support.numeric_model import integer_bounds
 from tests.support.csv_reference import csv_float
 
 
-def integer_reference[D: DType](text: StringSlice) -> Tuple[Int128, String]:
+def integer_reference[D: DType](text: StringSpan) -> Tuple[Int128, String]:
     var bytes = text.as_bytes()
     if len(bytes) == 0:
         return (Int128(0), "empty integer")
@@ -22,7 +22,7 @@ def integer_reference[D: DType](text: StringSlice) -> Tuple[Int128, String]:
         var byte = bytes[index]
         if byte < 48 or byte > 57:
             return (Int128(0), "non-decimal integer byte")
-        # The previous magnitude is <=UInt64.MAX, hence this temporary
+        # The previous magnitude is <=UInt64.max, hence this temporary
         # fits Int128 even for arbitrarily long input rejected at this digit.
         var next = 10 * magnitude + Int128(byte - 48)
         if next > limit:

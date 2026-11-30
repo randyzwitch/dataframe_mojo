@@ -51,7 +51,7 @@ def _cell(result: Series) raises -> String:
         return "I" + String(result._data[Column[Int64]]._get(0))
     if dtype == DataType.STRING or dtype.is_categorical():
         var text = result.get(0).string()
-        var hex = StringSlice("0123456789abcdef").as_bytes()
+        var hex = StringSpan("0123456789abcdef").as_bytes()
         var out = List[UInt8]()
         out.append(83)
         for byte in text.as_bytes():

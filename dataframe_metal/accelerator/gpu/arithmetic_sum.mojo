@@ -11,7 +11,7 @@ from .multi_reduce import Bytes, read_integer
 @always_inline
 def multiply_overflows(a: Int64, b: Int64) -> Bool:
     # Multiply unsigned magnitudes into high/low words using 32-bit limbs.
-    # This also handles Int64.MIN without signed negation or GPU Int128.
+    # This also handles Int64.min without signed negation or GPU Int128.
     var x = UInt64(0) - UInt64(a) if a < 0 else UInt64(a)
     var y = UInt64(0) - UInt64(b) if b < 0 else UInt64(b)
     var x0 = x & 0xFFFF_FFFF
@@ -23,7 +23,7 @@ def multiply_overflows(a: Int64, b: Int64) -> Bool:
     var mid = (t & 0xFFFF_FFFF) + x0 * y1
     var high = x1 * y1 + (t >> 32) + (mid >> 32)
     var low = (mid << 32) | (w0 & 0xFFFF_FFFF)
-    var limit = UInt64(1) << 63 if (a < 0) != (b < 0) else UInt64(Int64.MAX)
+    var limit = UInt64(1) << 63 if (a < 0) != (b < 0) else UInt64(Int64.max)
     return high != 0 or low > limit
 
 
@@ -31,8 +31,8 @@ def multiply_overflows(a: Int64, b: Int64) -> Bool:
 def integer_binary(
     a: Int64, b: Int64, op: UInt32, tag: UInt32
 ) -> Tuple[Int64, Bool]:
-    var result = Int64(0)
-    var fault = False
+    var result: Int64
+    var fault: Bool
     if op == UInt32(ADD):
         result = Int64(UInt64(a) + UInt64(b))
         fault = ((a ^ result) & (b ^ result)) < 0
@@ -43,7 +43,7 @@ def integer_binary(
         result = Int64(UInt64(a) * UInt64(b))
         fault = multiply_overflows(a, b) if tag == 1 else False
     if tag == 0:
-        fault = result < Int64(Int32.MIN) or result > Int64(Int32.MAX)
+        fault = result < Int64(Int32.min) or result > Int64(Int32.max)
     return (result, fault)
 
 

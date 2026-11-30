@@ -16,7 +16,7 @@ def _ints(
         state = (state * 6364136223846793005 + 1442695040888963407) % (1 << 62)
         values.append(Int64((state >> 17) % span))
         valid.append(not nulls or i % 7 != 3)
-    return Series(name, Column[Int64](values^, valid^))
+    return Series(name, Column[Int64](values^, valid))
 
 
 def _floats(name: String, n: Int, seed: Int, span: Int) raises -> Series:
@@ -32,7 +32,7 @@ def _floats(name: String, n: Int, seed: Int, span: Int) raises -> Series:
             values.append(zero / zero)
         else:
             values.append(0.0 if v.is_null() else Float64(v.int64()) / 2.0)
-    return Series(name, Column[Float64](values^, valid^))
+    return Series(name, Column[Float64](values^, valid))
 
 
 def _row_ids(name: String, n: Int) raises -> Series:

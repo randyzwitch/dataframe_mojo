@@ -86,7 +86,7 @@ def test_metal_selection_input_owners_and_shared_row_lists() raises:
     assert_equal(len(inputs.owners), 7)
     assert_equal(len(inputs.groups), 7)
     assert_equal(inputs.selection_count, 2 * batches.rows)
-    var packed = List[UInt32](length=inputs.selection_count, fill=UInt32.MAX)
+    var packed = List[UInt32](length=inputs.selection_count, fill=UInt32.max)
     inputs.fill_selections(batches, packed.unsafe_ptr())
     for owner in inputs.owners:
         if owner.name() == "constant":
@@ -114,7 +114,7 @@ def test_metal_selection_input_owners_and_shared_row_lists() raises:
         ref group = inputs.groups[group_index]
         if inputs.owners[group.owner].name() == "constant":
             var descriptor = group.first * SELECTION_WORDS
-            assert_equal(inputs.descriptors[descriptor + 4], UInt64.MAX - 1)
+            assert_equal(inputs.descriptors[descriptor + 4], UInt64.max - 1)
 
     var ranges = SelectionBatches(batches.schema)
     var batch = SelectionBatch()
@@ -126,13 +126,13 @@ def test_metal_selection_input_owners_and_shared_row_lists() raises:
     ranges.ready = True
     var range_inputs = selection_inputs(matched.value(), ranges)
     assert_equal(range_inputs.selection_count, 0)
-    var empty = List[UInt32](length=1, fill=UInt32.MAX)
+    var empty = List[UInt32](length=1, fill=UInt32.max)
     range_inputs.fill_selections(ranges, empty.unsafe_ptr())
-    assert_equal(empty[0], UInt32.MAX)
+    assert_equal(empty[0], UInt32.max)
     for group_index in range(len(range_inputs.groups)):
         ref group = range_inputs.groups[group_index]
         var is_constant = range_inputs.owners[group.owner].name() == "constant"
-        var expected = UInt64.MAX - 1 if is_constant else UInt64.MAX
+        var expected = UInt64.max - 1 if is_constant else UInt64.max
         assert_equal(
             range_inputs.descriptors[group.first * SELECTION_WORDS + 4],
             expected,
@@ -232,7 +232,7 @@ def test_metal_selected_reductions_types_slices_nulls_duplicates_and_constants()
 
     # A huge logical constant still binds one scalar; the native source
     # address bound must not expand it or reject its selected copies.
-    var count = Int(Int32.MAX) + 100
+    var count = Int(Int32.max) + 100
     var source = DataFrame(
         [Series("c", Column[Int64]._repeated(7, count, True))]
     )
@@ -240,7 +240,7 @@ def test_metal_selected_reductions_types_slices_nulls_duplicates_and_constants()
     batch.columns = source._columns.copy()
     batch.starts = [0]
     batch.lists = [0]
-    batch.rows.append([UInt32(0), UInt32(Int32.MAX), UInt32(count - 1)])
+    batch.rows.append([UInt32(0), UInt32(Int32.max), UInt32(count - 1)])
     batch.count = 3
     var batches = SelectionBatches(source)
     batches.append(batch^)
@@ -292,8 +292,8 @@ def test_metal_selected_float_specials_and_integer_faults() raises:
     var valid: List[Bool] = [True, True, False]
     var source = DataFrame(
         [
-            Series("i", Column[Int32]([Int32.MIN, 1, 0], valid)),
-            Series("l", Column[Int64]([Int64.MAX, -1, 0], valid)),
+            Series("i", Column[Int32]([Int32.min, 1, 0], valid)),
+            Series("l", Column[Int64]([Int64.max, -1, 0], valid)),
             Series(
                 "f",
                 Column[Float32](
@@ -418,7 +418,7 @@ def test_metal_selected_cpu_string_filter_and_join_use_native_reducers() raises:
         DataFrame(
             [
                 Series("label", Column[String](["keep", "keep"])),
-                Series("v", Column[Int64]([Int64.MAX, 1])),
+                Series("v", Column[Int64]([Int64.max, 1])),
             ]
         )
         .lazy()
@@ -436,8 +436,8 @@ def test_metal_join_partial_carry_and_null_counts() raises:
     # -1 + 2 wraps the low word and cancels the negative high word.
     _ = require_metal()
     var packed: List[UInt64] = [
-        UInt64.MAX,
-        UInt64.MAX,
+        UInt64.max,
+        UInt64.max,
         1,
         5,
         0,

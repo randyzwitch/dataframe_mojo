@@ -113,7 +113,7 @@ def numeric_clause(
 ):
     words[at + 1] = 8 | (UInt64(nullable) << 32) | (UInt64(tag) << 33)
     words[at + 2] = bitcast[DType.uint64](Int64(-7 if selection else 1))
-    words[at + 3] = UInt64(Int64.MAX)
+    words[at + 3] = UInt64(Int64.max)
     words[at + 4] = UInt64(
         bitcast[DType.uint32](Float32(-8 if selection else 0))
     ) | (UInt64(0x7F800000) << 32)
@@ -277,7 +277,7 @@ def run_check[
                     grid_dim=blocks,
                     block_dim=256,
                 )
-            var host = List[UInt32](length=blocks * 3, fill=UInt32.MAX)
+            var host = List[UInt32](length=blocks * 3, fill=UInt32.max)
             ctx.enqueue_copy(host.unsafe_ptr(), output)
             ctx.synchronize()
             var elapsed = Int(perf_counter_ns()) - started

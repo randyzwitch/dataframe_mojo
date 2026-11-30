@@ -276,7 +276,7 @@ def test_max_by_and_min_by_over_every_row_in_plans() raises:
     var many = DataFrame(
         [
             Series("v", Column[Int64](values^)),
-            Series("k", Column[Int64](keys^, valid^)),
+            Series("k", Column[Int64](keys^, valid)),
         ]
     )
     var wanted: List[Expr] = [

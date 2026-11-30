@@ -437,7 +437,7 @@ def _push_partial_aggregate(
     # The final step must give back every column as the aggregate did,
     # in name, order and type; a function whose final step would change
     # its type keeps the plan as it was.
-    var same = False
+    var same: Bool
     try:
         var after = self._execute(index, True)
         same = after.width() == before.width()

@@ -212,7 +212,7 @@ def test_a_null_rows_payload_is_never_computed() raises:
     """A payload past the precision under a null raises nothing; the same
     payload on a valid row still raises."""
     var dtype = DataType.decimal(18, 2, 64)
-    var values: List[Int64] = [Int64(100), Int64.MAX, Int64(300)]
+    var values: List[Int64] = [Int64(100), Int64.max, Int64(300)]
     var hidden: List[Bool] = [True, False, True]
     var frame = DataFrame(
         [

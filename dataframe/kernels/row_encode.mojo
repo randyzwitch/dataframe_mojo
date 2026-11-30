@@ -29,7 +29,7 @@ Per key:
   the tests below check both signs explicitly.
 - Booleans are 0 and 1.
 - `descending` inverts the bits rather than negating, because negating
-  Int64.MIN overflows while inversion is total and order-reversing.
+  Int64.min overflows while inversion is total and order-reversing.
 - A column with nulls, or any float column, gets a rank word *before* its
   value word, so placement is decided before the value is compared: 0 for
   an ordinary value, 1 for NaN ascending or -1 descending, and 2 or -2 for

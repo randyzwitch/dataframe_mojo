@@ -141,8 +141,8 @@ struct CountLines:
             var found = self.count(bytes[0:width])
             if found.rows > 0 or width == n:
                 return CsvFindNext(found.rows, found.last_newline, hint)
-            if hint > Int.MAX // 2:
-                hint = Int.MAX
+            if hint > Int.max // 2:
+                hint = Int.max
             else:
                 hint *= 2
 

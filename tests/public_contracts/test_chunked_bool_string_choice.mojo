@@ -63,7 +63,7 @@ def _strings(
     var builder = StringViewBuilder()
     for row in range(len(raw)):
         if flags[row]:
-            builder.append(StringSlice(raw[row]))
+            builder.append(StringSpan(raw[row]))
         else:
             builder.append_null()
     var views = Series(name, StringColumn(builder^.finish()))

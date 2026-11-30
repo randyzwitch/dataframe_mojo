@@ -63,8 +63,8 @@ def run_check[D: DType](nullable: Bool, direct: Bool) raises:
     var bitmap = List[UInt8](length=(ROWS + 10) // 8, fill=0)
     var sums = List[Int128](length=4, fill=0)
     var counts = List[UInt32](length=4, fill=0)
-    var least = List[Int64](length=4, fill=Int64.MAX)
-    var greatest = List[Int64](length=4, fill=Int64.MIN)
+    var least = List[Int64](length=4, fill=Int64.max)
+    var greatest = List[Int64](length=4, fill=Int64.min)
     for row in range(ROWS):
         var value = Int64(row % 32 - 16)
         comptime if D == DType.int64:
@@ -149,8 +149,8 @@ def run_check[D: DType](nullable: Bool, direct: Bool) raises:
     )
     var actual = List[Int64](length=20, fill=0)
     var actual_low = List[UInt64](length=4, fill=0)
-    var actual_n = List[UInt32](length=4, fill=UInt32.MAX)
-    var actual_f = List[UInt32](length=BLOCKS, fill=UInt32.MAX)
+    var actual_n = List[UInt32](length=4, fill=UInt32.max)
+    var actual_f = List[UInt32](length=BLOCKS, fill=UInt32.max)
     ctx.enqueue_copy(actual.unsafe_ptr(), high)
     ctx.enqueue_copy(actual_low.unsafe_ptr(), low)
     ctx.enqueue_copy(actual_n.unsafe_ptr(), nc)

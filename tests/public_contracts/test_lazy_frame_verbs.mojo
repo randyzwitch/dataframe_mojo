@@ -25,7 +25,7 @@ from tests.support.coverage_compare import assert_frame
 from tests.support.group_strategy_reference import ScopedEnvironment
 
 # Stands for a null Int64 in literal expectations.
-comptime NULL = Int64.MIN
+comptime NULL = Int64.min
 
 
 def source() raises -> DataFrame:
@@ -388,6 +388,7 @@ def test_selected_columns_keep_field_metadata_in_a_union() raises:
             assert_true(Bool(result.column("s")._field_metadata), String(k))
             if k < 2:
                 check(plans[k], expected)
+        _ = workers^
 
 
 def test_join_over_a_union_of_joins_pruned_apart() raises:

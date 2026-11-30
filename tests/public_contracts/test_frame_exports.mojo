@@ -134,7 +134,7 @@ def test_frame_row_and_column_iterators_keep_ownership_and_convert_only_visited_
 def test_frame_slice_iterator_is_incremental_zero_copy_and_handles_every_storage_window() raises:
     var source = _source()
     for frame in [source.copy(), offset_layout(source), chunk_layout(source)]:
-        for n in [Int(1), 2, 4, 9, Int.MAX]:
+        for n in [Int(1), 2, 4, 9, Int.max]:
             var offset = 0
             for part in frame.iter_slices(n):
                 var expected = frame.slice(

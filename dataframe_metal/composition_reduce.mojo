@@ -113,7 +113,7 @@ def _scan[
     mut timings: HandoffTimings,
     program: Optional[PredicateProgram] = None,
     moment_mask: UInt32 = 0,
-    mean_proof_mask: UInt32 = UInt32.MAX,
+    mean_proof_mask: UInt32 = UInt32.max,
 ) raises -> ComposedScan:
     comptime assert not moments or (mixed and not native_mixed and not fast)
     comptime assert not native_mixed or (
@@ -139,7 +139,7 @@ def _scan[
     var moment_data = List[List[Int128]]()
     var moment_largest = List[UInt64]()
     comptime if moments:
-        for field in range(nf):
+        for _ in range(nf):
             moment_data.append(List[Int128](length=28, fill=0))
             moment_largest.append(0)
     var extrema_out = List[Int64](length=nf * 4 if mixed else 0, fill=0)
@@ -149,8 +149,8 @@ def _scan[
             if output.op == MIN or output.op == MAX:
                 extrema_fields |= UInt32(1) << UInt32(output.field)
         for field in range(nf):
-            extrema_out[field * 4] = Int64.MAX
-            extrema_out[field * 4 + 1] = Int64.MIN
+            extrema_out[field * 4] = Int64.max
+            extrema_out[field * 4 + 1] = Int64.min
     if frame.height() == 0:
         return ComposedScan(
             integers^,
@@ -394,8 +394,8 @@ def _scan[
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
         try:
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
-            ctx.enqueue_memset(counts, UInt32.MAX)
-            ctx.enqueue_memset(faults, UInt32.MAX)
+            ctx.enqueue_memset(counts, UInt32.max)
+            ctx.enqueue_memset(faults, UInt32.max)
             comptime if precise:
                 ctx.enqueue_memset(bins, Int64(0))
                 ctx.enqueue_memset(specials, UInt32(0))
@@ -492,7 +492,7 @@ def _scan[
                         predicate.values,
                         predicate.bits,
                         metadata,
-                        UInt32.MAX if batched else UInt32(index * META_WORDS),
+                        UInt32.max if batched else UInt32(index * META_WORDS),
                         high,
                         low,
                         sums,
@@ -525,7 +525,7 @@ def _scan[
                         predicate.values,
                         predicate.bits,
                         metadata,
-                        UInt32.MAX if batched else UInt32(index * META_WORDS),
+                        UInt32.max if batched else UInt32(index * META_WORDS),
                         high,
                         low,
                         sums,
@@ -893,7 +893,7 @@ def _mixed_dispatch[
     mut timings: HandoffTimings,
     program: Optional[PredicateProgram] = None,
     moment_mask: UInt32 = 0,
-    mean_proof_mask: UInt32 = UInt32.MAX,
+    mean_proof_mask: UInt32 = UInt32.max,
 ) raises -> ComposedScan:
     comptime if mixed and not compound and not trees and not moments:
         if (
@@ -1006,7 +1006,7 @@ def execute_composition(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    if frame.height() >= Int(Int32.MAX):
+    if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var timings = HandoffTimings()
     var scope = Scope(
@@ -1133,7 +1133,7 @@ def finish_composition(
         else:
             var total = result[0][field]
             if dtype == DataType.INT32:
-                if total > Int128(Int32.MAX) or total < Int128(Int32.MIN):
+                if total > Int128(Int32.max) or total < Int128(Int32.min):
                     raise data_fault("int32 expression sum overflow")
                 columns.append(
                     Series(
@@ -1145,7 +1145,7 @@ def finish_composition(
                     )
                 )
             else:
-                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                if total > Int128(Int64.max) or total < Int128(Int64.min):
                     raise data_fault("int64 expression sum overflow")
                 columns.append(
                     Series(

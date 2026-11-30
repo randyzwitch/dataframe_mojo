@@ -11,7 +11,7 @@ def _bits(text: String, expected: UInt32) raises:
         for _ in range(offset):
             prefix += "9"
         var owner = prefix + text + "987e42"
-        var field = StringSlice(
+        var field = StringSpan(
             unsafe_from_utf8=owner.as_bytes()[
                 offset : offset + text.byte_length()
             ]
@@ -22,7 +22,7 @@ def _bits(text: String, expected: UInt32) raises:
 
 def _invalid(text: String) raises:
     var owner = "9" + text + "123"
-    var field = StringSlice(
+    var field = StringSpan(
         unsafe_from_utf8=owner.as_bytes()[1 : 1 + text.byte_length()]
     )
     with assert_raises():

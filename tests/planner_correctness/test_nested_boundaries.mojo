@@ -18,7 +18,7 @@ def nested_boundary_source() raises -> DataFrame:
     items.append(Series("item", Column[Int64]([10, 11])))
     items.append(Series("item", Column[Int64](List[Int64]())))
     items.append(Series("item", Column[Int64](List[Int64]())))
-    items.append(Series("item", Column[Int64]([Int64.MAX, 13], [False, True])))
+    items.append(Series("item", Column[Int64]([Int64.max, 13], [False, True])))
     items.append(Series("item", Column[Int64]([14])))
     items.append(Series("item", Column[Int64]([15, 16, 17])))
     items.append(Series("item", Column[Int64](List[Int64]())))

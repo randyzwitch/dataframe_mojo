@@ -29,7 +29,7 @@ def _child(parts: List[Series]) raises -> Series:
                 for i in range(len(labels[])):
                     var label = String(labels[].get(i))
                     if label not in seen:
-                        if len(dictionary) > Int(UInt32.MAX):
+                        if len(dictionary) > Int(UInt32.max):
                             raise Error(
                                 "Categorical dictionary exceeds UInt32 codes"
                             )
@@ -98,7 +98,7 @@ def concatenate_nested(parts: List[Series]) raises -> Series:
         children.append(column.child().slice(begin, end - begin))
         for row in range(len(column)):
             var size = Int64(column._physical_count(row))
-            if size > Int64.MAX - total:
+            if size > Int64.max - total:
                 raise Error("Concatenated list child length overflows")
             total += size
             offsets.append(total)

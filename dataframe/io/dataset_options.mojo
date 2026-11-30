@@ -38,7 +38,7 @@ def hive_decode(value: String) raises -> String:
         else:
             bytes.append(source[i])
             i += 1
-    return String(StringSlice(from_utf8=Span(bytes)))
+    return String(StringSpan(from_utf8=Span(bytes)))
 
 
 def hive_encode(value: String) -> String:
@@ -86,7 +86,7 @@ def hive_int64(value: String) raises -> Int64:
         number = number * 10 + digit
     if negative:
         if number == UInt64(9223372036854775808):
-            return Int64.MIN
+            return Int64.min
         return -Int64(number)
     return Int64(number)
 

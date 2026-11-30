@@ -686,7 +686,7 @@ def test_window_reductions_of_row_expressions_and_decimals() raises:
             _times("t", times),
             Series("g", Column[Int64](g^)),
             Series("a", Column[Int64](a^)),
-            Series("b", Column[Int64](b^, b_valid^)),
+            Series("b", Column[Int64](b^, b_valid)),
             Series("d", Column[Int64](d^)).with_dtype(
                 DataType.decimal(10, 2, 64)
             ),

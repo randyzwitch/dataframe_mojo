@@ -169,7 +169,7 @@ def _last_execute(p: Recorded) -> Int:
 
 
 def _first_execute(p: Recorded) -> Int:
-    var first = Int.MAX
+    var first = Int.max
     for t in p.executed:
         first = min(first, t)
     return first
@@ -193,7 +193,7 @@ def test_stages_follow_dependencies_and_sibling_builds_finish_together() raises:
     metas.append(MetaPipeline(META_JOIN_BUILD, parent=3))
     run_pipelines(pipelines, metas)
     var latest_execute = -1
-    var earliest_prepare = Int.MAX
+    var earliest_prepare = Int.max
     for p in range(len(pipelines)):
         ref q = pipelines[p]
         assert_true(q.initialized >= 0)

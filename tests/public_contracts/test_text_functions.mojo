@@ -627,7 +627,7 @@ def test_decode_and_to_integer_strict_or_null() raises:
                 Series(
                     "s",
                     Column[Int64](
-                        [Int64.MAX, Int64.MIN, 0, 0, 0, 0],
+                        [Int64.max, Int64.min, 0, 0, 0, 0],
                         [True, True, False, False, False, False],
                     ),
                 )
@@ -740,15 +740,15 @@ def _radix_literal(value: Int128, base: Int) -> String:
 
 def test_to_integer_all_radices_preserve_bounds_grammar_nulls_and_layouts() raises:
     var integers: List[Int64] = [
-        Int64.MIN,
-        Int64.MIN + 1,
+        Int64.min,
+        Int64.min + 1,
         -257,
         -1,
         0,
         1,
         255,
-        Int64.MAX - 1,
-        Int64.MAX,
+        Int64.max - 1,
+        Int64.max,
     ]
     for base in range(2, 37):
         var texts = List[String]()
@@ -764,8 +764,8 @@ def test_to_integer_all_radices_preserve_bounds_grammar_nulls_and_layouts() rais
         expected.extend([0, 1, 255])
         var invalid = List[String](
             [
-                _radix_literal(Int128(Int64.MIN) - 1, base),
-                _radix_literal(Int128(Int64.MAX) + 1, base),
+                _radix_literal(Int128(Int64.min) - 1, base),
+                _radix_literal(Int128(Int64.max) + 1, base),
                 "",
                 "+",
                 "-",

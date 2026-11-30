@@ -23,8 +23,8 @@ def _source(dtype: DataType) raises -> Series:
         1,
         1577836800000000,
         1583650800000000,
-        Int64.MIN,
-        Int64.MAX,
+        Int64.min,
+        Int64.max,
         9,
     ]
     var valid: List[Bool] = [
@@ -66,8 +66,8 @@ def _expected(dtype: DataType) raises -> Series:
                 1,
                 1577836800000000,
                 1583650800000000,
-                Int64.MIN,
-                Int64.MAX,
+                Int64.min,
+                Int64.max,
             ],
             [True, False, True, True, True, True, True],
         ),

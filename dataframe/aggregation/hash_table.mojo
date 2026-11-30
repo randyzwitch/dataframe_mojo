@@ -898,7 +898,7 @@ struct KeyVector(Copyable, ImplicitlyCopyable, Movable):
     @staticmethod
     def of(format: UnifiedVectorFormat) -> KeyVector:
         """A key read as its format gives it."""
-        return KeyVector(format, 0, 0, 0, 0, UInt64.MAX)
+        return KeyVector(format, 0, 0, 0, 0, UInt64.max)
 
     def width(self) -> Int:
         """Key words a row takes: two for a string or a 128-bit decimal."""
@@ -1138,7 +1138,7 @@ def _string_key[
                     prefix &= (UInt64(1) << UInt64(8 * length)) - 1
                 var keep = 8 * max(length - 4, 0)
                 var rest = s.rest & (
-                    (UInt64(1) << UInt64(keep)) - 1 if keep < 64 else UInt64.MAX
+                    (UInt64(1) << UInt64(keep)) - 1 if keep < 64 else UInt64.max
                 )
                 first[unsafe_offset=k] = UInt64(length) | (prefix << 32)
                 second[unsafe_offset=k] = rest
@@ -1375,7 +1375,7 @@ struct _DictionaryGroups(Movable):
     var rows: List[Int]
     # Whether every group row found so far shares its high address bits
     # (`address_high_bits_uniform`), so the clustered update can take the
-    # rows' addresses as group ids; the bits, UInt64.MAX before any.
+    # rows' addresses as group ids; the bits, UInt64.max before any.
     var high_bits: UInt64
     var uniform: Bool
 
@@ -1384,7 +1384,7 @@ struct _DictionaryGroups(Movable):
         self.found = List[Bool]()
         self.addresses = List[Int]()
         self.resolved = 0
-        self.high_bits = UInt64.MAX
+        self.high_bits = UInt64.max
         self.uniform = True
         self.row_entries = List[Int](length=_BATCH, fill=0)
         self.entries = List[Int](length=_BATCH, fill=0)
@@ -1403,7 +1403,7 @@ struct _DictionaryGroups(Movable):
         if len(self.addresses) < size + 1:
             self.addresses = List[Int](length=size + 1, fill=0)
         self.resolved = 0
-        self.high_bits = UInt64.MAX
+        self.high_bits = UInt64.max
         self.uniform = True
 
     @always_inline
@@ -1411,7 +1411,7 @@ struct _DictionaryGroups(Movable):
         """A group row found for an entry: whether its high address bits
         keep the found rows uniform."""
         var high = UInt64(address) & GID_HIGH_MASK
-        if self.high_bits == UInt64.MAX:
+        if self.high_bits == UInt64.max:
             self.high_bits = high
         elif high != self.high_bits:
             self.uniform = False
@@ -2734,7 +2734,7 @@ struct AggregateSink(Movable):
 
 def _next_first(parts: _Partitioned, p: Int, block: Int, row: Int) -> Int:
     """The first row of a worker's next row of partition p, at `row` of
-    `block` or later, or Int.MAX when it has none."""
+    `block` or later, or Int.max when it has none."""
     var b = block
     var r = row
     while b < len(parts.blocks[p]):
@@ -2743,7 +2743,7 @@ def _next_first(parts: _Partitioned, p: Int, block: Int, row: Int) -> Int:
             return Int(_words_at(at)[unsafe_offset=2])
         b += 1
         r = 0
-    return Int.MAX
+    return Int.max
 
 
 @always_inline
@@ -3010,8 +3010,8 @@ struct _FinishJob(Job):
                 in_order = False
             var block = List[Int](length=sinks, fill=0)
             var row_in = List[Int](length=sinks, fill=0)
-            # Each worker's next row's first row, Int.MAX when it has none.
-            var head = List[Int](length=sinks, fill=Int.MAX)
+            # Each worker's next row's first row, Int.max when it has none.
+            var head = List[Int](length=sinks, fill=Int.max)
             for p in range(self.lo, self.hi):
                 if run < len(self.run_starts) and p == self.run_starts[run]:
                     # A run's first partition: an empty table for its rows.
@@ -3046,8 +3046,8 @@ struct _FinishJob(Job):
                     # The worker whose next row comes first, and the first
                     # row next after it among the others.
                     var best = -1
-                    var best_first = Int.MAX
-                    var after = Int.MAX
+                    var best_first = Int.max
+                    var after = Int.max
                     for j in range(sinks):
                         var first = head[j]
                         if first < best_first:

@@ -32,14 +32,14 @@ def test_dictionary_extrema_signed_endpoints_nulls_aliases_and_independent_spans
         var head = Series(
             "v",
             Column[Int32](
-                [0, Int32.MIN, Int32.MAX, 44, 21],
+                [0, Int32.min, Int32.max, 44, 21],
                 [True, True, True, False, True],
             ),
         )
         var tail = Series(
             "v",
             Column[Int32](
-                [0, -23, Int32.MAX, -9, Int32.MIN],
+                [0, -23, Int32.max, -9, Int32.min],
                 [True, True, True, False, True],
             ),
         )

@@ -42,14 +42,14 @@ def _finish_tickets(
 ):
     for slot in range(len(first)):
         first[slot] = ~first[slot]
-        if first[slot] == UInt32.MAX:
+        if first[slot] == UInt32.max:
             continue
         for field in range(fields):
             var at = (slot * fields + field) * 8
             # The device stores early winners as complemented absolute rows,
             # so zeroed state is empty. finish_ordered expects row + 1.
             var earliest = state[at]
-            state[at] = (~earliest + 1) if earliest else UInt32.MAX
+            state[at] = (~earliest + 1) if earliest else UInt32.max
             for op in range(2, 4):
                 var winner = state[at + op]
                 state[at + op] = (~winner + 1) if winner else UInt32(0)

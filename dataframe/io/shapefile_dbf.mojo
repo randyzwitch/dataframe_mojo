@@ -114,7 +114,7 @@ def read_dbf(
                     if kind == 78 and decimals == 0:
                         ints.append(
                             0 if missing else parse_integer[DType.int64](
-                                StringSlice(value)
+                                StringSpan(value)
                             )
                         )
                     else:

@@ -71,7 +71,7 @@ def test_lazy_requested_stream_batch_does_not_override_eager_expression_batches(
     var frame = DataFrame(
         [
             Series("x", Column[Int64]([128, 0])),
-            Series("t", Column[Int64]([0, Int64.MAX])).with_dtype(
+            Series("t", Column[Int64]([0, Int64.max])).with_dtype(
                 DataType.duration("ms")
             ),
         ]

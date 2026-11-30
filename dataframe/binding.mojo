@@ -1280,8 +1280,8 @@ def _check_adoption(node: Node, target: DataType) raises:
             comptime D = NUMERIC_DTYPES[k]
             comptime if D.is_integral():
                 if target == DataType.of(D) and (
-                    value < Scalar[D].MIN.cast[DType.int128]()
-                    or value > Scalar[D].MAX.cast[DType.int128]()
+                    value < Scalar[D].min.cast[DType.int128]()
+                    or value > Scalar[D].max.cast[DType.int128]()
                 ):
                     raise Error(
                         "integer literal "
@@ -1615,8 +1615,8 @@ def _values_within(text: String, dtype: DataType) -> Optional[String]:
         comptime D = NUMERIC_DTYPES[k]
         comptime if D.is_integral():
             if dtype == DataType.of(D):
-                low = Scalar[D].MIN.cast[DType.int128]()
-                high = Scalar[D].MAX.cast[DType.int128]()
+                low = Scalar[D].min.cast[DType.int128]()
+                high = Scalar[D].max.cast[DType.int128]()
     var kept = String()
     for part in text.split(","):
         var value: Int128

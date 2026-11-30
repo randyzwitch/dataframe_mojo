@@ -1011,7 +1011,7 @@ def _conditional_original_host(
             if not _conditional_bool_host(column):
                 return False
             var count = len(column)
-            if count > Int.MAX - total:
+            if count > Int.max - total:
                 return False
             total += count
             if chunks.ends[i] != total:
@@ -2465,26 +2465,26 @@ def _shifted_int_sum(
         return False
     if result == DataType.UINT64 or result.bit_width() == 128:
         return False
-    var low = Int64.MIN
-    var high = Int64.MAX
+    var low = Int64.min
+    var high = Int64.max
     if result == DataType.INT8:
-        low = Int64(Int8.MIN)
-        high = Int64(Int8.MAX)
+        low = Int64(Int8.min)
+        high = Int64(Int8.max)
     elif result == DataType.INT16:
-        low = Int64(Int16.MIN)
-        high = Int64(Int16.MAX)
+        low = Int64(Int16.min)
+        high = Int64(Int16.max)
     elif result == DataType.INT32:
-        low = Int64(Int32.MIN)
-        high = Int64(Int32.MAX)
+        low = Int64(Int32.min)
+        high = Int64(Int32.max)
     elif result == DataType.UINT8:
         low = 0
-        high = Int64(UInt8.MAX)
+        high = Int64(UInt8.max)
     elif result == DataType.UINT16:
         low = 0
-        high = Int64(UInt16.MAX)
+        high = Int64(UInt16.max)
     elif result == DataType.UINT32:
         low = 0
-        high = Int64(UInt32.MAX)
+        high = Int64(UInt32.max)
     var source = bound.sources[column_at]
     var found = Optional[_ColumnStats]()
     for k in range(len(stats[])):
@@ -2496,7 +2496,7 @@ def _shifted_int_sum(
         # Chunk by chunk (a Parquet column holds a chunk per row group);
         # the chunks' stats combine.
         var gathered = _ColumnStats(
-            source, start, end, 0, 0, Int64.MAX, Int64.MIN
+            source, start, end, 0, 0, Int64.max, Int64.min
         )
         var pieces = List[Series]()
         if series.is_chunked():
@@ -2542,9 +2542,9 @@ def _column_stats[
     Int128, Int, Int64, Int64
 ]:
     """One pass for the sum, count, min and max of the valid rows
-    [start, end); min and max are Int64.MAX and Int64.MIN when none.
+    [start, end); min and max are Int64.max and Int64.min when none.
     The sum is exact: Int64 values add in Int128 lanes, since eight Int64
-    lanes wrap (eight values of 2**60 sum to 2**63, one past Int64.MAX);
+    lanes wrap (eight values of 2**60 sum to 2**63, one past Int64.max);
     narrower integers add in Int64 lanes, which no realistic row count
     can overflow (#605)."""
     var values = column._ptr()
@@ -2555,8 +2555,8 @@ def _column_stats[
     )
     var sum = SIMD[DType.int64, 8](0)
     var wide = SIMD[DType.int128, 8](0)
-    var least = SIMD[DType.int64, 8](Int64.MAX)
-    var most = SIMD[DType.int64, 8](Int64.MIN)
+    var least = SIMD[DType.int64, 8](Int64.max)
+    var most = SIMD[DType.int64, 8](Int64.min)
     var i = start
     while i + 8 <= end:
         var v = values.unsafe_load[width=8](i).cast[DType.int64]()
@@ -2568,8 +2568,8 @@ def _column_stats[
                 ]()
             else:
                 sum += valid.select(v, SIMD[DType.int64, 8](0))
-            least = min(least, valid.select(v, SIMD[DType.int64, 8](Int64.MAX)))
-            most = max(most, valid.select(v, SIMD[DType.int64, 8](Int64.MIN)))
+            least = min(least, valid.select(v, SIMD[DType.int64, 8](Int64.max)))
+            most = max(most, valid.select(v, SIMD[DType.int64, 8](Int64.min)))
         else:
             comptime if D == DType.int64:
                 wide += v.cast[DType.int128]()
@@ -2808,7 +2808,7 @@ def _direct_int_extreme[
     if count == 0:
         return
     var all_valid = count == end - start
-    var identity = Scalar[D].MIN if is_max else Scalar[D].MAX
+    var identity = Scalar[D].min if is_max else Scalar[D].max
     var values = column._ptr()
     var bits = column.unsafe_validity()
     var lanes = SIMD[D, 8](identity)
@@ -4870,9 +4870,9 @@ def _sequence_value[
         while at < stop if step > 0 else at > stop:
             values.append(at)
             if step > 0:
-                if at > Int64.MAX - step:
+                if at > Int64.max - step:
                     break
-            elif at < Int64.MIN - step:
+            elif at < Int64.min - step:
                 break
             at += step
         return Series(bound.expr._name, Column[Int64](values^))

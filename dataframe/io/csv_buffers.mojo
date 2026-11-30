@@ -105,11 +105,11 @@ struct _Utf8Buffer[categorical: Bool = False](Movable):
         else:
             self.builder.append_null()
 
-    def append(mut self, value: StringSlice) raises:
+    def append(mut self, value: StringSpan) raises:
         comptime if Self.categorical:
             var key = String(value)
             if key not in self.lookup:
-                if len(self.dictionary) > Int(UInt32.MAX):
+                if len(self.dictionary) > Int(UInt32.max):
                     raise Error(
                         "CSV categorical dictionary exceeds UInt32 codes"
                     )
@@ -161,15 +161,15 @@ struct _Utf8Buffer[categorical: Bool = False](Movable):
             )
         if self.lossy or ignore_errors:
             try:
-                _ = StringSlice(from_utf8=bytes)
+                _ = StringSpan(from_utf8=bytes)
             except:
                 if self.lossy:
                     var lossy = String(from_utf8_lossy=bytes)
-                    self.append(StringSlice(lossy))
+                    self.append(StringSpan(lossy))
                 else:
                     self.append_null()
                 return
-        self.append(StringSlice(unsafe_from_utf8=bytes))
+        self.append(StringSpan(unsafe_from_utf8=bytes))
 
     def finish(deinit self, name: String) raises -> Series:
         comptime if Self.categorical:
@@ -199,7 +199,7 @@ comptime _Buffers = Variant[
 
 
 def _ascii_equal(
-    bytes: Span[UInt8, ImmutAnyOrigin], expected: StringSlice
+    bytes: Span[UInt8, ImmutAnyOrigin], expected: StringSpan
 ) -> Bool:
     var target = expected.as_bytes()
     if len(bytes) != len(target):
@@ -317,7 +317,7 @@ struct _CsvColumnBuffer(Movable):
             self.add_null()
             return
         try:
-            var text = StringSlice(unsafe_from_utf8=value)
+            var text = StringSpan(unsafe_from_utf8=value)
             if self.field.dtype.is_decimal():
                 self.storage[_NumericBuffer[DType.int128]].append(
                     parse_decimal(text, self.field.dtype), True
@@ -395,7 +395,7 @@ struct _CsvColumnBuffer(Movable):
                             self.storage[_NumericBuffer[D]].append(0, False)
                             continue
                         try:
-                            var text = StringSlice(unsafe_from_utf8=value)
+                            var text = StringSpan(unsafe_from_utf8=value)
                             comptime if D == DType.float32:
                                 self.storage[_NumericBuffer[D]].append(
                                     parse_csv_float32(text).cast[D](), True

@@ -45,7 +45,7 @@ struct ExpressionTree(Copyable, Movable):
 
 
 def _integer_fits_float32(value: Int64) -> Bool:
-    # Testing through Float64 would falsely accept Int64.MAX: that first
+    # Testing through Float64 would falsely accept Int64.max: that first
     # conversion already rounds it to 2**63. Count significant bits instead.
     var magnitude = UInt64(value)
     if value < 0:
@@ -102,7 +102,7 @@ def compile_expression(
                     literal_dtype = node.dtypes[0].value()
                 if literal_dtype != dtype:
                     return None
-            var bits = UInt64(0)
+            var bits: UInt64
             if dtype == DataType.FLOAT32:
                 if node.op == LIT_INT and not _integer_fits_float32(
                     node.integer
@@ -120,8 +120,8 @@ def compile_expression(
                 if node.op != LIT_INT or (
                     dtype == DataType.INT32
                     and (
-                        node.integer < Int64(Int32.MIN)
-                        or node.integer > Int64(Int32.MAX)
+                        node.integer < Int64(Int32.min)
+                        or node.integer > Int64(Int32.max)
                     )
                 ):
                     return None

@@ -93,7 +93,7 @@ def _finite(value: Float64) -> Bool:
 def _ordered_word(value: Float64, width: Int) -> UInt64:
     var word = bitcast[DType.uint64](value)
     var sign = UInt64(0x8000000000000000)
-    var mask = UInt64.MAX
+    var mask = UInt64.max
     if width == 32:
         word = UInt64(bitcast[DType.uint32](Float32(value)))
         sign = UInt64(0x80000000)

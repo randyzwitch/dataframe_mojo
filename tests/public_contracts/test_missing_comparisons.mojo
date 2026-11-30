@@ -436,7 +436,7 @@ def test_has_nulls_is_a_non_null_scalar_in_eager_lazy_grouped_and_window_context
 def test_missing_comparisons_preserve_guarded_errors_and_reject_incompatible_dtypes() raises:
     var frame = DataFrame(
         [
-            Series("a", Column[Int64]([Int64.MAX, 1])),
+            Series("a", Column[Int64]([Int64.max, 1])),
             Series("take", Column[Bool]([False, True])),
         ]
     )

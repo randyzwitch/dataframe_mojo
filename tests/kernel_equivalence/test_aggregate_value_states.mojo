@@ -231,8 +231,8 @@ def check(given: DataFrame, rows: Int, groups: Int, start: Int) raises:
         var any_true = False
         var any_false = False
         var nulls = 0
-        var d_low = Int128.MAX
-        var d_high = Int128.MIN
+        var d_low = Int128.max
+        var d_high = Int128.min
         var decimals = 0
         for row in members:
             if text_valid(row):

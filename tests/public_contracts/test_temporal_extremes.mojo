@@ -7,7 +7,7 @@ from dataframe import DataFrame, DataType, Series, Column, Expr, col
 def test_maximum_date_weekday_does_not_wrap_the_epoch_alignment_shift() raises:
     # 2**63-1 is divisible by7; epoch Thursday plus that many days is Thursday.
     var source = DataFrame(
-        [Series("d", Column[Int64]([Int64.MAX])).with_dtype(DataType.DATE)]
+        [Series("d", Column[Int64]([Int64.max])).with_dtype(DataType.DATE)]
     )
     var actual = source.select(col("d").dt().weekday()).item(0, "d").int64()
     assert_true(
@@ -22,7 +22,7 @@ def test_extreme_date_calendar_fields_do_not_wrap_the_epoch_conversion() raises:
             Series(
                 "d",
                 Column[Int64](
-                    [Int64.MAX - 719468, Int64.MAX - 719467, Int64.MAX]
+                    [Int64.max - 719468, Int64.max - 719467, Int64.max]
                 ),
             ).with_dtype(DataType.DATE)
         ]
@@ -60,10 +60,10 @@ def full_date_fixture() raises -> DataFrame:
 
     var raw: List[Int64] = [
         0,  # Keep a nonzero bitmap offset while retaining both endpoints.
-        Int64.MIN,
-        Int64.MIN + 1,
-        Int64.MIN + 146096,
-        Int64.MIN + 719468,
+        Int64.min,
+        Int64.min + 1,
+        Int64.min + 146096,
+        Int64.min + 719468,
         -719469,
         -719468,
         -719467,
@@ -72,12 +72,12 @@ def full_date_fixture() raises -> DataFrame:
         0,
         1,
         146097,
-        Int64.MAX - 719468,
-        Int64.MAX - 719467,
-        Int64.MAX - 3,
-        Int64.MAX - 2,
-        Int64.MAX - 1,
-        Int64.MAX,
+        Int64.max - 719468,
+        Int64.max - 719467,
+        Int64.max - 3,
+        Int64.max - 2,
+        Int64.max - 1,
+        Int64.max,
     ]
     var state = UInt64(0x444154454649454C)
     for _ in range(512):
@@ -144,24 +144,24 @@ def _date_frame(day: Int64) raises -> DataFrame:
 def test_date_offsets_and_truncation_raise_when_the_result_leaves_int64() raises:
     # Pins the boundary the Metal calendar contracts follow (#939): a Date
     # result outside Int64 raises on the CPU instead of wrapping.
-    for day in List[Int64]([Int64.MAX - 1, Int64.MAX]):
+    for day in List[Int64]([Int64.max - 1, Int64.max]):
         for interval in List[String](["1mo", "1y"]):
             with assert_raises(contains="overflows Int64"):
                 _ = _date_frame(day).select(col("t").dt().offset_by(interval))
-    for day in List[Int64]([Int64.MIN, Int64.MIN + 1]):
+    for day in List[Int64]([Int64.min, Int64.min + 1]):
         for interval in List[String](["-1mo", "-1y"]):
             with assert_raises(contains="overflows Int64"):
                 _ = _date_frame(day).select(col("t").dt().offset_by(interval))
         with assert_raises(contains="overflows Int64"):
             _ = _date_frame(day).select(col("t").dt().truncate("1mo"))
-    for day in List[Int64]([Int64.MIN, Int64.MIN + 1, -719528, 0, Int64.MAX]):
+    for day in List[Int64]([Int64.min, Int64.min + 1, -719528, 0, Int64.max]):
         for interval in List[String](
             ["749999999999999999y", "-749999999999999999y"]
         ):
             with assert_raises(contains="overflows Int64"):
                 _ = _date_frame(day).select(col("t").dt().offset_by(interval))
     # The far ends still move toward the middle and truncate backwards.
-    var low = _date_frame(Int64.MIN).select(col("t").dt().offset_by("1mo"))
-    assert_true(low.item(0, "t").to_physical() > Int64.MIN)
-    var high = _date_frame(Int64.MAX).select(col("t").dt().truncate("1mo"))
-    assert_true(high.item(0, "t").to_physical() < Int64.MAX)
+    var low = _date_frame(Int64.min).select(col("t").dt().offset_by("1mo"))
+    assert_true(low.item(0, "t").to_physical() > Int64.min)
+    var high = _date_frame(Int64.max).select(col("t").dt().truncate("1mo"))
+    assert_true(high.item(0, "t").to_physical() < Int64.max)

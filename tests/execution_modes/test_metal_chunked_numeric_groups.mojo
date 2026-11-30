@@ -325,7 +325,7 @@ def test_large_shared_numeric_finish_owns_pages_through_worker_faults() raises:
                 var g = i % groups
                 keys.append(Int32((g * 7919) % groups - groups // 2))
                 wide.append(
-                    (Int64.MAX if i < groups else Int64(1)) if overflow
+                    (Int64.max if i < groups else Int64(1)) if overflow
                     and g == groups - 1 else Int64(g - 7001)
                 )
                 narrow.append(Int32(g % 13))

@@ -49,7 +49,7 @@ def _master(views: Bool, n: Int) raises -> Series:
         valid.append(present)
         if views:
             if present:
-                builder.append(StringSlice(seed[row % 16]))
+                builder.append(StringSpan(seed[row % 16]))
             else:
                 builder.append_null()
     if views:
@@ -74,7 +74,7 @@ def _source(mode: Int, n: Int, offset: Int) raises -> Series:
 
 
 def _expected(op: Int, pattern: String, offset: Int, n: Int) raises -> Series:
-    var flags = List[Bool](length=16, fill=False)
+    var flags: List[Bool]
     if pattern == "":
         flags = List[Bool](length=16, fill=True)
     elif pattern == "a.*[":

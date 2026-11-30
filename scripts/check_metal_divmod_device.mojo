@@ -56,8 +56,8 @@ def main() raises:
             expected.append(0)
     var state = UInt64(70031)
     for tag in range(2):
-        var smallest = Int64(Int32.MIN) if tag == 0 else Int64.MIN
-        var largest = Int64(Int32.MAX) if tag == 0 else Int64.MAX
+        var smallest = Int64(Int32.min) if tag == 0 else Int64.min
+        var largest = Int64(Int32.max) if tag == 0 else Int64.max
         for i in range(4096):
             state = state * 6364136223846793005 + 1442695040888963407
             var a = bitcast[DType.int64](state)
@@ -96,7 +96,7 @@ def main() raises:
     var types = ctx.enqueue_create_buffer[DType.uint32](n)
     var operations = ctx.enqueue_create_buffer[DType.int32](n)
     var output = ctx.enqueue_create_buffer[DType.uint64](n * 3)
-    var actual = List[UInt64](length=n * 3, fill=UInt64.MAX)
+    var actual = List[UInt64](length=n * 3, fill=UInt64.max)
     ctx.enqueue_copy(a, left.unsafe_ptr())
     ctx.enqueue_copy(b, right.unsafe_ptr())
     ctx.enqueue_copy(types, tags.unsafe_ptr())

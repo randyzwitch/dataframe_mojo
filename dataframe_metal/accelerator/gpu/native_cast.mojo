@@ -64,6 +64,6 @@ def native_cast_bits(
         return float32_integer_bits(UInt32(bits), target == 0)
     if target == 0:
         var value = bitcast[DType.int64](bits)
-        if value < Int64(Int32.MIN) or value > Int64(Int32.MAX):
+        if value < Int64(Int32.min) or value > Int64(Int32.max):
             return (UInt64(0), True)
     return (bits, False)

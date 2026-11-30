@@ -251,10 +251,10 @@ def _int_partition(
 
 def test_integer_state_merge_defers_overflow_until_exact_finalization() raises:
     var cases: List[List[Int64]] = [
-        [Int64.MAX, Int64.MAX, -Int64.MAX, -Int64.MAX, 7, Int64.MIN],
-        [Int64.MIN, Int64.MIN, Int64.MAX, Int64.MAX, 2, Int64.MAX],
-        [Int64.MAX, 1],
-        [Int64.MIN, -1],
+        [Int64.max, Int64.max, -Int64.max, -Int64.max, 7, Int64.min],
+        [Int64.min, Int64.min, Int64.max, Int64.max, 2, Int64.max],
+        [Int64.max, 1],
+        [Int64.min, -1],
         [],
     ]
     for values in cases:
@@ -286,17 +286,17 @@ def test_integer_state_merge_defers_overflow_until_exact_finalization() raises:
                     for state in [left.copy(), right.copy(), reverse.copy()]:
                         assert_equal(state.total, total)
                         assert_equal(state.count, count)
-                        if total > Int128(Int64.MAX) or total < Int128(
-                            Int64.MIN
+                        if total > Int128(Int64.max) or total < Int128(
+                            Int64.min
                         ):
                             with assert_raises():
                                 _ = state.value()
                         else:
                             assert_equal(state.value(), Int64(total))
     var wide = IntSumState()
-    wide.add_wide(Int128(UInt64.MAX))
-    wide.add_wide(Int128(UInt64.MAX))
-    assert_equal(wide.total, Int128(UInt64.MAX) * 2)
+    wide.add_wide(Int128(UInt64.max))
+    wide.add_wide(Int128(UInt64.max))
+    assert_equal(wide.total, Int128(UInt64.max) * 2)
     assert_equal(wide.count, Int64(2))
     with assert_raises():
         _ = wide.value()

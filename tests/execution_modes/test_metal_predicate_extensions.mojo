@@ -324,8 +324,8 @@ def test_metal_column_comparisons_boundaries_masks_chunks_and_ieee() raises:
 
     var runtime = require_metal()
     for kind in range(3):
-        var low = Int64(Int32.MIN) if kind == 0 else Int64.MIN
-        var high = Int64(Int32.MAX) if kind == 0 else Int64.MAX
+        var low = Int64(Int32.min) if kind == 0 else Int64.min
+        var high = Int64(Int32.max) if kind == 0 else Int64.max
         var av = List[Int64]([low, high, -1, 0, 1, 2, 3, 0])
         var bv = List[Int64]([low, high - 1, 0, -1, 1, 1, 4, 0])
         var valid_a = List[Bool](

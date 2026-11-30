@@ -613,7 +613,7 @@ def _fold_ascii(text: String) -> String:
     var bytes = List[UInt8](capacity=text.byte_length())
     for byte in text.as_bytes():
         bytes.append(byte | 32 if byte >= 65 and byte <= 90 else byte)
-    return String(StringSlice(unsafe_from_utf8=Span(bytes)))
+    return String(StringSpan(unsafe_from_utf8=Span(bytes)))
 
 
 def _contains_any(column: StringColumn, automaton: _Automaton) raises -> Series:
@@ -758,7 +758,7 @@ def _to_integer(column: StringColumn, base: Int, strict: Bool) raises -> Series:
                 ok = False
         if not ok:
             if failures == 0:
-                first_failure = String(StringSlice(unsafe_from_utf8=row))
+                first_failure = String(StringSpan(unsafe_from_utf8=row))
             failures += 1
             _clear_bit(bits, i, n)
             continue
@@ -818,7 +818,7 @@ def _automaton_chunks_host(input: Series) -> Bool:
         var count = len(column)
         # Physical empty arrays retain the legacy merge path. Public
         # _from_chunks already discards empty construction pieces.
-        if offset < 0 or count <= 0 or count > Int.MAX - total:
+        if offset < 0 or count <= 0 or count > Int.max - total:
             return False
         total += count
         if chunks.ends[piece] != total:

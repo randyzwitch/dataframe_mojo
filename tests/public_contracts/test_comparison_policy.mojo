@@ -30,7 +30,7 @@ def test_extended_comparator_reads_payloads_and_nested_children() raises:
         DataFrame([Series("x", Column[Int8]([2]))]),
     )
     reject_change(
-        DataFrame([Series("x", Column[UInt64]([UInt64.MAX]))]),
+        DataFrame([Series("x", Column[UInt64]([UInt64.max]))]),
         DataFrame([Series("x", Column[UInt64]([0]))]),
     )
     reject_change(

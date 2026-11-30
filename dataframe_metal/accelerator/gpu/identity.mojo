@@ -124,7 +124,7 @@ def _memory_headroom(total: Int) raises -> Int:
         var free = UInt64(UInt32(statistics[0]))
         var inactive = UInt64(UInt32(statistics[1]))
         var pages = free + inactive
-        if pages > UInt64(Int.MAX) // page:
+        if pages > UInt64(Int.max) // page:
             return total
         return min(total, Int(pages * page))
 
@@ -154,7 +154,7 @@ def _metal_hardware(device: Int) raises -> HardwareFacts:
     var model = _sysctl_string("hw.model")
     var chip = _sysctl_string("machdep.cpu.brand_string")
     var total = _sysctl_integer("hw.memsize")
-    if total > UInt64(Int.MAX):
+    if total > UInt64(Int.max):
         raise Error("Apple physical memory exceeds supported allocation range")
     var power = _power_state()
     var device_key = (

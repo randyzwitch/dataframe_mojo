@@ -806,8 +806,8 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
     # Float64 oracle cannot represent; typed unsigned tolerances must retain it.
     for unsigned in [False, True]:
         var key = Series(
-            "k", Column[UInt64]([0, UInt64.MAX])
-        ) if unsigned else Series("k", Column[Int64]([Int64.MIN, Int64.MAX]))
+            "k", Column[UInt64]([0, UInt64.max])
+        ) if unsigned else Series("k", Column[Int64]([Int64.min, Int64.max]))
         var low = DataFrame([key.slice(0, 1), Series("p", Column[Int64]([10]))])
         var high = DataFrame(
             [key.slice(1, 1), Series("p", Column[Int64]([20]))]
@@ -823,7 +823,7 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
                         [0],
                         "nearest" if nearest else "forward",
                         exact,
-                        AnyValue(UInt64.MAX),
+                        AnyValue(UInt64.max),
                     )
                     _check(
                         h,
@@ -831,7 +831,7 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
                         [0],
                         "nearest" if nearest else "backward",
                         exact,
-                        AnyValue(UInt64.MAX),
+                        AnyValue(UInt64.max),
                     )
                     _check(
                         l,
@@ -839,7 +839,7 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
                         [-1],
                         "nearest" if nearest else "forward",
                         exact,
-                        AnyValue(UInt64.MAX - 1),
+                        AnyValue(UInt64.max - 1),
                     )
                     _check(
                         h,
@@ -847,7 +847,7 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
                         [-1],
                         "nearest" if nearest else "backward",
                         exact,
-                        AnyValue(UInt64.MAX - 1),
+                        AnyValue(UInt64.max - 1),
                     )
     for dtype in [
         DataType.DATE,

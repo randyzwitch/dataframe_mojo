@@ -192,7 +192,7 @@ def test_metal_conditional_normalization_preserves_eager_checked_definitions() r
     var frame = DataFrame(
         [
             Series("p", Column[Int32]([0, 1])),
-            Series("v", Column[Int32]([Int32.MAX, 3])),
+            Series("v", Column[Int32]([Int32.max, 3])),
         ]
     )
     var value = when(col("p") > 0).then(col("v") + 1).otherwise(0)
@@ -334,8 +334,8 @@ def test_metal_conditionals_checked_faults_only_in_selected_branches() raises:
     var runtime = require_metal()
     for kind in range(2):
         var v = Series(
-            "v", Column[Int32]([Int32.MAX, 3])
-        ) if kind == 0 else Series("v", Column[Int64]([Int64.MAX, 3]))
+            "v", Column[Int32]([Int32.max, 3])
+        ) if kind == 0 else Series("v", Column[Int64]([Int64.max, 3]))
         var frame = DataFrame([v^, Series("p", Column[Int32]([0, 1]))])
         var safe = when(col("p") > 0).then(col("v") + 1).otherwise(0)
         var query = frame.lazy().select_exprs(
@@ -423,7 +423,7 @@ def test_metal_conditional_constants_limits_and_ninth_predicate_binding() raises
         )
     )
     var deep = col("v0")
-    for i in range(7):
+    for _ in range(7):
         deep = col("v1") + deep
     assert_true(
         Bool(
@@ -511,8 +511,8 @@ def test_metal_conditional_four_values_eight_inputs_ninth_predicate_and_group_ke
                     for field in range(4):
                         var total = Int64(0)
                         var count = Int64(0)
-                        var lo = Int64.MAX
-                        var hi = Int64.MIN
+                        var lo = Int64.max
+                        var hi = Int64.min
                         for row in range(1, 5):
                             if grouped and (row - 1) % 2 != group:
                                 continue

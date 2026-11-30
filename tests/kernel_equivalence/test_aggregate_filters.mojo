@@ -57,13 +57,13 @@ def frame(rows: Int = ROWS) raises -> DataFrame:
         p.append(keep)
         p_valid.append(dead or row % 23 != 7)
         var kept = keep and (dead or row % 23 != 7)
-        big.append(Int64(row % 10) if kept else Int64.MAX)
+        big.append(Int64(row % 10) if kept else Int64.max)
     return DataFrame(
         [
             Series("k", Column[String](k^)),
-            Series("g", Column[Int64](g^, g_valid^)),
-            Series("x", Column[Int64](x^, x_valid^)),
-            Series("p", Column[Bool](p^, p_valid^)),
+            Series("g", Column[Int64](g^, g_valid)),
+            Series("x", Column[Int64](x^, x_valid)),
+            Series("p", Column[Bool](p^, p_valid)),
             Series("big", Column[Int64](big^)),
         ]
     )

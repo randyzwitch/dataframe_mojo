@@ -511,8 +511,8 @@ def _column_bounds[
     var all_valid = column.null_count() == 0
     var aligned = column._offset % 8 == 0
     var weights = SIMD[DType.uint8, 8](1, 2, 4, 8, 16, 32, 64, 128)
-    var least = SIMD[DType.int64, 8](Int64.MAX)
-    var most = SIMD[DType.int64, 8](Int64.MIN)
+    var least = SIMD[DType.int64, 8](Int64.max)
+    var most = SIMD[DType.int64, 8](Int64.min)
     var any = all_valid and n >= 8
     var i = 0
     while i + 8 <= n:
@@ -534,10 +534,10 @@ def _column_bounds[
                 ) if aligned else _valid_lanes(bits, column._offset + i)
                 any = any or valid.reduce_or()
                 least = min(
-                    least, valid.select(v, SIMD[DType.int64, 8](Int64.MAX))
+                    least, valid.select(v, SIMD[DType.int64, 8](Int64.max))
                 )
                 most = max(
-                    most, valid.select(v, SIMD[DType.int64, 8](Int64.MIN))
+                    most, valid.select(v, SIMD[DType.int64, 8](Int64.min))
                 )
         i += 8
     var smallest = least.reduce_min()
@@ -569,8 +569,8 @@ def _window_bounds(series: Series) -> Optional[Tuple[Int64, Int64]]:
     statistics of the vectors it touches (vectors it covers only in part
     widen them, never narrow them), or exact when a buffer has none; None
     when it has no valid value."""
-    var least = Int64.MAX
-    var most = Int64.MIN
+    var least = Int64.max
+    var most = Int64.min
     for part in series.chunks():
         var found = _zoned_bounds(part)
         if found[0]:
@@ -585,12 +585,12 @@ def _zoned_bounds(part: Series) -> Tuple[Bool, Int64, Int64]:
     """An unchunked integer window's bounds, from its buffer's statistics
     when it has them, else from its rows."""
     if len(part) == 0:
-        return (False, Int64.MAX, Int64.MIN)
+        return (False, Int64.max, Int64.min)
     var stats = series_statistics(part)
     if stats and stats.value().stats_type == NUMERIC_STATS:
         ref found = stats.value()
         if not found.has_min_max:
-            return (False, Int64.MAX, Int64.MIN)
+            return (False, Int64.max, Int64.min)
         return (True, Int64(found.int_min), Int64(found.int_max))
     if part.dtype().physical() == DataType.INT64:
         return _column_bounds(part._data[Column[Int64]])
@@ -2489,7 +2489,7 @@ struct _ChunkRunner(Movable):
                 # The table's rows hold values, not the field's Arrow
                 # metadata: the gathered column is the build column's field.
                 gathered._field_metadata = column._field_metadata
-                result.handles.append(self.arena.add(gathered^))
+                result.handles.append(self.arena.add(gathered))
                 result.starts.append(0)
                 result.lists.append(-1)
         if result.width() != output.width():
@@ -2541,7 +2541,7 @@ struct _ChunkRunner(Movable):
                 var gathered = self.arena.columns[handles[i]].take_or_null(
                     picked
                 )
-                result.handles.append(self.arena.add(gathered^))
+                result.handles.append(self.arena.add(gathered))
                 result.starts.append(0)
                 result.lists.append(-1)
 
@@ -3570,7 +3570,7 @@ def _merged_mask(
             while pos < length:
                 var n = min(64, length - pos)
                 var word = (
-                    UInt64.MAX if n == 64 else (UInt64(1) << UInt64(n)) - 1
+                    UInt64.max if n == 64 else (UInt64(1) << UInt64(n)) - 1
                 )
                 _or_bits_at(bits, count, low + pos, word)
                 pos += n

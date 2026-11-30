@@ -11,8 +11,8 @@ from dataframe.time.temporal import (
 
 def test_checked_int64_operations_keep_numeric_and_temporal_error_policies() raises:
     var values: List[Int64] = [
-        Int64.MIN,
-        Int64.MIN + 1,
+        Int64.min,
+        Int64.min + 1,
         -4611686018427387904,
         -3037000500,
         -3037000499,
@@ -24,8 +24,8 @@ def test_checked_int64_operations_keep_numeric_and_temporal_error_policies() rai
         3037000499,
         3037000500,
         4611686018427387904,
-        Int64.MAX - 1,
-        Int64.MAX,
+        Int64.max - 1,
+        Int64.max,
     ]
     var messages: List[String] = [
         "Int64 sum overflow",
@@ -41,8 +41,8 @@ def test_checked_int64_operations_keep_numeric_and_temporal_error_policies() rai
                     == 1 else Int128(a) * Int128(b)
                 )
                 var overflow = expected < Int128(
-                    Int64.MIN
-                ) or expected > Int128(Int64.MAX)
+                    Int64.min
+                ) or expected > Int128(Int64.max)
                 for temporal in [False, True]:
                     var message = String()
                     var result = Int64(0)

@@ -62,7 +62,7 @@ def group_dictionary_domain(
         return (shared.take(), DictionaryCodeMap())
     # The device's first-occurrence ticket and dense/sparse encodings have
     # fixed limits. Other physical plans may handle inputs outside them.
-    if not len(source) or len(source) >= Int(Int32.MAX):
+    if not len(source) or len(source) >= Int(Int32.max):
         return None
     var common = CategoricalDictionary()
     var ids = Dict[String, UInt32]()
@@ -78,13 +78,13 @@ def group_dictionary_domain(
             descriptor = known[identity]
         else:
             var offset = len(maps.values)
-            if offset + len(local[]) >= Int(UInt32.MAX):
+            if offset + len(local[]) >= Int(UInt32.max):
                 return None
             var direct = True
             for code in range(len(local[])):
                 var label = String(local[].get(code))
-                var mapped = ids.get(label, UInt32.MAX)
-                if mapped == UInt32.MAX:
+                var mapped = ids.get(label, UInt32.max)
+                if mapped == UInt32.max:
                     if len(common) + 1 >= GENERAL_GROUP_LIMIT:
                         return None
                     mapped = UInt32(len(common))

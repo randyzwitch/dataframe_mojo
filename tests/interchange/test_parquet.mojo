@@ -340,7 +340,7 @@ def assert_typed_rows(frame: DataFrame) raises:
     assert_equal(frame.width(), 13)
     assert_equal(frame.item(0, "i").int8(), Int8(-2))
     assert_equal(frame.item(2, "i").int8(), Int8(7))
-    assert_equal(frame.item(0, "u").uint64(), UInt64.MAX)
+    assert_equal(frame.item(0, "u").uint64(), UInt64.max)
     assert_equal(frame.item(2, "u").uint64(), UInt64(0))
     assert_equal(frame.item(0, "f").float32(), Float32(1.25))
     assert_equal(frame.item(2, "f").float32(), Float32(-2.5))

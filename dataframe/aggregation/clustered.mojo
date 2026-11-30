@@ -58,7 +58,7 @@ comptime SLOT_CURSOR_BITS = (HOTKEYS_LOG2 + 1) + SLOT_GRP_BITS
 comptime SLOT_GID_BITS = 64 - (SLOT_GRP_BITS + SLOT_CURSOR_BITS)
 comptime MAX_GID_COUNT = 1 << SLOT_GID_BITS
 comptime GID_HIGH_MASK = ~UInt64(MAX_GID_COUNT - 1)
-comptime FREE_SLOT = UInt64.MAX
+comptime FREE_SLOT = UInt64.max
 comptime _HALF_VEC = _BATCH // 2
 comptime _MAX_HOT_PER_CURSOR = MAX_HOTKEYS // 2
 comptime _SLICE_HALF_VECS = _MAX_HOT_PER_CURSOR + 1
@@ -246,7 +246,7 @@ struct ClusteredAggrState(Movable):
             self.backoff = 1
             return True
         self.skipped = self.backoff
-        self.backoff = min(Int.MAX // 2, self.backoff) * 2
+        self.backoff = min(Int.max // 2, self.backoff) * 2
         return False
 
     # Steps of `_try_clustered`.

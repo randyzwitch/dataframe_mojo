@@ -56,7 +56,7 @@ def native_numeric_layout(
         or len(plan.keys.names) != 1
         or plan.key_dtype != DataType.INT32
         or frame.height() == 0
-        or frame.height() >= Int(Int32.MAX)
+        or frame.height() >= Int(Int32.max)
     ):
         return NUMERIC_DEFAULT
     ref fields = plan.selected.bundle.fields
@@ -202,7 +202,7 @@ def finish_numeric_groups(
             var parts = List[Series](capacity=workers)
             for w in range(workers):
                 parts.append(jobs[w].columns.pop(0))
-            answer.append(Series._from_chunks(parts^).rechunk())
+            answer.append(Series._from_chunks(parts).rechunk())
     return DataFrame(answer^)
 
 
@@ -253,7 +253,7 @@ def _scan(
         var host_rows = List[UInt32]()
         var host_states = List[UInt32]()
         if not shared_output:
-            host_first = List[UInt32](length=layout.capacity, fill=UInt32.MAX)
+            host_first = List[UInt32](length=layout.capacity, fill=UInt32.max)
             host_rows = List[UInt32](length=layout.capacity, fill=0)
             host_states = List[UInt32](length=state_words, fill=0)
         var control = List[UInt32](length=GROUP_CONTROL_WORDS, fill=0)
@@ -266,7 +266,7 @@ def _scan(
                 ),
                 UInt32(0),
             )
-            ctx.enqueue_memset(first, UInt32.MAX)
+            ctx.enqueue_memset(first, UInt32.max)
             ctx.enqueue_function[initialize_group_states](
                 states,
                 UInt32(state_words),
@@ -412,7 +412,7 @@ def scan_chunked_numeric(
         var capacity = sample_group_tuples(frame, plan.keys.names).capacity()
         timings.upload_ns += Int(perf_counter_ns()) - started
         var answer: NumericGroupPartials
-        for attempt in range(2):
+        for _ in range(2):
             var layout = GroupLayout(capacity, len(fields), 1, True)
             try:
                 answer = _scan(

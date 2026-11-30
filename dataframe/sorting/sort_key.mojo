@@ -357,10 +357,10 @@ def _encode_double(x: Float64) -> UInt64:
     if x == 0:
         return UInt64(1) << 63
     if x != x:
-        return UInt64.MAX
-    if x > Float64.MAX_FINITE:
-        return UInt64.MAX - 1
-    if x < -Float64.MAX_FINITE:
+        return UInt64.max
+    if x > Float64.max_finite:
+        return UInt64.max - 1
+    if x < -Float64.max_finite:
         return 0
     var buff = bitcast[DType.uint64](x)
     if buff < (UInt64(1) << 63):
@@ -374,10 +374,10 @@ def _encode_float(x: Float32) -> UInt32:
     if x == 0:
         return UInt32(1) << 31
     if x != x:
-        return UInt32.MAX
-    if x > Float32.MAX_FINITE:
-        return UInt32.MAX - 1
-    if x < -Float32.MAX_FINITE:
+        return UInt32.max
+    if x > Float32.max_finite:
+        return UInt32.max - 1
+    if x < -Float32.max_finite:
         return 0
     var buff = bitcast[DType.uint32](x)
     if (buff & (UInt32(1) << 31)) == 0:
@@ -405,7 +405,7 @@ def _encode_varchar(
     wraps."""
     var data = Int(bytes.unsafe_ptr())
     var n = len(bytes)
-    var mask = UInt64.MAX if flip else UInt64(0)
+    var mask = UInt64.max if flip else UInt64(0)
     var pos = 0
     while pos + 8 <= n:
         var word = Pointer[UInt64, MutAnyOrigin](
@@ -483,7 +483,7 @@ def _encode_numeric[
     comptime U = DType.uint64 if B == 64 else (
         DType.uint32 if B == 32 else (DType.uint16 if B == 16 else DType.uint8)
     )
-    var flip = Scalar[U].MAX if c.descending else Scalar[U](0)
+    var flip = Scalar[U].max if c.descending else Scalar[U](0)
     for i in range(count):
         var at = cursors[unsafe_offset=i]
         var row = first + i
@@ -506,7 +506,7 @@ def _encode_int128(
 ):
     var values = column.unsafe_values()
     var nulls = c.nulls and column.null_count() > 0
-    var flip = UInt64.MAX if c.descending else UInt64(0)
+    var flip = UInt64.max if c.descending else UInt64(0)
     for i in range(count):
         var at = cursors[unsafe_offset=i]
         var row = first + i
@@ -772,7 +772,7 @@ def _encode_vector_numeric[
     comptime U = DType.uint64 if B == 64 else (
         DType.uint32 if B == 32 else (DType.uint16 if B == 16 else DType.uint8)
     )
-    var flip = Scalar[U].MAX if c.descending else Scalar[U](0)
+    var flip = Scalar[U].max if c.descending else Scalar[U](0)
     for i in range(count):
         var at = cursors[unsafe_offset=i]
         var index = format.sel.get_index(_vector_row(first, rows, i))
@@ -839,7 +839,7 @@ def _encode_vector(
         return
     if format.physical == PHYSICAL_INT128:
         var values = format.values[DType.int128]()
-        var flip = UInt64.MAX if c.descending else UInt64(0)
+        var flip = UInt64.max if c.descending else UInt64(0)
         for i in range(count):
             var at = cursors[unsafe_offset=i]
             var index = format.sel.get_index(_vector_row(first, rows, i))

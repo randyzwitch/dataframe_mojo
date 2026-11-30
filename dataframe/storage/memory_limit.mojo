@@ -56,7 +56,7 @@ comptime _SC_PHYS_PAGES = 85
 
 # The limit while unset (computed on first use) and when there is none.
 comptime _UNSET = Int64(-1)
-comptime UNLIMITED = Int64.MAX
+comptime UNLIMITED = Int64.max
 
 # The share of available memory the default limit allows, in percent.
 comptime DEFAULT_LIMIT_PERCENT = 80
@@ -186,7 +186,7 @@ def memory_usage() -> Int:
 
 
 def memory_limit() -> Int:
-    """The memory limit in bytes (`Int64.MAX` when there is none): the
+    """The memory limit in bytes (`Int64.max` when there is none): the
     last `set_memory_limit`, else `DATAFRAME_MEMORY_LIMIT`, else 80% of
     the memory available to the process: physical memory, or the memory
     limit of the control group it runs in when that is lower."""
@@ -346,7 +346,7 @@ def _parse_bytes_value(text: String) -> Int:
     for b in text.as_bytes():
         var c = Int(b)
         if c >= 48 and c <= 57:
-            if value > (Int(Int64.MAX) - 9) // 10:
+            if value > (Int(Int64.max) - 9) // 10:
                 return 0
             value = 10 * value + c - 48
             digits += 1

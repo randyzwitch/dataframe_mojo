@@ -40,7 +40,7 @@ def test_chunked_integer_unary_masks_use_global_rows_and_hide_overflow() raises:
     var source = Series(
         "x",
         Column[Int64](
-            [9, 9, 9, -1, 2, Int64.MIN, -4, 5, -6, 7, -8, 9, 9],
+            [9, 9, 9, -1, 2, Int64.min, -4, 5, -6, 7, -8, 9, 9],
             [
                 True,
                 True,
@@ -444,7 +444,7 @@ def test_chunked_float_simd_tails_preserve_unary_edges() raises:
 
 
 def _integer_errors[D: DType]() raises:
-    var poison = Scalar[D].MIN if D.is_signed() else Scalar[D](1)
+    var poison = Scalar[D].min if D.is_signed() else Scalar[D](1)
     var input = Series._from_chunks(
         [
             Series("x", Column[Scalar[D]]([0, 0, 0])),
@@ -484,7 +484,7 @@ def test_chunked_integer_math_converts_signed_and_large_unsigned_values() raises
     var unsigned = Series._from_chunks(
         [
             Series("x", Column[UInt64]([0, 1])),
-            Series("x", Column[UInt64]([UInt64.MAX, UInt64.MAX - 1])),
+            Series("x", Column[UInt64]([UInt64.max, UInt64.max - 1])),
         ]
     )
     for input in [signed^, unsigned^]:
