@@ -2,7 +2,7 @@
 from std.memory import bitcast
 from dataframe import DataFrame, DataType, LazyFrame
 from dataframe.binding import bind
-from dataframe.expr import COL, N_UNIQUE, DROP_NULLS
+from dataframe.expr import COL, N_UNIQUE, DROP_NULLS, SUM, LEN
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT, AGG
 from .ordered_plan import ordered_tag
 from .group_keys import GroupKeys, compile_group_keys
@@ -26,6 +26,8 @@ struct DistinctOutput(Copyable, Movable):
     var name: String
     var field: Int
     var ignore_nulls: Bool
+    var op: Int
+    var min_count: Int
 
 
 @fieldwise_init
@@ -35,6 +37,11 @@ struct DistinctPlan(Copyable, Movable):
     var inputs: List[String]
     var predicate: PredicateProgram
     var keys: Optional[GroupKeys]
+    var sums: List[DistinctField]
+    var needs_rows: Bool
+
+    def aggregate_stride(self) -> Int:
+        return Int(self.needs_rows) + 4 * len(self.sums)
 
 
 def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
@@ -52,7 +59,21 @@ def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
         keys = compile_group_keys(root.group_keys(), frame)
         if not keys:
             return None
+    # Other grouped reducers also offer SUM and LEN. Claim this family only
+    # when a projection requests an exact distinct set.
+    var has_distinct = False
+    for expression in root.exprs:
+        if (
+            expression._nodes
+            and expression._nodes[len(expression._nodes) - 1].op == N_UNIQUE
+        ):
+            has_distinct = True
+            break
+    if not has_distinct:
+        return None
     var fields = List[DistinctField]()
+    var sums = List[DistinctField]()
+    var needs_rows = False
     var outputs = List[DistinctOutput]()
     var inputs = List[String]()
     var names = List[String]()
@@ -65,7 +86,8 @@ def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
         if (
             value.op != COL
             or value.text not in frame.columns()
-            or aggregate.op != N_UNIQUE
+            or aggregate.op not in [N_UNIQUE, SUM, LEN]
+            or (aggregate.op != N_UNIQUE and (n != 2 or root.kind != AGG))
             or aggregate.left != n - 2
             or aggregate.right >= 0
             or aggregate.extra >= 0
@@ -87,29 +109,36 @@ def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
             ):
                 return None
         var dtype = frame.column(value.text).dtype()
-        if ordered_tag(dtype) < 0:
-            return None
         try:
             _ = bind(expression, frame._columns, fuse=False)
         except:
             return None
         var field = -1
-        for i in range(len(fields)):
-            if fields[i].column == value.text:
-                field = i
-        if field < 0:
-            if len(fields) == 4:
-                return None
-            field = len(fields)
-            fields.append(DistinctField(value.text.copy(), dtype))
-            inputs.append(value.text.copy())
+        if aggregate.op == LEN:
+            needs_rows = True
+        else:
+            if aggregate.op == SUM:
+                if dtype != DataType.INT32 and dtype != DataType.INT64:
+                    return None
+                field = _intern_field(sums, value.text, dtype)
+            else:
+                if ordered_tag(dtype) < 0:
+                    return None
+                field = _intern_field(fields, value.text, dtype)
+                if field >= 4:
+                    return None
+            if value.text not in inputs:
+                inputs.append(value.text.copy())
         outputs.append(
             DistinctOutput(
-                expression._name.copy(), field, drop or Bool(aggregate.integer)
+                expression._name.copy(),
+                field,
+                (drop or Bool(aggregate.integer)) if aggregate.op
+                == N_UNIQUE else False,
+                aggregate.op,
+                aggregate.min_count,
             )
         )
-    if not outputs:
-        return None
     var clauses = List[PredicateClause]()
     var code = List[Int]()
     for i in range(1, size):
@@ -135,7 +164,9 @@ def plan_distinct(region: LazyFrame) raises -> Optional[DistinctPlan]:
     var predicate = PredicateProgram(clauses^, truth^, List[Int]())
     if not bind_predicate_inputs(predicate, inputs):
         return None
-    return DistinctPlan(fields^, outputs^, inputs^, predicate^, keys^)
+    return DistinctPlan(
+        fields^, outputs^, inputs^, predicate^, keys^, sums^, needs_rows
+    )
 
 
 def chunked_distinct(plan: DistinctPlan, frame: DataFrame) raises -> Bool:
@@ -148,11 +179,16 @@ def chunked_distinct(plan: DistinctPlan, frame: DataFrame) raises -> Bool:
         or len(plan.keys.value().dtypes) != 1
         or plan.keys.value().dtypes[0] != DataType.INT32
         or len(plan.fields) != 1
+        or len(plan.sums) > 1
         or plan.predicate.clauses
     ):
         return False
     var key = frame.column(plan.keys.value().names[0])
     var value = frame.column(plan.fields[0].column)
+    if plan.sums:
+        var summed = frame.column(plan.sums[0].column)
+        if summed.is_chunked() and not single_native_span(summed):
+            return True
     return (key.is_chunked() and not single_native_span(key)) or (
         value.is_chunked() and not single_native_span(value)
     )
@@ -166,10 +202,23 @@ def distinct_key(plan: DistinctPlan) -> String:
             if plan.inputs[i] == field.column:
                 slot = i
         result += ":input" + String(slot) + ":" + field.dtype.name()
+    for field in plan.sums:
+        var slot = -1
+        for i in range(len(plan.inputs)):
+            if plan.inputs[i] == field.column:
+                slot = i
+        result += ":sum" + String(slot) + ":" + field.dtype.name()
     if plan.keys:
         for dtype in plan.keys.value().dtypes:
             result += ":key:" + dtype.name()
     for output in plan.outputs:
+        if output.op != N_UNIQUE:
+            result += (
+                ":op"
+                + String(output.op)
+                + ":min_count"
+                + String(output.min_count)
+            )
         result += (
             ":out"
             + String(output.field)
@@ -211,3 +260,14 @@ def distinct_key(plan: DistinctPlan) -> String:
     for word in program.truth:
         result += ":t" + String(word)
     return result^
+
+
+def _intern_field(
+    mut fields: List[DistinctField], name: String, dtype: DataType
+) -> Int:
+    for i in range(len(fields)):
+        if fields[i].column == name:
+            return i
+    var slot = len(fields)
+    fields.append(DistinctField(name.copy(), dtype))
+    return slot

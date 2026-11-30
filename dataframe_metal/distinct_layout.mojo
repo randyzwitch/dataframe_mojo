@@ -5,11 +5,23 @@ comptime MAX_DISTINCT_VALUES = MAX_DISTINCT_CAPACITY // 2
 comptime MAX_DISTINCT_PROBES = 512
 
 
-@fieldwise_init
 struct DistinctLayout(Copyable, Movable):
     var capacity: Int
     var fields: Int
     var unique_capacity: Int
+    var aggregate_stride: Int
+
+    def __init__(
+        out self,
+        capacity: Int,
+        fields: Int,
+        unique_capacity: Int,
+        aggregate_stride: Int = 0,
+    ):
+        self.capacity = capacity
+        self.fields = fields
+        self.unique_capacity = unique_capacity
+        self.aggregate_stride = aggregate_stride
 
     @always_inline
     def table_offset(self) -> Int:
@@ -32,8 +44,12 @@ struct DistinctLayout(Copyable, Movable):
         return self.nulls_offset() + self.capacity * self.fields
 
     @always_inline
-    def words(self) -> Int:
+    def aggregate_offset(self) -> Int:
         return self.unique_offset() + self.unique_capacity * self.fields
+
+    @always_inline
+    def words(self) -> Int:
+        return self.aggregate_offset() + self.aggregate_stride * self.capacity
 
     def check(self) raises:
         if (

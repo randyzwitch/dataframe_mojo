@@ -7,11 +7,11 @@ from ...distinct_layout import (
     DISTINCT_CAPACITY_FAULT,
     MAX_DISTINCT_PROBES,
 )
-from .multi_reduce import Bytes
+from .multi_reduce import Bytes, read_integer
 from .compound_predicate import _pointer, predicate_matches
 from .filter_sum import _valid
 from .group_tuple_hash import claim_tuple, tuple_hash, tuple_equal
-from .group_hash import NO_GROUP
+from .group_hash import NO_GROUP, atomic_add_signed96
 from .group_state import atomic_or
 from .ordered_value import ordered_bits
 from .distinct_value import distinct_hash, distinct_same
@@ -25,6 +25,7 @@ def distinct_layout(
         Int(metadata[unsafe_offset=3]),
         Int(metadata[unsafe_offset=2]),
         Int(metadata[unsafe_offset=6]),
+        Int(metadata[unsafe_offset=9]),
     )
 
 
@@ -34,6 +35,22 @@ def distinct_valid(bits: Bytes, descriptor: UInt64, row: Int) -> Bool:
         _valid(bits, UInt32(descriptor), row) if (descriptor >> 32)
         & 1 else True
     )
+
+
+@always_inline
+def add_distinct_sum(
+    state: Pointer[UInt32, MutUntrackedOrigin],
+    values: Bytes,
+    bits: Bytes,
+    descriptor: UInt64,
+    row: Int,
+):
+    if distinct_valid(bits, descriptor, row):
+        _ = Atomic[UInt32].fetch_add(state, UInt32(1))
+        atomic_add_signed96(
+            state.unsafe_offset(1),
+            read_integer(values, UInt32(descriptor >> 33), row),
+        )
 
 
 def initialize_distinct(
@@ -129,7 +146,9 @@ def insert_distinct(
     atomic_or(scratch.unsafe_offset(1), DISTINCT_CAPACITY_FAULT)
 
 
-def distinct_partials(
+def distinct_partials[
+    mixed: Bool
+](
     v0: Bytes,
     v1: Bytes,
     v2: Bytes,
@@ -215,6 +234,37 @@ def distinct_partials(
                         ),
                         UInt32(row),
                     )
+                comptime if mixed:
+                    var aggregate = scratch.unsafe_offset(
+                        layout.aggregate_offset()
+                        + Int(group) * layout.aggregate_stride
+                    )
+                    var needs_rows = Int(metadata[unsafe_offset=8])
+                    if needs_rows:
+                        _ = Atomic[UInt32].fetch_add(aggregate, UInt32(1))
+                    for i in range(Int(metadata[unsafe_offset=7])):
+                        var at = 16 + 2 * (layout.fields + i)
+                        var input = Int(metadata[unsafe_offset=at])
+                        add_distinct_sum(
+                            aggregate.unsafe_offset(needs_rows + 4 * i),
+                            _pointer(
+                                input, v0, v1, v2, v3, v4, v5, v6, v7, predicate
+                            ),
+                            _pointer(
+                                input,
+                                b0,
+                                b1,
+                                b2,
+                                b3,
+                                b4,
+                                b5,
+                                b6,
+                                b7,
+                                predicate_bits,
+                            ),
+                            metadata[unsafe_offset=at + 1],
+                            row,
+                        )
                 for field in range(layout.fields):
                     var at = 16 + field * 2
                     var input = Int(metadata[unsafe_offset=at])

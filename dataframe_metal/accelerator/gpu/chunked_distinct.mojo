@@ -2,7 +2,7 @@
 from std.atomic import Atomic
 from std.memory import Pointer
 from max.gpu import global_idx
-from .distinct_reduce import distinct_valid
+from .distinct_reduce import distinct_valid, add_distinct_sum
 from .distinct_value import distinct_canonical, distinct_hash
 from .group_hash import NO_GROUP
 from .group_state import atomic_or
@@ -39,6 +39,44 @@ def chunked_distinct_partials(
     capacity: UInt32,
     scratch: Words,
 ):
+    scan_distinct[False](
+        keys,
+        key_bits,
+        values,
+        value_bits,
+        key_descriptor,
+        value_descriptor,
+        base,
+        length,
+        groups,
+        capacity,
+        scratch,
+        keys,
+        key_bits,
+        key_descriptor,
+        0,
+    )
+
+
+def scan_distinct[
+    mixed: Bool
+](
+    keys: Bytes,
+    key_bits: Bytes,
+    values: Bytes,
+    value_bits: Bytes,
+    key_descriptor: UInt64,
+    value_descriptor: UInt64,
+    base: UInt32,
+    length: UInt32,
+    groups: UInt32,
+    capacity: UInt32,
+    scratch: Words,
+    sum_values: Bytes,
+    sum_bits: Bytes,
+    sum_descriptor: UInt64,
+    aggregate_stride: UInt32,
+):
     var row = global_idx.x
     if row >= Int(length):
         return
@@ -56,6 +94,7 @@ def chunked_distinct_partials(
     ) if value_valid else UInt64(0)
     # The first row of each equal (key, value) run publishes its exact pair.
     # Row zero always represents its own span; owners can change there.
+    var repeated = False
     var same_key = False
     if row > 0:
         var prev = row - 1
@@ -75,7 +114,10 @@ def chunked_distinct_partials(
                 or distinct_canonical(ordered_bits(values, tag, prev), tag)
                 == value
             ):
-                return
+                comptime if mixed:
+                    repeated = True
+                else:
+                    return
     # Finish discovering groups even if the value table filled earlier.
     # The host can then retain the original group table on a value-only retry.
     var group = claim_word_group[GROUP_CAPACITY_FAULT](
@@ -83,6 +125,27 @@ def chunked_distinct_partials(
     )
     if group == NO_GROUP:
         return
+    comptime if mixed:
+        var record_width = 3 + Int((tag & 3) == 1)
+        var aggregate = group_table.unsafe_offset(
+            Int(groups)
+            + record_width * Int(capacity)
+            + Int(group) * Int(aggregate_stride)
+        )
+        # The low bit selects LEN. A SUM contributes four words for its valid
+        # count and signed total. Repeated (key, value) rows still contribute.
+        if aggregate_stride & 1:
+            _ = Atomic[UInt32].fetch_add(aggregate, UInt32(1))
+        if aggregate_stride >= 4:
+            add_distinct_sum(
+                aggregate.unsafe_offset(Int(aggregate_stride & 1)),
+                sum_values,
+                sum_bits,
+                sum_descriptor,
+                row,
+            )
+        if repeated:
+            return
     var ticket = base + UInt32(row) + 1
     var first = scratch.unsafe_offset(4 + Int(group))
     # Only the first row of a key run can establish an earlier group.

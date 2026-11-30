@@ -666,3 +666,201 @@ def test_metal_distinct_run_heads_preserve_nulls_canonical_pairs_and_order() rai
         assert_true(execute_distinct(q)[0].equals(expected))
         assert_equal(obs[].upload_bytes.load(), Int64(0))
         assert_equal(obs[].completed_launches.load(), Int64(7))
+
+
+def test_grouped_distinct_mixed_plan_shares_bindings_and_separates_placement() raises:
+    from dataframe_metal.distinct_plan import distinct_key
+
+    var frame = DataFrame(
+        [
+            Series("g", Column[Int32]([1, 2])),
+            Series("v", Column[Int64]([4, 5])),
+            Series("f", Column[Float32]([1, 2])),
+        ]
+    )
+    var distinct = col("v").n_unique().alias("d")
+    var outputs: List[Expr] = [
+        col("f").len().alias("rows"),
+        col("v").sum().alias("s"),
+        distinct.copy(),
+        col("v").sum(min_count=3).alias("masked"),
+    ]
+    var grouped = frame.lazy().group_by("g")
+    var query = grouped.agg(outputs)
+    var plan = plan_distinct(query).value().copy()
+    assert_equal(len(plan.inputs), 1)
+    assert_equal(len(plan.fields), 1)
+    assert_equal(len(plan.sums), 1)
+    assert_equal(plan.aggregate_stride(), 5)
+    var pure = plan_distinct(grouped.agg([distinct.copy()])).value().copy()
+    assert_true(distinct_key(pure) != distinct_key(plan))
+    var changed = (
+        plan_distinct(
+            grouped.agg([distinct.copy(), col("v").sum(min_count=2).alias("s")])
+        )
+        .value()
+        .copy()
+    )
+    var other = (
+        plan_distinct(
+            grouped.agg([distinct.copy(), col("v").sum(min_count=3).alias("s")])
+        )
+        .value()
+        .copy()
+    )
+    assert_true(distinct_key(changed) != distinct_key(other))
+    assert_false(Bool(plan_distinct(frame.lazy().select_exprs(outputs))))
+    assert_false(Bool(plan_distinct(grouped.agg([col("v").sum()]))))
+    assert_false(
+        Bool(plan_distinct(grouped.agg([distinct.copy(), col("f").sum()])))
+    )
+
+
+# requires: metal
+def test_metal_distinct_mixed_segmented_rows_sums_and_nulls() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    # Eight rows, three independent sets of native boundaries and sliced bitmaps.
+    # Equal key/value pairs straddle boundaries and have different addends.
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    Series("g", Column[Int32]([9, 3, 3, 3, 3])).slice(1, 4),
+                    Series(
+                        "g",
+                        Column[Int32](
+                            [9, 3, 0, 0, 3], [True, True, False, False, True]
+                        ),
+                    ).slice(1, 4),
+                ]
+            ),
+            Series._from_chunks(
+                [
+                    Series("v", Column[Int32]([9, 1, 1, 1])).slice(1, 3),
+                    Series(
+                        "v",
+                        Column[Int32](
+                            [9, 1, 2, 2, 2, 1],
+                            [True, True, True, False, False, False],
+                        ),
+                    ).slice(1, 5),
+                ]
+            ),
+            Series._from_chunks(
+                [
+                    Series("s", Column[Int64]([9, Int64.max, -1])).slice(1, 2),
+                    Series(
+                        "s",
+                        Column[Int64](
+                            [9, -Int64.max, 33, 4, 5, 6, 7],
+                            [True, True, False, True, False, False, True],
+                        ),
+                    ).slice(1, 6),
+                ]
+            ),
+        ]
+    )
+    var outputs: List[Expr] = [
+        col("s").sum().alias("total"),
+        col("v").n_unique().alias("all"),
+        col("g").len().alias("rows"),
+        col("v").drop_nulls().n_unique().alias("valid"),
+        col("s").sum(min_count=6).alias("masked"),
+    ]
+    var query = frame.lazy().group_by("g", maintain_order=True).agg(outputs)
+    var expected = query.collect(engine="cpu")
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_distinct(query)[0].equals(expected))
+    assert_equal(obs[].completed_launches.load(), Int64(4))
+    assert_equal(obs[].upload_bytes.load(), Int64(0))
+    assert_true(execute_distinct(query, False)[0].equals(expected))
+    assert_true(query.collect(accelerator=runtime).equals(expected))
+    var filtered = (
+        frame.lazy()
+        .filter(col("g").is_not_null())
+        .group_by(["g", "v"], maintain_order=True)
+        .agg(
+            [
+                col("s").n_unique().alias("d"),
+                col("s").sum().alias("w"),
+                col("v").sum().alias("n"),
+                col("v").len().alias("rows"),
+            ]
+        )
+    )
+    assert_true(
+        execute_distinct(filtered)[0].equals(filtered.collect(engine="cpu"))
+    )
+
+
+# requires: metal
+def test_metal_distinct_mixed_retry_and_masked_overflow() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.accelerator.faults import is_data_fault
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var distinct = List[Int32]()
+    var keys = List[Int32]()
+    for i in range(9203):
+        distinct.append(Int32(i))
+        keys.append(Int32(i % 7))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^)),
+            Series("d", Column[Int32](distinct^)),
+        ]
+    )
+    var query = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("d").n_unique().alias("sets"),
+                col("d").sum().alias("total"),
+                col("k").len().alias("rows"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu")
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_distinct(query)[0].equals(expected))
+    assert_equal(obs[].completed_launches.load(), Int64(4))
+
+    var big = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 0])),
+            Series("s", Column[Int64]([Int64.max, Int64.max])),
+        ]
+    )
+    var outputs: List[Expr] = [
+        col("k").n_unique().alias("d"),
+        col("s").sum(min_count=3).alias("masked"),
+        col("s").len().alias("rows"),
+    ]
+    var masked = big.lazy().group_by("k").agg(outputs)
+    assert_true(
+        execute_distinct(masked)[0].equals(masked.collect(engine="cpu"))
+    )
+    var empty = big.slice(0, 0).lazy().group_by("k").agg(outputs)
+    assert_true(execute_distinct(empty)[0].equals(empty.collect(engine="cpu")))
+    var failed = False
+    try:
+        _ = execute_distinct(
+            big.lazy()
+            .group_by("k")
+            .agg([col("k").n_unique().alias("d"), col("s").sum().alias("sum")])
+        )
+    except error:
+        assert_true(is_data_fault(error))
+        failed = True
+    assert_true(failed)

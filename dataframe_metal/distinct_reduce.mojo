@@ -47,7 +47,12 @@ def execute_distinct(
         if frame.height() == 0:
             var started = Int(perf_counter_ns())
             var result = finish_distinct(
-                plan, frame, List[UInt32](), List[UInt32](), List[UInt32]()
+                plan,
+                frame,
+                List[UInt32](),
+                List[UInt32](),
+                List[UInt32](),
+                List[UInt32](),
             )
             timings.finish_ns = Int(perf_counter_ns()) - started
             return (result^, timings^)
@@ -117,7 +122,10 @@ def execute_distinct(
                 if plan.keys:
                     capacity = 131072
             var layout = DistinctLayout(
-                capacity, len(plan.fields), unique_capacity
+                capacity,
+                len(plan.fields),
+                unique_capacity,
+                plan.aggregate_stride(),
             )
             layout.check()
             var words = distinct_metadata(
@@ -135,6 +143,9 @@ def execute_distinct(
                 length=capacity * len(plan.fields), fill=0
             )
             var nulls = List[UInt32](length=len(counts), fill=0)
+            var aggregates = List[UInt32](
+                length=capacity * layout.aggregate_stride, fill=0
+            )
             var control = List[UInt32](length=4 + len(plan.fields), fill=0)
             var original_inputs = len(inputs)
             var original_keys = len(keys)
@@ -149,6 +160,7 @@ def execute_distinct(
             started = Int(perf_counter_ns())
             try:
                 ctx.enqueue_copy(metadata, words.unsafe_ptr())
+                scope.record_upload(len(words) * 8)
                 ctx.enqueue_function[initialize_distinct](
                     metadata,
                     scratch,
@@ -156,38 +168,40 @@ def execute_distinct(
                     block_dim=256,
                 )
                 scope.record_launches(1)
-                ctx.enqueue_function[distinct_partials](
-                    inputs[0].values,
-                    inputs[1].values,
-                    inputs[2].values,
-                    inputs[3].values,
-                    inputs[4].values,
-                    inputs[5].values,
-                    inputs[6].values,
-                    inputs[7].values,
-                    inputs[0].bits,
-                    inputs[1].bits,
-                    inputs[2].bits,
-                    inputs[3].bits,
-                    inputs[4].bits,
-                    inputs[5].bits,
-                    inputs[6].bits,
-                    inputs[7].bits,
-                    inputs[8].values,
-                    inputs[8].bits,
-                    keys[0].values,
-                    keys[1].values,
-                    keys[2].values,
-                    keys[3].values,
-                    keys[0].bits,
-                    keys[1].bits,
-                    keys[2].bits,
-                    keys[3].bits,
-                    metadata,
-                    scratch,
-                    grid_dim=blocks,
-                    block_dim=256,
-                )
+                comptime for mixed in range(2):
+                    if Bool(mixed) == (layout.aggregate_stride != 0):
+                        ctx.enqueue_function[distinct_partials[Bool(mixed)]](
+                            inputs[0].values,
+                            inputs[1].values,
+                            inputs[2].values,
+                            inputs[3].values,
+                            inputs[4].values,
+                            inputs[5].values,
+                            inputs[6].values,
+                            inputs[7].values,
+                            inputs[0].bits,
+                            inputs[1].bits,
+                            inputs[2].bits,
+                            inputs[3].bits,
+                            inputs[4].bits,
+                            inputs[5].bits,
+                            inputs[6].bits,
+                            inputs[7].bits,
+                            inputs[8].values,
+                            inputs[8].bits,
+                            keys[0].values,
+                            keys[1].values,
+                            keys[2].values,
+                            keys[3].values,
+                            keys[0].bits,
+                            keys[1].bits,
+                            keys[2].bits,
+                            keys[3].bits,
+                            metadata,
+                            scratch,
+                            grid_dim=blocks,
+                            block_dim=256,
+                        )
                 scope.record_launches(1)
                 ctx.enqueue_copy(
                     control.unsafe_ptr(),
@@ -211,13 +225,45 @@ def execute_distinct(
                         layout.nulls_offset(), len(nulls)
                     ),
                 )
+                if aggregates:
+                    ctx.enqueue_copy(
+                        aggregates.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](
+                            layout.aggregate_offset(), len(aggregates)
+                        ),
+                    )
                 scope.synchronize()
+                scope.record_download(
+                    4
+                    * (
+                        len(control)
+                        + len(first)
+                        + len(counts)
+                        + len(nulls)
+                        + len(aggregates)
+                    )
+                )
             except error:
                 try:
                     scope.synchronize()
                 except:
                     pass
+                _ = (
+                    aggregates^,
+                    control^,
+                    first^,
+                    counts^,
+                    nulls^,
+                    words^,
+                    metadata^,
+                    scratch^,
+                    reservation^,
+                    owners^,
+                    inputs^,
+                    keys^,
+                )
                 raise error^
+            _ = (words^, metadata^, scratch^)
             timings.kernel_ns += Int(perf_counter_ns()) - started
             # Keep the reservation until the kernels using it are done.
             _ = reservation^
@@ -234,8 +280,11 @@ def execute_distinct(
             if control[1] or control[2] != UInt32(blocks):
                 raise Error("Metal exact distinct kernel did not complete")
             started = Int(perf_counter_ns())
-            var result = finish_distinct(plan, frame, first, counts, nulls)
+            var result = finish_distinct(
+                plan, frame, first, counts, nulls, aggregates
+            )
             timings.finish_ns += Int(perf_counter_ns()) - started
+            _ = (owners^, inputs^, keys^)
             scope.mark_success()
             return (result^, timings^)
         raise Error("Metal exact distinct capacity retry was not completed")
