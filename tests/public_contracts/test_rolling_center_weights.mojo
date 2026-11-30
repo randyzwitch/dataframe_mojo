@@ -435,3 +435,37 @@ def test_weighted_median_of_one_infinite_value_is_that_value() raises:
         result.column("x").get(0).float64(), -Float64(FloatLiteral.infinity)
     )
     assert_equal(result.column("x").get(1).float64(), 1.0)
+
+
+def test_weighted_quantile_keeps_equal_values_in_row_order() raises:
+    # The window [-0.5, 0, 0] holds the same (value, weight) pairs under
+    # both weight lists; only the order of the two zeros' weights differs.
+    # Equal values keep their row order, so h = 2.75 is crossed by the
+    # first zero's weight with [1, 3, 0.5] (midpoint of -0.5 and 0) and
+    # only by the second zero's with [1, 0.5, 3] (#1540).
+    var frame = DataFrame([Series("x", Column[Float64]([-0.5, 0, 0]))])
+    var heavy_first: List[Float64] = [1.0, 3.0, 0.5]
+    var light_first: List[Float64] = [1.0, 0.5, 3.0]
+    var exprs: List[Expr] = [
+        col("x")
+        .rolling_quantile(0.5, "midpoint", 3, 3, weights=heavy_first)
+        .alias("heavy"),
+        col("x")
+        .rolling_quantile(0.5, "midpoint", 3, 3, weights=light_first)
+        .alias("light"),
+        col("x")
+        .rolling_quantile(0.5, "linear", 3, 3, weights=heavy_first)
+        .alias("linear"),
+    ]
+    var valid: List[Bool] = [False, False, True]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for result in [eager^, lazy^]:
+        _assert_values(result.column("heavy"), [0, 0, -0.25], valid, "heavy")
+        _assert_values(result.column("light"), [0, 0, 0.0], valid, "light")
+        _assert_values(
+            result.column("linear"),
+            [0, 0, -0.5 + 1.75 / 3 * 0.5],
+            valid,
+            "linear",
+        )
