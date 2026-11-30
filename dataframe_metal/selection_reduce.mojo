@@ -305,13 +305,8 @@ def _execute_selection_validated(
         timings.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var state_count = checked_mul(inputs.partials, SELECTION_STATE_WORDS)
-        var exact_partials = 0
-        for field in plan.fields:
-            if field.dtype == DataType.FLOAT32 and field.needs_sum:
-                exact_partials = inputs.partials
-                break
-        var bin_count = checked_mul(exact_partials, 9)
-        var special_count = checked_mul(exact_partials, 6)
+        var bin_count = checked_mul(inputs.exact_partials, 9)
+        var special_count = checked_mul(inputs.exact_partials, 6)
         var page = Int(external_call["getpagesize", Int32]())
         var signed_bytes = _page_bytes(
             checked_add(state_count, bin_count), 8, page

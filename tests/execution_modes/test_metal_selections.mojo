@@ -139,6 +139,46 @@ def test_metal_selection_input_owners_and_shared_row_lists() raises:
         )
 
 
+def test_metal_selected_partial_layout_for_exact_float_fields() raises:
+    var batches = _batches(False)
+    var queries: List[List[Expr]] = [
+        [col("i").sum().alias("i"), col("f").mean().alias("f")],
+        [col("f").sum().alias("f"), col("l").max().alias("l")],
+        [col("f").min().alias("lo"), col("f").max().alias("hi")],
+        [col("f").sum().alias("s"), col("f").mean().alias("m")],
+    ]
+    for q in range(len(queries)):
+        var region = batches.schema.lazy().select_exprs(queries[q])
+        var matched = plan_selection(region._plan)
+        ref plan = matched.value()
+        var inputs = selection_inputs(plan, batches)
+        var used = List[Int](length=inputs.partials, fill=0)
+        for group_index in range(len(inputs.groups)):
+            ref group = inputs.groups[group_index]
+            var end = group.partial
+            for seg in range(group.count):
+                var at = (group.first + seg) * SELECTION_WORDS
+                assert_equal(Int(inputs.descriptors[at + 5]), end)
+                end += Int(inputs.descriptors[at + 1])
+            assert_equal(end, group.partial + group.grid)
+            ref field = plan.fields[group.field]
+            for i in range(group.partial, end):
+                assert_equal(
+                    i < inputs.exact_partials,
+                    inputs.tags[group.owner] == 2 and field.needs_sum,
+                )
+                used[i] += 1
+        assert_true(inputs.partials > 0)
+        for count in used:
+            assert_equal(count, 1)
+        if q < 2:
+            assert_true(0 < inputs.exact_partials < inputs.partials)
+        elif q == 2:
+            assert_equal(inputs.exact_partials, 0)
+        else:
+            assert_equal(inputs.exact_partials, inputs.partials)
+
+
 def test_metal_selection_entrypoints_reject_invalid_maps_before_submission() raises:
     for malformed_dimensions in [False, True]:
         var batches = _batches(False)
