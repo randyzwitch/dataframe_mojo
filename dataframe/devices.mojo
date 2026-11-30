@@ -16,6 +16,9 @@ from std.memory import ArcPointer
 # How a device's memory relates to the host's.
 # Discrete: its own memory, reached over a bus (NVIDIA and AMD discrete GPUs).
 comptime MEMORY_DISCRETE = 0
+
+# Whole-plan CPU cost slot for a streaming producer and a retained-input reducer.
+comptime RETAINED_REDUCTION = "pipeline:retained_reduction"
 # Unified: the CPU and the device read the same memory (Apple silicon, AMD
 # APUs, NVIDIA Grace-class parts).
 comptime MEMORY_UNIFIED = 1

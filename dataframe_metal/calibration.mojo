@@ -27,6 +27,7 @@ from .accelerator.gpu.query_scope import shared_service
 from .dictionary_properties import dictionary_layout
 
 comptime SCHEMA_VERSION = 2
+comptime RETAINED_KEY_PREFIX = "retained_reduction:"
 
 
 def identity_json() raises -> String:
@@ -47,6 +48,10 @@ def identity_json() raises -> String:
 def _chunk_has_bitmap[D: DType](series: Series) raises -> Bool:
     var column = series.numeric[D]()
     return len(column._bits[]) != 0
+
+
+def _chunk_layout_prefix(chunks: Int) -> String:
+    return ":" + String(chunks) + ":span="
 
 
 def shape_keys(
@@ -99,9 +104,7 @@ def shape_keys(
     for name in names:
         var series = frame.column(name)
         key += (
-            ":"
-            + String(series.n_chunks())
-            + ":span="
+            _chunk_layout_prefix(series.n_chunks())
             + String(Int(single_native_span(series)))
             + "["
         )
@@ -203,6 +206,15 @@ struct RegionCost(Copyable, Movable):
     var prior_savings_ns: Float64
     var warm_generation: Int
 
+    def may_improve_streaming(self, rows: Int) -> Bool:
+        if not (self.first <= Float64(rows) <= self.last):
+            return False
+        var cpu = self.cpu.ns(rows)
+        # Startup and sustained-use charges only add to the warm GPU fit.
+        return self.accel.ns(rows) <= cpu or (
+            self.materialized and self.materialized.value().ns(rows) <= cpu
+        )
+
 
 struct _ProfileCache(Movable):
     var lock: Atomic[Int64]
@@ -212,6 +224,9 @@ struct _ProfileCache(Movable):
     var regions: Dict[String, RegionCost]
     var materialized_ranges: Dict[String, Tuple[Int, Int]]
     var valid: Bool
+    var last_probe_rows: Int
+    var last_probe_chunks: Int
+    var retained_possible: Bool
 
     def __init__(out self):
         self.lock = Atomic[Int64](0)
@@ -221,6 +236,9 @@ struct _ProfileCache(Movable):
         self.regions = Dict[String, RegionCost]()
         self.materialized_ranges = Dict[String, Tuple[Int, Int]]()
         self.valid = False
+        self.last_probe_rows = -1
+        self.last_probe_chunks = -1
+        self.retained_possible = True
 
 
 def _profile_init() -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
@@ -254,6 +272,7 @@ def _snapshot(
             cache.path = path.copy()
             cache.text = text.copy()
             cache.valid = False
+            cache.last_probe_rows = -1
             cache.regions = Dict[String, RegionCost]()
             cache.materialized_ranges = Dict[String, Tuple[Int, Int]]()
             var profile = JsonValue(text)
@@ -343,6 +362,36 @@ def _snapshot(
     except error:
         cache.lock.store(0)
         raise error^
+
+
+def retained_may_improve(rows: Int, chunks: Int = 0) -> Bool:
+    """Skip matching a physical layout only when every possible retained
+    model leaves the existing streaming CPU collect cheaper at this size."""
+    var path = calibration_path()
+    ref cache = _profile_cache()[]
+    var unlocked = Int64(0)
+    while not cache.lock.compare_exchange(unlocked, 1):
+        unlocked = 0
+    var possible = True
+    if cache.valid and cache.path == path:
+        if rows != cache.last_probe_rows or chunks != cache.last_probe_chunks:
+            # Every retained key includes shape_keys for all probe columns.
+            # A token elsewhere in the key can only request a full comparison.
+            var required = _chunk_layout_prefix(chunks) if chunks else String()
+            cache.retained_possible = False
+            for item in cache.regions.items():
+                if (
+                    item.key.startswith(RETAINED_KEY_PREFIX)
+                    and item.value.may_improve_streaming(rows)
+                    and (not chunks or required in item.key)
+                ):
+                    cache.retained_possible = True
+                    break
+            cache.last_probe_rows = rows
+            cache.last_probe_chunks = chunks
+        possible = cache.retained_possible
+    cache.lock.store(0)
+    return possible
 
 
 def _startup_cost(

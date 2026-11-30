@@ -378,3 +378,157 @@ def test_metal_join_partial_carry_and_null_counts() raises:
     var actual = combine_integrals(packed, 2, None)
     var expected: List[UInt64] = [1, 0, 3, 8, 0, 0]
     assert_equal(actual, expected)
+
+
+# requires: metal
+def test_auto_prices_the_complete_retained_filter_or_join() raises:
+    from dataframe.planning.graph import plan_resident_probe
+    from dataframe_metal.calibration import _chunk_layout_prefix
+    from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from dataframe_metal.retained_placement import retained_key
+    from tests.execution_modes.test_metal_handoff import _calibrate
+    from tests.support.group_strategy_reference import ScopedEnvironment
+
+    _ = require_metal()
+    if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
+        return
+    var frame = DataFrame(
+        [
+            Series("tag", Column[String](["keep", "drop", "keep", "keep"])),
+            Series("k", Column[Int64]([1, 2, 2, 1])),
+            Series(
+                "v", Column[Int64]([9, -5, 2, 8], [True, True, False, True])
+            ),
+        ]
+    )
+    var dimension = DataFrame(
+        [
+            Series("k", Column[Int64]([1, 1, 2])),
+            Series("w", Column[Int64]([3, 17, 5])),
+        ]
+    )
+    for joined in [False, True]:
+        var producer = frame.lazy().filter(col("tag") == "keep")
+        var outputs: List[Expr] = [
+            col("v").max().alias("maximum"),
+            col("v").count().alias("n"),
+        ]
+        if joined:
+            producer = producer.join(dimension.lazy(), on="k")
+            outputs.append(col("w").sum().alias("total"))
+        var query = producer.select_exprs(outputs)
+        var expected = query.collect(engine="cpu")
+        var renamed = frame.rename(
+            {"tag": "new_tag", "k": "new_k", "v": "new_v"}
+        )
+        var other = renamed.lazy().filter(col("new_tag") == "keep")
+        var aliases: List[Expr] = [
+            col("new_v").max().alias("renamed_max"),
+            col("new_v").count().alias("renamed_count"),
+        ]
+        if joined:
+            var right = dimension.rename({"k": "new_k", "w": "new_w"})
+            other = other.join(right.lazy(), on="new_k")
+            aliases.append(col("new_w").sum().alias("renamed_sum"))
+        var renamed_query = other.select_exprs(aliases)
+        var optimized = query._optimized()
+        var key = retained_key(optimized)
+        var index = plan_resident_probe(optimized._plan)[0]
+        ref probe = optimized._plan._frames[
+            optimized._plan._nodes[index].source_slot()
+        ]
+        assert_true(_chunk_layout_prefix(probe._columns[0].n_chunks()) in key)
+        assert_true(Bool(key))
+        assert_equal(key, retained_key(renamed_query._optimized()))
+        aliases[0] = col("new_v").min().alias("renamed_max")
+        assert_true(
+            key != retained_key(other.select_exprs(aliases)._optimized())
+        )
+        for choose_device in [True, False]:
+            var path = (
+                "build/test-retained-full-"
+                + String(Int(joined))
+                + "-"
+                + String(Int(choose_device))
+                + ".json"
+            )
+            # The optimized join can number its three-row build scan first.
+            # Calibration measures the four-row probe, including filtered rows.
+            _calibrate(
+                path,
+                2e7 if choose_device else 1.0,
+                1.0,
+                query,
+                min_rows=frame.height(),
+                max_rows=frame.height(),
+            )
+            var environment = ScopedEnvironment(
+                "DATAFRAME_HANDOFF_CALIBRATION", path
+            )
+            var explanation = query.explain(engine="auto")
+            assert_true("pipeline:retained_reduction: rows 4;" in explanation)
+            assert_true(query.collect(engine="auto").equals(expected))
+            var observed = query.profile(engine="auto")
+            assert_true(observed[0].equals(expected))
+            var launches = Int64(0)
+            for row in range(observed[1].height()):
+                launches += (
+                    observed[1].item(row, "gpu_completed_launches").int64()
+                )
+            assert_equal(
+                launches > 0, choose_device, query.explain(engine="auto")
+            )
+            assert_equal("; on metal:0" in explanation, choose_device)
+            assert_equal(
+                "; on metal:0" in renamed_query.explain(engine="auto"),
+                choose_device,
+            )
+            assert_true(
+                "; on metal:0"
+                not in query.explain(engine="auto", streaming=False)
+            )
+            _ = environment^
+
+
+def test_retained_cost_bounds_keep_any_competitive_layout() raises:
+    from dataframe_metal.calibration import _snapshot, retained_may_improve
+    from tests.support.group_strategy_reference import ScopedEnvironment
+
+    var path = String("build/test-retained-cost-bounds.json")
+    var env = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+    var cheaper_at_small_sizes = String(
+        '{"pipeline_key":"pipeline:r","min_rows":2,"max_rows":10,'
+        '"cpu":{"fixed_ns":12,"row_ns":1},'
+        '"cpu_materialized":{"fixed_ns":0,"row_ns":3},'
+        '"accel":{"fixed_ns":50,"row_ns":1}}'
+    )
+    var cheaper_at_large_sizes = String(
+        '{"pipeline_key":"pipeline:r","min_rows":4,"max_rows":9,'
+        '"cpu":{"fixed_ns":12,"row_ns":1},'
+        '"accel":{"fixed_ns":20,"row_ns":0},"startup_ns":500}'
+    )
+    var text = String('{"schema_version":2,"identity":{},"operators":')
+    text += '{"pipeline:r":{"cpu":{"fixed_ns":12,"row_ns":1}}},"regions":{'
+    text += '"retained_reduction:first:7:span=x":' + cheaper_at_small_sizes
+    text += ',"retained_reduction:second:1:span=x":' + cheaper_at_large_sizes
+    text += ',"unrelated":' + cheaper_at_large_sizes + "}}"
+    _ = _snapshot(path, text, "", "", 0)
+    # Materializing can win or tie at 2..6, and warm Metal at 8..9.
+    for rows in [2, 6, 7, 8, 9, 10, 1, 2, 7, 7]:
+        assert_equal(
+            retained_may_improve(rows), 2 <= rows <= 6 or 8 <= rows <= 9
+        )
+    # At the same row count a profitable seven-chunk layout cannot make
+    # a single-chunk probe competitive. Alternate layouts to exercise reuse.
+    for chunks in [1, 7, 1, 7, 11]:
+        assert_equal(retained_may_improve(4, chunks), chunks == 7)
+        assert_equal(retained_may_improve(8, chunks), chunks == 1)
+    var other = path + ".other"
+    var other_env = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", other)
+    assert_true(retained_may_improve(7))
+    _ = _snapshot(
+        other, text.replace("retained_reduction:", "unrelated:"), "", "", 0
+    )
+    assert_true(not retained_may_improve(2))
+    _ = other_env^
+    _ = env^

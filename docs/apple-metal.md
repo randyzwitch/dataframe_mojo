@@ -207,9 +207,21 @@ A storage layout the selected-input reducer cannot bind uses the already
 completed batches through the ordinary column path. The CPU producer runs
 once for this layout fallback. Profiles identify a native selected-input
 submission as `handoff selections`; data-fault adjudication retains the CPU
-policy described below. Automatic placement currently uses its calibrated
-ordinary-column interface; selected-input costs are not inferred from those
-profiles.
+policy described below.
+
+Automatic placement can compare the full cost of a streaming filter or join
+followed by a supported scalar reduction. A calibration capture measures
+both producing the selections and reducing them, and checks the native
+result against the supplied reference. Its key includes the physical input
+layouts, filter selectivity and join build cardinality. Join costs use the
+probe input's row count, including when optimization reorders the sources.
+
+The ordinary placement rules apply with a missing measurement, a custom
+batch size or non-streaming execution. When the streaming CPU plan wins,
+a repeated collect can skip a full layout comparison if the fitted costs
+rule out both alternatives for the probe's row count and chunk layout.
+If a selected layout declines at execution, the CPU finishes the reduction
+from the batches already produced.
 
 For a streaming join followed by integer sums and counts, an explicit Metal
 runtime lets the CPU workers consume each match directly. The device merges

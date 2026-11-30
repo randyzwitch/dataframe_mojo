@@ -633,10 +633,21 @@ def _calibrate(
         shape_key,
         pipeline_key,
     )
-    from dataframe_metal.handoff import region_key
+    from dataframe_metal.handoff import region_key, supports
 
-    var key = shape_key(plan, region_key(plan))
-    var pipeline = pipeline_key(plan)
+    from dataframe.devices import RETAINED_REDUCTION
+    from dataframe_metal.retained_placement import (
+        retained_key,
+        retained_supports,
+    )
+
+    var retained = not supports(plan) and retained_supports(plan._optimized())
+    var key = retained_key(plan._optimized()) if retained else shape_key(
+        plan, region_key(plan)
+    )
+    var pipeline = String(RETAINED_REDUCTION) if retained else pipeline_key(
+        plan
+    )
     var cpu = String('{"fixed_ns":1000,"row_ns":') + String(cpu_row_ns) + "}"
     var text = String('{"schema_version":2,"identity":') + identity_json()
     if materialized_family:

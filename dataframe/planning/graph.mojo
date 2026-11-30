@@ -1111,6 +1111,19 @@ def plan_collect_graph(
     plan_collect_graph(self, node.left, relations, pairs, filters, joins)
 
 
+def plan_resident_probe(self: QueryContext) -> Tuple[Int, Int]:
+    """Return the probe scan node and its row count for a resident pipeline."""
+    var index = len(self._nodes) - 1
+    while index >= 0:
+        ref node = self._nodes[index]
+        if node.kind == SCAN_FRAME:
+            return (index, self._frames[node.source_slot()].height())
+        # A streaming join probes with its left subtree. Renumbering the
+        # graph can place the smaller build-side scan first in storage.
+        index = node.left
+    return (-1, -1)
+
+
 def plan_spine_source(
     self: QueryContext, index: Int, name: String
 ) raises -> Optional[Tuple[Int, String]]:

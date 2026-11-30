@@ -292,7 +292,11 @@ def _handoff_selections(
     var region = plan_handoff_plan(self, index, List[Int](), schema)
     if not self._selection_supports(region):
         return None
-    var observation = plan_observe(self, index)
+    var observation = (
+        self._device_observation if self._retained_reduction else plan_observe(
+            self, index
+        )
+    )
     region._device_observation = observation
     var batches = plan_selection_batches(self, input, batch_size)
     var began = Int(perf_counter_ns())
@@ -312,11 +316,11 @@ def _handoff_selections(
                 self, index, List[Int](), batches[].materialize()
             )
             ordinary._device_observation = observation
-            if _context_supports(ordinary):
+            if not self._retained_reduction and _context_supports(ordinary):
                 result = _context_handoff(ordinary)
                 algorithm = "handoff"
             else:
-                if observation:
+                if observation and not observation.value()[].reason:
                     observation.value()[].cpu("selection_layout_unsupported")
                 result = ordinary._execute(
                     len(ordinary._nodes) - 1, False, True, batch_size

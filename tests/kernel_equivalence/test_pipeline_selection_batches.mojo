@@ -5,7 +5,7 @@ from std.memory import ArcPointer
 from dataframe import Column, DataFrame, Expr, Series, col, lit
 from dataframe.query_execution.pipeline import plan_selection_batches
 from tests.support.group_strategy_reference import ScopedEnvironment
-from dataframe.planning.context import QueryContext
+from dataframe.planning.context import RetainedReduction, QueryContext
 from dataframe.planning.model import SELECT
 from dataframe.vector.selection_batches import SelectionBatches
 
@@ -263,3 +263,37 @@ def test_pipeline_selection_handoff_limit_and_sort_fallback_run_source_once() ra
                 )
                 handoffs += 1
         assert_equal(handoffs, 1)
+
+
+def test_declined_measured_selection_runs_its_producer_once() raises:
+    from dataframe.query_execution.placement import _handoff_selections
+    from dataframe.execution_observation import DeviceObservation
+
+    var plan = (
+        _source(5437)
+        .lazy()
+        .filter(col("row") % lit(Int64(7)) < lit(Int64(3)))
+        .select_exprs(
+            [col("v").sum().alias("sum"), col("v").count().alias("count")]
+        )
+    )
+    var expected = plan.collect(engine="cpu")
+    plan._plan._retained_reduction = ArcPointer(
+        RetainedReduction("priced selection", -1)
+    )
+    plan._plan._device_observation = ArcPointer(DeviceObservation())
+    plan._plan._selection_supports = _accept_selection
+    plan._plan._selection_execute = _decline_selection
+    plan._plan._supports = _bare_reducer_only
+    plan._plan._handoff_execute = _ordinary_sum
+    var executions = ArcPointer(Int(0))
+    plan._plan._nodes[0]._executions = executions.copy()
+    var result = _handoff_selections(
+        plan._plan, len(plan._plan._nodes) - 1, 4096
+    )
+    assert_true(result.value().equals(expected))
+    assert_equal(executions[], 1)
+    assert_equal(
+        plan._plan._device_observation.value()[].reason,
+        "selection_layout_unsupported",
+    )

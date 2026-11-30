@@ -282,6 +282,8 @@ def layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
 
 
 def layout_key(region: LazyFrame) raises -> String:
+    if region._plan._retained_reduction:
+        return region._plan._retained_reduction.value()[].key.copy()
     return layout_keys(region)[0]
 
 
@@ -826,6 +828,10 @@ def _execute_on_device(
 
 def execute(region: LazyFrame) raises -> DataFrame:
     """Run an accepted region on Metal; its columns."""
+    from .retained_placement import execute_retained
+
+    if region._plan._retained_reduction:
+        return execute_retained(region)
     if region._plan._device_observation:
         region._plan._device_observation.value()[].provider = "metal"
     var result = execute_timed(region)
