@@ -38,6 +38,7 @@ from dataframe.kernels.list_transforms import (
     list_op_name,
 )
 from dataframe.parallel import Job
+from dataframe.promotion import common_type
 from dataframe.series import Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
@@ -48,14 +49,19 @@ from dataframe.text.bytes import _Bytes
 
 def list_match_check(op: Int, inner: DataType, item: DataType) raises:
     """Raise unless item can be compared with the list's elements: the same
-    type, a null, or two numeric types (compared by value)."""
+    type, a null, two integer or float types, or a decimal with an integer
+    or another decimal (all compared by value). A decimal and a float do
+    not compare: a float rarely holds a decimal's value exactly."""
     if item == inner or item == DataType.NULL:
         return
-    if (
-        (inner.is_integer() or inner.is_float())
-        and (item.is_integer() or item.is_float())
-        and not inner.is_categorical()
-        and not item.is_categorical()
+    if inner.is_categorical() or item.is_categorical():
+        pass
+    elif (inner.is_integer() or inner.is_float()) and (
+        item.is_integer() or item.is_float()
+    ):
+        return
+    elif (inner.is_decimal() or inner.is_integer()) and (
+        item.is_decimal() or item.is_integer()
     ):
         return
     raise Error(
@@ -633,8 +639,13 @@ def list_match(left: Series, item: Series, op: Int) raises -> Series:
     if value.dtype() == DataType.NULL:
         value = value.cast(elements.dtype())
     if value.dtype() != elements.dtype():
-        # Numbers of two types compare in the type that holds both.
-        var common = list_concat_inner(elements.dtype(), value.dtype())
+        # Numbers of two types compare in the type that holds both: for a
+        # decimal, the decimal type at the larger scale.
+        var common: DataType
+        if elements.dtype().is_decimal() or value.dtype().is_decimal():
+            common = common_type(elements.dtype(), value.dtype()).value()
+        else:
+            common = list_concat_inner(elements.dtype(), value.dtype())
         if elements.dtype() != common:
             elements = elements.cast(common)
         if value.dtype() != common:
