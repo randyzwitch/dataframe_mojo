@@ -30,12 +30,16 @@ import subprocess
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 import polars as pl
 import pyarrow as pa
 import pyarrow.feather as feather
 import pyarrow.ipc as ipc
+
+# The oracle's map_elements lambdas are deliberate.
+warnings.filterwarnings("ignore", category=pl.exceptions.PolarsInefficientMapWarning)
 
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ["eager", "lazy", "lazy_noopt", "lazy_mem"]
@@ -73,6 +77,9 @@ SCALAR_TYPES = INTS + FLOATS + [
     "decimal[10,2]",
 ]
 NESTED_TYPES = ["list[int64]", "list[string]", "struct"]
+# How often an expression calls a user function (map_batches,
+# map_elements); FUZZ_UDF raises it to fuzz those calls.
+UDF_RATE = float(os.environ.get("FUZZ_UDF", "0.04"))
 
 
 def pl_dtype(spec):
@@ -471,6 +478,32 @@ def to_pl_expr(e, types):
         return E(1).over(
             keys or None, order_by=order, descending=e[4], nulls_last=e[5]
         )
+    if op == "udf.elem_half":
+        return E(1).map_elements(
+            lambda v: float(v) * 0.5, return_dtype=pl.Float64
+        )
+    if op == "udf.elem_bang":
+        return E(1).cast(pl.String).map_elements(
+            lambda v: v + "!", return_dtype=pl.String
+        )
+    if op == "udf.batch_half":
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64) * 0.5,
+            return_dtype=pl.Float64,
+            is_elementwise=bool(e[2]),
+        )
+    if op == "udf.batch_cum":
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64).cum_sum(), return_dtype=pl.Float64
+        )
+    if op == "udf.batch_sum":
+        # A function is never called on zero rows here; the result is
+        # then null (docs/expressions.md).
+        return E(1).map_batches(
+            lambda s: s.cast(pl.Float64).sum() if len(s) else None,
+            return_dtype=pl.Float64,
+            returns_scalar=True,
+        )
     if op == "bin.size":
         return E(1).bin.size()
     if op in ("bin.contains", "bin.starts_with", "bin.ends_with"):
@@ -641,6 +674,11 @@ def expr_type(e, types):
         return "float32" if a == "float32" else "float64"
     if op == "when":
         return expr_type(e[2], types)
+    if op in ("udf.elem_half", "udf.batch_half", "udf.batch_cum",
+              "udf.batch_sum"):
+        return "float64"
+    if op == "udf.elem_bang":
+        return "string"
     if op == "bin.size":
         return "uint32"
     if op == "cat.physical":
@@ -723,6 +761,14 @@ def to_pl_plan(p, srcs):
         return lf.drop(list(p[2][1:]))
     if op == "reverse":
         return lf.reverse()
+    if op == "map_frame":
+        # Keeps a frame of at least 3 rows, else none of it.
+        return lf.map_batches(lambda df: df if df.height >= 3 else df.head(0))
+    if op == "map_groups":
+        keys = list(p[2][1:])
+        return lf.group_by(keys).map_groups(
+            lambda df: df if df.height >= 2 else df.head(0), schema=None
+        )
     if op == "with_row_index":
         return lf.with_row_index(p[2])
     if op == "unnest":
@@ -828,6 +874,12 @@ class Gen:
         c = r.choice(cs)
         t = self.schema[c]
         e = ("col", c)
+        if r.random() < UDF_RATE and t != "decimal[10,2]":
+            # A user function, per value or over the whole column.
+            f = r.choice(["udf.elem_half", "udf.batch_half"])
+            if f == "udf.batch_half":
+                return (f, e, r.choice([0, 1])), "float64"
+            return (f, e), "float64"
         if depth > 1 or r.random() < 0.35:
             return e, t
         choice = r.randint(0, 11)
@@ -902,6 +954,8 @@ class Gen:
                 return ("cast", ("col", r.choice(ints)), "string", True), "string"
         if choice == 5:
             return ("str.pad_start", e, r.randint(0, 4), "*"), "string"
+        if choice == 6 and r.random() < UDF_RATE * 6:
+            return ("udf.elem_bang", e), "string"
         if choice == 6 and self.schema[c] == "string" and r.random() < 0.3:
             raw = ("cast", e, "binary", True)
             return ("bin.encode", raw, r.choice(["hex", "base64"])), "string"
@@ -1113,9 +1167,9 @@ class Gen:
                 base = ("when", p, base, ("null", t))
         fns = ["count", "n_unique", "null_count", "elen"]
         if t == "float32":
-            # Our float32 mean, median, std and var are Float64 (documented),
-            # which later steps would type differently from Polars.
-            fns += ["sum", "min", "max"]
+            # Our float32 mean, std and var are Float64 (documented), which
+            # later steps would type differently from Polars.
+            fns += ["sum", "min", "max", "median"]
         elif is_numeric(t) or t == "decimal[10,2]":
             fns += ["sum", "mean", "min", "max", "std", "var", "median"]
         elif t in ("string", "date", "datetime", "categorical"):
@@ -1135,6 +1189,9 @@ class Gen:
             e = (f, base)
         if r.random() < 0.08:
             e = ("len",)
+        elif r.random() < UDF_RATE and is_numeric(t) and t != "decimal[10,2]":
+            # A user function returning one value per group.
+            e = ("udf.batch_sum", base)
         return ("alias", e, self.name("a"))
 
     def window(self):
@@ -1152,9 +1209,12 @@ class Gen:
         if self.ordered and r.random() < 0.3:
             nums = self.cols(lambda s: s in ("int32", "int64", "float64"))
             if nums:
-                fn = r.choice(["cum_sum", "cum_max", "cum_count", "shift", "diff"])
+                fns = ["cum_sum", "cum_max", "cum_count", "shift", "diff"]
+                fn = "udf.batch_cum" if r.random() < UDF_RATE * 4 else r.choice(fns)
                 c = ("col", r.choice(nums))
-                if fn in ("shift", "diff"):
+                if fn == "udf.batch_cum":
+                    inner = (fn, c)
+                elif fn in ("shift", "diff"):
                     inner = (fn, c, r.choice([1, -1, 2]))
                 else:
                     inner = (fn, c, r.random() < 0.3)
@@ -1183,9 +1243,9 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample"]
+                 "transpose", "upsample", "map_frame"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2]
+                   2, 1, 2, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1354,6 +1414,13 @@ class PlanGen:
             return ("with_row_index", plan, "idx"), ordered
         if kind == "reverse":
             return ("reverse", plan), ordered
+        if kind == "map_frame":
+            # A user's frame function, on all rows or on each group's.
+            keys = g.cols(is_key)
+            if keys and r.random() < 0.5:
+                k = r.sample(keys, k=min(len(keys), r.choice([1, 2])))
+                return ("map_groups", plan, ("list",) + tuple(k)), False
+            return ("map_frame", plan), ordered
         if kind == "drop":
             if len(names) < 2:
                 return None

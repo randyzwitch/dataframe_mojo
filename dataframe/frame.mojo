@@ -81,6 +81,7 @@ from .categorical import (
 from dataframe.sorting.sort import sort_rows
 from .value import AnyValue
 from .frame_iter import RowIterator, ColumnIterator, SliceIterator
+from .frame_udf import RowFunction, RowsFunction, map_rows as _map_rows
 from .frame_size import frame_size
 from dataframe.query_execution.asof_sink import asof_outputs
 from dataframe.query_execution.time_window_sink import time_window_bound
@@ -617,6 +618,27 @@ struct DataFrame(Copyable, Sized, Writable):
         for name in self.columns():
             mapping[name] = function(name)
         return self.rename(mapping)
+
+    def map_rows(
+        self, function: RowFunction, return_dtype: DataType
+    ) raises -> Self:
+        """Call a Mojo function on each row: `def(RowView) raises ->
+        AnyValue`, giving one column named "map" of `return_dtype`.
+
+        Each value must be null or of `return_dtype` (numeric, Bool or
+        String). This is the slowest way to compute a column, one call and
+        one AnyValue per row; prefer expressions, or `map_elements` on one
+        column. Eager only, as in Polars.
+        """
+        return _map_rows(self, function, return_dtype)
+
+    def map_rows(
+        self, function: RowsFunction, return_dtypes: List[DataType]
+    ) raises -> Self:
+        """Call a Mojo function on each row: `def(RowView) raises ->
+        List[AnyValue]`, giving one column per value, named "column_0",
+        "column_1", ..., of `return_dtypes`."""
+        return _map_rows(self, function, return_dtypes)
 
     def insert_column(self, index: Int, column: Series) raises -> Self:
         """Insert a column by position, returning a frame with shared buffers.

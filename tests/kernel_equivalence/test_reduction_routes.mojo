@@ -412,7 +412,17 @@ def _indexed[D: DType]() raises:
                                     ],
                                 )
                         else:
-                            assert_true(actual.dtype() == DataType.FLOAT64)
+                            # A median or quantile (op 12 on) of Float32
+                            # is Float32; other statistics are Float64.
+                            var single = (
+                                op >= 12 and source.dtype() == DataType.FLOAT32
+                            )
+                            assert_true(
+                                actual.dtype()
+                                == (
+                                    DataType.FLOAT32 if single else DataType.FLOAT64
+                                )
+                            )
                             assert_equal(
                                 item.is_null(),
                                 model.count < (2 if op == 8 or op == 9 else 1),
@@ -440,8 +450,13 @@ def _indexed[D: DType]() raises:
                                         ][op - 13],
                                     )
                                 )
+                                if single:
+                                    # Rounded once from Float64.
+                                    expected = Float64(Float32(expected))
                                 _near(
-                                    item.float64(),
+                                    Float64(
+                                        item.float32()
+                                    ) if single else item.float64(),
                                     expected,
                                     "dtype="
                                     + String(D)

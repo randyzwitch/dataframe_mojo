@@ -467,6 +467,63 @@ def test_list_reductions() raises:
     )
 
 
+def test_list_matches_compare_decimals_by_value() raises:
+    # e holds 3.00 and 4.25; the items are 4.250, 4.251 (scale 3), 3.0
+    # (scale 1) and the integers 3 and 4.
+    var widths: List[Int] = [32, 64, 128]
+    var precisions: List[Int] = [9, 10, 30]
+    for w in range(3):
+        var frame = DataFrame(
+            [
+                Series("e", Column[Int128]([300, 425]))
+                .with_dtype(DataType.decimal(38, 2))
+                .cast(DataType.decimal(precisions[w], 2, widths[w])),
+                Series("d3", Column[Int64]([4250, 4251])).with_dtype(
+                    DataType.decimal(12, 3, 64)
+                ),
+                Series("d1", Column[Int32]([30, 31])).with_dtype(
+                    DataType.decimal(5, 1, 32)
+                ),
+                Series("i", Column[Int64]([3, 4])),
+            ]
+        )
+        var items = col("e").implode().list()
+        var exprs: List[Expr] = [
+            items.contains(3).alias("bare"),
+            items.count_matches(Expr(4)).alias("bare_count"),
+            items.contains(1000000000000).alias("too_wide"),
+            items.contains(col("d3").first()).alias("scale3"),
+            items.contains(col("d3").last()).alias("scale3_off"),
+            items.count_matches(col("d1").first()).alias("scale1"),
+            items.count_matches(col("i").first()).alias("integer"),
+            col("i")
+            .implode()
+            .list()
+            .contains(col("d1").first())
+            .alias("integer_list"),
+        ]
+        for lazy in [False, True]:
+            var out = (
+                frame.lazy()
+                .select_exprs(exprs)
+                .collect() if lazy else frame.select_exprs(exprs)
+            )
+            assert_true(out.item(0, "bare").bool())
+            assert_equal(out.item(0, "bare_count").uint32(), 0)
+            assert_true(not out.item(0, "too_wide").bool())
+            assert_true(out.item(0, "scale3").bool())
+            assert_true(not out.item(0, "scale3_off").bool())
+            assert_equal(out.item(0, "scale1").uint32(), 1)
+            assert_equal(out.item(0, "integer").uint32(), 1)
+            assert_true(out.item(0, "integer_list").bool())
+            # A float does not compare with a decimal.
+            with assert_raises(contains="element type"):
+                var plan = frame.lazy().select_exprs([items.contains(lit(3.0))])
+                _ = plan.collect() if lazy else frame.select_exprs(
+                    [items.contains(lit(3.0))]
+                )
+
+
 def test_list_bool_and_string_reductions() raises:
     var bools = DataFrame(
         [

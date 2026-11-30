@@ -84,14 +84,18 @@ struct GroupOutput(Movable):
                 self.wide.append(value if present else Int64(0))
         elif self.dtype == DataType.FLOAT32:
             self.single.append(Float32(floating))
-        elif self.dtype == DataType.INT32:
-            if integer > Int128(Int32.MAX) or integer < Int128(Int32.MIN):
-                raise data_fault("int32 expression sum overflow")
-            self.narrow.append(integer.cast[DType.int32]())
         else:
-            if integer > Int128(Int64.MAX) or integer < Int128(Int64.MIN):
-                raise data_fault("int64 expression sum overflow")
-            self.wide.append(integer.cast[DType.int64]())
+            # A sum below min_count is null even when a mean over the same
+            # wide accumulator is valid. Only a returned sum must fit.
+            var total = integer if present else Int128(0)
+            if self.dtype == DataType.INT32:
+                if total > Int128(Int32.MAX) or total < Int128(Int32.MIN):
+                    raise data_fault("int32 expression sum overflow")
+                self.narrow.append(total.cast[DType.int32]())
+            else:
+                if total > Int128(Int64.MAX) or total < Int128(Int64.MIN):
+                    raise data_fault("int64 expression sum overflow")
+                self.wide.append(total.cast[DType.int64]())
         self.valid.append(present)
 
     def finish(deinit self) raises -> Series:
@@ -117,14 +121,46 @@ def group_order(first: List[UInt32]) -> List[Int]:
 
 
 def group_order_words(first: Span[UInt32, _]) -> List[Int]:
-    """Order only discovered slots; never inspect input key values."""
+    """Order occupied slots by unsigned first row, retaining slot order on ties."""
     var order = List[Int]()
+    var lowest = UInt32.MAX
+    var highest = UInt32(0)
     for slot in range(len(first)):
-        if first[slot] != UInt32.MAX:
+        var row = first[slot]
+        if row != UInt32.MAX:
             order.append(slot)
+            lowest = min(lowest, row)
+            highest = max(highest, row)
 
     def before(a: Int, b: Int) {imm first} -> Bool:
         return first[a] < first[b]
 
-    sort[stable=True](order, before)
+    # For fewer entries than a byte histogram, keep the small comparison sort.
+    if len(order) < 256:
+        sort[stable=True](order, before)
+        return order^
+
+    # Stable low-to-high byte passes stop at the highest differing bit.
+    # Scratch scales with occupied slots even if first-row positions are sparse.
+    var differing = lowest ^ highest
+    var scratch = List[Int](length=len(order), fill=0)
+    var shift = UInt32(0)
+    while differing:
+        var offsets = List[Int](length=256, fill=0)
+        for slot in order:
+            offsets[Int((first[slot] >> shift) & 255)] += 1
+        var pos = 0
+        for digit in range(256):
+            var count = offsets[digit]
+            offsets[digit] = pos
+            pos += count
+        for slot in order:
+            var digit = Int((first[slot] >> shift) & 255)
+            scratch[offsets[digit]] = slot
+            offsets[digit] += 1
+        var old = order^
+        order = scratch^
+        scratch = old^
+        differing >>= 8
+        shift += 8
     return order^

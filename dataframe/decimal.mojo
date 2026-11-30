@@ -31,16 +31,13 @@ def decimal_width_for(precision: Int) -> Int:
 def decimal_add_type(left: DataType, right: DataType) raises -> DataType:
     """Result type for a decimal sum or difference: the larger scale,
     with room for the larger integer part plus a carry digit, capped at 38
-    digits (18 when both inputs fit 64 bits)."""
+    digits. A carry past 18 digits widens the result to 128 bits, so a sum
+    of two 18-digit values never overflows."""
     var scale = max(left.scale(), right.scale())
     var integral = max(
         left.precision() - left.scale(), right.precision() - right.scale()
     )
     var precision = min(38, integral + scale + 1)
-    # Inputs of at most 18 digits keep 64-bit arithmetic: the result is
-    # capped at 18 digits and checked for overflow.
-    if precision > 18 and max(left.precision(), right.precision()) <= 18:
-        precision = 18
     return DataType.decimal(precision, scale, decimal_width_for(precision))
 
 

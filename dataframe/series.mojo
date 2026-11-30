@@ -1290,6 +1290,22 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """Evaluate any expression written against this series' name."""
         return self._apply(expr)
 
+    def map_elements[
+        In: Copyable & Deinitable, Out: Copyable & Deinitable
+    ](
+        self,
+        function: def(In) raises thin -> Out,
+        return_dtype: Optional[DataType] = None,
+        *,
+        skip_nulls: Bool = True,
+    ) raises -> Self:
+        """Call a Mojo function on each value; see `Expr.map_elements`."""
+        return self._apply(
+            col(self._name).map_elements(
+                function, return_dtype, skip_nulls=skip_nulls
+            )
+        )
+
     def is_null(self) raises -> Self:
         return self._apply(col(self._name).is_null())
 

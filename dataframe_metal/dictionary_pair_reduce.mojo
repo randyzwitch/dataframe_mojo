@@ -6,7 +6,7 @@ from std.time import perf_counter_ns
 from std.random.philox import Random
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.execution_observation import DeviceObservation
-from dataframe.expr import MAX, MIN, SUM
+from dataframe.expr import MAX, MEAN, MIN, SUM
 from .accelerator.faults import data_fault
 from .accelerator.gpu.dictionary_pair import (
     PAIR_WORDS,
@@ -17,6 +17,7 @@ from .accelerator.gpu.dictionary_pair import (
     dictionary_pair_sum_two_spans,
     dictionary_fused,
     dictionary_fused_two_spans,
+    FUSED_LOW_WORDS,
     FUSED_SPAN_WORDS,
     FUSED_PAIR_HEADER,
     FUSED_PAIR_WORDS,
@@ -81,6 +82,17 @@ def _combine_dictionary_stripes(
 def _read_sum(state: Span[UInt32, ImmutAnyOrigin], at: Int) -> Int128:
     var low = UInt64(state[at]) | (UInt64(state[at + 1]) << 32)
     return (Int128(bitcast[DType.int32](state[at + 2])) << 64) + Int128(low)
+
+
+def _read_dictionary_extremum(
+    state: Span[UInt32, ImmutAnyOrigin], at: Int, wide: Bool, minimum: Bool
+) -> Int64:
+    var mask = UInt32.MAX if minimum else UInt32(0)
+    var high = state[at] ^ mask ^ UInt32(0x80000000)
+    if wide:
+        var low = state[at + 1] ^ mask
+        return bitcast[DType.int64]((UInt64(high) << 32) | UInt64(low))
+    return Int64(bitcast[DType.int32](high))
 
 
 def _descriptor(view: NumericView, flags: UInt64) -> UInt64:
@@ -180,18 +192,21 @@ def _finish_dictionary[
                         item.field
                     ] else 0
                     at += Int(plan.needs_count[item.field])
-                    if item.op == SUM:
+                    if item.op == SUM or item.op == MEAN:
                         total = _read_sum(state, at)
                     elif item.op == MIN or item.op == MAX:
                         at += 3 * Int(plan.needs_sum[item.field])
+                        var wide = fields[i].dtype == DataType.INT64
                         if item.op == MIN:
-                            minimum = Int64(
-                                bitcast[DType.int32](~state[at] ^ 0x80000000)
+                            minimum = _read_dictionary_extremum(
+                                state, at, wide, True
                             )
                         else:
-                            at += Int(plan.needs_min[item.field])
-                            maximum = Int64(
-                                bitcast[DType.int32](state[at] ^ 0x80000000)
+                            at += (1 + Int(wide)) * Int(
+                                plan.needs_min[item.field]
+                            )
+                            maximum = _read_dictionary_extremum(
+                                state, at, wide, False
                             )
                 elif item.field == -2 and a == left_labels:
                     count = 0
@@ -508,84 +523,34 @@ def execute_dictionary_sum[
             else:
                 ctx.enqueue_memset(state, UInt32(0))
             comptime if fused:
-                var base = 0
-                var index = 0
-                while index < span_count:
-                    ref segment = segments[index]
-                    ref a = segment[0]
-                    ref b = segment[0 if single_key else 1]
-                    var key_flags = UInt32(a.nullable) | (
-                        UInt32(b.nullable) << 1
-                    )
-                    ref v0 = segment[bindings[0]]
-                    ref v1 = segment[bindings[1]]
-                    ref v2 = segment[bindings[2]]
-                    ref v3 = segment[bindings[3]]
-                    if index < 2 * pairs:
-                        ref next_span = segments[index + 1]
-                        ref c = next_span[0]
-                        ref d = next_span[0 if single_key else 1]
-                        ref w0 = next_span[bindings[0]]
-                        ref w1 = next_span[bindings[1]]
-                        ref w2 = next_span[bindings[2]]
-                        ref w3 = next_span[bindings[3]]
-                        var at = words + (index // 2) * FUSED_PAIR_WORDS
-                        ctx.enqueue_function[
-                            dictionary_fused_two_spans[single_key, sparse]
-                        ](
-                            a.values,
-                            b.values,
-                            a.bits,
-                            b.bits,
-                            v0.values,
-                            v1.values,
-                            v2.values,
-                            v3.values,
-                            v0.bits,
-                            v1.bits,
-                            v2.bits,
-                            v3.bits,
-                            c.values,
-                            d.values,
-                            c.bits,
-                            d.bits,
-                            w0.values,
-                            w1.values,
-                            w2.values,
-                            w3.values,
-                            w0.bits,
-                            w1.bits,
-                            w2.bits,
-                            w3.bits,
-                            state.create_sub_buffer[DType.uint32](
-                                at, FUSED_PAIR_WORDS
-                            ),
-                            state,
-                            grid_dim=(a.rows + c.rows + 255) // 256,
-                            block_dim=256,
+                # A dispatch boundary orders every high-word update before any
+                # low-word candidate is selected, including across span pairs.
+                for phase in range(1 + Int(projection.value().wide_extrema)):
+                    var phase_flags = FUSED_LOW_WORDS if phase else UInt32(0)
+                    var base = 0
+                    var index = 0
+                    while index < span_count:
+                        ref segment = segments[index]
+                        ref a = segment[0]
+                        ref b = segment[0 if single_key else 1]
+                        var key_flags = UInt32(a.nullable) | (
+                            UInt32(b.nullable) << 1
                         )
-                        scope.record_launches(1)
-                        base += a.rows + c.rows
-                        index += 2
-                        continue
-                    comptime for mode in range(2):
-                        comptime translated = mode == 1
-                        if translated == Bool(maps):
-                            var left_domain = UInt64(0)
-                            var right_domain = UInt64(0)
-                            comptime if translated:
-                                left_domain = _domain_descriptor(
-                                    maps[0], base, left_labels, 0
-                                )
-                                comptime if not single_key:
-                                    right_domain = _domain_descriptor(
-                                        maps[1],
-                                        base,
-                                        right_labels,
-                                        len(maps[0].values),
-                                    )
+                        ref v0 = segment[bindings[0]]
+                        ref v1 = segment[bindings[1]]
+                        ref v2 = segment[bindings[2]]
+                        ref v3 = segment[bindings[3]]
+                        if index < 2 * pairs:
+                            ref next_span = segments[index + 1]
+                            ref c = next_span[0]
+                            ref d = next_span[0 if single_key else 1]
+                            ref w0 = next_span[bindings[0]]
+                            ref w1 = next_span[bindings[1]]
+                            ref w2 = next_span[bindings[2]]
+                            ref w3 = next_span[bindings[3]]
+                            var at = words + (index // 2) * FUSED_PAIR_WORDS
                             ctx.enqueue_function[
-                                dictionary_fused[single_key, sparse, translated]
+                                dictionary_fused_two_spans[single_key, sparse]
                             ](
                                 a.values,
                                 b.values,
@@ -599,29 +564,90 @@ def execute_dictionary_sum[
                                 v1.bits,
                                 v2.bits,
                                 v3.bits,
-                                _descriptor(v0, field_flags[0]),
-                                _descriptor(v1, field_flags[1]),
-                                _descriptor(v2, field_flags[2]),
-                                _descriptor(v3, field_flags[3]),
-                                UInt32(a.bit_offset),
-                                UInt32(b.bit_offset),
-                                key_flags
-                                | (UInt32(projection.value().needs_rows) << 2),
-                                UInt32(left_labels),
-                                UInt32(right_labels),
-                                UInt32(base),
-                                UInt32(a.rows),
-                                UInt32(slots),
-                                UInt32(stride),
+                                c.values,
+                                d.values,
+                                c.bits,
+                                d.bits,
+                                w0.values,
+                                w1.values,
+                                w2.values,
+                                w3.values,
+                                w0.bits,
+                                w1.bits,
+                                w2.bits,
+                                w3.bits,
+                                phase_flags,
+                                state.create_sub_buffer[DType.uint32](
+                                    at, FUSED_PAIR_WORDS
+                                ),
                                 state,
-                                left_domain,
-                                right_domain,
-                                grid_dim=(a.rows + 255) // 256,
+                                grid_dim=(a.rows + c.rows + 255) // 256,
                                 block_dim=256,
                             )
-                    scope.record_launches(1)
-                    base += a.rows
-                    index += 1
+                            scope.record_launches(1)
+                            base += a.rows + c.rows
+                            index += 2
+                            continue
+                        comptime for mode in range(2):
+                            comptime translated = mode == 1
+                            if translated == Bool(maps):
+                                var left_domain = UInt64(0)
+                                var right_domain = UInt64(0)
+                                comptime if translated:
+                                    left_domain = _domain_descriptor(
+                                        maps[0], base, left_labels, 0
+                                    )
+                                    comptime if not single_key:
+                                        right_domain = _domain_descriptor(
+                                            maps[1],
+                                            base,
+                                            right_labels,
+                                            len(maps[0].values),
+                                        )
+                                ctx.enqueue_function[
+                                    dictionary_fused[
+                                        single_key, sparse, translated
+                                    ]
+                                ](
+                                    a.values,
+                                    b.values,
+                                    a.bits,
+                                    b.bits,
+                                    v0.values,
+                                    v1.values,
+                                    v2.values,
+                                    v3.values,
+                                    v0.bits,
+                                    v1.bits,
+                                    v2.bits,
+                                    v3.bits,
+                                    _descriptor(v0, field_flags[0]),
+                                    _descriptor(v1, field_flags[1]),
+                                    _descriptor(v2, field_flags[2]),
+                                    _descriptor(v3, field_flags[3]),
+                                    UInt32(a.bit_offset),
+                                    UInt32(b.bit_offset),
+                                    key_flags
+                                    | phase_flags
+                                    | (
+                                        UInt32(projection.value().needs_rows)
+                                        << 2
+                                    ),
+                                    UInt32(left_labels),
+                                    UInt32(right_labels),
+                                    UInt32(base),
+                                    UInt32(a.rows),
+                                    UInt32(slots),
+                                    UInt32(stride),
+                                    state,
+                                    left_domain,
+                                    right_domain,
+                                    grid_dim=(a.rows + 255) // 256,
+                                    block_dim=256,
+                                )
+                        scope.record_launches(1)
+                        base += a.rows
+                        index += 1
             else:
                 comptime for mode in range(
                     2 if single_key and not sparse else 1
@@ -670,7 +696,10 @@ def execute_dictionary_sum[
                 raise data_fault("grouped reduction exceeded 65536 groups")
         if result_words[control_at + 1]:
             raise data_fault("dictionary code outside its key domain")
-        if Int(result_words[control_at]) != span_count:
+        var expected_scans = span_count
+        comptime if fused:
+            expected_scans *= 1 + Int(projection.value().wide_extrema)
+        if Int(result_words[control_at]) != expected_scans:
             raise Error("Metal dictionary scan did not complete")
         started = Int(perf_counter_ns())
         var result = _finish_dictionary[single_key, sparse, fused](

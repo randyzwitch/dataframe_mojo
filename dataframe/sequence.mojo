@@ -18,7 +18,15 @@ from dataframe.expr import (
     EXPR_MIN_BY,
     EXPR_ARG_SORT,
     EXPR_REVERSE,
+    MAP_BATCHES,
+    MAP_ELEMENTS,
     split_names,
+)
+from dataframe.udf import (
+    BATCH_SCALAR,
+    UDF_SCHEMA_ONLY,
+    call_batches,
+    call_elements,
 )
 from dataframe.dtype import DataType
 from dataframe.kernels.list_transforms import explode
@@ -122,9 +130,38 @@ def extreme_rows(
     return best^
 
 
+def call_function(node: Node, input: Series) raises -> Series:
+    """A map_batches or map_elements node's function applied to `input`,
+    named as the node's input expression (`input`'s own name when that was
+    not known, under a selector)."""
+    var named = input.renamed(node.text) if node.text.byte_length() > 0 else (
+        input.copy()
+    )
+    # Plans find their schemas by running on zero rows, so a function is
+    # never called on none: its result is then empty values of its type.
+    if (node.min_count & UDF_SCHEMA_ONLY) != 0 or len(named) == 0:
+        # One value where the caller reads one (returns_scalar).
+        var rows = 1 if (
+            node.op == MAP_BATCHES and (node.min_count & BATCH_SCALAR) != 0
+        ) else 0
+        return Series.full_null(named.name(), node.dtypes[0].value(), rows)
+    if node.op == MAP_BATCHES:
+        return call_batches(
+            node.integer, node.min_count, named, node.dtypes[0].value()
+        )
+    var argument = node.dtypes[1].value()
+    if named.dtype() != argument:
+        named = named.cast(argument)
+    return call_elements(
+        node.integer, Int64(Int(node.text2)), node.min_count, named
+    ).renamed(named.name())
+
+
 def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
     """Keep source metadata and nulls while selecting at this sequence boundary."""
     var n = len(input)
+    if node.op == MAP_BATCHES or node.op == MAP_ELEMENTS:
+        return call_function(node, input)
     if node.op == EXPR_SLICE:
         var start = Int(node.integer)
         if start < 0:
