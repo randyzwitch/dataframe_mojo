@@ -515,6 +515,7 @@ def _fused_row[
     sparse: Bool,
     left_domain: UInt64 = 0,
     right_domain: UInt64 = 0,
+    keep: Bool = True,
 ):
     if i >= Int(length):
         return
@@ -522,6 +523,8 @@ def _fused_row[
     var control = table.unsafe_offset(Int(slots - 1)) if sparse else table
     if i == 0:
         _ = Atomic[UInt32].fetch_add(control, UInt32(1))
+    if not keep:
+        return
     var index = _dictionary_slot[single_key, translated](
         left,
         right,
