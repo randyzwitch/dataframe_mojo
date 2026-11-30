@@ -247,6 +247,52 @@ def test_display_has_literal_shape_dtype_escaping_and_codepoint_limits() raises:
     )
 
 
+def test_display_shows_decimals_at_their_scale_for_every_width() raises:
+    var columns = List[Series]()
+    columns.append(
+        Series(
+            "a", Column[Int32]([325, 0, -5], [True, False, True])
+        ).with_dtype(DataType.decimal(9, 2, 32))
+    )
+    columns.append(
+        Series(
+            "b", Column[Int64]([325, 0, -5], [True, False, True])
+        ).with_dtype(DataType.decimal(18, 2, 64))
+    )
+    columns.append(
+        Series(
+            "c", Column[Int128]([325, 0, -5], [True, False, True])
+        ).with_dtype(DataType.decimal(38, 2, 128))
+    )
+    var frame = DataFrame(columns^)
+    var results = List[DataFrame]()
+    results.append(frame.copy())
+    results.append(
+        frame.lazy().select_exprs([col("a"), col("b"), col("c")]).collect()
+    )
+    for result in results:
+        for name in ["a", "b", "c"]:
+            var series = result.column(name).to_string()
+            assert_true("\t3.25\n" in series)
+            assert_true("\t-0.05\n" in series)
+            assert_true("\tnull\n" in series)
+            assert_true("325" not in series)
+        var text = result.to_string()
+        assert_true("│ 3.25 " in text)
+        assert_true("│ -0.05 " in text)
+        assert_true("325" not in text)
+        var glimpse = result.glimpse(max_width=-1)
+        assert_true("3.25, null, -0.05" in glimpse)
+    var sums = frame.select_exprs([(col("b") + 2).alias("x")])
+    assert_true("\t5.25\n" in sums.column("x").to_string())
+    var lazy_sums = (
+        frame.lazy().select_exprs([(col("c") + 2).alias("x")]).collect()
+    )
+    assert_true("\t5.25\n" in lazy_sums.column("x").to_string())
+    var lists = frame.select_exprs([col("c").implode().alias("l")])
+    assert_true("[3.25, null, -0.05]" in lists.to_string())
+
+
 def test_display_odd_limits_show_extra_front_row_and_column() raises:
     var columns = List[Series]()
     for column in range(18):

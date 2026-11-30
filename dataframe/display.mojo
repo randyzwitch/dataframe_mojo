@@ -72,6 +72,13 @@ def format_cell(series: Series, row: Int, max_string_length: Int) -> String:
             return format_string(cell.string(), max_string_length)
         except:
             return "?"
+    if series.dtype().is_decimal():
+        # Decimals are stored as plain integers of any width, so this check
+        # comes before the integer ones; the value is shown at the column's
+        # scale.
+        if not series._decimal_valid(row):
+            return "null"
+        return format_decimal(series._decimal_raw(row), series.dtype().scale())
     if series.dtype() == DataType.of(DType.int128):
         ref column = series._data[Column[Int128]]
         return String(column._get(row)) if column._valid(row) else String(
@@ -99,11 +106,6 @@ def format_cell(series: Series, row: Int, max_string_length: Int) -> String:
         if not column._valid(row):
             return "null"
         return "true" if column._get(row) else "false"
-    if series.dtype().is_decimal():
-        # Unscaled integers of any width, formatted at the column's scale.
-        if not series._decimal_valid(row):
-            return "null"
-        return format_decimal(series._decimal_raw(row), series.dtype().scale())
     if series.dtype().is_nested():
         try:
             return _truncate(String(series.get(row)), max(max_string_length, 8))
