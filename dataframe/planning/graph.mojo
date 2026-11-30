@@ -1111,13 +1111,20 @@ def plan_collect_graph(
     plan_collect_graph(self, node.left, relations, pairs, filters, joins)
 
 
-def plan_resident_probe(self: QueryContext) -> Tuple[Int, Int]:
-    """Return the probe scan node and its row count for a resident pipeline."""
+def plan_resident_probe(
+    self: QueryContext, *, require_selection: Bool = False
+) -> Tuple[Int, Int]:
+    """Return the resident probe scan and its row count. A retained input
+    needs a filter or join between the scan and its terminal reduction."""
     var index = len(self._nodes) - 1
+    var selected = not require_selection
     while index >= 0:
         ref node = self._nodes[index]
         if node.kind == SCAN_FRAME:
-            return (index, self._frames[node.source_slot()].height())
+            if selected:
+                return (index, self._frames[node.source_slot()].height())
+            break
+        selected |= node.kind == JOIN or node.kind == FILTER
         # A streaming join probes with its left subtree. Renumbering the
         # graph can place the smaller build-side scan first in storage.
         index = node.left

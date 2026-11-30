@@ -2845,9 +2845,15 @@ def _retained_reduction_placement[
     alternative including the producer, before any of those units has run."""
     from dataframe.devices import RETAINED_REDUCTION
 
-    if not len(plan._plan._frames) or plan._plan._nodes[0].kind != SCAN_FRAME:
+    ref nodes = plan._plan._nodes
+    if (
+        len(nodes) < 3
+        or nodes[len(nodes) - 1].kind != SELECT
+        or not len(plan._plan._frames)
+        or nodes[0].kind != SCAN_FRAME
+    ):
         return None
-    var probe = plan_resident_probe(plan._plan)
+    var probe = plan_resident_probe(plan._plan, require_selection=True)
     var rows = probe[1]
     if rows < 0:
         return None

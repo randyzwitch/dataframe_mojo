@@ -407,6 +407,12 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
             Series("w", Column[Int64]([3, 17, 5])),
         ]
     )
+    var plain = frame.lazy().select(col("v").sum())
+    var projected = frame.lazy().select(["v"]).select(col("v").sum())
+    for query in [plain^, projected^]:
+        assert_equal(
+            plan_resident_probe(query._plan, require_selection=True)[1], -1
+        )
     for joined in [False, True]:
         var producer = frame.lazy().filter(col("tag") == "keep")
         var outputs: List[Expr] = [
@@ -433,7 +439,11 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
         var renamed_query = other.select_exprs(aliases)
         var optimized = query._optimized()
         var key = retained_key(optimized)
-        var index = plan_resident_probe(optimized._plan)[0]
+        var probe_scan = plan_resident_probe(
+            optimized._plan, require_selection=True
+        )
+        assert_equal(probe_scan[1], 4)
+        var index = probe_scan[0]
         ref probe = optimized._plan._frames[
             optimized._plan._nodes[index].source_slot()
         ]
