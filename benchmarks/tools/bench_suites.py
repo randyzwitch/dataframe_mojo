@@ -512,12 +512,16 @@ def parse(output, queries, answer_directory=None):
 
 
 def trace_paths(stderr):
-    """Map each query to the specialized paths printed while it ran."""
+    """Map each query to the specialized paths printed while it ran, up to
+    its `dataframe-query-done:` line."""
     paths, current = {}, None
     for line in stderr.splitlines():
         if line.startswith("dataframe-query: "):
             current = line.split(": ", 1)[1].strip()
             paths.setdefault(current, set())
+        elif line.startswith("dataframe-query-done: "):
+            # The summaries' own plans run after this line.
+            current = None
         elif line.startswith("dataframe-path: ") and current:
             paths[current].add(line.split(": ", 1)[1].strip())
     return {query: sorted(found) for query, found in paths.items()}
@@ -542,6 +546,10 @@ def operator_reports(stderr):
         if line.startswith("dataframe-query: "):
             current = line.split(": ", 1)[1].strip()
             reports[current] = []
+        elif line.startswith("dataframe-query-done: "):
+            # The summaries' eager selects run as plans of their own and
+            # would replace the query's report.
+            current = None
         elif line.startswith("dataframe-operator:\t") and current:
             cells = line.split("\t")[1:]
             # Reports now lead with the cost table's calibration tag

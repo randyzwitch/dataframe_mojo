@@ -146,8 +146,9 @@ class BenchmarkReports(unittest.TestCase):
 
     def test_operator_reports_are_parsed_and_rendered(self):
         """`dataframe-operator:` lines map to one report per query, the last
-        run's rows win, and both report formats list the joins that indexed
-        more rows than probed them."""
+        run's rows win, plans after `dataframe-query-done:` are left out,
+        and both report formats list the joins that indexed more rows than
+        probed them."""
         columns = "\t".join
         stderr = "\n".join(
             [
@@ -157,8 +158,13 @@ class BenchmarkReports(unittest.TestCase):
                 "dataframe-operator:\t" + columns(["0", "SCAN frame", "streaming", "", "", "0", "0", "10", "0", "1"]),
                 "dataframe-operator:\t" + columns(["2", "JOIN inner on k = k", "streaming", "hash_index", "right", "10", "600", "7", "1", "1"]),
                 "dataframe-operator:\t" + columns(["4", "JOIN inner on j = j", "eager", "eager_hash", "left", "900", "20", "9", "1", "1"]),
+                "dataframe-query-done: q3",
+                # A summary's own plan after the query's last run.
+                "dataframe-operator:\t" + columns(["0", "SCAN frame", "pipeline", "", "", "0", "0", "7", "0", "1"]),
                 "dataframe-query: q5",
                 "dataframe-path: join.hash_index",
+                "dataframe-query-done: q5",
+                "dataframe-path: select.summary",
             ]
         )
         reports = bench.operator_reports(stderr)
@@ -167,6 +173,7 @@ class BenchmarkReports(unittest.TestCase):
         self.assertEqual(reports["q3"][1]["build_rows"], 600)
         self.assertEqual(reports["q3"][1]["executor"], "streaming")
         self.assertEqual(reports["q5"], [])
+        self.assertEqual(bench.trace_paths(stderr)["q5"], ["join.hash_index"])
         result = fixture()
         result["operators"] = {"pdsh/base/q3": reports["q3"]}
         markdown = bench.report(result)

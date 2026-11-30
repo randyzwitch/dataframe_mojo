@@ -135,6 +135,7 @@ def test_profiles_count_rows_and_single_join_builds_across_batches_without_retai
             var joins = 0
             var filters = 0
             var scan_rows = 0
+            var built = List[Int64]()
             for row in range(report.height()):
                 if row:
                     assert_true(
@@ -158,6 +159,7 @@ def test_profiles_count_rows_and_single_join_builds_across_batches_without_retai
                 elif operator.startswith("JOIN"):
                     joins += 1
                     assert_equal(report.item(row, "builds").int64(), Int64(1))
+                    built.append(report.item(row, "build_rows").int64())
                     assert_equal(
                         report.item(row, "input_rows").int64(), Int64(kept)
                     )
@@ -165,6 +167,8 @@ def test_profiles_count_rows_and_single_join_builds_across_batches_without_retai
                         report.item(row, "output_rows").int64(), Int64(kept)
                     )
             assert_equal(joins, 2)
+            # Each join's build rows are its dimension's: 17 and 13.
+            assert_true(Int64(17) in built and Int64(13) in built)
             assert_equal(filters, 1)
             assert_equal(scan_rows, 1031 + 17 + 13)
             assert_true(not query._plan._report)
