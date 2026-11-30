@@ -14,6 +14,7 @@ from dataframe.planning.node_builders import (
     _explode_node,
     _fill_null_strategy_node,
     _upsample_node,
+    _map_frame_node,
     _filter_node,
     _frame_scan_node,
     _gather_every_node,
@@ -85,7 +86,9 @@ from std.time import perf_counter_ns
 from dataframe.execution_settings import (
     ExecutionSettings,
 )
+from dataframe.udf import UDF_SCHEMA_ONLY
 from dataframe.expr import (
+    is_udf,
     COL,
     Expr,
     group_sequence_rows,
@@ -96,8 +99,10 @@ from dataframe.expr import (
     lit,
     null,
 )
+from dataframe.frame_udf import FrameFunction, frame_address, schema_type
 from dataframe.frame import (
     DataFrame,
+    Field,
     _describe_percentiles,
     concat,
 )
@@ -1087,6 +1092,36 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         return self._push(
             _fill_null_strategy_node(
                 strategy=strategy, limit=run_limit, subset=subset
+            )
+        )
+
+    def map_batches(self, function: FrameFunction) raises -> Self:
+        """`map_batches` whose result has this plan's columns."""
+        return self._map_batches(function, None)
+
+    def map_batches(
+        self, function: FrameFunction, schema: List[Field]
+    ) raises -> Self:
+        """Call a Mojo function on the whole frame: `def(DataFrame) raises
+        -> DataFrame`.
+
+        `schema` declares the result's columns (names, order and types), so
+        the plan knows them without calling the function, and a result that
+        differs raises. Without one, the result is assumed to have this
+        plan's columns. The call is a boundary in the plan: it reads every
+        column of its input, filters and slices above it stay above it,
+        and those below it still run first. It is called once, on all rows
+        (never on none: with no rows the result is empty), possibly on a
+        worker thread.
+        """
+        return self._map_batches(function, schema_type(schema))
+
+    def _map_batches(
+        self, function: FrameFunction, schema: Optional[DataType]
+    ) -> Self:
+        return self._push(
+            _map_frame_node(
+                frame_address(function), List[Expr](), schema, False
             )
         )
 
@@ -2357,6 +2392,15 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         rows: every scan yields zero rows, then the plan runs as usual, so
         binding validates each expression exactly as collect would."""
         var plan = self._optimized()
+        # User functions are not called: their results are empty values of
+        # their declared types.
+        for i in range(len(plan._plan._nodes)):
+            for j in range(len(plan._plan._nodes[i].exprs)):
+                for k in range(len(plan._plan._nodes[i].exprs[j]._nodes)):
+                    if is_udf(plan._plan._nodes[i].exprs[j]._nodes[k].op):
+                        plan._plan._nodes[i].exprs[j]._nodes[
+                            k
+                        ].min_count |= UDF_SCHEMA_ONLY
         var frame = plan._execute(len(plan._plan._nodes) - 1, True)
         var out = List[String]()
         for field in frame.schema():
@@ -3522,6 +3566,39 @@ struct LazyGroupBy(Copyable):
             .filter(col(count) <= n)
             .sort([first, row])
             .select(original)
+        )
+
+    def map_groups(self, function: FrameFunction) raises -> LazyFrame:
+        """`map_groups` whose results have the input's columns."""
+        return self._map_groups(function, None)
+
+    def map_groups(
+        self, function: FrameFunction, schema: List[Field]
+    ) raises -> LazyFrame:
+        """Call a Mojo function on each group's rows: `def(DataFrame)
+        raises -> DataFrame`, the results stacked in order of the groups'
+        first rows.
+
+        Each call sees the group's rows of every column, keys included, in
+        input order. `schema` declares the result's columns, as for
+        `LazyFrame.map_batches`; without one they are assumed to be the
+        input's. Every result must have the same columns. Groups are called
+        one at a time, possibly on a worker thread.
+        """
+        return self._map_groups(function, schema_type(schema))
+
+    def _map_groups(
+        self, function: FrameFunction, schema: Optional[DataType]
+    ) -> LazyFrame:
+        var keys = List[Expr]()
+        if len(self._key_exprs) > 0:
+            for key in self._key_exprs:
+                keys.append(key.copy())
+        else:
+            for name in self._keys:
+                keys.append(col(name))
+        return self._frame._push(
+            _map_frame_node(frame_address(function), keys^, schema, True)
         )
 
     def _grouped(

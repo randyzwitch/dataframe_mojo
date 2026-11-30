@@ -56,7 +56,7 @@ def test_dictionary_extrema_signed_endpoints_nulls_aliases_and_independent_spans
         var domains: List[List[String]] = [["a"], ["a", "b"]]
         for keys in domains:
             var grouped = frame.lazy().group_by(keys, maintain_order=True)
-            assert_false(
+            assert_true(
                 Bool(plan_dictionary_group(grouped.agg([col("i64").min()])))
             )
             assert_false(

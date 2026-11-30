@@ -40,6 +40,7 @@ from dataframe.planning.model import (
     ROLLING,
     FILL_NULL_STRATEGY,
     UPSAMPLE,
+    MAP_FRAME,
 )
 from dataframe.dtype import DataType
 from dataframe.expr import Expr
@@ -422,6 +423,25 @@ def _fill_null_strategy_node(
 ) -> PlanNode:
     var node = _plan_node(
         FILL_NULL_STRATEGY, left=left, text=strategy, length=limit, names=subset
+    )
+    debug_assert(node.payload_layout_valid(), "invalid plan payload layout")
+    return node^
+
+
+def _map_frame_node(
+    function: Int,
+    keys: List[Expr],
+    schema: Optional[DataType],
+    maintain_order: Bool,
+    left: Int = -1,
+) -> PlanNode:
+    var node = _plan_node(
+        MAP_FRAME,
+        left=left,
+        exprs=keys,
+        offset=function,
+        maintain_order=maintain_order,
+        json_schema=schema,
     )
     debug_assert(node.payload_layout_valid(), "invalid plan payload layout")
     return node^

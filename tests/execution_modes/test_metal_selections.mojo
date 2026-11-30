@@ -139,6 +139,46 @@ def test_metal_selection_input_owners_and_shared_row_lists() raises:
         )
 
 
+def test_metal_selected_partial_layout_for_exact_float_fields() raises:
+    var batches = _batches(False)
+    var queries: List[List[Expr]] = [
+        [col("i").sum().alias("i"), col("f").mean().alias("f")],
+        [col("f").sum().alias("f"), col("l").max().alias("l")],
+        [col("f").min().alias("lo"), col("f").max().alias("hi")],
+        [col("f").sum().alias("s"), col("f").mean().alias("m")],
+    ]
+    for q in range(len(queries)):
+        var region = batches.schema.lazy().select_exprs(queries[q])
+        var matched = plan_selection(region._plan)
+        ref plan = matched.value()
+        var inputs = selection_inputs(plan, batches)
+        var used = List[Int](length=inputs.partials, fill=0)
+        for group_index in range(len(inputs.groups)):
+            ref group = inputs.groups[group_index]
+            var end = group.partial
+            for seg in range(group.count):
+                var at = (group.first + seg) * SELECTION_WORDS
+                assert_equal(Int(inputs.descriptors[at + 5]), end)
+                end += Int(inputs.descriptors[at + 1])
+            assert_equal(end, group.partial + group.grid)
+            ref field = plan.fields[group.field]
+            for i in range(group.partial, end):
+                assert_equal(
+                    i < inputs.exact_partials,
+                    inputs.tags[group.owner] == 2 and field.needs_sum,
+                )
+                used[i] += 1
+        assert_true(inputs.partials > 0)
+        for count in used:
+            assert_equal(count, 1)
+        if q < 2:
+            assert_true(0 < inputs.exact_partials < inputs.partials)
+        elif q == 2:
+            assert_equal(inputs.exact_partials, 0)
+        else:
+            assert_equal(inputs.exact_partials, inputs.partials)
+
+
 def test_metal_selection_entrypoints_reject_invalid_maps_before_submission() raises:
     for malformed_dimensions in [False, True]:
         var batches = _batches(False)
@@ -247,19 +287,53 @@ def test_metal_selected_float_specials_and_integer_faults() raises:
                 bitcast[DType.uint32](actual.item(0, name).float32()),
                 bitcast[DType.uint32](expected.item(0, name).float32()),
             )
-    var source = DataFrame([Series("l", Column[Int64]([Int64.MAX]))])
+    # The fourth selected row is null. Three valid rows overflow both integer
+    # types and span more Float32 exponents than the direct-sum proof allows.
+    var valid: List[Bool] = [True, True, False]
+    var source = DataFrame(
+        [
+            Series("i", Column[Int32]([Int32.MIN, 1, 0], valid)),
+            Series("l", Column[Int64]([Int64.MAX, -1, 0], valid)),
+            Series(
+                "f",
+                Column[Float32](
+                    [bitcast[DType.float32](UInt32(0x71800000)), 1, 0], valid
+                ),
+            ),
+        ]
+    )
     var batch = SelectionBatch()
     batch.columns = source._columns.copy()
-    batch.starts = [0]
-    batch.lists = [0]
-    batch.rows.append([UInt32(0), 0])
-    batch.count = 2
+    batch.starts = [0, 0, 0]
+    batch.lists = [0, 0, 0]
+    batch.rows.append([UInt32(0), 1, 0, 2])
+    batch.count = 4
     var batches = SelectionBatches(source)
     batches.append(batch^)
     batches.ready = True
-    var region = batches.schema.lazy().select(col("l").sum())
-    with assert_raises(contains="overflow"):
-        _ = execute_selection_timed(region._plan, batches)
+    var expressions: List[Expr] = [
+        col("i").sum(min_count=4).alias("i"),
+        col("l").sum(min_count=4).alias("l"),
+        col("f").sum(min_count=4).alias("f"),
+        col("l").count().alias("valid"),
+    ]
+    var region = batches.schema.lazy().select_exprs(expressions)
+    var obs = ArcPointer(DeviceObservation())
+    region._plan._device_observation = obs
+    var actual = execute_selection_timed(region._plan, batches)[0].copy()
+    assert_true(obs[].completed_launches.load() > 0)
+    assert_true(actual.equals(batches.materialize().select_exprs(expressions)))
+    assert_equal(actual.item(0, "valid").int64(), Int64(3))
+    for name in ["i", "l", "f"]:
+        assert_true(actual.item(0, name).is_null())
+        assert_equal(actual.column(name).dtype(), source.column(name).dtype())
+    for name in ["i", "l"]:
+        var present = batches.schema.lazy().select(col(name).sum(min_count=3))
+        with assert_raises(contains="overflow"):
+            _ = execute_selection_timed(present._plan, batches)
+    var sensitive = batches.schema.lazy().select(col("f").sum(min_count=3))
+    with assert_raises(contains="CPU accumulation order"):
+        _ = execute_selection_timed(sensitive._plan, batches)
 
 
 def _selection_report(report: DataFrame, joined: Bool) raises:
@@ -385,6 +459,7 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
     from dataframe.planning.graph import plan_resident_probe
     from dataframe_metal.calibration import _chunk_layout_prefix
     from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from dataframe_metal.calibration import _snapshot
     from dataframe_metal.retained_placement import retained_key
     from tests.execution_modes.test_metal_handoff import _calibrate
     from tests.support.group_strategy_reference import ScopedEnvironment
@@ -438,6 +513,11 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
             aliases.append(col("new_w").sum().alias("renamed_sum"))
         var renamed_query = other.select_exprs(aliases)
         var optimized = query._optimized()
+        if joined:
+            var scan_slot = optimized._plan._nodes[0].source_slot()
+            assert_equal(
+                optimized._plan._frames[scan_slot].height(), dimension.height()
+            )
         var key = retained_key(optimized)
         var probe_scan = plan_resident_probe(
             optimized._plan, require_selection=True
@@ -526,6 +606,17 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
                 "; on metal:0"
                 not in query.explain(engine="auto", streaming=False)
             )
+            # A second automatic collect on the same context is a warm
+            # sample. Its cost belongs to the four-row probe even if the
+            # optimizer placed the three-row build scan first.
+            assert_true(query.collect(engine="auto").equals(expected))
+            with open(path, "r") as source:
+                var profile = source.read()
+                var saved = _snapshot(path, profile, key, "", frame.height())
+                assert_true(Bool(saved[1]))
+                assert_equal(
+                    saved[1].value().sustained.last_ns > 0, choose_device
+                )
             _ = environment^
 
 

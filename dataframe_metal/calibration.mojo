@@ -6,6 +6,7 @@ an existing filename can never combine a new GPU model with an old CPU one.
 """
 from std.math import isfinite
 from std.atomic import Atomic
+from std.time import perf_counter_ns
 from std.collections import Dict
 from std.ffi import _get_global
 from std.memory import Pointer
@@ -196,6 +197,56 @@ def pipeline_key(region: LazyFrame) raises -> String:
     return units[0].key.copy()
 
 
+struct _SustainedCost(Copyable, Movable):
+    """A temporary lower bound from recent successful warm automatic work."""
+
+    # Four consecutive observations must agree before a noisy sample can
+    # change placement. Expire the evidence when its execution conditions
+    # may have changed; a cold, unsupported or unmeasured path stays ineligible.
+    comptime SAMPLES = 4
+    comptime LIFETIME_NS = 1_000_000_000
+
+    var count: Int
+    var minimum: Float64
+    var floor_ratio: Float64
+    var last_ns: Int
+    var refreshed_ns: Int
+
+    def __init__(out self):
+        self.count = 0
+        self.minimum = 0
+        self.floor_ratio = 0
+        self.last_ns = 0
+        self.refreshed_ns = 0
+
+    def observe(mut self, elapsed_ns: Int, fitted_ns: Float64, now: Int):
+        if elapsed_ns <= 0 or fitted_ns <= 0 or not isfinite(fitted_ns):
+            return
+        if now < self.last_ns:
+            # Concurrent completions may acquire the profile lock out of order.
+            return
+        if now - self.last_ns >= Self.LIFETIME_NS:
+            self.count = 0
+        var ratio = Float64(elapsed_ns) / fitted_ns
+        self.minimum = ratio if self.count == 0 else min(self.minimum, ratio)
+        self.last_ns = now
+        self.count += 1
+        if self.count == Self.SAMPLES:
+            # Discount even the fastest observation by 10% to avoid switching
+            # engines when their predicted times are within ordinary jitter.
+            self.floor_ratio = self.minimum * 0.9
+            self.refreshed_ns = now
+            self.count = 0
+
+    def estimate(self, fitted_ns: Float64, now: Int) -> Float64:
+        if (
+            self.floor_ratio > 1
+            and 0 <= now - self.refreshed_ns < Self.LIFETIME_NS
+        ):
+            return fitted_ns * self.floor_ratio
+        return fitted_ns
+
+
 @fieldwise_init
 struct RegionCost(Copyable, Movable):
     var cpu: LinearCost
@@ -208,6 +259,7 @@ struct RegionCost(Copyable, Movable):
     var startup_ns: Float64
     var prior_savings_ns: Float64
     var warm_generation: Int
+    var sustained: _SustainedCost
 
     def may_improve_streaming(self, rows: Int) -> Bool:
         if not (self.first <= Float64(rows) <= self.last):
@@ -336,6 +388,7 @@ def _snapshot(
                         startup,
                         0,
                         0,
+                        _SustainedCost(),
                     )
                 if profile.has("materialized_cpu_ranges"):
                     var ranges = profile.get("materialized_cpu_ranges")
@@ -405,10 +458,11 @@ def retained_may_improve(rows: Int, chunks: Int, outputs: Int) -> Bool:
     return possible
 
 
-def _startup_cost(
+def _runtime_cost(
     path: String,
     key: String,
-    measured: Float64,
+    fitted: Float64,
+    startup: Float64,
     savings: Float64,
     collect_request: Bool,
 ) raises -> Float64:
@@ -417,24 +471,36 @@ def _startup_cost(
     var unlocked = Int64(0)
     while not cache.lock.compare_exchange(unlocked, 1):
         unlocked = 0
-    var remaining = measured
+    var remaining = startup
+    var running = fitted
     if cache.path == path and cache.valid and key in cache.regions:
         ref entry = cache.regions[key]
-        remaining = max(Float64(0), measured - entry.prior_savings_ns)
+        remaining = max(Float64(0), startup - entry.prior_savings_ns)
         if generation > 0 and generation == entry.warm_generation:
             remaining = 0
+            if entry.sustained.floor_ratio > 1:
+                running = entry.sustained.estimate(
+                    fitted, Int(perf_counter_ns())
+                )
         elif collect_request:
             # Repeated CPU collects supply evidence that the one-time cost
             # can be recovered. Charge the current request before crediting
             # its saving, so a first request always faces the full cost.
             entry.prior_savings_ns = min(
-                measured, entry.prior_savings_ns + max(Float64(0), savings)
+                startup, entry.prior_savings_ns + max(Float64(0), savings)
             )
     cache.lock.store(0)
-    return remaining
+    return running + remaining
 
 
-def record_warm_region(path: String, key: String, generation: Int) raises:
+def record_warm_region(
+    path: String,
+    key: String,
+    generation: Int,
+    rows: Int = 0,
+    elapsed_ns: Int = 0,
+    now: Int = 0,
+) raises:
     ref cache = _profile_cache()[]
     var unlocked = Int64(0)
     while not cache.lock.compare_exchange(unlocked, 1):
@@ -452,8 +518,15 @@ def record_warm_region(path: String, key: String, generation: Int) raises:
     while not cache.lock.compare_exchange(unlocked, 1):
         unlocked = 0
     if cache.valid and cache.path == path and key in cache.regions:
-        cache.regions[key].warm_generation = generation
-        cache.regions[key].prior_savings_ns = 0
+        ref entry = cache.regions[key]
+        # A delayed provider completion may refer to a replaced context.
+        if generation >= entry.warm_generation:
+            if entry.warm_generation != generation:
+                entry.sustained = _SustainedCost()
+            elif elapsed_ns > 0 and entry.first <= Float64(rows) <= entry.last:
+                entry.sustained.observe(elapsed_ns, entry.accel.ns(rows), now)
+            entry.warm_generation = generation
+            entry.prior_savings_ns = 0
     cache.lock.store(0)
 
 
@@ -505,9 +578,14 @@ def measured_costs(
     var accel_ns = entry.accel.ns(rows)
     if not isfinite(cpu_ns) or not isfinite(accel_ns):
         return (Float64(-1), Float64(-1))
-    if entry.startup_ns > 0:
-        accel_ns += _startup_cost(
-            path, key, entry.startup_ns, cpu_ns - accel_ns, collect_request
+    if entry.startup_ns > 0 or entry.sustained.floor_ratio > 1:
+        accel_ns = _runtime_cost(
+            path,
+            key,
+            accel_ns,
+            entry.startup_ns,
+            cpu_ns - accel_ns,
+            collect_request,
         )
     return (cpu_ns, accel_ns)
 

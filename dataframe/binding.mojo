@@ -4,6 +4,9 @@ from regex_mojo import Regex
 from dataframe.text.regex_adapter import compile_pattern, is_literal_pattern
 from dataframe.text.parse import parse_integer
 from .expr import (
+    MAP_BATCHES,
+    MAP_ELEMENTS,
+    is_udf,
     Expr,
     COL,
     _SCALAR_SOURCE,
@@ -296,6 +299,7 @@ from .expr import (
 from dataframe.kernels.replace import values_dtype, replace_supertype
 from .series import Series
 from .dtype import DataType, NUMERIC_DTYPES
+from .udf import ELEMENTS_SEES_NULLS, ELEMENTS_SKIP_NULLS
 from .decimal import (
     common_decimal,
     decimal_add_type,
@@ -414,6 +418,38 @@ def _check_pattern(node: Node) raises -> Optional[Regex]:
     return compiled^
 
 
+def _check_element_input(node: Node, input: DataType) raises:
+    """Raise unless a map_elements function can take `input`'s values: its
+    argument's column type (dtypes[1]) is the input's, both are numeric
+    (not decimal), or the argument is a String and the input categorical.
+    A function that sees nulls (skip_nulls=False) must take an Optional."""
+    var argument = node.dtypes[1].value()
+    var numeric = (
+        argument.is_numeric()
+        and not argument.is_decimal()
+        and input.is_numeric()
+        and not input.is_decimal()
+    )
+    var text = argument == DataType.STRING and input.is_categorical()
+    if (
+        input != argument
+        and not numeric
+        and not text
+        and input != DataType.NULL
+    ):
+        raise Error(
+            "map_elements: the function takes "
+            + argument.name()
+            + " values, but the input is "
+            + input.name()
+        )
+    if (node.min_count & (ELEMENTS_SKIP_NULLS | ELEMENTS_SEES_NULLS)) == 0:
+        raise Error(
+            "map_elements with skip_nulls=False needs a function that takes"
+            " an Optional, which is None at a null"
+        )
+
+
 def op_name(op: Int) -> String:
     if is_list_transform(op) or (op >= LIST_LEN and op <= LIST_MEAN):
         return list_op_name(op)
@@ -428,6 +464,10 @@ def op_name(op: Int) -> String:
     if op == APPROX_N_UNIQUE:
         return "approx_n_unique"
 
+    if op == MAP_BATCHES:
+        return "map_batches"
+    if op == MAP_ELEMENTS:
+        return "map_elements"
     if op == DROP_NULLS:
         return "drop_nulls"
     if op == DROP_NANS:
@@ -1731,6 +1771,8 @@ def _bind(
             or is_replace(node.op)
             or node.op == HORIZONTAL_ARGS
             or node.op == HORIZONTAL
+            or node.op == LIST_COUNT_MATCHES
+            or node.op == LIST_HAS
         ):
             _default(nodes, types, node.left)
             _default(nodes, types, node.right)
@@ -1839,6 +1881,12 @@ def _bind(
                         + dtype.name()
                     )
                 dtype = dtype.inner()
+            elif is_udf(node.op):
+                if len(node.dtypes) == 0 or not node.dtypes[0]:
+                    raise Error(op_name(node.op) + " needs a return_dtype")
+                dtype = node.dtypes[0].value()
+                if node.op == MAP_ELEMENTS:
+                    _check_element_input(node, types[node.left])
             elif node.op == EXPR_SLICE:
                 if node.min_count < -1 or (
                     node.text != "" and node.min_count < 0
@@ -2516,8 +2564,13 @@ def _bind(
                         raise Error(
                             "Invalid " + list_op_name(node.op) + " input"
                         )
-                    # A bare literal takes the element type.
-                    _adopt(nodes, types, node.right, _target(inner))
+                    # A bare integer takes a decimal element type when it
+                    # fits, so it is matched at the list's scale. Other
+                    # bare numbers keep their own type and compare by value.
+                    if inner.is_decimal() and _adoptable(
+                        nodes, types, node.right, inner
+                    ):
+                        _adopt(nodes, types, node.right, inner)
                     _default(nodes, types, node.right)
                     list_match_check(node.op, inner, types[node.right])
                     dtype = (

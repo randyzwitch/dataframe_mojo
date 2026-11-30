@@ -13,9 +13,10 @@ var placed = plan.collect()  # engine="auto": by measured cost, see below
 print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
-Metal supports fused global reductions, bounded integer-key grouped
-reductions, and counts, integer sums and means, and Int32 extrema grouped by one or two
-dictionary-backed string keys. Numeric value programs read Int32, Int64 and Float32 inputs. Direct
+Metal supports fused global reductions and bounded integer-key grouped
+reductions. With one or two dictionary-backed string keys, it supports
+counts and direct Int32 or Int64 sums, means, minima and maxima.
+Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
 Accepted expressions and predicates run within the reduction scan.
@@ -31,7 +32,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums and means, and Int32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, means, minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
 
@@ -263,6 +264,17 @@ the eligible CPU executor toward startup for that shape. A successful
 submission marks the shape warm on the reusable Metal context. If materializing
 execution fails its answer check or raises, the capture records
 `cpu_materialized_error` and retains the verified streaming CPU and Metal timings.
+
+On a warm context, automatic placement compares the observed time of each
+completed Metal execution with the fitted time at that row count. Four
+successive observations for the same calibrated shape, each less than a
+second after the previous one, can raise its estimated Metal cost. The
+multiplier is 90% of the smallest observed-to-fitted ratio and takes effect
+only above 1. This lets the next collect choose CPU when a sustained series
+of Metal executions runs slower than predicted. The adjustment expires one
+second after the fourth observation and resets when the Metal context changes.
+Only automatic executions completed on the GPU within the calibrated row
+range contribute observations.
 
 The built-in capture uses 50M, 75M and 100M rows, eleven representative operator
 shapes, contiguous/eight-chunk inputs and independent nullable masks. Optional
@@ -785,12 +797,25 @@ values/eight value inputs and a ninth independent predicate can therefore
 share a scan with four keys and row-count aliases. Empty inputs produce typed
 empty columns; all-null groups preserve reduction and minimum-count rules.
 
-For a sum of one Int32 or Int64 column, Metal can group by one or two
-Parquet string columns that retain dictionary codes. Within each key, all
-chunks must use direct codes into the same fixed dictionary of fewer than
-65,536 unique labels. The two keys can have different dictionaries and
-chunk boundaries. When the product of the two dictionary sizes, including a null slot for
-each key, is at most 65,536, Metal indexes one sum per possible key pair.
+For one or two dictionary-backed string keys, signed Int64 minima and maxima
+can share a projection with counts, integer sums and means, and Int32 extrema.
+The first pass reduces the signed high word across
+all spans. A second pass reduces the unsigned low word among rows with that
+winning high word. This reconstructs a value present in the group even when
+the maximum high and low words occur in different rows. Counts, sums and
+Int32 extrema in the same projection finish in the first pass.
+
+Metal can group by one or two Parquet string columns that retain dictionary
+codes. Each chunk must carry
+direct codes into a fixed dictionary with unique labels. When independent
+Parquet files assign different codes to the same label, Metal groups their
+chunks in a common domain of fewer than 65,536 labels per key. The scan
+reads the original code and validity buffers and translates valid codes
+with a per-dictionary lookup. Chunks with a shared dictionary retain
+the existing direct path. The two keys can have different dictionaries
+and chunk boundaries. When the product of the two dictionary sizes, including
+a null slot for each key, is at most 65,536, Metal indexes the aggregate
+state by key pair.
 It reads the original numeric buffers across independent chunk boundaries
 and keeps first-row order and an exact wide sum. Larger pair domains use
 tuple hashing with the usual limit on actual groups. The grouped scan

@@ -771,6 +771,84 @@ siblings see the original input; use a second call to reference a newly created
 column. `filter` requires Boolean output, broadcasts scalar predicates, and drops
 null predicates. `batch_size` must be positive and defaults to 1024.
 
+### User-defined functions
+
+`map_batches` and `map_elements` run a Mojo function inside an expression, for
+anything the built-in expressions do not cover: a domain-specific parser, a
+scoring function, a call into another Mojo library.
+
+```mojo
+def score(values: Series) raises -> Series:
+    return values.apply(col(values.name()) * 2)
+
+def label(x: Int64) -> String:
+    return "big" if x > 10 else "small"
+
+var out = df.with_columns(
+    [
+        col("x").map_batches(score, DataType.INT64).alias("x2"),
+        col("x").map_elements(label).alias("size"),
+    ]
+)
+```
+
+- `Expr.map_batches(function, return_dtype, is_elementwise=False,
+  returns_scalar=False)` calls a `def(Series) raises -> Series` on the whole
+  column, named as the input expression is. In `group_by().agg()` and `over()`
+  it is called once per group, and in `agg()` its result becomes a list per
+  group. `returns_scalar=True` asks for exactly one value (one per group in
+  `agg()`). Without `is_elementwise` the result may have any length, as
+  `filter` or `head` does; with it, the function must return one value per
+  input value, and grouped contexts call it once over all rows.
+- `Expr.map_elements(function, return_dtype=None, skip_nulls=True)` calls a
+  `def(In) raises -> Out` per value. In and Out are a numeric Scalar (`Int64`,
+  `Float64`, `UInt8`, ...), `Bool` or `String`, or an `Optional` of one; other
+  types fail to compile. Numeric inputs convert to In's type, and a
+  categorical to String. The result type is Out's unless `return_dtype` names
+  another. A null input stays null without a call; with `skip_nulls=False` the
+  function sees every row and must take an `Optional`. An `Optional` result's
+  `None` is a null. `Series.map_elements` does the same on one Series.
+
+`return_dtype` is required for `map_batches` (it comes from Out for
+`map_elements`), so `collect_schema()` and the binder never call the function,
+and a result of another type raises. Both are sequence steps, a boundary in the
+plan: filters, slices and projections never move across a call in a way that
+changes the rows it sees, and the call never runs per morsel. The function may
+run on a worker thread. One place in a plan never calls it twice at once (an
+`over()` that calls functions evaluates its partitions one after another), but
+the same function used in two places, such as both inputs of a join, may run at
+the same time. A function is never called on zero rows: plans learn their
+schemas by running on empty inputs, so an empty input gives an empty result of
+the declared type (one null with `returns_scalar=True`), where Polars would
+call the function on the empty Series.
+
+Functions are stored in the expression as thin function pointers: a plain
+`def` with no captured state. A function with state it needs to read can keep
+it in a global or in its arguments. `map_elements` compiles its loop for the
+function's argument and result types when the expression is built, so each
+value is read straight from the column and the only per-row cost beyond the
+function itself is one indirect call.
+
+Whole frames take functions too:
+
+- `LazyFrame.map_batches(function, schema=None)` calls a
+  `def(DataFrame) raises -> DataFrame` once on all rows.
+- `GroupBy.map_groups(function)` and `LazyGroupBy.map_groups(function,
+  schema=None)` call it on each group's rows (keys included, in input order),
+  one group at a time, and stack the results in order of the groups' first
+  rows.
+- `DataFrame.map_rows(function, return_dtype)` calls a
+  `def(RowView) raises -> AnyValue` per row, giving a column "map"; a function
+  returning `List[AnyValue]` with `return_dtypes` gives "column_0",
+  "column_1", .... It is eager only, as in Polars, and the slowest way to make
+  a column.
+
+`schema` declares the result's columns (names, order and types); without one
+they are assumed to be the input's, and a result that differs from either
+raises. The call is a boundary in the plan: it reads every input column, and
+filters, slices and projections stay on their side of it. As with expression
+functions, it is never called on zero rows.
+
 ## Reduction rules that allow parallelism
 
 `sum(min_count=0)` ignores nulls and returns zero when empty/all-null.

@@ -33,6 +33,7 @@ from .accelerator.faults import is_data_fault
 from .accelerator.gpu.identity import runtime_build_id
 from dataframe.json.value import json_quote
 from std.os import getenv
+from std.time import perf_counter_ns
 from std.memory import ArcPointer
 from dataframe.execution_observation import DeviceObservation
 
@@ -77,7 +78,12 @@ def handoff_supports(region: LazyFrame) -> Bool:
 
 
 def handoff_execute(region: LazyFrame) raises -> DataFrame:
+    return _execute_region(region, automatic=False)
+
+
+def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
     """Run an accepted region on Metal."""
+    var start = Int(perf_counter_ns()) if automatic else 0
     var path = calibration_path()
     if not path:
         return handoff.execute(region)
@@ -96,8 +102,18 @@ def handoff_execute(region: LazyFrame) raises -> DataFrame:
         # Placement accounting is optional, including on forced execution.
         # An unreadable calibration must not invalidate a successful collect.
         try:
+            # This key and scope bookkeeping are work the CPU route avoids.
+            # Include them in the automatic observation; exclude trace output.
+            var key = handoff.layout_key(region)
+            var rows = _pipeline_input_rows(region) if automatic else 0
+            var end = Int(perf_counter_ns()) if automatic else 0
             record_warm_region(
-                path, handoff.layout_key(region), Int(generation)
+                path,
+                key,
+                Int(generation),
+                rows,
+                end - start,
+                end,
             )
         except:
             pass
@@ -220,7 +236,7 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
         observed_pipeline._plan._device_observation.value()[].begin()
     var observed = observed_pipeline._plan._device_observation
     try:
-        var result = handoff_execute(observed_pipeline)
+        var result = _execute_region(observed_pipeline, automatic=True)
         if observed:
             observed.value()[].complete()
         _trace_placement(observed_pipeline, "metal")

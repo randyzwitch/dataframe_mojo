@@ -158,14 +158,12 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
                         Column[Int64]([value if valid else Int64(0)], [valid]),
                     )
                 )
+        elif total.count < output.min_count:
+            columns.append(Series.full_null(output.name, dtype, 1))
         elif dtype == DataType.FLOAT32:
             columns.append(
                 Series(
-                    output.name,
-                    Column[Float32](
-                        [Float32(total.floating())],
-                        [total.count >= output.min_count],
-                    ),
+                    output.name, Column[Float32]([Float32(total.floating())])
                 )
             )
         elif dtype == DataType.INT32:
@@ -174,13 +172,7 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
             ):
                 raise data_fault("int32 selected sum overflow")
             columns.append(
-                Series(
-                    output.name,
-                    Column[Int32](
-                        [Int32(total.integer)],
-                        [total.count >= output.min_count],
-                    ),
-                )
+                Series(output.name, Column[Int32]([Int32(total.integer)]))
             )
         else:
             if total.integer > Int128(Int64.MAX) or total.integer < Int128(
@@ -188,13 +180,7 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
             ):
                 raise data_fault("int64 selected sum overflow")
             columns.append(
-                Series(
-                    output.name,
-                    Column[Int64](
-                        [Int64(total.integer)],
-                        [total.count >= output.min_count],
-                    ),
-                )
+                Series(output.name, Column[Int64]([Int64(total.integer)]))
             )
     return DataFrame(columns^)
 
@@ -319,13 +305,8 @@ def _execute_selection_validated(
         timings.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var state_count = checked_mul(inputs.partials, SELECTION_STATE_WORDS)
-        var exact_partials = 0
-        for field in plan.fields:
-            if field.dtype == DataType.FLOAT32 and field.needs_sum:
-                exact_partials = inputs.partials
-                break
-        var bin_count = checked_mul(exact_partials, 9)
-        var special_count = checked_mul(exact_partials, 6)
+        var bin_count = checked_mul(inputs.exact_partials, 9)
+        var special_count = checked_mul(inputs.exact_partials, 6)
         var page = Int(external_call["getpagesize", Int32]())
         var signed_bytes = _page_bytes(
             checked_add(state_count, bin_count), 8, page
