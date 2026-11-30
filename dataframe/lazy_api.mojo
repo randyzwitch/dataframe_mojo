@@ -3347,6 +3347,13 @@ def _collect_placed[
                     context, units[p]
                 )
             )
+            var input_rows = (
+                units[p]
+                .features.input_rows if region._retained_reduction else region._frames[
+                    0
+                ]
+                .height()
+            )
             var observed = plan_observe(context, units[p].top)
             region._device_observation = observed
             # Its inputs have run: decide again from exact rows, bytes and
@@ -3374,7 +3381,7 @@ def _collect_placed[
                     "dataframe-placement:",
                     units[p].key,
                     "rows",
-                    region._frames[0].height(),
+                    input_rows,
                     "planned",
                     labels[planned],
                     "at start",
@@ -3421,7 +3428,7 @@ def _collect_placed[
                     context,
                     units[p].top,
                     "accel",
-                    region._frames[0].height(),
+                    input_rows,
                     0,
                     algorithm=algorithm,
                     wall_ns=Int(perf_counter_ns()) - began,
@@ -3433,7 +3440,7 @@ def _collect_placed[
                 context,
                 units[p].top,
                 "accel",
-                region._frames[0].height(),
+                input_rows,
                 result.height(),
                 algorithm=algorithm,
                 wall_ns=Int(perf_counter_ns()) - began,

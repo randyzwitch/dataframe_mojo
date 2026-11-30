@@ -478,6 +478,35 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
             assert_equal(
                 launches > 0, choose_device, query.explain(engine="auto")
             )
+            if choose_device and joined:
+                # A physical subplan stores its build input first after
+                # compaction. Profile the same rows used to price the probe.
+                var physical = optimized.copy()
+                physical._compact_scan_slots()
+                assert_equal(
+                    physical._plan._frames[0].height(), dimension.height()
+                )
+                var measured = physical.profile(engine="auto")
+                assert_true(measured[0].equals(expected))
+                var reports = 0
+                for row in range(measured[1].height()):
+                    if (
+                        measured[1].item(row, "algorithm").string()
+                        == "placed retained selections"
+                    ):
+                        assert_equal(
+                            measured[1].item(row, "input_rows").int64(),
+                            Int64(frame.height()),
+                        )
+                        assert_true(measured[1].item(row, "result_used").bool())
+                        assert_true(
+                            measured[1]
+                            .item(row, "gpu_completed_launches")
+                            .int64()
+                            > 0
+                        )
+                        reports += 1
+                assert_equal(reports, 1)
             assert_equal("; on metal:0" in explanation, choose_device)
             assert_equal(
                 "; on metal:0" in renamed_query.explain(engine="auto"),
