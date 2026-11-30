@@ -620,21 +620,22 @@ def dictionary_fused[
 # descriptors. The region is read-only for the duration of the dispatch.
 comptime FUSED_SPAN_WORDS = 12
 comptime FUSED_PAIR_HEADER = 5
-comptime FUSED_PAIR_WORDS = FUSED_PAIR_HEADER + 2 * FUSED_SPAN_WORDS
+# Translated spans append two 64-bit local code domain descriptors.
+comptime FUSED_MAPPED_SPAN_WORDS = FUSED_SPAN_WORDS + 4
 
 
 @always_inline
-def _span_field(
-    descriptor: Pointer[UInt32, UntrackedOrigin[mut=False]], field: Int
+def _span_descriptor(
+    descriptor: Pointer[UInt32, UntrackedOrigin[mut=False]], index: Int
 ) -> UInt64:
-    var offset = 4 + 2 * field
+    var offset = 4 + 2 * index
     return UInt64(descriptor[unsafe_offset=offset]) | (
         UInt64(descriptor[unsafe_offset=offset + 1]) << 32
     )
 
 
 def dictionary_fused_two_spans[
-    single_key: Bool, sparse: Bool
+    single_key: Bool, sparse: Bool, translated: Bool = False
 ](
     left_a: Bytes,
     right_a: Bytes,
@@ -671,10 +672,13 @@ def dictionary_fused_two_spans[
     var slots = metadata[unsafe_offset=3]
     var stride = metadata[unsafe_offset=4]
     var descriptors = metadata.unsafe_offset(FUSED_PAIR_HEADER)
-    var second = descriptors.unsafe_offset(FUSED_SPAN_WORDS)
+    comptime span_words = FUSED_MAPPED_SPAN_WORDS if translated else FUSED_SPAN_WORDS
+    var second = descriptors.unsafe_offset(span_words)
     var first_rows = descriptors[unsafe_offset=3]
+    # Read domains from the same span as the row's key buffers. Selecting
+    # a descriptor pointer before this branch produces invalid domains on M1.
     if i < Int(first_rows):
-        _fused_row[single_key, sparse](
+        _fused_row[single_key, sparse, translated](
             i,
             left_a,
             right_a,
@@ -688,10 +692,10 @@ def dictionary_fused_two_spans[
             b1_a,
             b2_a,
             b3_a,
-            _span_field(descriptors, 0),
-            _span_field(descriptors, 1),
-            _span_field(descriptors, 2),
-            _span_field(descriptors, 3),
+            _span_descriptor(descriptors, 0),
+            _span_descriptor(descriptors, 1),
+            _span_descriptor(descriptors, 2),
+            _span_descriptor(descriptors, 3),
             descriptors[unsafe_offset=0],
             descriptors[unsafe_offset=1],
             descriptors[unsafe_offset=2] | phase_flags,
@@ -702,9 +706,12 @@ def dictionary_fused_two_spans[
             slots,
             stride,
             state,
+            _span_descriptor(descriptors, 4) if translated else UInt64(0),
+            _span_descriptor(descriptors, 5) if translated
+            and not single_key else UInt64(0),
         )
     else:
-        _fused_row[single_key, sparse](
+        _fused_row[single_key, sparse, translated](
             i - Int(first_rows),
             left_b,
             right_b,
@@ -718,10 +725,10 @@ def dictionary_fused_two_spans[
             b1_b,
             b2_b,
             b3_b,
-            _span_field(second, 0),
-            _span_field(second, 1),
-            _span_field(second, 2),
-            _span_field(second, 3),
+            _span_descriptor(second, 0),
+            _span_descriptor(second, 1),
+            _span_descriptor(second, 2),
+            _span_descriptor(second, 3),
             second[unsafe_offset=0],
             second[unsafe_offset=1],
             second[unsafe_offset=2] | phase_flags,
@@ -732,4 +739,7 @@ def dictionary_fused_two_spans[
             slots,
             stride,
             state,
+            _span_descriptor(second, 4) if translated else UInt64(0),
+            _span_descriptor(second, 5) if translated
+            and not single_key else UInt64(0),
         )
