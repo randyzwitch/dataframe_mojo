@@ -175,6 +175,14 @@ def _storage_joined(a: Storage, b: Storage) -> Optional[Storage]:
     return None
 
 
+def _same_saved_codes(a: Storage, b: Storage) -> Bool:
+    if not a.isa[StringColumn]() or not b.isa[StringColumn]():
+        return False
+    ref x = a[StringColumn]._codes
+    ref y = b[StringColumn]._codes
+    return Bool(x) == Bool(y) and (not x or x.value().ptr() == y.value().ptr())
+
+
 def _storage_same_view(a: Storage, b: Storage) -> Bool:
     """The same visible rows, not merely the same backing allocations."""
     if not _storage_shares_buffers(a, b):
@@ -901,6 +909,84 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                     return False
             return True
         return _storage_shares_buffers(self._data, other._data)
+
+    def _same_placement_view(self, other: Self) -> Bool:
+        """The same visible source, including the dictionary behind its codes."""
+        if not self._same_view_as(other):
+            return False
+        if self.dtype() != DataType.STRING:
+            return True
+        if self.is_chunked():
+            if self._chunked.value().ptr() == other._chunked.value().ptr():
+                return True
+            ref left = self._chunked.value()[].arrays
+            ref right = other._chunked.value()[].arrays
+            for i in range(len(left)):
+                if not _same_saved_codes(left[i], right[i]):
+                    return False
+            return True
+        return _same_saved_codes(self._data, other._data)
+
+    def _stable_placement_values(self) -> Bool:
+        """Only cache a cost sample over exclusively library-controlled data.
+
+        A window over owned storage is immutable while the plan shares it.
+        Imported Arrow, memory maps, shared lists and selection maps can
+        change without going through the column's copy-on-write path.
+        """
+        if self.dtype().has_dictionary():
+            # A public categorical dtype exposes its shared dictionary.
+            return False
+        for part in self.chunks():
+            if part._data.isa[StringColumn]():
+                ref text = part._data[StringColumn]
+                if (
+                    text._bytes.is_borrowed()
+                    or text._offsets.is_borrowed()
+                    or text._bits.is_borrowed()
+                ):
+                    return False
+                if text._codes:
+                    ref codes = text._codes.value()[]
+                    if (
+                        codes.rows
+                        or codes.codes.is_borrowed()
+                        or not codes.dtype.has_dictionary()
+                    ):
+                        return False
+                    ref labels = codes.dtype._dictionary.value()[]
+                    if (
+                        labels.grows
+                        or labels.bytes.is_borrowed()
+                        or labels.offsets.is_borrowed()
+                    ):
+                        return False
+                if text._view_storage:
+                    ref view = text._view_storage.value()
+                    if view._views.is_borrowed() or view._bits.is_borrowed():
+                        return False
+                    for block in view._buffers[]:
+                        if block.is_borrowed():
+                            return False
+            elif part._data.isa[BoolColumn]():
+                ref bits = part._data[BoolColumn]
+                if bits._data.is_borrowed() or bits._bits.is_borrowed():
+                    return False
+            else:
+                var numeric = False
+                comptime for i in range(len(FixedElements.Ts)):
+                    comptime E: Copyable & Deinitable = FixedElements.Ts[i]
+                    if part._data.isa[Column[E]]():
+                        ref values = part._data[Column[E]]
+                        numeric = True
+                        if (
+                            values._data.is_borrowed()
+                            or values._bits.is_borrowed()
+                        ):
+                            return False
+                if not numeric:
+                    return False
+        return True
 
     def _same_view_as(self, other: Self) -> Bool:
         """Whether source reuse preserves the rows, logical type and metadata.

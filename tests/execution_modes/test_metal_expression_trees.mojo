@@ -382,3 +382,36 @@ def test_metal_expression_tree_fixed_topologies_keep_native_semantics() raises:
                     )
                 )
             assert_true(query.collect(accelerator=runtime).equals(expected))
+
+
+def test_chained_resident_layout_preserves_checked_definition_versions() raises:
+    from dataframe.lazy_api import _from_context
+    from dataframe_metal.handoff import layout_keys
+    from dataframe_metal.region_plan import normalize_region
+
+    var frame = DataFrame(
+        [Series("a", Column[Int32]([1, 2])), Series("b", Column[Int32]([3, 4]))]
+    )
+    var first = frame.lazy().with_columns([(col("a") + col("b")).alias("a")])
+    var used = first.with_columns([(col("a") * col("b")).alias("a")]).select(
+        col("a").sum()
+    )
+    var discarded = first.with_columns(
+        [(col("b") * col("b")).alias("a")]
+    ).select(col("a").sum())
+    var unused = first.select(col("b").sum())
+    var used_cell = used._resident_layout(False).value()
+    var keys = layout_keys(_from_context(used._plan.copy(), used_cell))
+    assert_true(Bool(keys[0]))
+    assert_equal(used_cell[].lookup().value()[0], keys[0])
+    for bad in [discarded.copy(), unused.copy()]:
+        var cell = bad._resident_layout(False).value()
+        assert_true(cell.ptr() != used_cell.ptr())
+        assert_false(Bool(cell[].lookup()))
+        var physical = _from_context(bad._plan.copy(), cell)
+        assert_false(Bool(normalize_region(physical)))
+        assert_false(Bool(layout_keys(physical)[0]))
+        assert_false(Bool(cell[].lookup()))
+    assert_equal(
+        layout_keys(_from_context(used._plan.copy(), used_cell))[0], keys[0]
+    )

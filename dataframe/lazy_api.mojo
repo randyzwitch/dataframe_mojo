@@ -1,4 +1,5 @@
 """Public lazy query construction and backend dispatch."""
+from std.atomic import Atomic
 from std.math import isfinite
 from dataframe.aggregation.expressions import count_rows_by
 from dataframe.io.file_sources import has_pattern, resolve_paths
@@ -167,6 +168,8 @@ from dataframe.devices import (
     TransferModel,
 )
 from dataframe.planning.context import (
+    FrameSlots,
+    PlanNodes,
     QueryContext,
     _ReadyIndex,
 )
@@ -324,12 +327,101 @@ from std.os import (
 )
 
 
+struct _ResidentLayout(Movable):
+    """The provider's immutable keys for one complete resident pipeline."""
+
+    var source: FrameSlots
+    var eligibility: Atomic[Int64]
+    var state: Atomic[Int64]
+    var keys: Tuple[String, String]
+
+    def __init__(out self, source: FrameSlots):
+        self.source = source.copy()
+        self.eligibility = Atomic[Int64](0)
+        self.state = Atomic[Int64](0)
+        self.keys = (String(), String())
+
+    def stable(self, frame: DataFrame) -> Bool:
+        var known = self.eligibility.load()
+        if known:
+            return known == 1
+        var allowed = True
+        for column in frame._columns:
+            if not column._stable_placement_values():
+                allowed = False
+                break
+        Pointer(to=self.eligibility).unsafe_mut_cast[True]()[].store(
+            Int64(1 if allowed else 2)
+        )
+        return allowed
+
+    def accepts_input(self, frames: FrameSlots) -> Bool:
+        """A cut may reorder or project the input columns. Every column
+        retained must still be the exact source view, including saved codes.
+        A new source or an intermediate result gets a fresh analysis."""
+        if len(frames) != 1:
+            return False
+        if frames._shared.ptr() == self.source._shared.ptr():
+            return True
+        ref original = self.source[0]
+        ref effective = frames[0]
+        if (
+            original.height() != effective.height()
+            or effective.width() > original.width()
+        ):
+            return False
+        for i in range(effective.width()):
+            ref current = effective._columns[i]
+            var k = i
+            if original._columns[k]._name != current._name:
+                try:
+                    k = original._index(current._name)
+                except:
+                    return False
+            if not original._columns[k]._same_placement_view(current):
+                return False
+        return True
+
+    def lookup(self) -> Optional[Tuple[String, String]]:
+        if self.state.load() == 2:
+            return self.keys.copy()
+        return None
+
+    def publish(self, keys: Tuple[String, String]):
+        # Concurrent callers may independently derive the same keys. Publish
+        # once, after all fallible work, without serializing their analysis.
+        var state = Pointer(to=self.state).unsafe_mut_cast[True]()
+        var empty = Int64(0)
+        if state[].compare_exchange(empty, 1):
+            Pointer(to=self.keys).unsafe_mut_cast[True]()[] = keys.copy()
+            state[].store(2)
+
+
+@fieldwise_init
+struct _BoundResidentLayout(Copyable, Movable):
+    # Retaining the owners prevents address recycling and forces graph and
+    # frame-slot edits to detach before they can affect an existing binding.
+    var nodes: PlanNodes
+    var frames: FrameSlots
+    var layout: ArcPointer[_ResidentLayout]
+    var physical: Bool
+
+    def matches(self, context: QueryContext, physical: Bool) -> Bool:
+        return (
+            self.physical == physical
+            and self.nodes._shared.ptr() == context._nodes._shared.ptr()
+            and self.frames._shared.ptr() == context._frames._shared.ptr()
+        )
+
+
 struct LazyFrame(Copyable, Deinitable, Movable):
     """A deferred query; build it with DataFrame.lazy() or scan_csv()."""
 
     var _plan: QueryContext
+    var _layout: Optional[_BoundResidentLayout]
 
     def __init__(out self, frame: DataFrame):
+        self._layout = None
         self._plan = _new_context(
             [_frame_scan_node(slot=0)],
             [frame.copy()],
@@ -342,7 +434,20 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var frames: List[DataFrame],
         var schemas: List[Optional[CsvSchema]],
     ):
+        self._layout = None
         self._plan = _new_context(nodes^, frames^, schemas^)
+
+    def _resident_layout(
+        self, physical: Bool
+    ) -> Optional[ArcPointer[_ResidentLayout]]:
+        if not self._layout:
+            return None
+        ref bound = self._layout.value()
+        if not bound.matches(self._plan, physical):
+            return None
+        if not physical and not bound.layout[].stable(self._plan._frames[0]):
+            return None
+        return bound.layout.copy()
 
     def _with_accelerator_settings(
         self, optimize: Bool, streaming: Bool, batch_size: Int
@@ -418,9 +523,30 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         )
 
     def _push(self, var node: PlanNode) -> Self:
+        # A unary append extends one resident source. Give the new graph
+        # its own empty cell: literal, filter and definition changes may
+        # affect the physical layout even when the source is identical.
+        var resident = node.right < 0 and (
+            (
+                len(self._plan._nodes) == 1
+                and self._plan._nodes[0].kind == SCAN_FRAME
+                and len(self._plan._frames) == 1
+            )
+            or (
+                self._layout and self._layout.value().matches(self._plan, False)
+            )
+        )
         var result = self.copy()
         node.left = len(result._plan._nodes) - 1
         result._plan._nodes.append(node^)
+        result._layout = None
+        if resident:
+            result._layout = _BoundResidentLayout(
+                result._plan._nodes.copy(),
+                result._plan._frames.copy(),
+                ArcPointer(_ResidentLayout(result._plan._frames)),
+                False,
+            )
         return result^
 
     def filter(self, predicate: Expr) -> Self:
@@ -2829,6 +2955,7 @@ def _solve_devices[
     *,
     streaming: Bool = True,
     calibrated_settings: Bool = True,
+    layout: Optional[ArcPointer[_ResidentLayout]] = None,
 ) raises -> _DevicePlacement:
     """Cut the plan into units, ask each device which it runs, and estimate
     rows and bytes only for those units and the units below them, whose
@@ -2921,6 +3048,7 @@ def _solve_devices[
             materialized_cpu,
             collect_request=not estimate_all,
             known_support=supported[0],
+            layout=layout,
         )
     else:
         placement = solve_placement(problem)
@@ -3048,6 +3176,7 @@ def _decide_at_start[
     *,
     collect_request: Bool = False,
     known_support: List[Bool] = List[Bool](),
+    layout: Optional[ArcPointer[_ResidentLayout]] = None,
 ) raises -> Placement:
     """Place the remaining plan with the current unit's known inputs. Any
     children have run, so their costs are spent and their results are sources."""
@@ -3096,7 +3225,7 @@ def _decide_at_start[
         problem.run_ns[p][
             _PLACE_CPU
         ] = cpu.value().fixed_ns + cpu.value().row_ns * Float64(rows)
-        var lazy = _from_context(region.copy())
+        var lazy = _from_context(region.copy(), layout)
         var supported = known_support.copy()
         if not supported:
             for device in devices:
@@ -3163,13 +3292,19 @@ def _collect_placed[
         plan_lower_right_joins(plan._plan)
         plan_lower_join_where(plan._plan)
         plan_align_join_keys(plan._plan)
+    var layout = Optional[ArcPointer[_ResidentLayout]]()
+    if optimize and batch_size == 65536:
+        layout = query._resident_layout(False)
     var solved = _solve_devices(
         plan,
         backend,
         found^,
         streaming=streaming,
         calibrated_settings=optimize and batch_size == 65536,
+        layout=layout,
     )
+    if not solved.priced_resident:
+        layout = None
     var chosen = solved.placement.devices.copy()
     var any_device = False
     for d in chosen:
@@ -3283,7 +3418,7 @@ def _collect_placed[
             var result: DataFrame
             try:
                 result = backend.run_pipeline(
-                    _from_context(region.copy()),
+                    _from_context(region.copy(), layout),
                     solved.devices[device - 1].ordinal,
                 )
             except error:
@@ -3977,7 +4112,10 @@ def _run_query(
     return plan_run_shared(plan, shared, index, streaming, batch_size)
 
 
-def _from_context(var context: QueryContext) -> LazyFrame:
+def _from_context(
+    var context: QueryContext,
+    layout: Optional[ArcPointer[_ResidentLayout]] = None,
+) -> LazyFrame:
     """Move internal plan state into the public facade without copying buffers."""
     # Initialize through the existing constructor, then transfer the context
     # whole. Empty lists need no source storage or intermediate plan copies.
@@ -3985,6 +4123,13 @@ def _from_context(var context: QueryContext) -> LazyFrame:
         List[PlanNode](), List[DataFrame](), List[Optional[CsvSchema]]()
     )
     result._plan = context^
+    if layout and layout.value()[].accepts_input(result._plan._frames):
+        result._layout = _BoundResidentLayout(
+            result._plan._nodes.copy(),
+            result._plan._frames.copy(),
+            layout.value(),
+            True,
+        )
     return result^
 
 
