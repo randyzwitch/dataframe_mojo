@@ -8,6 +8,8 @@ from std.collections import Dict
 from std.random.philox import Random
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 
+from .dictionary_domain import DictionaryCodeMap
+
 
 def group_properties(region: LazyFrame, key: String) raises -> String:
     ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -95,13 +97,14 @@ struct GroupSample(Copyable, Movable):
 
 
 def _extend_sample[
-    D: DType, bounded: Bool = False
+    D: DType, bounded: Bool = False, translated: Bool = False
 ](
     source: Series,
     positions: List[Int],
     mut codes: List[Int],
     mut nulls: List[Bool],
     labels: Int = 0,
+    mapping: DictionaryCodeMap = DictionaryCodeMap(),
 ) raises -> Int:
     # A pair of the previous tuple's code and the next signed integer identifies
     # a new tuple exactly. Complementing the nonnegative prefix marks a null at
@@ -131,6 +134,13 @@ def _extend_sample[
                 value = Int64(
                     column.constant_value() if constant else column._get(row)
                 )
+                comptime if translated:
+                    var descriptor = mapping.descriptors[
+                        mapping.span(positions[at])
+                    ]
+                    var start = Int(UInt32(descriptor))
+                    if start and value >= 0 and value < Int64(descriptor >> 32):
+                        value = Int64(mapping.values[start - 1 + Int(value)])
             else:
                 nulls[at] = True
             comptime if bounded:
@@ -154,6 +164,7 @@ def sample_group_tuples(
     frame: DataFrame,
     keys: List[String],
     dictionary_sizes: List[Int] = List[Int](),
+    mappings: List[DictionaryCodeMap] = List[DictionaryCodeMap](),
 ) raises -> GroupSample:
     var population = frame.height()
     var samples = min(4096, population)
@@ -181,7 +192,9 @@ def sample_group_tuples(
     # Bounded dictionary codes can index a histogram directly. Limit its
     # size to the sample itself, and reserve a different ordinal for null.
     var domain = Int(
-        len(dictionary_sizes) > 0 and len(dictionary_sizes) == len(keys)
+        not mappings
+        and len(dictionary_sizes) > 0
+        and len(dictionary_sizes) == len(keys)
     )
     for i in range(len(dictionary_sizes)):
         var labels = dictionary_sizes[i]
@@ -210,8 +223,13 @@ def sample_group_tuples(
                 break
     var distinct = Int(samples > 0)
     if not domain:
-        for column in columns:
-            if column.dtype() == DataType.INT32:
+        for index in range(len(columns)):
+            ref column = columns[index]
+            if mappings and mappings[index].ends:
+                distinct = _extend_sample[DType.int32, False, True](
+                    column, positions, codes, has_null, mapping=mappings[index]
+                )
+            elif column.dtype() == DataType.INT32:
                 distinct = _extend_sample[DType.int32](
                     column, positions, codes, has_null
                 )

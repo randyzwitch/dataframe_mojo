@@ -157,8 +157,18 @@ def dictionary_span_lanes[striped: Bool](rows: Int) -> Int:
 
 
 @always_inline
+def _mapped_code(
+    code: UInt32, domain: UInt64, lookup: Pointer[UInt32, MutUntrackedOrigin]
+) -> UInt32:
+    if code >= UInt32(domain >> 32):
+        return UInt32.MAX
+    var start = UInt32(domain)
+    return lookup[unsafe_offset=Int(start - 1) + Int(code)] if start else code
+
+
+@always_inline
 def _dictionary_slot[
-    single_key: Bool, sparse: Bool
+    single_key: Bool, sparse: Bool, translated: Bool = False
 ](
     left: Bytes,
     right: Bytes,
@@ -173,10 +183,16 @@ def _dictionary_slot[
     slots: UInt32,
     table: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
+    left_domain: UInt64 = 0,
+    right_domain: UInt64 = 0,
 ) -> UInt32:
     var a = left_labels
     if not (flags & 1) or _valid(left_bits, left_offset, i):
         a = left.unsafe_bitcast[UInt32]()[unsafe_offset=i]
+        comptime if translated:
+            a = _mapped_code(
+                a, left_domain, control.unsafe_offset(4 if sparse else 2)
+            )
         if a >= left_labels:
             _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
             return UInt32.MAX
@@ -184,6 +200,10 @@ def _dictionary_slot[
     comptime if not single_key:
         if not (flags & 2) or _valid(right_bits, right_offset, i):
             b = right.unsafe_bitcast[UInt32]()[unsafe_offset=i]
+            comptime if translated:
+                b = _mapped_code(
+                    b, right_domain, control.unsafe_offset(4 if sparse else 2)
+                )
             if b >= right_labels:
                 _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
                 return UInt32.MAX
@@ -460,7 +480,7 @@ def _update_dictionary_field(
 
 @always_inline
 def _fused_row[
-    single_key: Bool, sparse: Bool
+    single_key: Bool, sparse: Bool, translated: Bool = False
 ](
     i: Int,
     left: Bytes,
@@ -489,6 +509,8 @@ def _fused_row[
     slots: UInt32,
     stride: UInt32,
     state: Pointer[UInt32, MutUntrackedOrigin],
+    left_domain: UInt64 = 0,
+    right_domain: UInt64 = 0,
 ):
     if i >= Int(length):
         return
@@ -496,7 +518,7 @@ def _fused_row[
     var control = table.unsafe_offset(Int(slots - 1)) if sparse else table
     if i == 0:
         _ = Atomic[UInt32].fetch_add(control, UInt32(1))
-    var index = _dictionary_slot[single_key, sparse](
+    var index = _dictionary_slot[single_key, sparse, translated](
         left,
         right,
         left_bits,
@@ -510,6 +532,8 @@ def _fused_row[
         slots,
         table,
         control,
+        left_domain,
+        right_domain,
     )
     if index == UInt32.MAX:
         return
@@ -528,7 +552,7 @@ def _fused_row[
 
 
 def dictionary_fused[
-    single_key: Bool, sparse: Bool
+    single_key: Bool, sparse: Bool, translated: Bool = False
 ](
     left: Bytes,
     right: Bytes,
@@ -556,8 +580,10 @@ def dictionary_fused[
     slots: UInt32,
     stride: UInt32,
     state: Pointer[UInt32, MutUntrackedOrigin],
+    left_domain: UInt64 = 0,
+    right_domain: UInt64 = 0,
 ):
-    _fused_row[single_key, sparse](
+    _fused_row[single_key, sparse, translated](
         global_idx.x,
         left,
         right,
@@ -585,6 +611,8 @@ def dictionary_fused[
         slots,
         stride,
         state,
+        left_domain,
+        right_domain,
     )
 
 

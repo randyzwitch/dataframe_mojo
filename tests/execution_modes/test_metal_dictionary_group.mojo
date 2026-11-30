@@ -137,19 +137,20 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
         Int(string._codes.value()[].codes.unsafe_ptr().unsafe_offset(1)),
     )
     assert_equal(direct.validity_offset(), 1)
-    var incompatible = _coded_key(
+    var reordered = _coded_key(
         "r", ["west", "east"], [0, 1, 0], [True, True, True]
     )
     var mixed = frame.with_column(
-        Series._from_chunks([right.slice(2, 4), incompatible^])
+        Series._from_chunks([right.slice(2, 4), reordered^])
     )
-    assert_false(
-        Bool(
-            plan_dictionary_group(
-                mixed.lazy().group_by(keys).agg([total.copy()])
-            )
-        )
+    var translated = (
+        mixed.lazy().group_by(keys, maintain_order=True).agg([total.copy()])
     )
+    var matched = plan_dictionary_group(translated)
+    assert_true(Bool(matched))
+    assert_equal(len(matched.value().maps), 2)
+    assert_false(Bool(matched.value().maps[0].ends))
+    assert_equal(matched.value().maps[1].values, [UInt32(1), 0])
     comptime if METAL_TARGET:
         var expected = plan.collect(engine="cpu")
         var profiled = plan.profile(accelerator=MetalRuntime())
@@ -163,14 +164,12 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
             plan, plan_dictionary_group(plan).value(), False
         )
         assert_true(copied[0].equals(expected))
-        var declined = (
-            mixed.lazy().group_by(keys, maintain_order=True).agg([total.copy()])
-        )
-        assert_true(
-            declined.collect(accelerator=MetalRuntime()).equals(
-                declined.collect(engine="cpu")
-            )
-        )
+        var remapped = translated.profile(accelerator=MetalRuntime())
+        assert_true(remapped[0].equals(translated.collect(engine="cpu")))
+        var completed = Int64(0)
+        for row in range(remapped[1].height()):
+            completed += remapped[1].item(row, "gpu_completed_launches").int64()
+        assert_true(completed > 0)
 
 
 def test_metal_dense_pair_domain_and_wide_sums() raises:
@@ -718,3 +717,110 @@ def test_dictionary_fused_sparse_state_projection() raises:
                 if wrap:
                     assert_equal(observation[].upload_bytes.load(), Int64(0))
                     assert_equal(observation[].download_bytes.load(), Int64(0))
+
+
+def test_metal_chunk_local_dictionary_domains() raises:
+    from std.testing import assert_raises
+
+    var a = _coded_key(
+        "k", ["west", "east"], [1, 0, 1, 1, 0], [True, True, False, True, True]
+    )
+    var b = _coded_key(
+        "k",
+        ["east", "north", "west"],
+        [2, 0, 1, 2, 1],
+        [True, True, True, True, False],
+    )
+    var key = Series._from_chunks([a.slice(1, 3), b.slice(1, 4), a.slice(3, 2)])
+    var right = Series._from_chunks([b.slice(0, 5), a.slice(0, 4)]).renamed("r")
+    var values = Series(
+        "v",
+        Column[Int32](
+            [2, 3, 4, 6, 7, -8, 9, 10, 12],
+            [True, True, False, True, True, True, False, True, True],
+        ),
+    )
+    var frame = DataFrame([key.copy(), right^, values^])
+    for nkeys in [1, 2]:
+        var keys: List[String] = ["k"]
+        if nkeys == 2:
+            keys.append("r")
+        var q = (
+            frame.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(
+                [
+                    col("k").len().alias("rows"),
+                    col("k").count().alias("present"),
+                    col("v").sum(min_count=1).alias("sum"),
+                    col("v").min().alias("minimum"),
+                    col("v").max().alias("maximum"),
+                ]
+            )
+        )
+        var matched = plan_dictionary_group(q)
+        ref op = matched.value()
+        assert_equal(len(op.maps), nkeys)
+        assert_equal(len(op.dictionaries[0].dictionary()[]), 3)
+        assert_equal(op.maps[0].ends, [3, 7, 9])
+        assert_equal(op.maps[0].values, [UInt32(1), 2, 0])
+        assert_true(String(":translated") in op.grouped_key(q))
+        var raw = _signed_group_codes(key)
+        assert_equal(
+            Int(raw.chunks()[1]._data[Column[Int32]]._data.unsafe_ptr()),
+            Int(b._data[StringColumn]._codes.value()[].codes.unsafe_ptr()),
+        )
+        comptime if METAL_TARGET:
+            var sum_query = (
+                frame.lazy()
+                .group_by(keys, maintain_order=True)
+                .agg([col("v").sum()])
+            )
+            for query in [q.copy(), sum_query.copy()]:
+                for wrap in [True, False]:
+                    var actual = execute_dictionary_group(
+                        query, plan_dictionary_group(query).value(), wrap
+                    )
+                    assert_true(actual[0].equals(query.collect(engine="cpu")))
+    comptime if METAL_TARGET:
+        # An invalid local code must not become valid in the larger union.
+        var broken = a.copy()
+        var codes: List[UInt32] = [2, 0, 1, 1, 0]
+        broken._data[StringColumn]._codes = ArcPointer(
+            StringCodes(
+                ArcPointer(codes^), a._data[StringColumn]._codes.value()[].dtype
+            )
+        )
+        var invalid = Series._from_chunks([broken.slice(0, 1), b.slice(0, 1)])
+        var query = (
+            DataFrame([invalid^])
+            .lazy()
+            .group_by("k")
+            .agg([col("k").len().alias("rows")])
+        )
+        with assert_raises(contains="dictionary code outside its key domain"):
+            _ = execute_dictionary_group(
+                query, plan_dictionary_group(query).value(), True
+            )
+
+
+def test_metal_mixed_dictionary_union_capacity() raises:
+    from dataframe_metal.dictionary_domain import group_dictionary_domain
+    from dataframe_metal.group_layout import GENERAL_GROUP_LIMIT
+
+    var labels = List[String](capacity=GENERAL_GROUP_LIMIT - 1)
+    for i in range(GENERAL_GROUP_LIMIT - 1):
+        labels.append(String(i))
+    var full = _coded_key("k", labels^, [0], [True])
+    var shared = _coded_key("k", ["1"], [0], [True])
+    var extra = _coded_key("k", ["new"], [0], [True])
+    var admitted = group_dictionary_domain(
+        Series._from_chunks([full.copy(), shared^])
+    )
+    assert_true(Bool(admitted))
+    assert_equal(
+        len(admitted.value()[0].dictionary()[]), GENERAL_GROUP_LIMIT - 1
+    )
+    assert_false(
+        Bool(group_dictionary_domain(Series._from_chunks([full^, extra^])))
+    )

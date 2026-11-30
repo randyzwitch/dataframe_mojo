@@ -233,3 +233,48 @@ def test_dictionary_i64_extrema_empty_schema() raises:
         assert_true(result[0].equals(query.collect(engine="cpu")))
         assert_equal(result[0].column("lo").dtype(), DataType.INT64)
         assert_equal(result[0].column("hi").dtype(), DataType.INT64)
+
+
+def test_i64_extrema_translate_local_codes_in_both_word_passes() raises:
+    var first = _coded_key(
+        "k", ["west", "east"], [0, 1, 0, 1], [True, True, True, True]
+    )
+    var second = _coded_key(
+        "k", ["east", "west"], [1, 0, 1, 0], [True, True, True, True]
+    )
+    var key = Series._from_chunks([first^, second^])
+    var unit = Int64(1) << 32
+    var values: List[Int64] = [
+        -3 * unit + 7,
+        -7 * unit + 3,
+        5 * unit + 9,
+        2 * unit + 11,
+        -3 * unit + 2,
+        -8 * unit + 13,
+        5 * unit + 15,
+        4 * unit + 1,
+    ]
+    var frame = DataFrame([key^, Series("v", Column[Int64](values^))])
+    var query = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg([col("v").min().alias("lo"), col("v").max().alias("hi")])
+    )
+    var expected = query.collect(engine="cpu")
+    # West's high words tie across chunks. East's winning high words both
+    # come from the chunk where its local code changed.
+    assert_equal(expected.item(0, "lo").int64(), -3 * unit + 2)
+    assert_equal(expected.item(0, "hi").int64(), 5 * unit + 15)
+    assert_equal(expected.item(1, "lo").int64(), -8 * unit + 13)
+    assert_equal(expected.item(1, "hi").int64(), 4 * unit + 1)
+    var plan = plan_dictionary_group(query)
+    assert_true(Bool(plan))
+    assert_true(String(":translated") in plan.value().grouped_key(query))
+    comptime if METAL_TARGET:
+        for wrap in [True, False]:
+            var observed = ArcPointer(DeviceObservation())
+            var forced = query.copy()
+            forced._plan._device_observation = observed
+            var result = execute_dictionary_group(forced, plan.value(), wrap)
+            assert_true(result[0].equals(expected))
+            assert_true(observed[].completed_launches.load() > 0)
