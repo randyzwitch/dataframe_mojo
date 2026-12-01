@@ -1015,3 +1015,187 @@ def test_translated_pair_registers_both_table_layouts_and_extrema_passes() raise
             )
             # One paired dispatch per Int64 extrema pass for either table layout.
             assert_equal(observed[].completed_launches.load(), Int64(2))
+
+
+def test_dictionary_ranges_filter_before_group_claim_and_extrema_replay() raises:
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import region_key
+
+    var left = _coded_key(
+        "k", ["a", "b", "c"], [0, 0, 1, 2, 0], [True, True, True, True, True]
+    )
+    var tail = _coded_key(
+        "k", ["c", "b", "a"], [1, 0, 0, 2], [True, True, False, True]
+    )
+    var key = Series._from_chunks([left.slice(1, 4), tail.copy()])
+    var right = _coded_key(
+        "r",
+        ["x", "y"],
+        [0, 1, 0, 1, 1, 0, 0, 0],
+        [True, True, False, True, True, True, False, True],
+    )
+    var a = Series("p", Column[Int64]([7, 0, 2, 2], [True, True, True, False]))
+    var b = Series(
+        "p",
+        Column[Int64](
+            [7, 3, 9, 2, 3, 1], [False, True, True, True, True, True]
+        ),
+    )
+    var p = Series._from_chunks([a.slice(1, 3), b.slice(1, 5)])
+    var wide = Series(
+        "v",
+        Column[Int64](
+            [
+                0x200000000,
+                0x100000005,
+                2,
+                0x100000004,
+                -0x100000000,
+                0x100000008,
+                0x100000001,
+                0x100000003,
+            ]
+        ),
+    )
+    var narrow = Series(
+        "n",
+        Column[Int32](
+            [9, 4, 8, 7, 9, 5, 3, 8],
+            [True, False, True, True, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame([key^, right^, p^, wide^, narrow^])
+    for arity in [1, 2]:
+        var keys: List[String] = ["k"]
+        if arity == 2:
+            keys.append("r")
+        var groups = (
+            frame.lazy()
+            .filter(col("p") > 1)
+            .filter(col("p") <= 3)
+            .group_by(keys, maintain_order=True)
+        )
+        var query = groups.agg(
+            [
+                col("k").len().alias("rows"),
+                col("n").sum(min_count=1).alias("sum"),
+                col("v").min().alias("lo"),
+                col("v").max().alias("hi"),
+            ]
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_true(Bool(matched.value().predicate))
+        assert_true(Bool(matched.value().maps))
+        assert_true(String(":range:v1:") in region_key(query))
+        var answer = query.collect(engine="cpu")
+        if arity == 1:
+            assert_equal(answer.height(), 4)
+            assert_true(
+                answer.column("k").equals(
+                    Series(
+                        "k",
+                        Column[String](
+                            ["b", "a", "c", ""], [True, True, True, False]
+                        ),
+                    )
+                )
+            )
+        comptime if METAL_TARGET:
+            for wrap in [False, True]:
+                var observed = query.copy()
+                var obs = ArcPointer(DeviceObservation())
+                observed._plan._device_observation = obs
+                var actual = execute_dictionary_group(
+                    observed, matched.value(), wrap
+                )
+                assert_true(actual[0].equals(answer))
+                assert_true(obs[].completed_launches.load() > 0)
+            assert_true(
+                query.collect(accelerator=MetalRuntime()).equals(answer)
+            )
+    # A predicate-only column can be bound beside four aggregate inputs.
+    var full = frame.with_column(frame.column("n").renamed("x"))
+    full = full.with_column(frame.column("v").renamed("y"))
+    var four = (
+        full.lazy()
+        .filter(col("p") == 2)
+        .group_by("k", maintain_order=True)
+        .agg([col("n").sum(), col("v").sum(), col("x").count(), col("y").max()])
+    )
+    var four_plan = plan_dictionary_group(four)
+    assert_equal(len(four_plan.value().inputs), 4)
+    comptime if METAL_TARGET:
+        var actual = execute_dictionary_group(four, four_plan.value(), True)
+        assert_true(actual[0].equals(four.collect(engine="cpu")))
+    var empty = (
+        frame.lazy()
+        .filter((col("p") > 9) & (col("p") < 0))
+        .group_by("k")
+        .agg(col("k").len().alias("rows"))
+    )
+    assert_true(Bool(plan_dictionary_group(empty)))
+    comptime if METAL_TARGET:
+        var actual = execute_dictionary_group(
+            empty, plan_dictionary_group(empty).value(), True
+        )
+        assert_true(actual[0].equals(empty.collect(engine="cpu")))
+    var disjoint = (
+        frame.lazy()
+        .filter((col("p") > 0) | (col("n") < 5))
+        .group_by("k")
+        .agg(col("v").sum())
+    )
+    assert_false(Bool(plan_dictionary_group(disjoint)))
+
+
+def test_dictionary_ranges_match_float_total_order_and_sparse_groups() raises:
+    from std.memory import bitcast
+
+    var labels = List[String]()
+    for i in range(257):
+        labels.append(String(i))
+    var k = _coded_key(
+        "k", labels, [0, 1, 2, 3, 4], [True, True, True, True, False]
+    )
+    var r = _coded_key(
+        "r", labels, [256, 255, 254, 253, 252], [True, True, True, False, False]
+    )
+    var floating: List[Float32] = [
+        bitcast[DType.float32](UInt32(1)),
+        -0.0,
+        bitcast[DType.float32](UInt32(0x7FC00001)),
+        5.0,
+        -1.0,
+    ]
+    var frame = DataFrame(
+        [
+            k^,
+            r^,
+            Series(
+                "p", Column[Float32](floating^, [True, True, True, False, True])
+            ),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5])),
+        ]
+    )
+    for predicate in [
+        col("p") > 0,
+        (col("p") >= 0) & (col("p") <= 1),
+        col("v") >= 3,
+    ]:
+        var query = (
+            frame.lazy()
+            .filter(predicate)
+            .group_by(["k", "r"], maintain_order=True)
+            .agg(col("v").sum(min_count=1))
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_false(matched.value().dense_dictionary(frame.height()))
+        comptime if METAL_TARGET:
+            var expected = query.collect(engine="cpu")
+            for wrap in [True, False]:
+                var actual = execute_dictionary_group(
+                    query, matched.value(), wrap
+                )
+                assert_true(actual[0].equals(expected))

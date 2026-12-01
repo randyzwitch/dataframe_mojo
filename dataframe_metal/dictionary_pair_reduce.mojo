@@ -23,6 +23,7 @@ from .accelerator.gpu.dictionary_pair import (
     FUSED_PAIR_HEADER,
     FUSED_MAPPED_SPAN_WORDS,
 )
+from .accelerator.gpu.dictionary_filter import dictionary_filtered
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.native_page_inputs import NativePageInputs
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
@@ -32,6 +33,7 @@ from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .dictionary_projection import DictionaryProjection
+from .filter_plan import FilterSum
 from .dictionary_domain import DictionaryCodeMap
 from .group_layout import GENERAL_GROUP_LIMIT
 from .group_output import GroupOutput, group_order
@@ -383,6 +385,7 @@ def execute_dictionary_sum[
     zero_copy: Bool,
     projection: Optional[DictionaryProjection] = None,
     maps: List[DictionaryCodeMap] = List[DictionaryCodeMap](),
+    predicate: Optional[FilterSum] = None,
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error(
@@ -463,7 +466,23 @@ def execute_dictionary_sum[
         var lookup_words = 0
         for mapping in maps:
             lookup_words += len(mapping.values)
-        var pairs = span_count // 2 if fused and zero_copy else 0
+        var predicate_index = -1
+        var low = UInt64(0)
+        var high = UInt64(0)
+        var inclusive = UInt64(0)
+        if predicate:
+            ref p = predicate.value()
+            predicate_index = frame.columns().index(p.filter_column)
+            if p.filter_dtype == DataType.FLOAT32:
+                low = UInt64(bitcast[DType.uint32](p.low_float))
+                high = UInt64(bitcast[DType.uint32](p.high_float))
+                inclusive = UInt64(p.inclusive) << 3
+            else:
+                low = bitcast[DType.uint64](p.low)
+                high = bitcast[DType.uint64](p.high)
+        var pairs = (
+            span_count // 2 if fused and zero_copy and not predicate else 0
+        )
         var span_words = FUSED_MAPPED_SPAN_WORDS if maps else FUSED_SPAN_WORDS
         var pair_words = FUSED_PAIR_HEADER + 2 * span_words
         var metadata_at = words + lookup_words
@@ -645,47 +664,93 @@ def execute_dictionary_sum[
                                             right_labels,
                                             len(maps[0].values),
                                         )
-                                ctx.enqueue_function[
-                                    dictionary_fused[
-                                        single_key, sparse, translated
-                                    ]
-                                ](
-                                    a.values,
-                                    b.values,
-                                    a.bits,
-                                    b.bits,
-                                    v0.values,
-                                    v1.values,
-                                    v2.values,
-                                    v3.values,
-                                    v0.bits,
-                                    v1.bits,
-                                    v2.bits,
-                                    v3.bits,
-                                    _descriptor(v0, field_flags[0]),
-                                    _descriptor(v1, field_flags[1]),
-                                    _descriptor(v2, field_flags[2]),
-                                    _descriptor(v3, field_flags[3]),
-                                    UInt32(a.bit_offset),
-                                    UInt32(b.bit_offset),
+                                var flags = (
                                     key_flags
                                     | phase_flags
                                     | (
                                         UInt32(projection.value().needs_rows)
                                         << 2
-                                    ),
-                                    UInt32(left_labels),
-                                    UInt32(right_labels),
-                                    UInt32(base),
-                                    UInt32(a.rows),
-                                    UInt32(slots),
-                                    UInt32(stride),
-                                    state,
-                                    left_domain,
-                                    right_domain,
-                                    grid_dim=(a.rows + 255) // 256,
-                                    block_dim=256,
+                                    )
                                 )
+                                if predicate_index >= 0:
+                                    ref key = segment[predicate_index]
+                                    ctx.enqueue_function[
+                                        dictionary_filtered[
+                                            single_key, sparse, translated
+                                        ]
+                                    ](
+                                        a.values,
+                                        b.values,
+                                        a.bits,
+                                        b.bits,
+                                        v0.values,
+                                        v1.values,
+                                        v2.values,
+                                        v3.values,
+                                        v0.bits,
+                                        v1.bits,
+                                        v2.bits,
+                                        v3.bits,
+                                        _descriptor(v0, field_flags[0]),
+                                        _descriptor(v1, field_flags[1]),
+                                        _descriptor(v2, field_flags[2]),
+                                        _descriptor(v3, field_flags[3]),
+                                        key.values,
+                                        key.bits,
+                                        _descriptor(key, inclusive),
+                                        low,
+                                        high,
+                                        _pair_offsets(a, b),
+                                        flags,
+                                        UInt64(left_labels)
+                                        | (UInt64(right_labels) << 32),
+                                        UInt32(base),
+                                        UInt32(a.rows),
+                                        UInt32(slots),
+                                        UInt32(stride),
+                                        state,
+                                        left_domain,
+                                        right_domain,
+                                        grid_dim=(a.rows + 255) // 256,
+                                        block_dim=256,
+                                    )
+                                else:
+                                    ctx.enqueue_function[
+                                        dictionary_fused[
+                                            single_key, sparse, translated
+                                        ]
+                                    ](
+                                        a.values,
+                                        b.values,
+                                        a.bits,
+                                        b.bits,
+                                        v0.values,
+                                        v1.values,
+                                        v2.values,
+                                        v3.values,
+                                        v0.bits,
+                                        v1.bits,
+                                        v2.bits,
+                                        v3.bits,
+                                        _descriptor(v0, field_flags[0]),
+                                        _descriptor(v1, field_flags[1]),
+                                        _descriptor(v2, field_flags[2]),
+                                        _descriptor(v3, field_flags[3]),
+                                        UInt32(a.bit_offset),
+                                        UInt32(b.bit_offset),
+                                        flags,
+                                        UInt32(left_labels),
+                                        UInt32(right_labels),
+                                        UInt32(base),
+                                        UInt32(a.rows),
+                                        UInt32(slots),
+                                        UInt32(stride),
+                                        state,
+                                        left_domain,
+                                        right_domain,
+                                        grid_dim=(a.rows + 255) // 256,
+                                        block_dim=256,
+                                    )
                         scope.record_launches(1)
                         base += a.rows
                         index += 1
