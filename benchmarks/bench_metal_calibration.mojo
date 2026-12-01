@@ -323,6 +323,37 @@ def audit(sizes: List[Int]) raises:
 
 def main() raises:
     var args = argv()
+    if len(args) > 1 and String(args[1]) == "capture":
+        if len(args) != 7:
+            raise Error(
+                "Usage: metal-calibration capture ROWS NULLS CHUNKS MODE REPS"
+            )
+        var rows = Int(String(args[2]))
+        var nulls = Int(String(args[3]))
+        var chunks = Int(String(args[4]))
+        var mode = Int(String(args[5]))
+        var repetitions = Int(String(args[6]))
+        if (
+            rows < 32
+            or rows > 100_000_000
+            or nulls < 0
+            or nulls > 1
+            or chunks not in [1, 8]
+            or mode < 0
+            or mode >= 11
+            or repetitions < 3
+        ):
+            raise Error("Invalid single-case Metal calibration arguments")
+        var frame = _chunks(_table(rows, Bool(nulls)), chunks)
+        print(
+            capture(
+                _query(frame, mode),
+                _reference(rows, Bool(nulls), mode),
+                repetitions,
+                Bool((mode + chunks) % 2),
+            )
+        )
+        return
     if len(args) > 1 and String(args[1]) == "audit":
         var sizes = List[Int]()
         for i in range(2, len(args)):

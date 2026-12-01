@@ -245,15 +245,21 @@ worker budget, and keep the packaged artifacts for the application:
 ```sh
 python3 scripts/build_package.py --output dist
 mojo build -O3 -I dist benchmarks/bench_metal_calibration.mojo -o build/metal-calibration
-DATAFRAME_THREADS=8 build/metal-calibration 5 > build/metal-capture.jsonl
-python3 scripts/metal_calibration.py build/metal-capture.jsonl --output-dir build/calibration
-export DATAFRAME_HANDOFF_CALIBRATION=/absolute/path/printed/by/the/fitter.json
+DATAFRAME_THREADS=8 python3 benchmarks/tools/bench_metal_calibration.py build/metal-calibration build/calibration
+export DATAFRAME_HANDOFF_CALIBRATION=/absolute/path/printed/by/the/capture/driver.json
 ```
 
 To install a profile on the target Mac, pass `--install` to the fitter.
 It publishes the measured profile under `$XDG_CACHE_HOME` (default
 `~/.cache`) for the packaged CPU build and worker count. To measure startup
-for a shape, run its capture first in a fresh process. The fitter records
+for every shape, the capture driver starts a fresh process for each shape and
+scale and requires paired first and warm samples before publishing a profile.
+Its `capture.jsonl` retains each checked sample. Use `--sizes ROWS ROWS ROWS`,
+`--repetitions N` and `--rounds N` to select the measured population and repeats.
+The older bulk `build/metal-calibration 5` command shares one process across
+44 shapes per scale, so only its first shape measures process startup. Profiles
+from that warm-only workflow retain their existing placement behavior; recapture
+with the driver to price startup on every region. The fitter records
 the excess of the first submission over warm execution. Auto charges that
 cost on first use. Capture times both streaming and materializing CPU execution.
 When every capture for a layout includes both modes, auto can use the cheaper
