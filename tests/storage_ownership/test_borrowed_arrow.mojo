@@ -531,8 +531,8 @@ def exercise_declared_window_facts(mut foreign: ForeignArrow) raises:
     )
     ref column = series._data[Column[Int64]]
     assert_true(column._data.is_borrowed())
-    assert_equal(column._facts[].first(), 2)
-    assert_equal(column._facts[].last(0), 5)
+    assert_equal(column._defined_first, 2)
+    assert_equal(column._defined_rows_end(), 5)
     ensure_statistics(series)
     assert_true(column._data[].statistics())
     var bounds = _zoned_bounds(series)

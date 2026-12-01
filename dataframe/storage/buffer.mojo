@@ -5,6 +5,7 @@ from std.ffi import _get_global, external_call
 from std.sys import size_of
 from std.memory import ArcPointer, Pointer, Layout, Allocation, alloc, dealloc
 from dataframe.storage.allocation import release_huge
+from dataframe.storage.facts import _BufferFacts
 from dataframe.storage.memory_limit import charge, uncharge
 from dataframe.storage.statistics import BaseStatistics
 from dataframe.storage.residence import (
@@ -156,6 +157,12 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
     # The address of a heap `ArcPointer[_StatsRecord]`, 0 until statistics
     # are published (once; `publish_statistics`).
     var _stats: Atomic[Int64]
+    # Facts found about the values (`_BufferFacts`). They describe the
+    # buffer, not a column, so they live in its block: every column and
+    # window onto it shares one answer, and a new buffer allocates nothing
+    # more for them. A very wide frame of short columns would otherwise pay
+    # a second allocation per column.
+    var facts: _BufferFacts
     # Bytes of `values` counted toward the memory limit (`charge`), given
     # back when the buffer is freed or its values are taken.
     var charged: Int
@@ -171,6 +178,7 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
         self.selection = None
         self.repeat = None
         self._stats = Atomic[Int64](0)
+        self.facts = _BufferFacts()
 
     def __init__(
         out self, address: Int, length: Int, owner: ArcPointer[_ForeignOwner]
@@ -183,6 +191,7 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
         self.selection = None
         self.repeat = None
         self._stats = Atomic[Int64](0)
+        self.facts = _BufferFacts()
         self.charged = 0
 
     def __init__(
@@ -198,6 +207,7 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
         self.selection = None
         self.repeat = None
         self._stats = Atomic[Int64](0)
+        self.facts = _BufferFacts()
         self.charged = 0
 
     def __deinit__(deinit self):
@@ -233,11 +243,13 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
         if not cell[].compare_exchange(expected, Int64(Int(pointer))):
             _drop_statistics(Int(pointer))
 
-    def _forget_statistics(self):
-        """Only while this buffer has one owner (`_Buffer.writable`)."""
+    def _forget_facts(self):
+        """Only while this buffer has one owner (`_Buffer.writable`): the
+        statistics and facts found about the values."""
         var cell = Pointer(to=self._stats).unsafe_mut_cast[True]()
         _drop_statistics(Int(cell[].load()))
         cell[].store(0)
+        self.facts._forget()
 
     def __len__(self) -> Int:
         return self.length if self.owner else len(self.values)
@@ -578,8 +590,8 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
             # A private block, never the shared empty one, even when empty.
             self = Self(_BufferData(self[].copy()))
         else:
-            # The values change in place: statistics over them go.
-            self[]._forget_statistics()
+            # The values change in place: what was found about them goes.
+            self[]._forget_facts()
         return self._block().data.values
 
 
