@@ -1419,6 +1419,10 @@ class PlanGen:
     def __init__(self, rng, tables):
         self.rng = rng
         self.tables = tables  # list of (polars df, specs)
+        # Whether the plan's "i_ri" row index (if any) is still one value
+        # per row. Joins, explode and concat repeat rows and so repeat its
+        # values; the generator loop updates this from the oracle result.
+        self.index_unique = True
 
     def source(self, i):
         return ("src", i), {k: v for k, v in self.tables[i][1].items()}, True
@@ -1836,6 +1840,11 @@ class PlanGen:
         r = self.rng
         if not ordered and "i_ri" not in schema:
             return None
+        if "i_ri" in schema and not self.index_unique:
+            # Rows were repeated since the index was added: tied
+            # coordinates are taken in row order, which a join leaves
+            # undefined.
+            return None
         if "i_ri" not in schema:
             plan = ("with_row_index", plan, "i_ri")
             schema = dict(schema, i_ri=None)
@@ -2035,6 +2044,10 @@ def gen_case(rng):
                 if v == pl.UInt32 and k[0] in "ai":
                     new_schema[k] = None
             plan, schema, ordered = new_plan, new_schema, new_ordered
+            pg.index_unique = (
+                "i_ri" not in result.columns
+                or result["i_ri"].n_unique() == result.height
+            )
             break
     case["plan"] = plan
     case["ordered"] = ordered
