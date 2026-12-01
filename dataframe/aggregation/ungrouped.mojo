@@ -528,7 +528,9 @@ struct UngroupedSink(Sink):
                     n,
                 )
                 continue
-            if _simple_update(self.slots[s], format, n, state + 8 * offset):
+            if _simple_update(
+                self.slots[s], format, n, state + 8 * offset, self.sequence
+            ):
                 continue
             self._update(s, chunk, arena, format)
         self.count += n
@@ -762,7 +764,9 @@ struct UngroupedSink(Sink):
                 format.validity,
                 format.physical,
             )
-        if _simple_update(self.slots[s], selected, kept, state):
+        if _simple_update(
+            self.slots[s], selected, kept, state, self.sequence, rows
+        ):
             return
         # A state the simple updates do not keep: the kept rows' vector
         # through the table's update.
@@ -1270,6 +1274,8 @@ def _simple_update(
     format: UnifiedVectorFormat,
     count: Int,
     state: Int,
+    first: Int,
+    selected_rows: Int = 0,
 ) raises -> Bool:
     """A vector's `count` rows folded into one state: counts, sums, decimal sums and numeric extremes,
     accumulated in registers and stored once. False for any other state
@@ -1308,7 +1314,9 @@ def _simple_update(
             comptime D = _NUMERIC_STORAGE[k]
             comptime if D != DType.int128:
                 if format.physical == physical_of[D]():
-                    _numeric_update[D](slot, format, count, at)
+                    _numeric_update[D](
+                        slot, format, count, at, first, selected_rows
+                    )
                     return True
     return False
 
@@ -1356,9 +1364,13 @@ def _numeric_update[
     format: UnifiedVectorFormat,
     count: Int,
     at: Pointer[UInt64, MutAnyOrigin],
+    first: Int,
+    selected_rows: Int,
 ):
     """Numeric values into a sum (128-bit, narrow or float) or an extreme
-    (as `_update_slot` keeps them: best, then flags 1 seen, 2 NaN seen)."""
+    (best, flags, and for a floating zero winner its source position).
+    When a filter compacts values, `selected_rows` provides their positions
+    before compaction."""
     var values = format.values[D]()
     var sel = format.sel
     var validity = format.validity
@@ -1369,6 +1381,10 @@ def _numeric_update[
         var flags = at[unsafe_offset=1]
         comptime if D.is_floating_point():
             var best = bitcast[DType.float64](at[])
+            var zero_row = at[unsafe_offset=2]
+            var rows = Pointer[UInt32, ImmutAnyOrigin](
+                unsafe_from_address=selected_rows
+            )
             for i in range(count):
                 var r = sel.get_index(i)
                 if not all_valid and not validity.row_is_valid_unsafe(r):
@@ -1377,14 +1393,22 @@ def _numeric_update[
                 if isnan(x):
                     flags |= 2
                     continue
+                var position = UInt64(
+                    rows[unsafe_offset=i]
+                ) if selected_rows else UInt64(i)
+                var row = UInt64(first) + position
                 if (
                     flags & 1 == 0
                     or (is_max and x > best)
                     or (not is_max and x < best)
+                    or (x == 0 and best == 0 and row < zero_row)
                 ):
                     best = x
                     flags |= 1
+                    if x == 0:
+                        zero_row = row
             at[] = bitcast[DType.uint64](best)
+            at[unsafe_offset=2] = zero_row
         else:
             var best = bitcast[DType.int64](at[])
             for i in range(count):
