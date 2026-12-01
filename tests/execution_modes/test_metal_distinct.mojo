@@ -864,3 +864,68 @@ def test_metal_distinct_mixed_retry_and_masked_overflow() raises:
         assert_true(is_data_fault(error))
         failed = True
     assert_true(failed)
+
+
+# requires: metal
+def test_metal_distinct_local_sums_preserve_carries_and_sparse_groups() raises:
+    from dataframe_metal.accelerator.gpu.chunked_distinct import (
+        DISTINCT_BLOCK_ROWS,
+        LOCAL_GROUP_SLOTS,
+        use_local_distinct_sums,
+    )
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    assert_true(use_local_distinct_sums(LOCAL_GROUP_SLOTS, DISTINCT_BLOCK_ROWS))
+    assert_false(
+        use_local_distinct_sums(LOCAL_GROUP_SLOTS + 1, DISTINCT_BLOCK_ROWS)
+    )
+    assert_false(use_local_distinct_sums(2, 3))
+    for domain in [7, 271]:
+        var groups = List[Series]()
+        var distinct = List[Series]()
+        var sums = List[Series]()
+        var row = 0
+        for length in [257, 383, 405]:
+            var g = List[Int32]()
+            var v = List[Int32]()
+            var s = List[Int64]()
+            var valid = List[Bool]()
+            for _ in range(length):
+                var key = 0 if row < 512 else (row % domain)
+                g.append(Int32(key))
+                v.append(Int32((row // 7) % 4))
+                # Each of the first two full blocks would overflow Int64 by
+                # itself. Their partials cancel only after global publication.
+                var addend = Int64.max if row < 256 else (
+                    -Int64.max if row < 512 else Int64(row - 750)
+                )
+                s.append(addend)
+                valid.append(row < 512 or (key != 1 and row % 9 != 4))
+                row += 1
+            groups.append(Series("k", Column[Int32](g^)))
+            distinct.append(Series("d", Column[Int32](v^)))
+            sums.append(Series("s", Column[Int64](s^, valid)))
+        var frame = DataFrame(
+            [
+                Series._from_chunks(groups),
+                Series._from_chunks(distinct),
+                Series._from_chunks(sums),
+            ]
+        )
+        var query = (
+            frame.lazy()
+            .group_by("k", maintain_order=True)
+            .agg(
+                [
+                    col("d").n_unique().alias("unique"),
+                    col("s").sum(min_count=1).alias("net"),
+                    col("s").sum(min_count=row + 1).alias("masked"),
+                    col("d").len().alias("rows"),
+                ]
+            )
+        )
+        assert_true(
+            execute_distinct(query)[0].equals(query.collect(engine="cpu"))
+        )

@@ -1,10 +1,13 @@
 """Submit exact grouped distinct scans while retaining each native chunk owner."""
 from std.time import perf_counter_ns
+from max.gpu.host import DeviceContext, DeviceBuffer
 from dataframe import DataFrame, DataType
 from .accelerator.faults import data_fault
 from .accelerator.gpu.chunked_distinct import (
     chunked_distinct_partials,
     scan_distinct,
+    DISTINCT_BLOCK_ROWS,
+    use_local_distinct_sums,
 )
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
@@ -96,25 +99,30 @@ def execute_chunked_distinct(
                     ref v = span[1]
                     if aggregate_stride:
                         ref summed = span[sum_slot]
-                        ctx.enqueue_function[scan_distinct[True]](
-                            k.values,
-                            k.bits,
-                            v.values,
-                            v.bits,
-                            distinct_descriptor(k),
-                            distinct_descriptor(v),
-                            UInt32(base),
-                            UInt32(k.rows),
-                            UInt32(groups),
-                            UInt32(values),
-                            scratch,
-                            summed.values,
-                            summed.bits,
-                            distinct_descriptor(summed),
-                            UInt32(aggregate_stride),
-                            grid_dim=(k.rows + 255) // 256,
-                            block_dim=256,
-                        )
+                        if use_local_distinct_sums(sizes[2], k.rows):
+                            _enqueue_mixed[True](
+                                ctx,
+                                k,
+                                v,
+                                summed,
+                                base,
+                                groups,
+                                values,
+                                scratch,
+                                aggregate_stride,
+                            )
+                        else:
+                            _enqueue_mixed[False](
+                                ctx,
+                                k,
+                                v,
+                                summed,
+                                base,
+                                groups,
+                                values,
+                                scratch,
+                                aggregate_stride,
+                            )
                     else:
                         ctx.enqueue_function[chunked_distinct_partials](
                             k.values,
@@ -204,3 +212,37 @@ def execute_chunked_distinct(
             _ = (owners^, spans^)
             return result^
         raise Error("Metal segmented exact distinct retry was not completed")
+
+
+def _enqueue_mixed[
+    local_sums: Bool
+](
+    ctx: DeviceContext,
+    key: NumericView,
+    value: NumericView,
+    summed: NumericView,
+    base: Int,
+    groups: Int,
+    values: Int,
+    scratch: DeviceBuffer[DType.uint32],
+    stride: Int,
+) raises:
+    ctx.enqueue_function[scan_distinct[True, local_sums]](
+        key.values,
+        key.bits,
+        value.values,
+        value.bits,
+        distinct_descriptor(key),
+        distinct_descriptor(value),
+        UInt32(base),
+        UInt32(key.rows),
+        UInt32(groups),
+        UInt32(values),
+        scratch,
+        summed.values,
+        summed.bits,
+        distinct_descriptor(summed),
+        UInt32(stride),
+        grid_dim=(key.rows + DISTINCT_BLOCK_ROWS - 1) // DISTINCT_BLOCK_ROWS,
+        block_dim=DISTINCT_BLOCK_ROWS,
+    )

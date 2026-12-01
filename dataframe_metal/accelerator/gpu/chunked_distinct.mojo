@@ -1,10 +1,11 @@
 """Exact distinct records shared by ordered submissions of independent input spans."""
 from std.atomic import Atomic
-from std.memory import Pointer
-from max.gpu import global_idx
+from std.memory import Pointer, unsafe_stack_allocation
+from max.gpu import global_idx, thread_idx, block_dim
+from max.gpu.sync import barrier
 from .distinct_reduce import distinct_valid, add_distinct_sum
 from .distinct_value import distinct_canonical, distinct_hash
-from .group_hash import NO_GROUP
+from .group_hash import NO_GROUP, atomic_add_96_words
 from .group_state import atomic_or
 from .multi_reduce import Bytes
 from .ordered_value import ordered_bits
@@ -13,6 +14,19 @@ from ...group_layout import GROUP_CAPACITY_FAULT
 from ...distinct_layout import DISTINCT_CAPACITY_FAULT, MAX_DISTINCT_PROBES
 
 comptime Words = Pointer[UInt32, MutUntrackedOrigin]
+comptime DISTINCT_BLOCK_ROWS = 256
+# Half as many local entries as input lanes. Each entry holds a group ticket,
+# a row count, a valid count and three limbs of the signed sum.
+comptime LOCAL_GROUP_SLOTS = DISTINCT_BLOCK_ROWS // 2
+comptime LOCAL_GROUP_WORDS = 6
+
+
+def use_local_distinct_sums(sampled_groups: Int, span_rows: Int) -> Bool:
+    # Amortize a flush over at least two rows per estimated group. Sampling
+    # only selects a kernel. Unseen groups and hash collisions remain exact.
+    return sampled_groups > 0 and 2 * sampled_groups <= min(
+        span_rows, DISTINCT_BLOCK_ROWS
+    )
 
 
 @always_inline
@@ -59,7 +73,7 @@ def chunked_distinct_partials(
 
 
 def scan_distinct[
-    mixed: Bool
+    mixed: Bool, local_sums: Bool = False
 ](
     keys: Bytes,
     key_bits: Bytes,
@@ -77,9 +91,145 @@ def scan_distinct[
     sum_descriptor: UInt64,
     aggregate_stride: UInt32,
 ):
+    var group = _scan_distinct_row[mixed](
+        keys,
+        key_bits,
+        values,
+        value_bits,
+        key_descriptor,
+        value_descriptor,
+        base,
+        length,
+        groups,
+        capacity,
+        scratch,
+    )
+    comptime if mixed:
+        var wide = (UInt32(value_descriptor >> 33) & 3) == 1
+        var states = scratch.unsafe_offset(
+            4 + 4 * Int(groups) + (3 + Int(wide)) * Int(capacity)
+        )
+        comptime if local_sums:
+            _publish_workgroup(
+                group,
+                states,
+                aggregate_stride,
+                sum_values,
+                sum_bits,
+                sum_descriptor,
+            )
+        else:
+            if group != NO_GROUP:
+                _add_row(
+                    states.unsafe_offset(Int(group) * Int(aggregate_stride)),
+                    aggregate_stride,
+                    sum_values,
+                    sum_bits,
+                    sum_descriptor,
+                )
+
+
+@always_inline
+def _add_row(
+    state: MutPointer[UInt32, _, address_space=_],
+    stride: UInt32,
+    values: Bytes,
+    bits: Bytes,
+    descriptor: UInt64,
+):
+    if stride & 1:
+        _ = Atomic[UInt32].fetch_add(state, UInt32(1))
+    if stride >= 4:
+        add_distinct_sum(
+            state.unsafe_offset(Int(stride & 1)),
+            values,
+            bits,
+            descriptor,
+            global_idx.x,
+        )
+
+
+@always_inline
+def _publish_workgroup(
+    group: UInt32,
+    states: Words,
+    stride: UInt32,
+    values: Bytes,
+    bits: Bytes,
+    descriptor: UInt64,
+):
+    var table = unsafe_stack_allocation[
+        LOCAL_GROUP_SLOTS * LOCAL_GROUP_WORDS, UInt32, address_space=.shared
+    ]()
+    var lane = thread_idx.x
+    for i in range(lane, LOCAL_GROUP_SLOTS * LOCAL_GROUP_WORDS, block_dim.x):
+        table[unsafe_offset=i] = 0
+    barrier()
+    if group != NO_GROUP:
+        var local = table.unsafe_offset(
+            Int(group & (LOCAL_GROUP_SLOTS - 1)) * LOCAL_GROUP_WORDS
+        )
+        var ticket = group + 1
+        var owner = Atomic[UInt32].load(local)
+        if not owner:
+            if Atomic[UInt32].compare_exchange[weak=True](local, owner, ticket):
+                owner = ticket
+        if owner == ticket:
+            _add_row(local.unsafe_offset(1), stride, values, bits, descriptor)
+        else:
+            # One attempt bounds contention. A collision or spurious failure
+            # contributes directly to the global slot for this same group.
+            _add_row(
+                states.unsafe_offset(Int(group) * Int(stride)),
+                stride,
+                values,
+                bits,
+                descriptor,
+            )
+    barrier()
+    # Every lane, including rows beyond the end or after an insertion fault,
+    # participates in both barriers before anyone reads a partial.
+    for i in range(lane, LOCAL_GROUP_SLOTS, block_dim.x):
+        var local = table.unsafe_offset(i * LOCAL_GROUP_WORDS)
+        var ticket = local[unsafe_offset=0]
+        if ticket:
+            var state = states.unsafe_offset(Int(ticket - 1) * Int(stride))
+            var row_words = Int(stride & 1)
+            if row_words:
+                _ = Atomic[UInt32].fetch_add(state, local[unsafe_offset=1])
+            if stride >= 4:
+                var count = local[unsafe_offset=1 + row_words]
+                if count:
+                    _ = Atomic[UInt32].fetch_add(
+                        state.unsafe_offset(row_words), count
+                    )
+                    atomic_add_96_words(
+                        state.unsafe_offset(row_words + 1),
+                        local[unsafe_offset=row_words + 2],
+                        local[unsafe_offset=row_words + 3],
+                        local[unsafe_offset=row_words + 4],
+                    )
+
+
+@always_inline
+def _scan_distinct_row[
+    mixed: Bool
+](
+    keys: Bytes,
+    key_bits: Bytes,
+    values: Bytes,
+    value_bits: Bytes,
+    key_descriptor: UInt64,
+    value_descriptor: UInt64,
+    base: UInt32,
+    length: UInt32,
+    groups: UInt32,
+    capacity: UInt32,
+    scratch: Words,
+) -> UInt32:
     var row = global_idx.x
     if row >= Int(length):
-        return
+        return NO_GROUP
     if row == 0:
         _ = Atomic[UInt32].fetch_add(scratch.unsafe_offset(2), UInt32(1))
     var group_table = scratch.unsafe_offset(4 + 3 * Int(groups))
@@ -117,35 +267,14 @@ def scan_distinct[
                 comptime if mixed:
                     repeated = True
                 else:
-                    return
+                    return NO_GROUP
     # Finish discovering groups even if the value table filled earlier.
     # The host can then retain the original group table on a value-only retry.
     var group = claim_word_group[GROUP_CAPACITY_FAULT](
         key, key_valid, group_table, groups, scratch
     )
-    if group == NO_GROUP:
-        return
-    comptime if mixed:
-        var record_width = 3 + Int((tag & 3) == 1)
-        var aggregate = group_table.unsafe_offset(
-            Int(groups)
-            + record_width * Int(capacity)
-            + Int(group) * Int(aggregate_stride)
-        )
-        # The low bit selects LEN. A SUM contributes four words for its valid
-        # count and signed total. Repeated (key, value) rows still contribute.
-        if aggregate_stride & 1:
-            _ = Atomic[UInt32].fetch_add(aggregate, UInt32(1))
-        if aggregate_stride >= 4:
-            add_distinct_sum(
-                aggregate.unsafe_offset(Int(aggregate_stride & 1)),
-                sum_values,
-                sum_bits,
-                sum_descriptor,
-                row,
-            )
-        if repeated:
-            return
+    if group == NO_GROUP or repeated:
+        return group
     var ticket = base + UInt32(row) + 1
     var first = scratch.unsafe_offset(4 + Int(group))
     # Only the first row of a key run can establish an earlier group.
@@ -164,7 +293,7 @@ def scan_distinct[
             ):
                 count_new_value(count, scratch, capacity)
                 break
-        return
+        return group
 
     var wide = (tag & 3) == 1
     var record_words = 3 + Int(wide)
@@ -173,7 +302,7 @@ def scan_distinct[
     var probes = 0
     while probes < MAX_DISTINCT_PROBES:
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
-            return
+            return group
         var record = records.unsafe_offset(Int(slot) * record_words)
         var owner = Atomic[UInt32].load(record)
         if owner == 0:
@@ -185,7 +314,7 @@ def scan_distinct[
                 if wide:
                     record[unsafe_offset=3] = UInt32(value >> 32)
                 count_new_value(count, scratch, capacity)
-                return
+                return group
             if owner == 0:
                 continue
 
@@ -199,7 +328,7 @@ def scan_distinct[
                 and record[unsafe_offset=2] == UInt32(value)
                 and (not wide or record[unsafe_offset=3] == UInt32(value >> 32))
             ):
-                return
+                return group
         else:
             var local = Int(previous - base)
             if (
@@ -211,7 +340,8 @@ def scan_distinct[
                 and distinct_canonical(ordered_bits(values, tag, local), tag)
                 == value
             ):
-                return
+                return group
         slot = (slot + 1) & (capacity - 1)
         probes += 1
     atomic_or(scratch.unsafe_offset(1), DISTINCT_CAPACITY_FAULT)
+    return group

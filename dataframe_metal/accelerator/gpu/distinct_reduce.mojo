@@ -39,7 +39,7 @@ def distinct_valid(bits: Bytes, descriptor: UInt64, row: Int) -> Bool:
 
 @always_inline
 def add_distinct_sum(
-    state: Pointer[UInt32, MutUntrackedOrigin],
+    state: MutPointer[UInt32, _, address_space=_],
     values: Bytes,
     bits: Bytes,
     descriptor: UInt64,

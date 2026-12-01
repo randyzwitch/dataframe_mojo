@@ -34,7 +34,7 @@ struct _RowSample(Movable):
 
 def chunked_distinct_capacities(
     frame: DataFrame, key: String, field: String
-) raises -> Tuple[Int, Int]:
+) raises -> Tuple[Int, Int, Int]:
     var keys = _RowSample(frame.column(key))
     var vals = _RowSample(frame.column(field))
     var dtype = vals.source.dtype()
@@ -98,4 +98,4 @@ def chunked_distinct_capacities(
         )
     )
     var ngroups = GroupSample(len(groups), 0, 0, samples, rows).capacity()
-    return (ngroups, nvalues)
+    return (ngroups, nvalues, len(groups))
