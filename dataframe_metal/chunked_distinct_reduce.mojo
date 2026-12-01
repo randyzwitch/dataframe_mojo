@@ -5,6 +5,7 @@ from dataframe import DataFrame, DataType
 from .accelerator.faults import data_fault
 from .accelerator.gpu.chunked_distinct import (
     chunked_distinct_partials,
+    scan_distinct_pair,
     scan_distinct,
     DISTINCT_BLOCK_ROWS,
     use_local_distinct_sums,
@@ -17,6 +18,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .distinct_finish import finish_distinct
 from .distinct_layout import DISTINCT_CAPACITY_FAULT, MAX_DISTINCT_CAPACITY
+from .accelerator.gpu.fragment_descriptor import pair_words
 from .distinct_metadata import distinct_descriptor
 from .distinct_plan import DistinctPlan
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
@@ -94,9 +96,64 @@ def execute_chunked_distinct(
             try:
                 ctx.enqueue_memset(scratch, UInt32(0))
                 var base = 0
-                for span in spans:
+                var index = 0
+                while index < len(spans):
+                    ref span = spans[index]
                     ref k = span[0]
                     ref v = span[1]
+                    if index + 1 < len(spans):
+                        ref next_span = spans[index + 1]
+                        var local = use_local_distinct_sums(sizes[2], k.rows)
+                        # Preserve each span's choice of global or workgroup
+                        # sums. Different strategies cannot share a launch.
+                        if (
+                            not aggregate_stride
+                            or local
+                            == use_local_distinct_sums(
+                                sizes[2], next_span[0].rows
+                            )
+                        ):
+                            if not aggregate_stride:
+                                _enqueue_pair[False, False](
+                                    ctx,
+                                    span,
+                                    next_span,
+                                    sum_slot,
+                                    base,
+                                    groups,
+                                    values,
+                                    scratch,
+                                    aggregate_stride,
+                                )
+                            elif local:
+                                _enqueue_pair[True, True](
+                                    ctx,
+                                    span,
+                                    next_span,
+                                    sum_slot,
+                                    base,
+                                    groups,
+                                    values,
+                                    scratch,
+                                    aggregate_stride,
+                                )
+                            else:
+                                _enqueue_pair[True, False](
+                                    ctx,
+                                    span,
+                                    next_span,
+                                    sum_slot,
+                                    base,
+                                    groups,
+                                    values,
+                                    scratch,
+                                    aggregate_stride,
+                                )
+                            scope.record_launches(1)
+                            base += k.rows + next_span[0].rows
+                            index += 2
+                            continue
+                    index += 1
                     if aggregate_stride:
                         ref summed = span[sum_slot]
                         if use_local_distinct_sums(sizes[2], k.rows):
@@ -244,5 +301,56 @@ def _enqueue_mixed[
         distinct_descriptor(summed),
         UInt32(stride),
         grid_dim=(key.rows + DISTINCT_BLOCK_ROWS - 1) // DISTINCT_BLOCK_ROWS,
+        block_dim=DISTINCT_BLOCK_ROWS,
+    )
+
+
+def _enqueue_pair[
+    mixed: Bool, local_sums: Bool
+](
+    ctx: DeviceContext,
+    left: List[NumericView],
+    right: List[NumericView],
+    sum_slot: Int,
+    base: Int,
+    groups: Int,
+    values: Int,
+    scratch: DeviceBuffer[DType.uint32],
+    stride: Int,
+) raises:
+    ref lk = left[0]
+    ref lv = left[1]
+    ref ls = left[sum_slot]
+    ref rk = right[0]
+    ref rv = right[1]
+    ref rs = right[sum_slot]
+    var blocks = (lk.rows + DISTINCT_BLOCK_ROWS - 1) // DISTINCT_BLOCK_ROWS
+    blocks += (rk.rows + DISTINCT_BLOCK_ROWS - 1) // DISTINCT_BLOCK_ROWS
+    ctx.enqueue_function[scan_distinct_pair[mixed, local_sums]](
+        lk.values,
+        lk.bits,
+        lv.values,
+        lv.bits,
+        ls.values,
+        ls.bits,
+        rk.values,
+        rk.bits,
+        rv.values,
+        rv.bits,
+        rs.values,
+        rs.bits,
+        distinct_descriptor(lk),
+        distinct_descriptor(lv),
+        distinct_descriptor(ls),
+        distinct_descriptor(rk),
+        distinct_descriptor(rv),
+        distinct_descriptor(rs),
+        UInt32(base),
+        pair_words(UInt32(lk.rows), UInt32(rk.rows)),
+        UInt32(groups),
+        UInt32(values),
+        scratch,
+        UInt32(stride),
+        grid_dim=blocks,
         block_dim=DISTINCT_BLOCK_ROWS,
     )
