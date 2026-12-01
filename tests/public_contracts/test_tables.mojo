@@ -125,6 +125,10 @@ def test_reference_semantics_have_hand_computed_anchors() raises:
     assert_equal(sorted.rows[2].s, "second")
     assert_equal(sorted.rows[3].s, "null")
     assert_equal(model.slice(-2, 1).rows[0].s, "negative")
+    # A window starting before the first row keeps only its overlap.
+    assert_equal(len(model.slice(-5, 2).rows), 1)
+    assert_equal(model.slice(-5, 2).rows[0].s, "first")
+    assert_equal(len(model.slice(-6, 2).rows), 0)
     assert_equal(len(model.project([]).rows), 4)
     with assert_raises():
         _ = model.project(["missing"])
@@ -139,8 +143,13 @@ def test_take_slice_sort_and_empty_projection_match_reference() raises:
             var frame = generated_frame(n, 3, mode)
             assert_model(frame.sort("i", maintain_order=True), model.sort_i())
             assert_model(frame.select(List[String]()), model.project([]))
-            for start in [-100, -1, 0, 1, 100]:
+            # -n - 3: a window that starts before the first row.
+            for start in [-100, -n - 3, -1, 0, 1, 100]:
                 assert_model(frame.slice(start, 7), model.slice(start, 7))
+                assert_model(
+                    frame.lazy().slice(start, 7).collect(),
+                    model.slice(start, 7),
+                )
             if n:
                 var indices: List[Int] = [n - 1, 0, n - 1]
                 assert_model(frame.take(indices), model.take(indices))
