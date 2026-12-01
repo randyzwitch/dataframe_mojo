@@ -8,6 +8,7 @@ from std.collections import Dict
 from std.random.philox import Random
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 
+from std.memory import ArcPointer
 from .dictionary_domain import DictionaryCodeMap
 
 
@@ -164,7 +165,9 @@ def sample_group_tuples(
     frame: DataFrame,
     keys: List[String],
     dictionary_sizes: List[Int] = List[Int](),
-    mappings: List[DictionaryCodeMap] = List[DictionaryCodeMap](),
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> GroupSample:
     var population = frame.height()
     var samples = min(4096, population)
@@ -225,9 +228,13 @@ def sample_group_tuples(
     if not domain:
         for index in range(len(columns)):
             ref column = columns[index]
-            if mappings and mappings[index].ends:
+            if mappings and mappings[index][].ends:
                 distinct = _extend_sample[DType.int32, False, True](
-                    column, positions, codes, has_null, mapping=mappings[index]
+                    column,
+                    positions,
+                    codes,
+                    has_null,
+                    mapping=mappings[index][],
                 )
             elif column.dtype() == DataType.INT32:
                 distinct = _extend_sample[DType.int32](

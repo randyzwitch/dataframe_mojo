@@ -1,5 +1,5 @@
 """Group dictionary-encoded string keys using the native integer group scan."""
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
 from dataframe.expr import COL, COUNT, LEN, MAX, MEAN, MIN, SUM
@@ -26,7 +26,7 @@ struct DictionaryGroup(Copyable, Movable):
     var single_sum: Bool
     var dictionaries: List[DataType]
 
-    var maps: List[DictionaryCodeMap]
+    var maps: List[ArcPointer[DictionaryCodeMap]]
     var predicate: Optional[FilterSum]
 
     def dense_dictionary(self, rows: Int) -> Bool:
@@ -47,9 +47,9 @@ struct DictionaryGroup(Copyable, Movable):
             for mapping in self.maps:
                 identity += (
                     ":spans"
-                    + String(len(mapping.ends))
+                    + String(len(mapping[].ends))
                     + ":entries"
-                    + String(len(mapping.values))
+                    + String(len(mapping[].values))
                 )
         var names = self.keys.copy()
         for name in self.inputs:
@@ -184,7 +184,8 @@ def plan_dictionary_group(
                     return None
         names.append(expression._name.copy())
     var dictionaries = List[DataType]()
-    var maps = List[DictionaryCodeMap]()
+    var maps = List[ArcPointer[DictionaryCodeMap]]()
+    var bindings = List[Optional[ArcPointer[DictionaryCodeMap]]]()
     var translated = False
     for key in keys:
         if key not in frame.columns():
@@ -194,11 +195,14 @@ def plan_dictionary_group(
             return None
         var domain = dictionary.take()
         dictionaries.append(domain[0])
-        translated = translated or Bool(domain[1].ends)
-        maps.append(domain[1].copy())
-    if not translated:
-        maps.clear()
-    elif len(maps) == 2 and len(maps[0].values) + len(maps[1].values) >= Int(
+        translated = translated or Bool(domain[1])
+        bindings.append(domain[1].copy())
+    if translated:
+        for binding in bindings:
+            maps.append(
+                binding.value() if binding else ArcPointer(DictionaryCodeMap())
+            )
+    if len(maps) == 2 and len(maps[0][].values) + len(maps[1][].values) >= Int(
         UInt32.max
     ):
         # The lookup offset occupies the low 32 bits of a device descriptor.

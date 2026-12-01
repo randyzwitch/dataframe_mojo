@@ -149,8 +149,8 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
     var matched = plan_dictionary_group(translated)
     assert_true(Bool(matched))
     assert_equal(len(matched.value().maps), 2)
-    assert_false(Bool(matched.value().maps[0].ends))
-    assert_equal(matched.value().maps[1].values, [UInt32(1), 0])
+    assert_false(Bool(matched.value().maps[0][].ends))
+    assert_equal(matched.value().maps[1][].values, [UInt32(1), 0])
     comptime if METAL_TARGET:
         var expected = plan.collect(engine="cpu")
         var profiled = plan.profile(accelerator=MetalRuntime())
@@ -792,8 +792,8 @@ def test_metal_chunk_local_dictionary_domains() raises:
         ref op = matched.value()
         assert_equal(len(op.maps), nkeys)
         assert_equal(len(op.dictionaries[0].dictionary()[]), 3)
-        assert_equal(op.maps[0].ends, [3, 7, 9])
-        assert_equal(op.maps[0].values, [UInt32(1), 2, 0])
+        assert_equal(op.maps[0][].ends, [3, 7, 9])
+        assert_equal(op.maps[0][].values, [UInt32(1), 2, 0])
         assert_true(String(":translated") in op.grouped_key(q))
         var raw = _signed_group_codes(key)
         assert_equal(
@@ -851,7 +851,7 @@ def test_metal_chunk_local_dictionary_domains() raises:
             var extrema_plan = matched.take()
             var lookup_bytes = 0
             for mapping in extrema_plan.maps:
-                lookup_bytes += 4 * len(mapping.values)
+                lookup_bytes += 4 * len(mapping[].values)
             for wrap in [True, False]:
                 var observed = ArcPointer(DeviceObservation())
                 extrema._plan._device_observation = observed
@@ -1199,3 +1199,63 @@ def test_dictionary_ranges_match_float_total_order_and_sparse_groups() raises:
                     query, matched.value(), wrap
                 )
                 assert_true(actual[0].equals(expected))
+
+
+def test_metal_resident_chunk_dictionary_translation() raises:
+    from dataframe.storage.retained import RetainedBuffers
+    from dataframe_metal.dictionary_domain import group_dictionary_domain
+
+    var first = _coded_key("k", ["aa", "bb"], [0, 1, 0], [True, False, True])
+    var second = _coded_key("k", ["bb", "cc"], [1, 0], [True, True])
+    var keys = Series._from_chunks([first.copy(), second.copy(), first.copy()])
+    var cold = RetainedBuffers()
+    keys._retained_buffers(cold)
+    var original = group_dictionary_domain(keys).value().copy()
+    var warm = RetainedBuffers()
+    keys._retained_buffers(warm)
+    assert_true(warm.bytes > cold.bytes)
+    var allocated = warm.bytes
+    keys.renamed("another")._retained_buffers(warm)
+    assert_equal(warm.bytes, allocated)
+    var reused = group_dictionary_domain(keys.renamed("another")).value().copy()
+    assert_equal(Int(reused[1].value().ptr()), Int(original[1].value().ptr()))
+    assert_equal(
+        Int(reused[0].dictionary().ptr()), Int(original[0].dictionary().ptr())
+    )
+
+    var sliced = group_dictionary_domain(keys.slice(2, 4)).value().copy()
+    assert_true(sliced[1].value().ptr() != original[1].value().ptr())
+    assert_equal(sliced[1].value()[].ends, [1, 3, 4])
+    assert_equal(original[1].value()[].ends, [3, 5, 8])
+    var reversed = (
+        group_dictionary_domain(
+            Series._from_chunks([second.copy(), first.copy()])
+        )
+        .value()
+        .copy()
+    )
+    assert_equal(reversed[0].categories(), [String("bb"), "cc", "aa"])
+    assert_equal(reversed[1].value()[].values, [UInt32(2), 0])
+    assert_false(Bool(group_dictionary_domain(keys.slice(3, 2)).value()[1]))
+
+    # Changing eligibility or label bytes on the same dictionary object
+    # must be observed, even with identical cardinality and byte lengths.
+    var labels = second._data[StringColumn]._codes.value()[].dtype.dictionary()
+    labels[].grows = True
+    assert_false(Bool(group_dictionary_domain(keys)))
+    labels[].grows = False
+    labels[].bytes.writable()[2] = UInt8(100)
+    var changed = group_dictionary_domain(keys).value().copy()
+    assert_equal(changed[0].categories(), [String("aa"), "bb", "dc"])
+    assert_true(changed[1].value().ptr() != original[1].value().ptr())
+    assert_equal(original[0].categories(), [String("aa"), "bb", "cc"])
+    assert_equal(
+        Int(group_dictionary_domain(keys).value()[1].value().ptr()),
+        Int(changed[1].value().ptr()),
+    )
+    changed[0].dictionary()[].append("foreign")
+    var repaired = group_dictionary_domain(keys).value().copy()
+    assert_equal(repaired[0].categories(), [String("aa"), "bb", "dc"])
+    assert_true(repaired[1].value().ptr() != changed[1].value().ptr())
+    labels[].canonical = [UInt32(0), 0]
+    assert_false(Bool(group_dictionary_domain(keys)))

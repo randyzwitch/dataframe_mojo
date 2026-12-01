@@ -384,7 +384,9 @@ def execute_dictionary_sum[
     right_labels: Int,
     zero_copy: Bool,
     projection: Optional[DictionaryProjection] = None,
-    maps: List[DictionaryCodeMap] = List[DictionaryCodeMap](),
+    maps: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
     predicate: Optional[FilterSum] = None,
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
@@ -421,8 +423,8 @@ def execute_dictionary_sum[
                 coalesce=True,
             )
             var index = len(inputs)
-            if index < len(maps) and maps[index].ends:
-                views = _domain_views(views, maps[index])
+            if index < len(maps) and maps[index][].ends:
+                views = _domain_views(views, maps[index][])
             inputs.append(views^)
         var segments = intersect_numeric_views(inputs, frame.height())
         var combine = False
@@ -465,7 +467,7 @@ def execute_dictionary_sum[
         # Pair descriptors follow the lookups in the same shared allocation.
         var lookup_words = 0
         for mapping in maps:
-            lookup_words += len(mapping.values)
+            lookup_words += len(mapping[].values)
         var predicate_index = -1
         var low = UInt64(0)
         var high = UInt64(0)
@@ -538,10 +540,10 @@ def execute_dictionary_sum[
                         if maps:
                             for key in range(len(maps)):
                                 var domain = _domain_descriptor(
-                                    maps[key],
+                                    maps[key][],
                                     row,
                                     left_labels if key == 0 else right_labels,
-                                    0 if key == 0 else len(maps[0].values),
+                                    0 if key == 0 else len(maps[0][].values),
                                 )
                                 span[FUSED_SPAN_WORDS + 2 * key] = UInt32(
                                     domain
@@ -555,12 +557,12 @@ def execute_dictionary_sum[
         try:
             var offset = words
             for mapping in maps:
-                var count = len(mapping.values)
+                var count = len(mapping[].values)
                 if count:
                     var tail = state.create_sub_buffer[DType.uint32](
                         offset, count
                     )
-                    ctx.enqueue_copy(tail, mapping.values.unsafe_ptr())
+                    ctx.enqueue_copy(tail, mapping[].values.unsafe_ptr())
                     scope.record_upload(count * 4)
                     offset += count
             if pairs or lookup_words:
@@ -655,14 +657,14 @@ def execute_dictionary_sum[
                                 var right_domain = UInt64(0)
                                 comptime if translated:
                                     left_domain = _domain_descriptor(
-                                        maps[0], base, left_labels, 0
+                                        maps[0][], base, left_labels, 0
                                     )
                                     comptime if not single_key:
                                         right_domain = _domain_descriptor(
-                                            maps[1],
+                                            maps[1][],
                                             base,
                                             right_labels,
-                                            len(maps[0].values),
+                                            len(maps[0][].values),
                                         )
                                 var flags = (
                                     key_flags
