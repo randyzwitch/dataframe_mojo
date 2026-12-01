@@ -18,6 +18,7 @@ from .accelerator.gpu.dictionary_pair import (
     dictionary_fused,
     dictionary_fused_two_spans,
     FUSED_LOW_WORDS,
+    FUSED_SPARSE_TABLE,
     FUSED_SPAN_WORDS,
     FUSED_PAIR_HEADER,
     FUSED_MAPPED_SPAN_WORDS,
@@ -578,10 +579,14 @@ def execute_dictionary_sum[
                             var at = metadata_at + (index // 2) * pair_words
                             comptime for mode in range(2):
                                 comptime translated = mode == 1
+                                comptime shared_table = translated and not single_key
+                                comptime static_sparse = sparse and not shared_table
                                 if translated == Bool(maps):
                                     ctx.enqueue_function[
                                         dictionary_fused_two_spans[
-                                            single_key, sparse, translated
+                                            single_key,
+                                            static_sparse,
+                                            translated,
                                         ]
                                     ](
                                         a.values,
@@ -608,7 +613,11 @@ def execute_dictionary_sum[
                                         w1.bits,
                                         w2.bits,
                                         w3.bits,
-                                        phase_flags,
+                                        phase_flags
+                                        | (
+                                            FUSED_SPARSE_TABLE if shared_table
+                                            and sparse else UInt32(0)
+                                        ),
                                         state.create_sub_buffer[DType.uint32](
                                             at, pair_words
                                         ),
