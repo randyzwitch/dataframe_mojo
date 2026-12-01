@@ -332,6 +332,87 @@ def pl_lit_typed(spec, v):
     return pl.lit(v, dtype=pl_dtype(spec))
 
 
+def weighted_rolling_quantile(values, q, method, window, min_samples, center,
+                              weights):
+    """Polars' weighted rolling quantile (polars-compute
+    rolling/no_nulls/quantile.rs, compute_wq) with equal values kept in row
+    order. Polars sorts each window with an unstable sort, so when the
+    cumulative weight crosses h inside a run of equal values, its answer
+    depends on how the sort happened to order their weights: [-0.5, 0, 0]
+    with weights [1, 0.5, 3] gives 0.0 and with [1, 3, 0.5] gives -0.25
+    (#1540). Equal values here stay in row order, as they do in our engine.
+    NaN sorts above every number and -0.0 ties with 0.0, as in Polars."""
+    n = len(values)
+    ms = window if min_samples is None else min_samples
+    total = sum(weights)
+    out = []
+    for i in range(n):
+        if center:
+            right = (window + 1) // 2
+            start, end = max(i - (window - right), 0), min(n, i + right)
+        else:
+            start, end = max(i - (window - 1), 0), i + 1
+        span = end - start
+        if span < ms:
+            out.append(None)
+            continue
+        if center:
+            w0 = max(window // 2 - (i - start), 0)
+        else:
+            w0 = window - span if start == 0 else 0
+        buf = [
+            (values[start + k - w0], weights[k])
+            for k in range(w0, w0 + span)
+            if weights[k] != 0
+        ]
+        if not buf:
+            out.append(None)
+            continue
+        buf.sort(
+            key=lambda p: (math.isnan(p[0]), 0.0 if math.isnan(p[0]) else p[0])
+        )
+        # A window cut short at the start is weighed by the weights it covers.
+        wsum = total if span == window else sum(w for _, w in buf)
+        s = s_old = 0.0
+        vk = v_old = 0.0
+        h = q * (wsum - buf[0][1]) + buf[0][1]
+        for v, w in buf:
+            if s > h:
+                break
+            s_old, v_old, vk = s, vk, v
+            s += w
+        if h == s_old or method == "lower":
+            r = v_old
+        elif method == "higher":
+            r = vk
+        elif method == "nearest":
+            r = v_old if s - h > h - s_old else vk
+        elif method == "equiprobable":
+            r = vk if s > math.ceil(wsum * q) - 1 else v_old
+        elif method == "midpoint":
+            r = (vk + v_old) * 0.5
+        else:
+            r = v_old + (h - s_old) / (s - s_old) * (vk - v_old)
+        out.append(r)
+    return out
+
+
+def pl_weighted_rolling_quantile(expr, q, method, window, min_samples, center,
+                                 weights):
+    """The weighted rolling quantile as a Polars expression, computed by
+    weighted_rolling_quantile so ties don't depend on Polars' sort."""
+    return expr.map_batches(
+        lambda s: pl.Series(
+            weighted_rolling_quantile(
+                s.cast(pl.Float64).to_list(), q, method, window, min_samples,
+                center, weights,
+            ),
+            dtype=pl.Float64,
+        ),
+        return_dtype=pl.Float64,
+    )
+
+
 def to_pl_expr(e, types):
     """Translate an expression tree. types maps column names to specs."""
     if isinstance(e, bool):
@@ -549,12 +630,20 @@ def to_pl_expr(e, types):
         # (rolling_quantile EXPR Q METHOD WINDOW MIN_SAMPLES CENTER (list W))
         ms = None if e[5] < 0 else e[5]
         ws = list(e[7][1:]) or None
+        if ws:
+            return pl_weighted_rolling_quantile(
+                E(1), e[2], e[3], e[4], ms, e[6], ws
+            )
         return E(1).rolling_quantile(
             e[2], e[3], e[4], ws, min_samples=ms, center=e[6]
         )
     if op == "rolling_median":
         ms = None if e[3] < 0 else e[3]
         ws = list(e[5][1:]) or None
+        if ws:
+            return pl_weighted_rolling_quantile(
+                E(1), 0.5, "linear", e[2], ms, e[4], ws
+            )
         return E(1).rolling_median(e[2], ws, min_samples=ms, center=e[4])
     if op == "ewm":
         # (ewm EXPR FN ALPHA ADJUST BIAS MIN_SAMPLES IGNORE_NULLS)

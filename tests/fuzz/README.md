@@ -79,6 +79,13 @@ the oracle is adjusted, or the error is allowed:
 - `arg_min`/`arg_max` return the first row holding the extreme; Polars may
   pick any tied row. The oracle asks for the first:
   `(c == c.min()).arg_true().first()`.
+- A weighted `rolling_quantile`/`rolling_median` keeps equal values in row
+  order. Polars sorts each window with an unstable sort, so when the
+  cumulative weight crosses the quantile point inside a run of equal
+  values, its answer depends on how the sort ordered their weights
+  (`[-0.5, 0, 0]` with weights `[1, 0.5, 3]` gives 0.0, with `[1, 3, 0.5]`
+  gives -0.25; #1540). The oracle computes these with Polars' formula in
+  Python (`weighted_rolling_quantile`), ties in row order.
 
 Known oracle noise (not engine bugs): a comparison of an aggregated float
 with a literal can flip between thread counts when the value sits on the
