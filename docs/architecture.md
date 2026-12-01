@@ -215,11 +215,14 @@ prevents execution from reintroducing separate `piped`, `insert`, `table` and
 
 ## Shared buffer facts
 
-`storage/facts.mojo` owns the metadata shared by every window onto a typed
-column buffer. Order and integer-progression caches use atomic loads/stores;
-concurrent checks may compute the same immutable-buffer fact, without holding a
-lock across worker jobs. No consumer reads metadata through an address cast or
-assumes a field offset. The order cell is deliberately not the first field.
+`storage/facts.mojo` owns the facts found about a buffer's values. The cell
+lives inside the buffer's own block (`_BufferData.facts`), so every column and
+window onto the buffer shares one answer and a new column allocates nothing
+for it. Integer progression is a fact about the values only; a reader checks
+its own column's validity. The cache uses atomic loads/stores; concurrent
+checks may compute the same immutable-buffer fact, without holding a lock
+across worker jobs. No consumer reads metadata through an address cast or
+assumes a field offset.
 
 Zone maps publish a private list once through an atomic empty/publishing/ready
 state. Readers acquire ready before borrowing the immutable list; a reader that
@@ -227,11 +230,11 @@ sees initialization in progress uses the ordinary bounds scan. Losing
 initializers discard their private candidate. The existing pipeline-wide
 initialization lock still avoids duplicate map construction during normal setup.
 
-The declared foreign-array range is initialized while the fresh facts cell has
-one owner, before sharing. Cache readers use that range rather than undefined
-backing-allocation prefix/suffix values. Column copies/slices retain the same
-cell; reserve/append retain their existing detach-and-replace behavior. The
-metadata stays in the existing single Arc allocation per column. Typed field
+A borrowed foreign array's defined rows (`Column._defined_first`/`_defined_end`)
+are fixed when the column is made and copied with it. Statistics published on
+the buffer cover those rows rather than undefined backing-allocation
+prefix/suffix values. `_Buffer.writable` clears the facts and statistics before
+values change in place; a private copy starts with fresh ones. Typed field
 pointer mutability conversions are confined to atomic cache publication in the
 facts module; no payload mutability is exposed.
 

@@ -9,7 +9,6 @@ batch reassembly in `_append_column`, first takes a private copy unless the
 column already owns its buffers outright.
 """
 from dataframe.storage.buffer import _Buffer, _BufferData, _ForeignOwner
-from dataframe.storage.facts import _BufferFacts
 from std.bit import pop_count
 from std.memory import ArcPointer, Pointer, pack_bits, unsafe_memcpy
 from std.sys import Endian, size_of
@@ -26,11 +25,15 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
     var _bits: _Buffer[UInt8]
     var _offset: Int
     var _length: Int
-    # Facts about the whole value buffer, found once and shared by every
-    # window onto it (`_BufferFacts`): one shared cell, so a copy of the
-    # column takes three reference counts rather than four, and a new
-    # column three allocations.
-    var _facts: ArcPointer[_BufferFacts]
+    # The rows of the value buffer whose values are defined, [first, end)
+    # with end -1 for the buffer's length: a borrowed foreign array's
+    # buffer may hold undefined values before and after its own rows.
+    # Statistics published on the buffer cover these rows, so every window
+    # onto it reads one set. Fixed when the column is made and copied with
+    # it, so they cost no allocation; facts about the values themselves
+    # live in the buffer (`_BufferData.facts`).
+    var _defined_first: Int
+    var _defined_end: Int
 
     def __init__(out self, var values: List[Self.T]):
         # Bitmaps are shared as little-endian bytes (Arrow layout).
@@ -41,7 +44,8 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         self._offset = 0
         self._bits = _Buffer(List[UInt8]())
         self._data = _Buffer(values^)
-        self._facts = ArcPointer(_BufferFacts())
+        self._defined_first = 0
+        self._defined_end = -1
 
     def __init__(out self, var values: List[Self.T], valid: List[Bool]) raises:
         if len(values) != len(valid):
@@ -51,7 +55,8 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         self._offset = 0
         self._bits = _Buffer(bits^)
         self._data = _Buffer(values^)
-        self._facts = ArcPointer(_BufferFacts())
+        self._defined_first = 0
+        self._defined_end = -1
 
     def __init__(out self, *, var values: List[Self.T], var bits: List[UInt8]):
         """Adopt typed values and a prepacked validity bitmap without copying."""
@@ -59,7 +64,8 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         self._offset = 0
         self._data = _Buffer(values^)
         self._bits = _Buffer(bits^)
-        self._facts = ArcPointer(_BufferFacts())
+        self._defined_first = 0
+        self._defined_end = -1
 
     @staticmethod
     def _borrowed(
@@ -82,9 +88,13 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         result._bits = bits.copy()
         result._offset = offset
         result._length = length
-        debug_assert(result._facts.count() == 1)
-        result._facts[].initialize_window(offset, offset + length)
+        result._defined_first = offset
+        result._defined_end = offset + length
         return result^
+
+    def _defined_rows_end(self) -> Int:
+        """The end of the value buffer's defined rows (`_defined_end`)."""
+        return len(self._data[]) if self._defined_end < 0 else self._defined_end
 
     @staticmethod
     def _repeated(value: Self.T, length: Int, valid: Bool) -> Self:
@@ -291,9 +301,9 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
     def _owned(self) -> Bool:
         """Whether the buffers are unshared and exactly this window."""
         return (
-            self._data.count() == 1
+            self._data.unshared()
             and not self._data.is_borrowed()
-            and self._bits.count() == 1
+            and self._bits.unshared()
             and not self._bits.is_borrowed()
             and self._offset == 0
             and len(self._data[]) == self._length
@@ -315,7 +325,8 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         """
         if not self._owned():
             self = self._compact()
-        self._facts = ArcPointer(_BufferFacts())
+        self._defined_first = 0
+        self._defined_end = -1
         self._data.writable().reserve(rows)
         if len(self._bits[]) != 0:
             self._bits.writable().reserve((rows + 7) // 8)
@@ -338,9 +349,15 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
             self = self._compact()
         var start = self._length
         var count = other._length
-        _append_validity(
-            self._bits.writable(), start, other._bits[], other._offset, count
-        )
+        # Null-free on both sides keeps the shared empty bitmap.
+        if len(self._bits[]) != 0 or len(other._bits[]) != 0:
+            _append_validity(
+                self._bits.writable(),
+                start,
+                other._bits[],
+                other._offset,
+                count,
+            )
         ref values = self._data.writable()
         # Grow geometrically: batch reassembly appends many small chunks, and
         # an exact reservation would copy the whole column on every append.
@@ -354,7 +371,8 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
             other._data[].span()[other._offset : other._offset + count]
         )
         self._length = start + count
-        self._facts = ArcPointer(_BufferFacts())
+        self._defined_first = 0
+        self._defined_end = -1
 
     @staticmethod
     def _nulls(length: Int, fill: Self.T) -> Self:

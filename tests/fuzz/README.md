@@ -94,6 +94,11 @@ the oracle is adjusted, or the error is allowed:
   (`[-0.5, 0, 0]` with weights `[1, 0.5, 3]` gives 0.0, with `[1, 3, 0.5]`
   gives -0.25; #1540). The oracle computes these with Polars' formula in
   Python (`weighted_rolling_quantile`), ties in row order.
+- A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
+  in one pass as E[x²] − E[x]², which cancels when the values are large and
+  close together (near 5e4 with a spread under 1 it is off in the 7th
+  digit; #1591). The oracle uses Polars' definition (normalized weights, no
+  `ddof`) computed in two passes (`weighted_rolling_var`).
 
 Known oracle noise (not engine bugs): a comparison of an aggregated float
 with a literal can flip between thread counts when the value sits on the

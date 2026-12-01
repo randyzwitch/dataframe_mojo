@@ -889,11 +889,11 @@ struct StringColumn(Copyable, Sized):
         if self._is_view_storage():
             return False
         return (
-            self._bytes.count() == 1
+            self._bytes.unshared()
             and not self._bytes.is_borrowed()
-            and self._offsets.count() == 1
+            and self._offsets.unshared()
             and not self._offsets.is_borrowed()
-            and self._bits.count() == 1
+            and self._bits.unshared()
             and not self._bits.is_borrowed()
             and self._offset == 0
             and len(self._offsets[]) == self._length + 1
@@ -994,13 +994,15 @@ struct StringColumn(Copyable, Sized):
         var count = other._length
         if count == 0:
             return
-        _append_validity(
-            self._bits.writable(),
-            self._length,
-            other._bits[],
-            other._offset,
-            count,
-        )
+        # Null-free on both sides keeps the shared empty bitmap.
+        if len(self._bits[]) != 0 or len(other._bits[]) != 0:
+            _append_validity(
+                self._bits.writable(),
+                self._length,
+                other._bits[],
+                other._offset,
+                count,
+            )
         var first = other._start(0)
         var total = other._value_bytes()
         ref bytes = self._bytes.writable()

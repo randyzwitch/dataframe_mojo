@@ -834,6 +834,13 @@ limit, `min_count`, and first-occurrence order with `maintain_order=True`
 apply. Plain strings, gathered codes, and dictionaries with duplicate
 labels use the CPU path.
 
+Automatic placement for packed dictionary aggregates distinguishes local key
+repetition from the overall group histogram. It samples up to 64 pairs at
+each of two distances, one row and 32 rows, and matches calibration for
+similar repetition at both distances. The full logical tuple includes nulls
+and each chunk's dictionary translation. Grouping and its results use every
+input row.
+
 For dictionary grouping, integer means share the exact sum and non-null count
 with other reductions on the same input. They return Float64 and are null for
 all-null groups. The mean remains defined when the total exceeds the input

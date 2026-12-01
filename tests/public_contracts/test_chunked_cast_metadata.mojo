@@ -88,27 +88,27 @@ def _array_owners(actual: Series, source: Series) raises:
             if sc[k]._data.isa[Column[Scalar[D]]]():
                 ref a = ac[k]._data[Column[Scalar[D]]]
                 ref s = sc[k]._data[Column[Scalar[D]]]
-                assert_true(a._data._state.ptr() == s._data._state.ptr())
-                assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+                assert_true(a._data.ptr() == s._data.ptr())
+                assert_true(a._bits.ptr() == s._bits.ptr())
                 assert_equal(a._offset, s._offset)
         if sc[k]._data.isa[BoolColumn]():
             ref a = ac[k]._data[BoolColumn]
             ref s = sc[k]._data[BoolColumn]
-            assert_true(a._data._state.ptr() == s._data._state.ptr())
-            assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+            assert_true(a._data.ptr() == s._data.ptr())
+            assert_true(a._bits.ptr() == s._bits.ptr())
             assert_equal(a._offset, s._offset)
         if sc[k]._data.isa[StringColumn]():
             ref a = ac[k]._data[StringColumn]
             ref s = sc[k]._data[StringColumn]
-            assert_true(a._bytes._state.ptr() == s._bytes._state.ptr())
-            assert_true(a._offsets._state.ptr() == s._offsets._state.ptr())
-            assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+            assert_true(a._bytes.ptr() == s._bytes.ptr())
+            assert_true(a._offsets.ptr() == s._offsets.ptr())
+            assert_true(a._bits.ptr() == s._bits.ptr())
             assert_equal(a._offset, s._offset)
             assert_equal(a._is_view_storage(), s._is_view_storage())
             if s._is_view_storage():
                 var av = a._view_storage_unchecked()
                 var sv = s._view_storage_unchecked()
-                assert_true(av._views._state.ptr() == sv._views._state.ptr())
+                assert_true(av._views.ptr() == sv._views.ptr())
                 assert_true(av._buffers.ptr() == sv._buffers.ptr())
 
 
