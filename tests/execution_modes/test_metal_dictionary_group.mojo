@@ -358,6 +358,35 @@ def test_single_dictionary_sum_combines_full_width_addends_without_overflow() ra
         )
 
 
+# requires: metal
+def test_lazy_parquet_dictionary_group_submits_only_complete_code_inputs() raises:
+    from dataframe import scan_parquet
+    from tests.interchange.test_parquet import fixture
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    for file in ["dictionary", "plain", "mixed-dictionary"]:
+        var query = (
+            scan_parquet(fixture(file))
+            .group_by("s", maintain_order=True)
+            .agg(
+                [
+                    col("x").min().alias("lo"),
+                    col("x").count().alias("n"),
+                ]
+            )
+        )
+        var result = query.profile(accelerator=runtime, batch_size=2)
+        assert_true(result[0].equals(query.collect(engine="cpu")))
+        var submitted = Int64(0)
+        var completed = Int64(0)
+        for i in range(result[1].height()):
+            submitted += result[1].item(i, "gpu_launches").int64()
+            completed += result[1].item(i, "gpu_completed_launches").int64()
+        assert_equal(submitted, completed)
+        assert_equal(completed > 0, file == "dictionary")
+
+
 def test_dictionary_stripe_sampling_respects_keys_nulls_and_dispatch_boundaries() raises:
     var unique = List[Int32]()
     var local = List[Int32]()
