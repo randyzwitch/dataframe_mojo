@@ -397,6 +397,59 @@ def weighted_rolling_quantile(values, q, method, window, min_samples, center,
     return out
 
 
+def weighted_rolling_var(values, window, min_samples, center, weights, std):
+    """Polars' weighted rolling variance (polars-compute
+    rolling/no_nulls/moment.rs: weights normalized, no ddof) computed in two
+    passes. Polars takes E[x^2] - E[x]^2 in one pass, which cancels on large
+    values that differ by little: near 5e4 with a spread under 1 it is off
+    in the 7th digit (#1591). Our engine gives the exact value, so the
+    oracle does too. A window cut short at an edge uses the weights it
+    covers, lined up as in Polars (det_weights_start)."""
+    n = len(values)
+    ms = window if min_samples is None else min_samples
+    out = []
+    for i in range(n):
+        if center:
+            right = (window + 1) // 2
+            start, end = max(i - (window - right), 0), min(n, i + right)
+        else:
+            start, end = max(i - (window - 1), 0), i + 1
+        span = end - start
+        if span < ms:
+            out.append(None)
+            continue
+        if center:
+            w0 = max(window // 2 - (i - start), 0)
+        else:
+            w0 = window - span if start == 0 else 0
+        pairs = [(values[start + k - w0], weights[k]) for k in range(w0, w0 + span)]
+        total = sum(w for _, w in pairs)
+        if total == 0:
+            out.append(None)
+            continue
+        mean = sum(v * w for v, w in pairs) / total
+        var = sum(w * (v - mean) * (v - mean) for v, w in pairs) / total
+        out.append(math.sqrt(var) if std else var)
+    return out
+
+
+def pl_weighted_rolling_var(expr, window, min_samples, center, weights, std):
+    """The weighted rolling var/std as a Polars expression, computed by
+    weighted_rolling_var. Float32 input gives Float32, as in Polars."""
+
+    def run(s):
+        dtype = pl.Float32 if s.dtype == pl.Float32 else pl.Float64
+        return pl.Series(
+            weighted_rolling_var(
+                s.cast(pl.Float64).to_list(), window, min_samples, center,
+                weights, std,
+            ),
+            dtype=pl.Float64,
+        ).cast(dtype)
+
+    return expr.map_batches(run)
+
+
 def pl_weighted_rolling_quantile(expr, q, method, window, min_samples, center,
                                  weights):
     """The weighted rolling quantile as a Polars expression, computed by
@@ -623,6 +676,10 @@ def to_pl_expr(e, types):
         # -1 for the default minimum.
         ms = None if e[4] < 0 else e[4]
         ws = list(e[6][1:]) or None
+        if ws and e[2] in ("var", "std"):
+            return pl_weighted_rolling_var(
+                E(1), e[3], ms, e[5], ws, e[2] == "std"
+            )
         return getattr(E(1), "rolling_" + e[2])(
             e[3], ws, min_samples=ms, center=e[5]
         )
