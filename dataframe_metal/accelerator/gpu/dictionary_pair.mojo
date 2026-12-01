@@ -168,7 +168,7 @@ def _mapped_code(
 
 @always_inline
 def _dictionary_slot[
-    single_key: Bool, sparse: Bool, translated: Bool = False
+    single_key: Bool, translated: Bool = False
 ](
     left: Bytes,
     right: Bytes,
@@ -183,6 +183,7 @@ def _dictionary_slot[
     slots: UInt32,
     table: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
+    sparse: Bool,
     left_domain: UInt64 = 0,
     right_domain: UInt64 = 0,
 ) -> UInt32:
@@ -208,7 +209,7 @@ def _dictionary_slot[
                 _ = Atomic[UInt32].max(control.unsafe_offset(1), UInt32(1))
                 return UInt32.max
     var index: UInt32
-    comptime if sparse:
+    if sparse:
         var ca = a + 1 if a < left_labels else UInt32(0)
         var cb = b + 1 if b < right_labels else UInt32(0)
         index = _claim_dictionary_codes(
@@ -267,7 +268,7 @@ def _dictionary_sum_row[
     var control = table.unsafe_offset(Int(slots - 1)) if sparse else table
     if i == 0:
         _ = Atomic[UInt32].fetch_add(control, UInt32(1))
-    var index = _dictionary_slot[single_key, sparse](
+    var index = _dictionary_slot[single_key](
         left,
         right,
         left_bits,
@@ -281,6 +282,7 @@ def _dictionary_sum_row[
         slots,
         table,
         control,
+        sparse,
     )
     if index == UInt32.max:
         return
@@ -416,6 +418,7 @@ def dictionary_pair_sum_two_spans[
 
 # Single-span flags and paired-span metadata share the same key and row bits.
 comptime FUSED_LOW_WORDS = UInt32(8)
+comptime FUSED_SPARSE_TABLE = UInt32(16)
 
 
 @always_inline
@@ -480,7 +483,7 @@ def _update_dictionary_field(
 
 @always_inline
 def _fused_row[
-    single_key: Bool, sparse: Bool, translated: Bool = False
+    single_key: Bool, translated: Bool = False
 ](
     i: Int,
     left: Bytes,
@@ -509,6 +512,7 @@ def _fused_row[
     slots: UInt32,
     stride: UInt32,
     state: Pointer[UInt32, MutUntrackedOrigin],
+    sparse: Bool,
     left_domain: UInt64 = 0,
     right_domain: UInt64 = 0,
 ):
@@ -518,7 +522,7 @@ def _fused_row[
     var control = table.unsafe_offset(Int(slots - 1)) if sparse else table
     if i == 0:
         _ = Atomic[UInt32].fetch_add(control, UInt32(1))
-    var index = _dictionary_slot[single_key, sparse, translated](
+    var index = _dictionary_slot[single_key, translated](
         left,
         right,
         left_bits,
@@ -532,6 +536,7 @@ def _fused_row[
         slots,
         table,
         control,
+        sparse,
         left_domain,
         right_domain,
     )
@@ -583,7 +588,7 @@ def dictionary_fused[
     left_domain: UInt64 = 0,
     right_domain: UInt64 = 0,
 ):
-    _fused_row[single_key, sparse, translated](
+    _fused_row[single_key, translated](
         global_idx.x,
         left,
         right,
@@ -611,6 +616,7 @@ def dictionary_fused[
         slots,
         stride,
         state,
+        sparse,
         left_domain,
         right_domain,
     )
@@ -671,6 +677,11 @@ def dictionary_fused_two_spans[
     var base = metadata[unsafe_offset=2]
     var slots = metadata[unsafe_offset=3]
     var stride = metadata[unsafe_offset=4]
+    # Translated two-key scans share one compiled pipeline across table layouts.
+    # The dispatch sets the address calculation for every thread in the grid.
+    var sparse_table = sparse or (
+        translated and not single_key and Bool(phase_flags & FUSED_SPARSE_TABLE)
+    )
     var descriptors = metadata.unsafe_offset(FUSED_PAIR_HEADER)
     comptime span_words = FUSED_MAPPED_SPAN_WORDS if translated else FUSED_SPAN_WORDS
     var second = descriptors.unsafe_offset(span_words)
@@ -678,7 +689,7 @@ def dictionary_fused_two_spans[
     # Read domains from the same span as the row's key buffers. Selecting
     # a descriptor pointer before this branch produces invalid domains on M1.
     if i < Int(first_rows):
-        _fused_row[single_key, sparse, translated](
+        _fused_row[single_key, translated](
             i,
             left_a,
             right_a,
@@ -706,12 +717,13 @@ def dictionary_fused_two_spans[
             slots,
             stride,
             state,
+            sparse_table,
             _span_descriptor(descriptors, 4) if translated else UInt64(0),
             _span_descriptor(descriptors, 5) if translated
             and not single_key else UInt64(0),
         )
     else:
-        _fused_row[single_key, sparse, translated](
+        _fused_row[single_key, translated](
             i - Int(first_rows),
             left_b,
             right_b,
@@ -739,6 +751,7 @@ def dictionary_fused_two_spans[
             slots,
             stride,
             state,
+            sparse_table,
             _span_descriptor(second, 4) if translated else UInt64(0),
             _span_descriptor(second, 5) if translated
             and not single_key else UInt64(0),

@@ -936,3 +936,53 @@ def test_dictionary_native_mappings_share_only_equal_page_ranges() raises:
             UInt8(89),
         )
         _ = (left^, right^, other^, cache^, input^)
+
+
+def test_translated_pair_registers_both_table_layouts_and_extrema_passes() raises:
+    from dataframe.execution_observation import DeviceObservation
+
+    for domain in [3, 300]:
+        var labels = List[String]()
+        var reverse = List[String]()
+        for i in range(domain):
+            labels.append("k" + String(i))
+            reverse.append("k" + String(domain - 1 - i))
+        var a = _coded_key("a", labels, [0, 1, 0], [True, True, False])
+        var b = _coded_key("b", labels, [1, 0, 0], [True, True, False])
+        var c = _coded_key("a", reverse, [1, 2, 0], [True, True, False])
+        var d = _coded_key("b", reverse, [2, 1, 0], [True, True, False])
+        var frame = DataFrame(
+            [
+                Series._from_chunks([a^, c^]),
+                Series._from_chunks([b^, d^]),
+                Series("v", Column[Int64]([1, -9, 2, 7, -3, 4])),
+            ]
+        )
+        var query = (
+            frame.lazy()
+            .group_by(["a", "b"], maintain_order=True)
+            .agg(
+                [
+                    col("v").min().alias("lo"),
+                    col("v").max().alias("hi"),
+                    col("v").len().alias("rows"),
+                ]
+            )
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_equal(
+            matched.value().dense_dictionary(frame.height()), domain == 3
+        )
+        assert_equal(len(matched.value().maps), 2)
+        comptime if METAL_TARGET:
+            var expected = query.collect(engine="cpu")
+            var observed = ArcPointer(DeviceObservation())
+            query._plan._device_observation = observed
+            assert_true(
+                execute_dictionary_group(query, matched.value(), True)[
+                    0
+                ].equals(expected)
+            )
+            # One paired dispatch per Int64 extrema pass for either table layout.
+            assert_equal(observed[].completed_launches.load(), Int64(2))
