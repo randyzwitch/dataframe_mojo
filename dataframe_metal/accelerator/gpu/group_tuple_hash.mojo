@@ -36,7 +36,46 @@ def _key_valid(bits: Bytes, descriptor: UInt64, row: Int) -> Bool:
 
 
 @always_inline
-def tuple_hash(
+def _tuple_value[
+    translated: Bool
+](
+    values: Bytes,
+    descriptor: UInt64,
+    row: Int,
+    metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
+) -> Int64:
+    var value = read_integer(values, UInt32(descriptor & 1), row)
+    comptime if translated:
+        var table = Int(descriptor >> 34)
+        if table:
+            var lo = 0
+            var hi = Int(metadata[unsafe_offset=table])
+            while lo < hi:
+                var mid = lo + (hi - lo) // 2
+                if Int(metadata[unsafe_offset=table + 2 + 2 * mid]) <= row:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            var local = metadata[unsafe_offset=table + 3 + 2 * lo]
+            if value < 0 or value >= Int64(local >> 32):
+                return -1
+            var start = Int(UInt32(local))
+            if start:
+                var at = start - 1 + Int(value)
+                var words = Int(metadata[unsafe_offset=table + 1])
+                return Int64(
+                    UInt32(
+                        metadata[unsafe_offset=words + at // 2]
+                        >> UInt64(32 * (at % 2))
+                    )
+                )
+    return value
+
+
+@always_inline
+def tuple_hash[
+    translated: Bool = False
+](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     row: Int,
     k0: Bytes,
@@ -58,7 +97,7 @@ def tuple_hash(
             if valid:
                 var values = _key_buffer(key, k0, k1, k2, k3)
                 part = _key_hash(
-                    read_integer(values, UInt32(descriptor & 1), row)
+                    _tuple_value[translated](values, descriptor, row, metadata)
                 ) ^ UInt32(0xA24B_AED5)
             hashed = (hashed ^ part) * UInt32(0x9E37_79B9)
             hashed ^= hashed >> 16
@@ -66,7 +105,9 @@ def tuple_hash(
 
 
 @always_inline
-def tuple_equal(
+def tuple_equal[
+    translated: Bool = False
+](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     left: Int,
     right: Int,
@@ -89,16 +130,19 @@ def tuple_equal(
                 return False
             if lv:
                 var values = _key_buffer(key, k0, k1, k2, k3)
-                var tag = UInt32(descriptor & 1)
-                if read_integer(values, tag, left) != read_integer(
-                    values, tag, right
+                if _tuple_value[translated](
+                    values, descriptor, left, metadata
+                ) != _tuple_value[translated](
+                    values, descriptor, right, metadata
                 ):
                     return False
     return True
 
 
 @always_inline
-def claim_tuple(
+def claim_tuple[
+    translated: Bool = False
+](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     row: Int,
     k0: Bytes,
@@ -114,9 +158,9 @@ def claim_tuple(
 ) -> UInt32:
     var capacity = UInt32(metadata[unsafe_offset=3])
     var limit = UInt32(metadata[unsafe_offset=4])
-    var slot = tuple_hash(metadata, row, k0, k1, k2, k3, b0, b1, b2, b3) & (
-        capacity - 1
-    )
+    var slot = tuple_hash[translated](
+        metadata, row, k0, k1, k2, k3, b0, b1, b2, b3
+    ) & (capacity - 1)
     var probes = UInt32(0)
     while probes < capacity:
         if Atomic[UInt32].load(control.unsafe_offset(1)):
@@ -136,7 +180,7 @@ def claim_tuple(
             if expected == 0:
                 continue
             owner = expected
-        if tuple_equal(
+        if tuple_equal[translated](
             metadata, row, Int(owner) - 1, k0, k1, k2, k3, b0, b1, b2, b3
         ):
             return slot

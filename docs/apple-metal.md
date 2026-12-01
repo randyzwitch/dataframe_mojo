@@ -15,7 +15,8 @@ print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 
 Metal supports fused global reductions and bounded integer-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
-counts, direct Int32 or Int64 sums and means, and Int32, Int64 or Float32 minima and maxima.
+counts and Int32, Int64 or Float32 sums, means, minima and maxima.
+Numeric value expressions can feed the same grouped reductions.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
@@ -32,7 +33,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums and means, and Int32/Int64/Float32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
 
@@ -847,6 +848,19 @@ each of two distances, one row and 32 rows, and matches calibration for
 similar repetition at both distances. The full logical tuple includes nulls
 and each chunk's dictionary translation. Grouping and its results use every
 input row.
+
+Dictionary groups with Float32 sums or means, or with numeric value expressions,
+use the integer-key grouped scan on views of dictionary codes. Local codes are
+compared by canonical label ID in the GPU hash table. Different page
+dictionaries upload their span boundaries and local-to-common code lookups.
+Across both keys, the source code-map arrays have a 32 MiB limit, and the
+packed host and device metadata together have a further 32 MiB limit. These
+limits cover code translation. The general numeric scan can still coalesce
+independent input buffers for random row access. The host re-encodes only emitted groups, at most 65,536 per key.
+The result preserves string labels, validity and first-occurrence order.
+The numeric scan proves when its Float32 sums are independent of binary64
+accumulation order. An unproven sum or a checked expression fault replays the
+original string-key query on the CPU.
 
 For dictionary grouping, integer means share the exact sum and non-null count
 with other reductions on the same input. They return Float64 and are null for

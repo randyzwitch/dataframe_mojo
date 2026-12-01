@@ -1,5 +1,11 @@
 """Mapped-input ownership and packed scratch for general grouped scans."""
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
+from .dictionary_numeric_metadata import (
+    dictionary_map_words,
+    pack_dictionary_maps,
+)
 from dataframe import DataFrame, DataType
 from dataframe.expr import MIN, MAX
 from .composition_plan import (
@@ -40,6 +46,7 @@ def scan_general_groups[
     global_state: Bool = True,
     value_types: Int = 7,
     moments: Bool = False,
+    translated_keys: Bool = False,
 ](
     plan: GroupedComposition,
     frame: DataFrame,
@@ -49,6 +56,9 @@ def scan_general_groups[
     capacity: Int,
     moment_mask: UInt32 = 0,
     cached: Bool = False,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
         raise Error(
@@ -124,6 +134,13 @@ def scan_general_groups[
         )
         layout.check()
         var words = general_group_metadata(plan, inputs, keys, layout)
+        var additional = 0
+        comptime if translated_keys:
+            additional = dictionary_map_words(mappings)
+            if additional < 0:
+                raise Error(
+                    "Dictionary tuple metadata exceeds its allocation limit"
+                )
         comptime if moments:
             words[9] |= UInt64(moment_mask) << 24
         var needs_resolver = False
@@ -145,8 +162,13 @@ def scan_general_groups[
         var resolved_values = entries * 2 if needs_resolver else 0
         var reservation = _NativeReservation(
             scope,
-            layout.words() * 4 + max(1, resolved_values) * 8 + len(words) * 8,
+            layout.words() * 4
+            + max(1, resolved_values) * 8
+            + len(words) * 8
+            + additional * 16,
         )
+        comptime if translated_keys:
+            pack_dictionary_maps(words, mappings)
         var scratch = ctx.enqueue_create_buffer[DType.uint32](layout.words())
         var extrema = ctx.enqueue_create_buffer[DType.int64](
             max(1, resolved_values)
@@ -175,7 +197,7 @@ def scan_general_groups[
             # Int64 extrema reevaluate winning expressions under a ticket lock.
             # Compile those paths only when a moment query requests MIN/MAX.
             # Ordinary grouped kernels retain their existing specialization.
-            comptime for mode in range(2):
+            comptime for mode in range(1 if translated_keys else 2):
                 comptime WITH_EXTREMA = mode == 0
                 if (
                     moments
@@ -183,13 +205,14 @@ def scan_general_groups[
                 ) or (not moments and cached == Bool(mode)):
                     comptime kernel = cached_grouped_partials[
                         cases, simple_cases, global_state, value_types
-                    ] if not moments and mode == 1 else general_grouped_partials[
+                    ] if not moments and mode == 1 and not translated_keys else general_grouped_partials[
                         cases,
                         simple_cases,
                         global_state,
                         value_types,
                         moments,
                         WITH_EXTREMA,
+                        translated_keys,
                     ]
                     ctx.enqueue_function[kernel](
                         inputs[0].values,
