@@ -1021,7 +1021,7 @@ non-null Int64 counts. The default counts null as one distinct value;
 share one class and both signed zeros share one class. Int64 keys retain
 all their bits. An empty global input returns zero.
 
-Up to four source columns share one scan; different null modes on the same
+Up to four distinct-count input columns share one scan. Different null modes on the same
 column share the exact hash state. The GPU stores original-row tickets and
 compares native values and tuple keys on collisions. It does not convert
 input payloads, construct a per-row group-ID array or estimate the result.
@@ -1030,9 +1030,16 @@ The host finishes only result rows.
 GPU resources are bounded to 65,536 groups and 1,048,576 distinct
 `(group, value)` pairs per source column. A table can grow once on GPU;
 excess cardinality or the bounded probe limit triggers the existing checked
-CPU fallback. Four maximum-capacity states use less than 40 MB of scratch.
-Unsupported types, derived values and projections mixed with other aggregate
-families use CPU execution.
+CPU fallback. For distinct counts alone, four maximum-capacity states use
+less than 40 MB of scratch.
+
+A grouped projection can combine exact distinct counts with row `len()`
+and Int32 or Int64 `sum(min_count=…)`. The sums and row count include every
+qualifying row, including repeats. Different minimum counts on the same input
+share one signed 96-bit sum and valid count. The mixed projection reserves
+one additional UInt32 per group for a requested row count and four per
+distinct SUM input. Unsupported types, derived values and other mixed
+aggregate families use CPU execution.
 
 Placement keys include the null modes and sampled cardinality. A mostly
 unique sample cannot establish that the bounded table will fit, so automatic
