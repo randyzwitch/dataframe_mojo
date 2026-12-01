@@ -206,3 +206,55 @@ def test_one_row_tables_keep_the_left_key_found_by_the_fuzzer() raises:
         .join(t1.lazy(), on="k_uint8")
     )
     _check(lazy, eager, expected)
+
+
+def test_a_shared_name_matched_to_another_name_from_its_probe_side() raises:
+    # t0 and t1 share `c`, joined on it; `c` then matches t2's `y`. The
+    # small t0 joins the larger t2 first, as its build side, so t2's `y`
+    # stays and t0's `c` goes; t1's `c` must still be read as `c`.
+    var c0 = List[Int64]()
+    var p = List[Int64]()
+    for i in range(10):
+        c0.append(Int64(i))
+        p.append(Int64(i * 3))
+    var c1 = List[Int64]()
+    var v = List[Int64]()
+    for i in range(20_000):
+        c1.append(Int64(i % 10_000))
+        v.append(Int64(i))
+    var y = List[Int64]()
+    var q = List[Int64]()
+    for i in range(5000):
+        y.append(Int64(i))
+        q.append(Int64(i + 7))
+    var t: List[DataFrame] = [
+        DataFrame([_ints("c", c0), _ints("p", p)]),
+        DataFrame([_ints("c", c1), _ints("v", v)]),
+        DataFrame([_ints("y", y), _ints("q", q)]),
+    ]
+    var f = _sources(t, "probe")
+    var keys = List[Int64]()
+    var ps = List[Int64]()
+    var vs = List[Int64]()
+    var qs = List[Int64]()
+    for i in range(10):
+        for row in [i, i + 10_000]:
+            keys.append(Int64(i))
+            ps.append(Int64(i * 3))
+            vs.append(Int64(row))
+            qs.append(Int64(i + 7))
+    var expected = DataFrame(
+        [_ints("c", keys), _ints("p", ps), _ints("v", vs), _ints("q", qs)]
+    )
+    var eager = (
+        t[0].join(t[1], on="c").join(t[2], left_on=["c"], right_on=["y"])
+    )
+    for files in [False, True]:
+        var t0 = f[0].copy() if files else t[0].lazy()
+        var t1 = f[1].copy() if files else t[1].lazy()
+        var t2 = f[2].copy() if files else t[2].lazy()
+        _check(
+            t0.join(t1, on="c").join(t2, left_on=["c"], right_on=["y"]),
+            eager,
+            expected,
+        )
