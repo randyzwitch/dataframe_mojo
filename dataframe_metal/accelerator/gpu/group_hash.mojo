@@ -150,19 +150,30 @@ def atomic_add_signed64(
 
 @always_inline
 def atomic_add_signed96(
-    words: Pointer[UInt32, MutUntrackedOrigin], value: Int64
+    words: MutPointer[UInt32, _, address_space=_], value: Int64
 ):
     var raw = bitcast[DType.uint64](value)
-    var lower = UInt32(raw)
-    var middle = UInt32(raw >> 32)
+    atomic_add_96_words(
+        words,
+        UInt32(raw),
+        UInt32(raw >> 32),
+        UInt32.max if value < 0 else UInt32(0),
+    )
+
+
+@always_inline
+def atomic_add_96_words(
+    words: MutPointer[UInt32, _, address_space=_],
+    lower: UInt32,
+    var middle: UInt32,
+    var upper: UInt32,
+):
     var previous = Atomic[UInt32].fetch_add(words, lower)
     var carry = UInt32(previous + lower < previous)
     # Fold the carry into the middle limb before updating the shared word.
     # Small positive addends usually touch just the low limb.
     middle += carry
-    var upper = (UInt32.max if value < 0 else UInt32(0)) + UInt32(
-        middle < carry
-    )
+    upper += UInt32(middle < carry)
     if middle:
         previous = Atomic[UInt32].fetch_add(words.unsafe_offset(1), middle)
         upper += UInt32(previous + middle < previous)

@@ -1,5 +1,5 @@
 """Pack exact native distinct descriptors without copying input payloads."""
-from .distinct_plan import DistinctPlan
+from .distinct_plan import DistinctPlan, DistinctField
 from .distinct_layout import DistinctLayout
 from .ordered_plan import ordered_tag
 from .value_program_metadata import predicate_words, write_predicate
@@ -30,6 +30,7 @@ def distinct_metadata(
         rows < 0
         or rows >= Int(Int32.max)
         or len(inputs) != len(plan.inputs)
+        or layout.aggregate_stride != plan.aggregate_stride()
         or layout.fields != len(plan.fields)
         or blocks < 1
         or blocks > 128
@@ -39,7 +40,8 @@ def distinct_metadata(
         not plan.keys and keys
     ):
         raise Error("Metal distinct metadata does not match its tuple keys")
-    var start = 16 + len(plan.fields) * 2
+    var field_count = len(plan.fields) + len(plan.sums)
+    var start = 16 + field_count * 2
     var words = List[UInt64](
         length=start + predicate_words(plan.predicate), fill=0
     )
@@ -50,6 +52,9 @@ def distinct_metadata(
     words[4] = UInt64(min(65536, layout.capacity // 2))
     words[5] = UInt64(start)
     words[6] = UInt64(layout.unique_capacity)
+    words[7] = UInt64(len(plan.sums))
+    words[8] = UInt64(plan.needs_rows)
+    words[9] = UInt64(layout.aggregate_stride)
     words[11] = UInt64(len(keys))
     for i in range(len(inputs)):
         if (
@@ -74,17 +79,25 @@ def distinct_metadata(
             | (UInt64(key.nullable) << 1)
             | (UInt64(key.bit_offset) << 2)
         )
-    for field in range(len(plan.fields)):
-        var slot = -1
-        for i in range(len(plan.inputs)):
-            if plan.inputs[i] == plan.fields[field].column:
-                slot = i
-        if slot < 0 or inputs[slot].tag != ordered_tag(
-            plan.fields[field].dtype
-        ):
-            raise Error("Metal distinct value is not a matching native view")
-        ref input = inputs[slot]
-        words[16 + field * 2] = UInt64(slot)
-        words[17 + field * 2] = distinct_descriptor(input)
+    for i in range(len(plan.fields)):
+        _write_field(words, i, plan.fields[i], plan.inputs, inputs)
+    for i in range(len(plan.sums)):
+        _write_field(
+            words, len(plan.fields) + i, plan.sums[i], plan.inputs, inputs
+        )
     write_predicate(words, start, plan.predicate, inputs)
     return words^
+
+
+def _write_field(
+    mut words: List[UInt64],
+    field: Int,
+    item: DistinctField,
+    names: List[String],
+    inputs: List[NumericView],
+) raises:
+    var slot = names.index(item.column)
+    if inputs[slot].tag != ordered_tag(item.dtype):
+        raise Error("Metal distinct value is not a matching native view")
+    words[16 + field * 2] = UInt64(slot)
+    words[17 + field * 2] = distinct_descriptor(inputs[slot])

@@ -1,8 +1,14 @@
 """Submit exact grouped distinct scans while retaining each native chunk owner."""
 from std.time import perf_counter_ns
+from max.gpu.host import DeviceContext, DeviceBuffer
 from dataframe import DataFrame, DataType
 from .accelerator.faults import data_fault
-from .accelerator.gpu.chunked_distinct import chunked_distinct_partials
+from .accelerator.gpu.chunked_distinct import (
+    chunked_distinct_partials,
+    scan_distinct,
+    DISTINCT_BLOCK_ROWS,
+    use_local_distinct_sums,
+)
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.query_scope import Scope
@@ -50,6 +56,18 @@ def execute_chunked_distinct(
                     coalesce=True,
                 )
             )
+        var sum_slot = 0
+        if plan.sums:
+            ref name = plan.sums[0].column
+            if name == field.column:
+                sum_slot = 1
+            elif name != key:
+                sum_slot = len(columns)
+                columns.append(
+                    numeric_views(
+                        frame, name, scope, True, empty, owners, coalesce=True
+                    )
+                )
         var spans = intersect_numeric_views(columns, frame.height())
         var sizes = chunked_distinct_capacities(frame, key, field.column)
         var groups = sizes[0]
@@ -57,9 +75,14 @@ def execute_chunked_distinct(
         var record_words = 3 + Int(field.dtype == DataType.INT64)
         timings.upload_ns += Int(perf_counter_ns()) - started
 
+        var aggregate_stride = plan.aggregate_stride()
         for attempt in range(2):
             started = Int(perf_counter_ns())
-            var words = 4 + 4 * groups + record_words * values
+            var aggregate_offset = 4 + 4 * groups + record_words * values
+            var aggregates = List[UInt32](
+                length=groups * aggregate_stride, fill=0
+            )
+            var words = aggregate_offset + len(aggregates)
             var reservation = _NativeReservation(scope, words * 4)
             var scratch = ctx.enqueue_create_buffer[DType.uint32](words)
             var control = List[UInt32](length=4, fill=0)
@@ -74,21 +97,48 @@ def execute_chunked_distinct(
                 for span in spans:
                     ref k = span[0]
                     ref v = span[1]
-                    ctx.enqueue_function[chunked_distinct_partials](
-                        k.values,
-                        k.bits,
-                        v.values,
-                        v.bits,
-                        distinct_descriptor(k),
-                        distinct_descriptor(v),
-                        UInt32(base),
-                        UInt32(k.rows),
-                        UInt32(groups),
-                        UInt32(values),
-                        scratch,
-                        grid_dim=(k.rows + 255) // 256,
-                        block_dim=256,
-                    )
+                    if aggregate_stride:
+                        ref summed = span[sum_slot]
+                        if use_local_distinct_sums(sizes[2], k.rows):
+                            _enqueue_mixed[True](
+                                ctx,
+                                k,
+                                v,
+                                summed,
+                                base,
+                                groups,
+                                values,
+                                scratch,
+                                aggregate_stride,
+                            )
+                        else:
+                            _enqueue_mixed[False](
+                                ctx,
+                                k,
+                                v,
+                                summed,
+                                base,
+                                groups,
+                                values,
+                                scratch,
+                                aggregate_stride,
+                            )
+                    else:
+                        ctx.enqueue_function[chunked_distinct_partials](
+                            k.values,
+                            k.bits,
+                            v.values,
+                            v.bits,
+                            distinct_descriptor(k),
+                            distinct_descriptor(v),
+                            UInt32(base),
+                            UInt32(k.rows),
+                            UInt32(groups),
+                            UInt32(values),
+                            scratch,
+                            grid_dim=(k.rows + 255) // 256,
+                            block_dim=256,
+                        )
                     scope.record_launches(1)
                     base += k.rows
                 ctx.enqueue_copy(
@@ -109,8 +159,15 @@ def execute_chunked_distinct(
                         4 + 2 * groups, groups
                     ),
                 )
+                if aggregates:
+                    ctx.enqueue_copy(
+                        aggregates.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](
+                            aggregate_offset, len(aggregates)
+                        ),
+                    )
                 scope.synchronize()
-                scope.record_download((4 + 3 * groups) * 4)
+                scope.record_download((4 + 3 * groups + len(aggregates)) * 4)
             except error:
                 try:
                     scope.synchronize()
@@ -118,6 +175,7 @@ def execute_chunked_distinct(
                     pass
                 _ = (
                     control^,
+                    aggregates^,
                     first^,
                     counts^,
                     nulls^,
@@ -147,8 +205,44 @@ def execute_chunked_distinct(
             started = Int(perf_counter_ns())
             for i in range(len(first)):
                 first[i] = ~first[i]
-            var result = finish_distinct(plan, frame, first, counts, nulls)
+            var result = finish_distinct(
+                plan, frame, first, counts, nulls, aggregates
+            )
             timings.finish_ns += Int(perf_counter_ns()) - started
             _ = (owners^, spans^)
             return result^
         raise Error("Metal segmented exact distinct retry was not completed")
+
+
+def _enqueue_mixed[
+    local_sums: Bool
+](
+    ctx: DeviceContext,
+    key: NumericView,
+    value: NumericView,
+    summed: NumericView,
+    base: Int,
+    groups: Int,
+    values: Int,
+    scratch: DeviceBuffer[DType.uint32],
+    stride: Int,
+) raises:
+    ctx.enqueue_function[scan_distinct[True, local_sums]](
+        key.values,
+        key.bits,
+        value.values,
+        value.bits,
+        distinct_descriptor(key),
+        distinct_descriptor(value),
+        UInt32(base),
+        UInt32(key.rows),
+        UInt32(groups),
+        UInt32(values),
+        scratch,
+        summed.values,
+        summed.bits,
+        distinct_descriptor(summed),
+        UInt32(stride),
+        grid_dim=(key.rows + DISTINCT_BLOCK_ROWS - 1) // DISTINCT_BLOCK_ROWS,
+        block_dim=DISTINCT_BLOCK_ROWS,
+    )
