@@ -1,7 +1,7 @@
 """Signed Int32 extrema in fused and standalone dictionary group reductions."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
-from std.testing import assert_equal, assert_false, assert_true
+from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.accelerator.gpu.target import METAL_TARGET
@@ -59,7 +59,7 @@ def test_dictionary_extrema_signed_endpoints_nulls_aliases_and_independent_spans
             assert_true(
                 Bool(plan_dictionary_group(grouped.agg([col("i64").min()])))
             )
-            assert_false(
+            assert_true(
                 Bool(plan_dictionary_group(grouped.agg([col("f32").max()])))
             )
             var fused = grouped.agg(

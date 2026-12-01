@@ -34,6 +34,7 @@ from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .dictionary_projection import DictionaryProjection
 from .dictionary_domain import DictionaryCodeMap
 from .group_layout import GENERAL_GROUP_LIMIT
+from .extrema_value import float_extrema_bits
 from .group_output import GroupOutput, group_order
 from .multi_plan import ReductionOutput
 
@@ -95,6 +96,20 @@ def _read_dictionary_extremum(
         var low = state[at + 1] ^ mask
         return bitcast[DType.int64]((UInt64(high) << 32) | UInt64(low))
     return Int64(bitcast[DType.int32](high))
+
+
+def _read_dictionary_float_extremum(
+    stored: UInt32, minimum: Bool, first_zero: UInt32
+) raises -> Float32:
+    if not stored:
+        # No numeric winner in a non-null group. The CPU reducer emits a
+        # quiet NaN through Float64 before casting back to the input width.
+        return Float32(Float64(0) / Float64(0))
+    var ordered = ~stored if minimum else stored
+    var flags = UInt32(4) if first_zero & 1 else UInt32(0)
+    return bitcast[DType.float32](
+        float_extrema_bits(Int64(ordered), True, flags)
+    )
 
 
 def _descriptor(view: NumericView, flags: UInt64) -> UInt64:
@@ -198,6 +213,18 @@ def _finish_dictionary[
                         total = _read_sum(state, at)
                     elif item.op == MIN or item.op == MAX:
                         at += 3 * Int(plan.needs_sum[item.field])
+                        if fields[i].dtype == DataType.FLOAT32:
+                            var first_zero = state[at]
+                            at += 1 + Int(
+                                item.op == MAX and plan.needs_min[item.field]
+                            )
+                            fields[i].single.append(
+                                _read_dictionary_float_extremum(
+                                    state[at], item.op == MIN, first_zero
+                                ) if count else Float32(0)
+                            )
+                            fields[i].valid.append(count > 0)
+                            continue
                         var wide = fields[i].dtype == DataType.INT64
                         if item.op == MIN:
                             minimum = _read_dictionary_extremum(

@@ -119,14 +119,12 @@ def plan_dictionary_group(
             return None
         if aggregate.op != LEN:
             var dtype = frame.column(leaf.text).dtype()
-            if aggregate.op in [MIN, MAX] and dtype not in [
-                DataType.INT32,
-                DataType.INT64,
-            ]:
-                return None
             if dtype not in [DataType.INT32, DataType.INT64] and not (
-                aggregate.op == COUNT
-                and (dtype == DataType.FLOAT32 or leaf.text in keys)
+                (
+                    dtype == DataType.FLOAT32
+                    and aggregate.op in [COUNT, MIN, MAX]
+                )
+                or (aggregate.op == COUNT and leaf.text in keys)
             ):
                 return None
             if leaf.text not in keys and leaf.text not in inputs:
