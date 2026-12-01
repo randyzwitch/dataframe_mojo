@@ -146,7 +146,7 @@ def test_metal_ordered_segments_preserve_ties_nulls_and_local_ranks() raises:
             assert_true(actual[0].equals(expected))
             assert_equal(
                 observation[].completed_launches.load(),
-                Int64(15 if wrap else 3),
+                Int64(9 if wrap else 3),
             )
             if wrap:
                 assert_equal(observation[].upload_bytes.load(), Int64(0))
@@ -163,7 +163,7 @@ def test_metal_ordered_segments_preserve_ties_nulls_and_local_ranks() raises:
         var observed = ArcPointer(DeviceObservation())
         ends._plan._device_observation = observed
         assert_true(execute_ordered(ends)[0].equals(cpu))
-        assert_equal(observed[].completed_launches.load(), Int64(5))
+        assert_equal(observed[].completed_launches.load(), Int64(3))
         var positions: List[Expr] = [
             v.first().alias("begin"),
             v.last().alias("end"),
@@ -177,7 +177,7 @@ def test_metal_ordered_segments_preserve_ties_nulls_and_local_ranks() raises:
         var scanned_keys = ArcPointer(DeviceObservation())
         positional._plan._device_observation = scanned_keys
         assert_true(execute_ordered(positional)[0].equals(positional_cpu))
-        assert_equal(scanned_keys[].completed_launches.load(), Int64(3))
+        assert_equal(scanned_keys[].completed_launches.load(), Int64(2))
         var by_key = (
             frame.lazy()
             .group_by("district", maintain_order=True)
@@ -187,4 +187,40 @@ def test_metal_ordered_segments_preserve_ties_nulls_and_local_ranks() raises:
         var key_observed = ArcPointer(DeviceObservation())
         by_key._plan._device_observation = key_observed
         assert_true(execute_ordered(by_key)[0].equals(key_cpu))
-        assert_equal(key_observed[].completed_launches.load(), Int64(9))
+        assert_equal(key_observed[].completed_launches.load(), Int64(6))
+
+
+# requires: metal
+def test_metal_ordered_pair_splits_across_threadgroups_and_long_bit_offsets() raises:
+    comptime if METAL_TARGET:
+        var keys = List[Int32]()
+        var values = List[Int32]()
+        var key_valid = List[Bool]()
+        var value_valid = List[Bool]()
+        for row in range(1061):
+            keys.append(Int32((row * 5) % 17))
+            values.append(Int32((row // 17) % 7 - 3))
+            key_valid.append(row % 19 != 0)
+            value_valid.append(row % 11 != 0)
+        var frame = DataFrame(
+            [
+                _parts("k", keys, key_valid, [1, 300, 1024, 1061]),
+                _parts("v", values, value_valid, [263, 700, 1061]),
+            ]
+        )
+        var v = col("v")
+        var outputs: List[Expr] = [
+            v.first(ignore_nulls=True).alias("first"),
+            v.last().alias("last"),
+            v.arg_min().alias("lo"),
+            v.drop_nulls().arg_max().alias("hi"),
+        ]
+        var query = frame.lazy().group_by("k", maintain_order=True).agg(outputs)
+        var expected = query.collect(engine="cpu")
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        assert_true(execute_ordered(query)[0].equals(expected))
+        # Six intersections. Each phase binds three pairs, including a
+        # one-row left span and a right span whose validity starts above 255.
+        assert_equal(observed[].completed_launches.load(), Int64(9))
+        assert_equal(observed[].upload_bytes.load(), Int64(0))
