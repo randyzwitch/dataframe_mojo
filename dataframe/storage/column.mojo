@@ -291,9 +291,9 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
     def _owned(self) -> Bool:
         """Whether the buffers are unshared and exactly this window."""
         return (
-            self._data.count() == 1
+            self._data.unshared()
             and not self._data.is_borrowed()
-            and self._bits.count() == 1
+            and self._bits.unshared()
             and not self._bits.is_borrowed()
             and self._offset == 0
             and len(self._data[]) == self._length
@@ -338,9 +338,15 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
             self = self._compact()
         var start = self._length
         var count = other._length
-        _append_validity(
-            self._bits.writable(), start, other._bits[], other._offset, count
-        )
+        # Null-free on both sides keeps the shared empty bitmap.
+        if len(self._bits[]) != 0 or len(other._bits[]) != 0:
+            _append_validity(
+                self._bits.writable(),
+                start,
+                other._bits[],
+                other._offset,
+                count,
+            )
         ref values = self._data.writable()
         # Grow geometrically: batch reassembly appends many small chunks, and
         # an exact reservation would copy the whole column on every append.
