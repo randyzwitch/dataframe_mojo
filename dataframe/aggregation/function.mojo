@@ -195,7 +195,7 @@ comptime _K_COUNT = 1  # valid values
 comptime _K_NULLS = 2  # null values
 comptime _K_INT_SUM = 3  # 128-bit total (two words), count
 comptime _K_FLOAT_SUM = 4  # total, count
-comptime _K_MIN = 5  # best, flags (1 seen, 2 NaN seen)
+comptime _K_MIN = 5  # best, flags (1 seen, 2 NaN seen), zero row if floating
 comptime _K_MAX = 6
 comptime _K_MOMENTS = 7  # count, mean, m2 (Welford, as `VarState`)
 # Int64 total, count: an integer input of at most 32 bits over fewer than
@@ -438,12 +438,9 @@ struct AggregateFunction(Copyable, Movable):
             or self.kind == _K_WIDE_MAX
         ):
             return 3
-        if (
-            self.kind == _K_FLOAT_SUM
-            or self.kind == _K_NARROW_SUM
-            or self.kind == _K_MIN
-            or (self.kind == _K_MAX)
-        ):
+        if self.kind == _K_MIN or self.kind == _K_MAX:
+            return 2 + Int(self.floating)
+        if self.kind == _K_FLOAT_SUM or self.kind == _K_NARROW_SUM:
             return 2
         return 1
 
@@ -1096,6 +1093,8 @@ def _update_slot[
     count: Int,
     rows: Pointer[Int, _],
     base: Int,
+    first: Int,
+    source_rows: SelectionVector,
     arena: Pointer[_ValueArena, MutAnyOrigin],
     discard: Int,
 ):
@@ -1107,31 +1106,94 @@ def _update_slot[
     var kind = slot.kind
     if kind == _K_VALUES:
         _scatter_kind[D, selected, _K_VALUES](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     elif kind == _K_INT_SUM:
         _scatter_kind[D, selected, _K_INT_SUM](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     elif kind == _K_NARROW_SUM:
         _scatter_kind[D, selected, _K_NARROW_SUM](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     elif kind == _K_FLOAT_SUM:
         _scatter_kind[D, selected, _K_FLOAT_SUM](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     elif kind == _K_MOMENTS:
         _scatter_kind[D, selected, _K_MOMENTS](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     elif kind == _K_MAX:
         _scatter_kind[D, selected, _K_MAX](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
     else:
         _scatter_kind[D, selected, _K_MIN](
-            format, start, count, rows, base, arena, discard, nulls
+            format,
+            start,
+            count,
+            rows,
+            base,
+            first,
+            source_rows,
+            arena,
+            discard,
+            nulls,
         )
 
 
@@ -1144,17 +1206,19 @@ def _scatter_kind[
     count: Int,
     rows: Pointer[Int, _],
     base: Int,
+    first: Int,
+    source_rows: SelectionVector,
     arena: Pointer[_ValueArena, MutAnyOrigin],
     discard: Int,
     nulls: Bool,
 ):
     if nulls:
         _scatter[D, selected, kind, True](
-            format, start, count, rows, base, arena, discard
+            format, start, count, rows, base, first, source_rows, arena, discard
         )
     else:
         _scatter[D, selected, kind, False](
-            format, start, count, rows, base, arena, discard
+            format, start, count, rows, base, first, source_rows, arena, discard
         )
 
 
@@ -1166,12 +1230,15 @@ def _scatter[
     count: Int,
     rows: Pointer[Int, _],
     base: Int,
+    first: Int,
+    source_rows: SelectionVector,
     arena: Pointer[_ValueArena, MutAnyOrigin],
     discard: Int,
 ):
     """One state kind's scatter loop: each row's value into the state at its
     group row's address, a null skipped only when the vector may hold one
-    (`nulls`)."""
+    (`nulls`). The source ordinal uses `source_rows` before the value's
+    selection maps it to a storage position."""
     var values = format.values[D]()
     var sel = format.sel
     var validity = format.validity
@@ -1236,9 +1303,18 @@ def _scatter[
                     better = x > best
                 else:
                     better = x < best
-                if not seen or better:
+                var row = UInt64(first) + UInt64(
+                    source_rows.get_index(start + k)
+                )
+                if (
+                    not seen
+                    or better
+                    or (x == 0 and best == 0 and row < at[unsafe_offset=2])
+                ):
                     at[unsafe_offset=0] = bitcast[DType.uint64](x)
                     at[unsafe_offset=1] |= 1
+                    if x == 0:
+                        at[unsafe_offset=2] = row
             else:
                 # Ties keep the earlier value, as `_extreme` does.
                 var x = _canonical_int[D](value)
@@ -1402,12 +1478,15 @@ def _update_states(
     scratch: Int,
     only: Int = -1,
     skip: List[Bool] = List[Bool](),
+    source_rows: SelectionVector = SelectionVector(),
 ) raises:
     """Every reduction's `update` for a batch: `inputs` are the reductions' vectors,
     rows [start, start + count) of each; `rows` the addresses of the
     rows' groups, whose states start at word `states_at`; `first` the
-    source row of the vectors' first, rows numbered on from it; `scratch`
-    three vectors of words for value states. With `only`, each row adds
+    source row of the vectors' first, rows numbered on from it. For floating
+    extrema, a set `source_rows` supplies logical positions relative to
+    `first` when the update batches reorder or repeat source rows.
+    `scratch` is three vectors of words for value states. With `only`, each row adds
     one to that reduction's state alone (a distinct table's groups into
     their distinct counts). Reductions marked in `skip` (the clustered
     update's, `update_clustered`) are left alone."""
@@ -1500,11 +1579,29 @@ def _update_states(
             if not done and physical == physical_of[D]():
                 if selected:
                     _update_slot[D, True](
-                        slot, format, start, count, rows, base, arena, discard
+                        slot,
+                        format,
+                        start,
+                        count,
+                        rows,
+                        base,
+                        first,
+                        source_rows,
+                        arena,
+                        discard,
                     )
                 else:
                     _update_slot[D, False](
-                        slot, format, start, count, rows, base, arena, discard
+                        slot,
+                        format,
+                        start,
+                        count,
+                        rows,
+                        base,
+                        first,
+                        source_rows,
+                        arena,
+                        discard,
                     )
                 done = True
         if not done:
@@ -1783,12 +1880,24 @@ def combine(slots: List[AggregateFunction], into: Int, other: Int) raises:
                 continue
             var is_max = kind == _K_MAX
             var better: Bool
-            if a[unsafe_offset=w + 1] & 1 == 0:
-                better = True
-            elif slots[s].floating:
+            var seen = a[unsafe_offset=w + 1] & 1 != 0
+            if slots[s].floating:
                 var x = bitcast[DType.float64](b[unsafe_offset=w])
                 var y = bitcast[DType.float64](a[unsafe_offset=w])
-                better = (is_max and x > y) or (not is_max and x < y)
+                better = (
+                    not seen
+                    or (is_max and x > y)
+                    or (not is_max and x < y)
+                    or (
+                        x == 0
+                        and y == 0
+                        and b[unsafe_offset=w + 2] < a[unsafe_offset=w + 2]
+                    )
+                )
+                if better and x == 0:
+                    a[unsafe_offset=w + 2] = b[unsafe_offset=w + 2]
+            elif not seen:
+                better = True
             else:
                 var x = bitcast[DType.int64](b[unsafe_offset=w])
                 var y = bitcast[DType.int64](a[unsafe_offset=w])

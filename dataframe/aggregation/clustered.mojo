@@ -500,19 +500,21 @@ def update_clustered(
             if not done and physical == physical_of[D]():
                 if selected:
                     if nulls:
-                        _clustered_kind[D, True, True](kind, format, runs, base)
+                        _clustered_kind[D, True, True](
+                            kind, format, runs, base, first
+                        )
                     else:
                         _clustered_kind[D, True, False](
-                            kind, format, runs, base
+                            kind, format, runs, base, first
                         )
                 else:
                     if nulls:
                         _clustered_kind[D, False, True](
-                            kind, format, runs, base
+                            kind, format, runs, base, first
                         )
                     else:
                         _clustered_kind[D, False, False](
-                            kind, format, runs, base
+                            kind, format, runs, base, first
                         )
                 done = True
         if not done:
@@ -623,24 +625,25 @@ def _clustered_kind[
     format: UnifiedVectorFormat,
     runs: ClusteredAggrState,
     base: Int,
+    first: Int,
 ) raises:
     if kind == _K_INT_SUM:
-        _clustered[D, selected, nulls, _K_INT_SUM](format, runs, base)
+        _clustered[D, selected, nulls, _K_INT_SUM](format, runs, base, first)
     elif kind == _K_NARROW_SUM:
-        _clustered[D, selected, nulls, _K_NARROW_SUM](format, runs, base)
+        _clustered[D, selected, nulls, _K_NARROW_SUM](format, runs, base, first)
     elif kind == _K_FLOAT_SUM:
-        _clustered[D, selected, nulls, _K_FLOAT_SUM](format, runs, base)
+        _clustered[D, selected, nulls, _K_FLOAT_SUM](format, runs, base, first)
     elif kind == _K_MIN:
-        _clustered[D, selected, nulls, _K_MIN](format, runs, base)
+        _clustered[D, selected, nulls, _K_MIN](format, runs, base, first)
     elif kind == _K_MAX:
-        _clustered[D, selected, nulls, _K_MAX](format, runs, base)
+        _clustered[D, selected, nulls, _K_MAX](format, runs, base, first)
     else:
         raise Error("aggregate table: no cluster update for the state")
 
 
 def _clustered[
     D: DType, selected: Bool, nulls: Bool, kind: Int
-](format: UnifiedVectorFormat, runs: ClusteredAggrState, base: Int):
+](format: UnifiedVectorFormat, runs: ClusteredAggrState, base: Int, first: Int):
     """One state kind's cluster update over every run: the group's state copied
     into locals (registers, not memory, inside the run's loop), the run's rows
     folded in (a null skipped only when the vector may hold one), the locals
@@ -704,6 +707,9 @@ def _clustered[
         else:
             comptime is_max = kind == _K_MAX
             var best = at[unsafe_offset=0]
+            var zero_row = UInt64(0)
+            comptime if D.is_floating_point():
+                zero_row = at[unsafe_offset=2]
             var flags = at[unsafe_offset=1]
             for j in range(n):
                 var i = _row[selected](arena, p + j, sel)
@@ -723,9 +729,16 @@ def _clustered[
                         better = x > held
                     else:
                         better = x < held
-                    if not seen or better:
+                    var row = UInt64(first) + UInt64(arena[unsafe_offset=p + j])
+                    if (
+                        not seen
+                        or better
+                        or (x == 0 and held == 0 and row < zero_row)
+                    ):
                         best = bitcast[DType.uint64](x)
                         flags |= 1
+                        if x == 0:
+                            zero_row = row
                 else:
                     # Ties keep the earlier value, as the scatter does.
                     var x = _canonical_int[D](value)
@@ -740,3 +753,5 @@ def _clustered[
                         flags |= 1
             at[unsafe_offset=0] = best
             at[unsafe_offset=1] = flags
+            comptime if D.is_floating_point():
+                at[unsafe_offset=2] = zero_row

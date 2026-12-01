@@ -1,5 +1,5 @@
 """Compact, shared state for direct grouped dictionary reductions."""
-from dataframe import DataFrame, Expr
+from dataframe import DataFrame, DataType, Expr
 from dataframe.expr import COUNT, LEN, MAX, MEAN, MIN, SUM
 from .multi_plan import ReductionOutput
 
@@ -61,13 +61,18 @@ def project_dictionary(
     for i in range(len(sums)):
         offsets.append(stride)
         var extrema = Int(minima[i]) + Int(maxima[i])
-        var wide = (
-            extrema > 0
-            and frame._columns[len(keys) + i].dtype().bit_width() == 64
-        )
+        var dtype = frame._columns[len(keys) + i].dtype()
+        var wide = extrema > 0 and dtype == DataType.INT64
+        # Both Float32 extrema share the sign and row of the earliest zero.
+        var zero_ticket = extrema > 0 and dtype == DataType.FLOAT32
         wide_extrema = wide_extrema or wide
         # Aliases share the same extrema and the same non-null count.
-        stride += Int(counts[i]) + 3 * Int(sums[i]) + (1 + Int(wide)) * extrema
+        stride += (
+            Int(counts[i])
+            + 3 * Int(sums[i])
+            + Int(zero_ticket)
+            + (1 + Int(wide)) * extrema
+        )
     return DictionaryProjection(
         outputs^,
         offsets^,

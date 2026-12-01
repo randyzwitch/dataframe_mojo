@@ -3,6 +3,7 @@ from max.gpu import global_idx
 from std.atomic import Atomic
 from std.memory import Pointer, bitcast
 from .filter_sum import _valid
+from .float_predicate import _ordered
 from .group_hash import atomic_add_signed96, _key_hash
 from .multi_reduce import Bytes, read_integer
 
@@ -440,6 +441,7 @@ def _update_extremum(
 @always_inline
 def _update_dictionary_field(
     row: Int,
+    base: UInt32,
     value: Bytes,
     bits: Bytes,
     descriptor: UInt64,
@@ -469,11 +471,22 @@ def _update_dictionary_field(
         # Flipping the sign bit gives unsigned order. Complement both words
         # for MIN so all output cells can start at zero and use atomic max.
         var words = value.unsafe_bitcast[UInt32]()
-        var high = words[unsafe_offset=2 * row + 1 if wide else row] ^ UInt32(
-            0x80000000
-        )
+        var raw = words[unsafe_offset=2 * row + 1 if wide else row]
+        var high = raw ^ UInt32(0x80000000)
         var low = words[unsafe_offset=2 * row] if resolve_low else UInt32(0)
         var pos = Int(count) + 3 * Int(needs_sum)
+        if (descriptor & 3) == 2:
+            var magnitude = raw & UInt32(0x7FFF_FFFF)
+            if magnitude > 0x7F80_0000:
+                # NaNs count toward COUNT, but lose to every numeric value.
+                return
+            if magnitude == 0:
+                # Physical input rows are below Int32.max. The complemented
+                # absolute row leaves a bit for the sign; max takes the first.
+                var ticket = (~(base + UInt32(row)) << 1) | (raw >> 31)
+                _ = Atomic[UInt32].max(field.unsafe_offset(pos), ticket)
+            pos += 1
+            high = _ordered(raw)
         if descriptor & 32:
             _update_extremum(field.unsafe_offset(pos), ~high, ~low, resolve_low)
             pos += 1 + Int(wide)
@@ -553,10 +566,10 @@ def _fused_row[
             _ = Atomic[UInt32].max(slot, ticket)
         if flags & 4:
             _ = Atomic[UInt32].fetch_add(slot.unsafe_offset(1), UInt32(1))
-    _update_dictionary_field(i, v0, b0, d0, slot, resolve_low)
-    _update_dictionary_field(i, v1, b1, d1, slot, resolve_low)
-    _update_dictionary_field(i, v2, b2, d2, slot, resolve_low)
-    _update_dictionary_field(i, v3, b3, d3, slot, resolve_low)
+    _update_dictionary_field(i, base, v0, b0, d0, slot, resolve_low)
+    _update_dictionary_field(i, base, v1, b1, d1, slot, resolve_low)
+    _update_dictionary_field(i, base, v2, b2, d2, slot, resolve_low)
+    _update_dictionary_field(i, base, v3, b3, d3, slot, resolve_low)
 
 
 def dictionary_fused[

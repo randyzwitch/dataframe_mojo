@@ -15,7 +15,7 @@ print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 
 Metal supports fused global reductions and bounded integer-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
-counts and direct Int32 or Int64 sums, means, minima and maxima.
+counts, direct Int32 or Int64 sums and means, and Int32, Int64 or Float32 minima and maxima.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
 reductions read packed Bool columns.
@@ -32,7 +32,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
-| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums, means, minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
+| String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, direct Int32/Int64 sums and means, and Int32/Int64/Float32 minima and maxima. Up to four distinct numeric value columns per scan. Key counts and row counts share the group’s row counter. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
 
@@ -804,6 +804,13 @@ counter, without consuming an aggregate value or an input binding. Four
 values/eight value inputs and a ninth independent predicate can therefore
 share a scan with four keys and row-count aliases. Empty inputs produce typed
 empty columns; all-null groups preserve reduction and minimum-count rules.
+
+With one or two dictionary-backed string keys, minima and maxima on a direct
+Float32 column return Float32. They compare IEEE bit patterns, preserving
+subnormal and infinite values, and skip nulls. Numeric values take precedence
+over NaNs. An all-null group returns null; if every non-null value is NaN,
+the result is NaN. When zero wins, its sign comes from the earliest valid zero
+in input order across chunks.
 
 For one or two dictionary-backed string keys, signed Int64 minima and maxima
 can share a projection with counts, integer sums and means, and Int32 extrema.

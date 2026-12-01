@@ -165,6 +165,9 @@ struct _TreePart(Movable):
                 ),
                 Int(self.discard.unsafe_ptr()),
                 Int(self.scratch.unsafe_ptr()),
+                # One flush may hold leaves from several frames or disjoint
+                # ranges. Use their original positions, not buffer lanes.
+                source_rows=SelectionVector(Int(self.sel.unsafe_ptr())),
             )
         self.flush_count = 0
 
