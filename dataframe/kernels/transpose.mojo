@@ -8,26 +8,38 @@ buffers; any other type (strings, booleans, nested values) is first stacked
 into one column, input column after input column, so that output column r
 is the gather of rows r, r + height, r + 2 * height, and so on.
 """
-from std.memory import Pointer
+from std.memory import Pointer, dealloc
 
 from dataframe.parallel import Job, partitions, run_jobs, worker_count
-from dataframe.series import Series
+from dataframe.series import Series, Storage
 from dataframe.storage.column import Column, SCALAR_DTYPES
 
 
 struct _FixedTransposeJob[D: DType](Job):
-    """Output columns [first, last) from fixed-width inputs."""
+    """Output columns [first, last) from fixed-width inputs, each moved
+    straight into its slot of the caller's output list."""
 
     var inputs: Int
     var names: Int
-    var output: List[Series]
+    var output: Int
     var first: Int
     var last: Int
+    # The caller's flag, set once every slot in [first, last) is written.
+    var done: Int
 
-    def __init__(out self, inputs: Int, names: Int, first: Int, last: Int):
+    def __init__(
+        out self,
+        inputs: Int,
+        names: Int,
+        output: Int,
+        done: Int,
+        first: Int,
+        last: Int,
+    ):
         self.inputs = inputs
         self.names = names
-        self.output = List[Series](capacity=last - first)
+        self.output = output
+        self.done = done
         self.first = first
         self.last = last
 
@@ -38,6 +50,9 @@ struct _FixedTransposeJob[D: DType](Job):
         ref names = Pointer[List[String], MutAnyOrigin](
             unsafe_from_address=self.names
         )[]
+        var output = Pointer[Series, MutAnyOrigin](
+            unsafe_from_address=self.output
+        )
         var width = len(inputs)
         var dtype = inputs[0].dtype()
         var nulls = False
@@ -48,21 +63,29 @@ struct _FixedTransposeJob[D: DType](Job):
             var values = List[Scalar[Self.D]](unsafe_uninit_length=width)
             for c in range(width):
                 values[c] = inputs[c]._data[Column[Scalar[Self.D]]]._get(r)
+            # A validity bitmap only for an output column that holds a
+            # null; the others have none.
+            var bits = List[UInt8]()
             if nulls:
-                var valid = List[Bool](unsafe_uninit_length=width)
+                var missing = 0
                 for c in range(width):
-                    valid[c] = inputs[c]._data[Column[Scalar[Self.D]]]._valid(r)
-                var column = Series(
-                    names[r], Column[Scalar[Self.D]](values^, valid)
+                    if not inputs[c]._data[Column[Scalar[Self.D]]]._valid(r):
+                        missing += 1
+                if missing > 0:
+                    bits = List[UInt8](length=(width + 7) // 8, fill=0)
+                    for c in range(width):
+                        if inputs[c]._data[Column[Scalar[Self.D]]]._valid(r):
+                            bits[c // 8] |= UInt8(1) << UInt8(c % 8)
+            # The slot is uninitialized: it is written once, never
+            # assigned over.
+            output.unsafe_offset(r).unsafe_write(
+                Series(
+                    names[r],
+                    Storage(Column[Scalar[Self.D]](values=values^, bits=bits^)),
+                    dtype,
                 )
-                if column.dtype() != dtype:
-                    column = column.with_dtype(dtype)
-                self.output.append(column^)
-            else:
-                var column = Series(names[r], Column[Scalar[Self.D]](values^))
-                if column.dtype() != dtype:
-                    column = column.with_dtype(dtype)
-                self.output.append(column^)
+            )
+        Pointer[Bool, MutAnyOrigin](unsafe_from_address=self.done)[] = True
 
 
 struct _GatherTransposeJob(Job):
@@ -123,13 +146,17 @@ def transpose_columns(
     of one type and contiguous. `stacked` is the inputs one after another,
     which the types without a fixed-width layout gather from."""
     var height = len(names)
-    var output = List[Series](capacity=height)
+    var output = List[Series]()
     if height == 0:
         return output^
     var workers = min(worker_count(height * len(inputs)), height)
     var bounds = partitions(height, workers, 1)
     comptime for D in SCALAR_DTYPES:
         if inputs[0]._data.isa[Column[Scalar[D]]]():
+            # Every slot is written by exactly one job, so the list is
+            # complete once they return.
+            output = List[Series](unsafe_uninit_length=height)
+            var done = List[Bool](length=workers, fill=False)
             var jobs = List[_FixedTransposeJob[D]](capacity=workers)
             for w in range(workers):
                 if bounds[w + 1] > bounds[w]:
@@ -137,16 +164,30 @@ def transpose_columns(
                         _FixedTransposeJob[D](
                             Int(Pointer(to=inputs)),
                             Int(Pointer(to=names)),
+                            Int(output.unsafe_ptr()),
+                            Int(done.unsafe_ptr()) + w,
                             bounds[w],
                             bounds[w + 1],
                         )
                     )
-            run_jobs(jobs)
-            for w in range(len(jobs)):
-                var part = List[Series]()
-                swap(part, jobs[w].output)
-                output.extend(part^)
+            try:
+                run_jobs(jobs)
+            except e:
+                # The memory check around the jobs raised: drop what was
+                # written and free the list without touching the rest.
+                for w in range(workers):
+                    if done[w]:
+                        for r in range(bounds[w], bounds[w + 1]):
+                            _ = (
+                                output.unsafe_ptr()
+                                .unsafe_offset(r)
+                                .unsafe_take_pointee()
+                            )
+                dealloc(output.unsafe_take_allocation())
+                raise e^
+            _ = done^
             return output^
+    output.reserve(height)
     var jobs = List[_GatherTransposeJob](capacity=workers)
     for w in range(workers):
         if bounds[w + 1] > bounds[w]:

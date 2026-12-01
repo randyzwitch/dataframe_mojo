@@ -171,3 +171,38 @@ def test_transpose_shapes() raises:
     assert_equal(text.width(), n)
     for r in range(0, n, 97):
         assert_equal(text.item(1, "column_" + String(r)).string(), labels[r])
+
+
+def test_transpose_wide_names_and_nulls() raises:
+    # A null in some rows only: just those output columns hold one.
+    var n = 300
+    var a = List[Int64](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var names = List[String](capacity=n)
+    for i in range(n):
+        a.append(Int64(i))
+        valid.append(i % 7 != 0)
+        names.append("r" + String(i))
+    var tall = DataFrame(
+        [
+            Series("a", Column[Int64](a.copy())),
+            Series("b", Column[Int64](a^, valid)),
+        ]
+    )
+    var wide = tall.transpose(names)
+    assert_equal(wide.width(), n)
+    for r in range(n):
+        var column = wide.column("r" + String(r))
+        assert_equal(column.null_count(), 1 if r % 7 == 0 else 0)
+        assert_equal(column.get(0).int64(), Int64(r))
+        assert_equal(column.get(1).is_null(), r % 7 == 0)
+    # Repeated names among many columns are found wherever they sit.
+    names[n - 1] = names[n // 2]
+    with assert_raises(contains="Duplicate column name: r150"):
+        _ = tall.transpose(names)
+    var columns = List[Series]()
+    for i in range(100):
+        columns.append(Series("c" + String(i), Column[Int64]([1])))
+    columns.append(Series("c3", Column[Int64]([1])))
+    with assert_raises(contains="Duplicate column name: c3"):
+        _ = DataFrame(columns^)

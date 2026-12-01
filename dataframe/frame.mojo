@@ -62,6 +62,8 @@ from .parallel import (
     worker_count,
 )
 from dataframe.kernels.partition import (
+    _hash_bytes,
+    _mix,
     encode_partitioned,
 )
 from .join_type import (
@@ -171,12 +173,31 @@ def _check_unique_names(columns: List[Series]) raises:
                 if columns[j]._name == name:
                     raise Error("Duplicate column name: " + name)
         return
-    var names = Dict[String, Bool]()
-    for column in columns:
-        var name = column.name()
-        if name in names:
-            raise Error("Duplicate column name: " + name)
-        names[name] = True
+    # An open-addressing set of column indices, sized once for every name
+    # and probed with the name's bytes: no name is copied, and each takes
+    # one hash and one probe sequence.
+    var capacity = 1
+    while capacity < 2 * n:
+        capacity <<= 1
+    var mask = capacity - 1
+    var slots = List[Int32](length=capacity, fill=-1)
+    for i in range(n):
+        ref name = columns[i]._name
+        var bytes = Span[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                unsafe_from_address=Int(name.unsafe_ptr())
+            ),
+            length=name.byte_length(),
+        )
+        var slot = Int(_mix(_hash_bytes(bytes)) & UInt64(mask))
+        while True:
+            var held = Int(slots[slot])
+            if held < 0:
+                slots[slot] = Int32(i)
+                break
+            if columns[held]._name == name:
+                raise Error("Duplicate column name: " + name)
+            slot = (slot + 1) & mask
 
 
 struct DataFrame(Copyable, Sized, Writable):
@@ -3099,8 +3120,9 @@ struct DataFrame(Copyable, Sized, Writable):
         include_header: Bool,
         header_name: String,
     ) raises -> Self:
-        var output = List[Series](capacity=len(names) + 1)
+        var output = List[Series]()
         if include_header:
+            output.reserve(len(names) + 1)
             for name in names:
                 if name == header_name:
                     raise Error(
@@ -3142,7 +3164,10 @@ struct DataFrame(Copyable, Sized, Writable):
             for column in inputs:
                 parts.append(Self([column.renamed("value")]))
             stacked = concat(parts, "vertical")._columns[0].rechunk()
-        output.extend(transpose_columns(inputs, stacked, names))
+        var transposed = transpose_columns(inputs, stacked, names)
+        if not include_header:
+            return Self(transposed^, height=frame.width())
+        output.extend(transposed^)
         return Self(output^, height=frame.width())
 
     def cast(
