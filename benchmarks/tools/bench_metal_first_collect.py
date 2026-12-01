@@ -47,6 +47,20 @@ def captures_by_case(records):
     return by_case
 
 
+def published_capture(capture, fitted, binary_sha):
+    """The generating driver's published content identifies the capture binary."""
+    for path in sorted((capture.parent / "profiles").glob("metal-calibration-*.json")):
+        if path.name != f"metal-calibration-{digest(path)}.json":
+            raise ValueError(f"Published profile content hash mismatch: {path}")
+        profile = json.loads(path.read_text())
+        strategy = profile.pop("capture_strategy", {})
+        if profile == fitted and strategy.get("binary_sha256") == binary_sha and (
+            strategy.get("process_isolation") == "one_shape_and_scale_per_process"
+        ):
+            return path
+    raise ValueError("No matching published fresh capture from this native binary")
+
+
 def legacy_coverage(profile, training, bulk):
     """Keep the same fits; remove startup for keys the real legacy bulk missed."""
     by_case = captures_by_case(training)
@@ -232,8 +246,11 @@ def main():
         parser.error("Choose disjoint in-range holdouts, positive rounds and a finite timeout")
     profile = checked_profile(training)
     directory = args.output.resolve()
+    binary_sha = digest(args.binary)
+    published = published_capture(args.capture, profile, binary_sha)
     manifest = {
-        "binary_sha256": digest(args.binary),
+        "binary_sha256": binary_sha,
+        "published_training_profile_sha256": digest(published),
         "capture_sha256": digest(args.capture),
         "training_sizes": sizes,
         "holdout": args.holdout,
