@@ -96,6 +96,11 @@ def storage_identity(series: Series) raises -> List[Int]:
     ]
 
 
+# `storage_root_count` of a column whose root is the shared empty buffer:
+# it has no holder count.
+comptime UNCOUNTED = Int(Int64.max)
+
+
 def storage_root_count(series: Series) -> Int:
     comptime for i in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[i]

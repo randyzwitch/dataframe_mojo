@@ -88,27 +88,27 @@ def _array_owners(actual: Series, source: Series) raises:
             if sc[k]._data.isa[Column[Scalar[D]]]():
                 ref a = ac[k]._data[Column[Scalar[D]]]
                 ref s = sc[k]._data[Column[Scalar[D]]]
-                assert_true(a._data._state.ptr() == s._data._state.ptr())
-                assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+                assert_true(a._data.ptr() == s._data.ptr())
+                assert_true(a._bits.ptr() == s._bits.ptr())
                 assert_equal(a._offset, s._offset)
         if sc[k]._data.isa[BoolColumn]():
             ref a = ac[k]._data[BoolColumn]
             ref s = sc[k]._data[BoolColumn]
-            assert_true(a._data._state.ptr() == s._data._state.ptr())
-            assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+            assert_true(a._data.ptr() == s._data.ptr())
+            assert_true(a._bits.ptr() == s._bits.ptr())
             assert_equal(a._offset, s._offset)
         if sc[k]._data.isa[StringColumn]():
             ref a = ac[k]._data[StringColumn]
             ref s = sc[k]._data[StringColumn]
-            assert_true(a._bytes._state.ptr() == s._bytes._state.ptr())
-            assert_true(a._offsets._state.ptr() == s._offsets._state.ptr())
-            assert_true(a._bits._state.ptr() == s._bits._state.ptr())
+            assert_true(a._bytes.ptr() == s._bytes.ptr())
+            assert_true(a._offsets.ptr() == s._offsets.ptr())
+            assert_true(a._bits.ptr() == s._bits.ptr())
             assert_equal(a._offset, s._offset)
             assert_equal(a._is_view_storage(), s._is_view_storage())
             if s._is_view_storage():
                 var av = a._view_storage_unchecked()
                 var sv = s._view_storage_unchecked()
-                assert_true(av._views._state.ptr() == sv._views._state.ptr())
+                assert_true(av._views.ptr() == sv._views.ptr())
                 assert_true(av._buffers.ptr() == sv._buffers.ptr())
 
 
@@ -617,11 +617,21 @@ def test_nested_identity_casts_keep_direct_and_public_empty_plan_boundaries() ra
         Series("value", StructColumn([child.copy()])),
     ]
     for source in nested:
+        var is_list = source.dtype().is_list()
         for size in [0, 2]:
             var selected = source.slice(0, size)
-            with assert_raises(
-                contains="list and struct casts are not supported"
-            ):
+            if is_list:
+                # Rows outside the mask become null.
+                var masked = cast_series(
+                    selected,
+                    selected.dtype(),
+                    False,
+                    88,
+                    List[Bool](length=size, fill=False),
+                )
+                assert_equal(masked.null_count(), size)
+                continue
+            with assert_raises(contains="struct casts are not supported"):
                 _ = cast_series(
                     selected,
                     selected.dtype(),
@@ -629,17 +639,23 @@ def test_nested_identity_casts_keep_direct_and_public_empty_plan_boundaries() ra
                     88,
                     List[Bool](length=size, fill=False),
                 )
-        with assert_raises(contains="list and struct casts are not supported"):
-            _ = DataFrame([source.copy()]).select_exprs(
+        if is_list:
+            var same = DataFrame([source.copy()]).select_exprs(
                 [col("value").cast(source.dtype())]
             )
+            assert_true(same.column("value").equals(source))
+        else:
+            with assert_raises(contains="struct casts are not supported"):
+                _ = DataFrame([source.copy()]).select_exprs(
+                    [col("value").cast(source.dtype())]
+                )
         # Existing public zero-row output seeding bypasses kernel evaluation.
         var empty_frame = DataFrame([source.slice(0, 0)])
         var public_empty = empty_frame.select_exprs(
             [col("value").cast(source.dtype())]
         )
         assert_frame(public_empty, empty_frame)
-    with assert_raises(contains="list and struct casts are not supported"):
+    with assert_raises(contains="cast only to lists and arrays"):
         _ = cast_series(
             child.slice(0, 0), DataType.list(DataType.INT64), True, 0, []
         )

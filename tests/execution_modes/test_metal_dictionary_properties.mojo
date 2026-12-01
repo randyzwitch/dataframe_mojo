@@ -194,6 +194,7 @@ def test_packed_dictionary_costs_separate_key_locality() raises:
 
 
 def test_locality_uses_nullable_translated_tuples_across_windows() raises:
+    from std.memory import ArcPointer
     from dataframe_metal.dictionary_domain import DictionaryCodeMap
     from dataframe_metal.dictionary_locality import dictionary_tuple_locality
 
@@ -215,14 +216,17 @@ def test_locality_uses_nullable_translated_tuples_across_windows() raises:
     )
     var a = Series("a", Column[Int32](List[Int32](length=rows, fill=0)))
     var inputs = DataFrame([a.copy(), split^])
-    var direct = List[DictionaryCodeMap]()
+    var direct = List[ArcPointer[DictionaryCodeMap]]()
     assert_equal(
         dictionary_tuple_locality(inputs, ["a", "b"], [1, 2], direct),
         ":locality_v1:adjacent0:stride32_2",
     )
     assert_equal(
         dictionary_tuple_locality(
-            inputs, ["a", "b"], [1, 2], [DictionaryCodeMap(), map^]
+            inputs,
+            ["a", "b"],
+            [1, 2],
+            [ArcPointer(DictionaryCodeMap()), ArcPointer(map^)],
         ),
         ":locality_v1:adjacent2:stride32_2",
     )

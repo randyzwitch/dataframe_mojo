@@ -318,6 +318,30 @@ def dfq_read_parquet_stream_dict(
 
 
 @export
+def dfq_read_parquet_stream_dict_local(
+    path: Int,
+    threads: Int32,
+    columns: Int,
+    n_columns: Int32,
+    groups: Int,
+    n_groups: Int32,
+    output: Int,
+    error: Int,
+) abi("C") -> Int32:
+    return observed_read(
+        "dfq_read_parquet_stream_dict_local",
+        path,
+        threads,
+        columns,
+        n_columns,
+        groups,
+        n_groups,
+        output,
+        error,
+    )
+
+
+@export
 def dfq_row_group_statistics(
     path: Int, array: Int, schema: Int, error: Int
 ) abi("C") -> Int32:

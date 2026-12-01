@@ -28,6 +28,7 @@ from .expr import (
     CatNamespace,
     DtNamespace,
     ListNamespace,
+    ArrNamespace,
     all,
     all_horizontal,
     any_horizontal,

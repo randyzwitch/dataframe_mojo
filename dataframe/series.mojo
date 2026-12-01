@@ -2,6 +2,7 @@
 from dataframe.kernels.scalar_gather import gather_scalars
 from dataframe.storage.allocation import check_memory
 from dataframe.storage.buffer import _Buffer
+from dataframe.storage.dictionary_domain import ChunkDictionaryTranslation
 from std.sys import size_of
 from dataframe.storage.retained import RetainedBuffers
 from dataframe.storage.field_metadata import (
@@ -90,10 +91,36 @@ struct _MergedCache(Movable):
 
     var state: Atomic[Int64]
     var merged: Optional[Storage]
+    var translation_state: Atomic[Int64]
+    var saved_translation: Optional[ArcPointer[ChunkDictionaryTranslation]]
 
     def __init__(out self):
         self.state = Atomic[Int64](0)
         self.merged = None
+        self.translation_state = Atomic[Int64](0)
+        self.saved_translation = None
+
+    def translation(
+        mut self,
+    ) -> Optional[ArcPointer[ChunkDictionaryTranslation]]:
+        # Readers take an owned snapshot and inspect the immutable mappings
+        # outside the lock. A concurrent caller can always build its own.
+        var ready = Int64(2)
+        if self.translation_state.load() == 0:
+            return None
+        while not self.translation_state.compare_exchange(ready, 1):
+            ready = 2
+        var saved = self.saved_translation.copy()
+        self.translation_state.store(2)
+        return saved^
+
+    def publish_translation(
+        mut self, translation: ArcPointer[ChunkDictionaryTranslation]
+    ):
+        var state = self.translation_state.load()
+        if state != 1 and self.translation_state.compare_exchange(state, 1):
+            self.saved_translation = translation
+            self.translation_state.store(2)
 
 
 struct _SeriesChunks(Copyable, Deinitable, Movable):
@@ -1771,7 +1798,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         if self._data.isa[BoolColumn]():
             return Self(self._name, self._data[BoolColumn].take(indices))
         if self._data.isa[ListColumn]():
-            return Self(self._name, self._data[ListColumn].take(indices))
+            return self._same_lists(self._data[ListColumn].take(indices))
         if self._data.isa[StructColumn]():
             return Self(self._name, self._data[StructColumn].take(indices))
         return Self(self._name, self._data[StringColumn].take(indices))
@@ -1800,8 +1827,8 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                 self._data[BoolColumn].take_or_null(indices, False),
             )
         if self._data.isa[ListColumn]():
-            return Self(
-                self._name, self._data[ListColumn].take_or_null(indices)
+            return self._same_lists(
+                self._data[ListColumn].take_or_null(indices)
             )
         if self._data.isa[StructColumn]():
             return Self(
@@ -2066,14 +2093,21 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                 self._name, self._data[BoolColumn].slice(offset, length)
             )
         if self._data.isa[ListColumn]():
-            return Self(
-                self._name, self._data[ListColumn].slice(offset, length)
+            return self._same_lists(
+                self._data[ListColumn].slice(offset, length)
             )
         if self._data.isa[StructColumn]():
             return Self(
                 self._name, self._data[StructColumn].slice(offset, length)
             )
         return Self(self._name, self._data[StringColumn].slice(offset, length))
+
+    def _same_lists(self, var column: ListColumn) -> Self:
+        """Rows of this list or array column, as a column of the same
+        name and logical type (an array keeps its width)."""
+        var result = Self(self._name, column^)
+        result._dtype = self._dtype
+        return result^
 
     def _broadcast(self, length: Int) raises -> Self:
         if self.is_chunked():
@@ -2093,7 +2127,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         if self._data.isa[BoolColumn]():
             return Self(self._name, self._data[BoolColumn]._broadcast(length))
         if self._data.isa[ListColumn]():
-            return Self(self._name, self._data[ListColumn]._broadcast(length))
+            return self._same_lists(self._data[ListColumn]._broadcast(length))
         if self._data.isa[StructColumn]():
             return Self(self._name, self._data[StructColumn]._broadcast(length))
         return Self(self._name, self._data[StringColumn]._broadcast(length))
@@ -2140,6 +2174,10 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             return Self(name^, BoolColumn._nulls(length, False))
         if dtype.is_list():
             return Self(name^, ListColumn._nulls(length, dtype.inner()))
+        if dtype.is_array():
+            return Self(
+                name^, ListColumn._nulls(length, dtype.inner())
+            ).with_dtype(dtype)
         if dtype.is_struct():
             return Self(name^, StructColumn._nulls(length, dtype))
         var strings = Self(name^, StringColumn._nulls(length))
@@ -2184,6 +2222,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                     _storage_retained_buffers(
                         chunks.cache[].merged.value(), usage
                     )
+                var translation = chunks.cache[].translation()
+                if translation:
+                    ref saved = translation.value()[]
+                    usage.list(saved.mapping[].ends)
+                    usage.list(saved.mapping[].descriptors)
+                    usage.list(saved.mapping[].values)
+                    usage.list(saved.sources)
+                    _dtype_retained_buffers(saved.dtype, usage)
+                    for snapshot in saved.sources:
+                        usage.buffer(snapshot.bytes)
+                        usage.buffer(snapshot.offsets)
         _storage_retained_buffers(self._data, usage)
 
     def _text_bytes(self) -> Int:

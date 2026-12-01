@@ -1,8 +1,9 @@
 """Group dictionary-encoded string keys using the native integer group scan."""
+from std.memory import ArcPointer, bitcast
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
 from dataframe.expr import COL, COUNT, LEN, MAX, MEAN, MIN, SUM
-from dataframe.lazy import AGG, SCAN_FRAME
+from dataframe.lazy import AGG, FILTER, SCAN_FRAME
 from dataframe.storage.buffer import _Buffer
 from dataframe.storage.string import StringColumn
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -14,6 +15,8 @@ from .multi_plan import MAX_FIELDS, ReductionOutput
 from .dictionary_pair_reduce import execute_dictionary_sum
 from .dictionary_projection import project_dictionary
 from .dictionary_domain import DictionaryCodeMap, group_dictionary_domain
+from .filter_plan import FilterSum, _predicate
+from .predicate_program import _range
 
 
 @fieldwise_init
@@ -23,7 +26,8 @@ struct DictionaryGroup(Copyable, Movable):
     var single_sum: Bool
     var dictionaries: List[DataType]
 
-    var maps: List[DictionaryCodeMap]
+    var maps: List[ArcPointer[DictionaryCodeMap]]
+    var predicate: Optional[FilterSum]
 
     def dense_dictionary(self, rows: Int) -> Bool:
         if rows <= 0 or rows >= Int(Int32.max):
@@ -43,9 +47,9 @@ struct DictionaryGroup(Copyable, Movable):
             for mapping in self.maps:
                 identity += (
                     ":spans"
-                    + String(len(mapping.ends))
+                    + String(len(mapping[].ends))
                     + ":entries"
-                    + String(len(mapping.values))
+                    + String(len(mapping[].values))
                 )
         var names = self.keys.copy()
         for name in self.inputs:
@@ -55,7 +59,28 @@ struct DictionaryGroup(Copyable, Movable):
         for labels in self.dictionaries:
             sizes.append(len(labels.dictionary()[]))
             identity += ":labels" + String(len(labels.dictionary()[]))
-        for expr in region._plan._nodes[1].exprs:
+        if self.predicate:
+            ref p = self.predicate.value()
+            if p.filter_column not in names:
+                names.append(p.filter_column.copy())
+            identity += (
+                ":range:v1:input"
+                + String(names.index(p.filter_column))
+                + ":"
+                + p.filter_dtype.name()
+            )
+            if p.filter_dtype == DataType.FLOAT32:
+                identity += (
+                    ":"
+                    + String(bitcast[DType.uint32](p.low_float))
+                    + ":"
+                    + String(bitcast[DType.uint32](p.high_float))
+                    + ":"
+                    + String(p.inclusive)
+                )
+            else:
+                identity += ":" + String(p.low) + ":" + String(p.high)
+        for expr in region._plan._nodes[len(region._plan._nodes) - 1].exprs:
             ref leaf = expr._nodes[0]
             ref aggregate = expr._nodes[1]
             if aggregate.op == LEN:
@@ -88,16 +113,14 @@ struct DictionaryGroup(Copyable, Movable):
 def plan_dictionary_group(
     region: LazyFrame,
 ) raises -> Optional[DictionaryGroup]:
-    if (
-        len(region._plan._nodes) != 2
-        or region._plan._nodes[0].kind != SCAN_FRAME
-    ):
+    var last = len(region._plan._nodes) - 1
+    if last < 1 or region._plan._nodes[0].kind != SCAN_FRAME:
         return None
-    ref root = region._plan._nodes[1]
+    ref root = region._plan._nodes[last]
     ref keys = root.group_keys()
     if (
         root.kind != AGG
-        or root.left != 0
+        or root.left != last - 1
         or len(keys) == 0
         or len(keys) > 2
         or not root.exprs
@@ -105,6 +128,26 @@ def plan_dictionary_group(
     ):
         return None
     ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+    var predicate = Optional[FilterSum]()
+    for i in range(1, last):
+        ref node = region._plan._nodes[i]
+        if (
+            node.kind != FILTER
+            or node.left != i - 1
+            or len(node.exprs) != 1
+            or frame.height() >= Int(Int32.max)
+        ):
+            return None
+        ref expression = node.exprs[0]
+        var at = len(expression._nodes) - 1
+        if at < 0:
+            return None
+        if i == 1:
+            predicate = _range(expression, at, frame)
+            if not predicate:
+                return None
+        elif not _predicate(predicate.value(), expression, at):
+            return None
     var inputs = List[String]()
     var names = List[String]()
     for expression in root.exprs:
@@ -139,7 +182,8 @@ def plan_dictionary_group(
                     return None
         names.append(expression._name.copy())
     var dictionaries = List[DataType]()
-    var maps = List[DictionaryCodeMap]()
+    var maps = List[ArcPointer[DictionaryCodeMap]]()
+    var bindings = List[Optional[ArcPointer[DictionaryCodeMap]]]()
     var translated = False
     for key in keys:
         if key not in frame.columns():
@@ -149,11 +193,14 @@ def plan_dictionary_group(
             return None
         var domain = dictionary.take()
         dictionaries.append(domain[0])
-        translated = translated or Bool(domain[1].ends)
-        maps.append(domain[1].copy())
-    if not translated:
-        maps.clear()
-    elif len(maps) == 2 and len(maps[0].values) + len(maps[1].values) >= Int(
+        translated = translated or Bool(domain[1])
+        bindings.append(domain[1].copy())
+    if translated:
+        for binding in bindings:
+            maps.append(
+                binding.value() if binding else ArcPointer(DictionaryCodeMap())
+            )
+    if len(maps) == 2 and len(maps[0][].values) + len(maps[1][].values) >= Int(
         UInt32.max
     ):
         # The lookup offset occupies the low 32 bits of a device descriptor.
@@ -161,9 +208,12 @@ def plan_dictionary_group(
     return DictionaryGroup(
         keys.copy(),
         inputs^,
-        len(root.exprs) == 1 and root.exprs[0]._nodes[1].op == SUM,
+        not predicate
+        and len(root.exprs) == 1
+        and root.exprs[0]._nodes[1].op == SUM,
         dictionaries^,
         maps^,
+        predicate^,
     )
 
 
@@ -193,7 +243,7 @@ def execute_dictionary_group(
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var started = Int(perf_counter_ns())
     ref source = region._plan._frames[region._plan._nodes[0].source_slot()]
-    ref root = region._plan._nodes[1]
+    ref root = region._plan._nodes[len(region._plan._nodes) - 1]
     var inputs = List[Series]()
     for key in plan.keys:
         inputs.append(_signed_group_codes(source.column(key)))
@@ -228,6 +278,10 @@ def execute_dictionary_group(
         reduced = execute_grouped(lowered, zero_copy)
     elif not plan.single_sum or plan.maps:
         var projection = project_dictionary(plan.keys, frame, root.exprs)
+        if plan.predicate:
+            ref name = plan.predicate.value().filter_column
+            if name not in frame.columns():
+                frame = frame.with_column(source.column(name))
         var left_labels = len(plan.dictionaries[0].dictionary()[])
         var observation = region._plan._device_observation
         preparation = Int(perf_counter_ns()) - started
@@ -241,6 +295,7 @@ def execute_dictionary_group(
                 zero_copy,
                 projection^,
                 plan.maps,
+                plan.predicate,
             )
         else:
             var right_labels = len(plan.dictionaries[1].dictionary()[])
@@ -254,6 +309,7 @@ def execute_dictionary_group(
                     zero_copy,
                     projection^,
                     plan.maps,
+                    plan.predicate,
                 )
             else:
                 reduced = execute_dictionary_sum[False, True, True](
@@ -265,6 +321,7 @@ def execute_dictionary_group(
                     zero_copy,
                     projection^,
                     plan.maps,
+                    plan.predicate,
                 )
     elif plan.dense_dictionary(frame.height()) and len(plan.keys) == 1:
         reduced = execute_dictionary_sum[True](

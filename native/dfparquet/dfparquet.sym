@@ -4,6 +4,7 @@ _dfq_arrow_version
 _dfq_read_parquet_stream
 _dfq_write_parquet
 _dfq_read_parquet_stream_dict
+_dfq_read_parquet_stream_dict_local
 _dfq_read_ipc
 _dfq_scan_ipc
 _dfq_read_ipc_schema

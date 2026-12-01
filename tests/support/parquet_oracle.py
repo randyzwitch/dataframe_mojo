@@ -69,8 +69,43 @@ def typed_table():
     return pa.Table.from_arrays(arrays, schema=pa.schema(fields))
 
 
+def mixed_dictionary_fixture():
+    # A single Parquet writer switches encodings when the second group's
+    # distinct strings exceed its dictionary limit.
+    import duckdb
+
+    path = FIXTURES / "mixed-dictionary.parquet"
+    with duckdb.connect(config={"threads": 1}) as db:
+        db.execute(
+            """COPY (SELECT i AS x, CASE
+                 WHEN i % 31 = 0 THEN NULL
+                 WHEN i < 2048 THEN 'k' || (i % 4)::VARCHAR
+                 ELSE (i % 197)::VARCHAR END AS s
+               FROM range(4096) AS t(i))
+               TO ? (FORMAT PARQUET, ROW_GROUP_SIZE 2048,
+                     COMPRESSION ZSTD, DICTIONARY_SIZE_LIMIT 8)""",
+            [str(path)],
+        )
+    metadata = pq.read_metadata(path)
+    assert [metadata.row_group(g).column(1).has_dictionary_page
+            for g in range(metadata.num_row_groups)] == [True, False]
+
+
+def local_dictionary_fixture():
+    path = FIXTURES / "local-dictionaries.parquet"
+    schema = pa.schema([("s", pa.string()), ("v", pa.int64())])
+    with pq.ParquetWriter(path, schema, compression="NONE", use_dictionary=["s"]) as writer:
+        for group in range(12):
+            labels = [f"g{chr(65 + group)}-{k}" for k in range(8)]
+            keys = [None, *labels, *reversed(labels)]
+            values = [group * len(keys) + row for row in range(len(keys))]
+            writer.write_table(pa.table({"s": keys, "v": values}, schema=schema))
+
+
 def generate():
     FIXTURES.mkdir(parents=True, exist_ok=True)
+    mixed_dictionary_fixture()
+    local_dictionary_fixture()
     core = core_table()
     for name, dictionary, statistics in [
         ("dictionary", ["s"], True),

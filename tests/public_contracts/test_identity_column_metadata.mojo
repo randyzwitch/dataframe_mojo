@@ -233,8 +233,13 @@ def test_identity_column_metadata_full_worker_and_nested_boundaries() raises:
     _owner(field.column("field"), child)
     for name in ["record", "list"]:
         var dtype = nested.column(name).dtype()
-        with assert_raises(contains="list and struct casts are not supported"):
-            _ = nested.select(col(name).cast(dtype))
+        if name == "record":
+            with assert_raises(contains="struct casts are not supported"):
+                _ = nested.select(col(name).cast(dtype))
+        else:
+            # A list casts to its own type as a retag of the same storage.
+            var same = nested.select(col(name).cast(dtype))
+            assert_true(same.column(name).equals(nested.column(name)))
         var binding = bind(col(name).cast(dtype), nested._columns)
         assert_equal(
             identity_column_source(binding, len(binding.expr._nodes) - 1), -1

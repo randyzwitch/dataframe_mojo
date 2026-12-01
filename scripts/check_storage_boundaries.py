@@ -62,23 +62,14 @@ def check():
                 continue
             for dependency in sorted(set(imports(path)) & legacy):
                 failures.append(f"{name} imports legacy storage facade: {dependency}")
-    methods = {
-        "first", "last", "progression_state", "publish_progression",
-        "initialize_window",
-    }
+    methods = {"progression_state", "publish_progression"}
     for tree in ("dataframe", "dataframe_metal", "tests"):
         for path in sorted((ROOT / tree).rglob("*.mojo")):
             text = re.sub(r'"""[\s\S]*?"""|#[^\n]*', "", path.read_text())
-            for match in re.finditer(r"\._facts\[\]\.(\w+)\s*(\()?", text):
+            for match in re.finditer(r"\]\.facts\.(\w+)\s*(\()?", text):
                 member, call = match.groups()
                 if member not in methods or not call:
                     failures.append(f"{path.relative_to(ROOT)} accesses raw buffer facts: {member}")
-                if member == "initialize_window" and path != ROOT / "dataframe/storage/column.mojo":
-                    failures.append(f"{path.relative_to(ROOT)} changes a published facts window")
-            if path != ROOT / "dataframe/storage/column.mojo" and re.search(
-                r"unsafe_from_address\s*=\s*Int\([^\n]*\._facts\.ptr\(\)", text
-            ):
-                failures.append(f"{path.relative_to(ROOT)} casts the buffer facts address")
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:

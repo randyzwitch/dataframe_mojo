@@ -1,4 +1,5 @@
 """Bounded local dictionary tuple collisions for packed-group placement."""
+from std.memory import ArcPointer
 from std.random.philox import Random
 from dataframe import DataFrame
 from .accelerator.gpu.dictionary_pair import SIMD_WIDTH
@@ -10,7 +11,7 @@ def dictionary_tuple_locality(
     frame: DataFrame,
     keys: List[String],
     sizes: List[Int],
-    mappings: List[DictionaryCodeMap],
+    mappings: List[ArcPointer[DictionaryCodeMap]],
 ) raises -> String:
     """Collision frequency across adjacent rows and across one SIMD group.
 
@@ -40,9 +41,9 @@ def dictionary_tuple_locality(
     for i in range(len(keys)):
         var column = frame.column(keys[i])
         var result: Int
-        if mappings and mappings[i].ends:
+        if mappings and mappings[i][].ends:
             result = _extend_sample[DType.int32, True, True](
-                column, positions, codes, nulls, sizes[i], mappings[i]
+                column, positions, codes, nulls, sizes[i], mappings[i][]
             )
         else:
             result = _extend_sample[DType.int32, True](

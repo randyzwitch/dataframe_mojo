@@ -76,7 +76,7 @@ SCALAR_TYPES = INTS + FLOATS + [
     "datetime",
     "decimal[10,2]",
 ]
-NESTED_TYPES = ["list[int64]", "list[string]", "struct"]
+NESTED_TYPES = ["list[int64]", "list[string]", "array[int64,3]", "struct"]
 # How often an expression calls a user function (map_batches,
 # map_elements); FUZZ_UDF raises it to fuzz those calls.
 UDF_RATE = float(os.environ.get("FUZZ_UDF", "0.04"))
@@ -104,6 +104,7 @@ def pl_dtype(spec):
         "decimal[10,2]": pl.Decimal(10, 2),
         "list[int64]": pl.List(pl.Int64),
         "list[string]": pl.List(pl.String),
+        "array[int64,3]": pl.Array(pl.Int64, 3),
         "struct": pl.Struct({"x": pl.Int64, "y": pl.String}),
     }
     return m[spec]
@@ -125,6 +126,8 @@ def spec_of(dtype):
         return "decimal_other"
     if isinstance(dtype, pl.List):
         return "list_other"
+    if isinstance(dtype, pl.Array):
+        return "array_other"
     if isinstance(dtype, pl.Struct):
         return "struct_other"
     if dtype == pl.Null:
@@ -216,7 +219,9 @@ def gen_values(rng, spec, n, card):
     null_p = rng.choice([0.0, 0.0, 0.1, 0.3, 1.0 if rng.random() < 0.03 else 0.2])
 
     def one():
-        if rng.random() < null_p:
+        # No null array rows: the Parquet backend (Arrow 24) cannot read a
+        # fixed-size list with a null row (#1600). Null elements still occur.
+        if rng.random() < null_p and spec != "array[int64,3]":
             return None
         if spec in ("int8", "int16", "int32", "int64"):
             lim = {"int8": 20, "int16": 300, "int32": 5000, "int64": 100000}[spec]
@@ -257,6 +262,11 @@ def gen_values(rng, spec, n, card):
             return [
                 None if rng.random() < 0.1 else rng.randint(-card, card)
                 for _ in range(rng.choice([0, 1, 1, 2, 3, 5]))
+            ]
+        if spec == "array[int64,3]":
+            return [
+                None if rng.random() < 0.1 else rng.randint(-card, card)
+                for _ in range(3)
             ]
         if spec == "list[string]":
             return [
@@ -397,6 +407,59 @@ def weighted_rolling_quantile(values, q, method, window, min_samples, center,
     return out
 
 
+def weighted_rolling_var(values, window, min_samples, center, weights, std):
+    """Polars' weighted rolling variance (polars-compute
+    rolling/no_nulls/moment.rs: weights normalized, no ddof) computed in two
+    passes. Polars takes E[x^2] - E[x]^2 in one pass, which cancels on large
+    values that differ by little: near 5e4 with a spread under 1 it is off
+    in the 7th digit (#1591). Our engine gives the exact value, so the
+    oracle does too. A window cut short at an edge uses the weights it
+    covers, lined up as in Polars (det_weights_start)."""
+    n = len(values)
+    ms = window if min_samples is None else min_samples
+    out = []
+    for i in range(n):
+        if center:
+            right = (window + 1) // 2
+            start, end = max(i - (window - right), 0), min(n, i + right)
+        else:
+            start, end = max(i - (window - 1), 0), i + 1
+        span = end - start
+        if span < ms:
+            out.append(None)
+            continue
+        if center:
+            w0 = max(window // 2 - (i - start), 0)
+        else:
+            w0 = window - span if start == 0 else 0
+        pairs = [(values[start + k - w0], weights[k]) for k in range(w0, w0 + span)]
+        total = sum(w for _, w in pairs)
+        if total == 0:
+            out.append(None)
+            continue
+        mean = sum(v * w for v, w in pairs) / total
+        var = sum(w * (v - mean) * (v - mean) for v, w in pairs) / total
+        out.append(math.sqrt(var) if std else var)
+    return out
+
+
+def pl_weighted_rolling_var(expr, window, min_samples, center, weights, std):
+    """The weighted rolling var/std as a Polars expression, computed by
+    weighted_rolling_var. Float32 input gives Float32, as in Polars."""
+
+    def run(s):
+        dtype = pl.Float32 if s.dtype == pl.Float32 else pl.Float64
+        return pl.Series(
+            weighted_rolling_var(
+                s.cast(pl.Float64).to_list(), window, min_samples, center,
+                weights, std,
+            ),
+            dtype=pl.Float64,
+        ).cast(dtype)
+
+    return expr.map_batches(run)
+
+
 def pl_weighted_rolling_quantile(expr, q, method, window, min_samples, center,
                                  weights):
     """The weighted rolling quantile as a Polars expression, computed by
@@ -527,6 +590,14 @@ def to_pl_expr(e, types):
         "list.n_unique": lambda a: a.list.n_unique(),
         "list.reverse": lambda a: a.list.reverse(),
         "list.drop_nulls": lambda a: a.list.drop_nulls(),
+        "arr.len": lambda a: a.arr.len(),
+        "arr.sum": lambda a: a.arr.sum(),
+        "arr.min": lambda a: a.arr.min(),
+        "arr.max": lambda a: a.arr.max(),
+        "arr.first": lambda a: a.arr.first(),
+        "arr.last": lambda a: a.arr.last(),
+        "arr.n_unique": lambda a: a.arr.n_unique(),
+        "arr.to_list": lambda a: a.arr.to_list(),
     }
     if op in unary:
         a = E(1)
@@ -623,6 +694,10 @@ def to_pl_expr(e, types):
         # -1 for the default minimum.
         ms = None if e[4] < 0 else e[4]
         ws = list(e[6][1:]) or None
+        if ws and e[2] in ("var", "std"):
+            return pl_weighted_rolling_var(
+                E(1), e[3], ms, e[5], ws, e[2] == "std"
+            )
         return getattr(E(1), "rolling_" + e[2])(
             e[3], ws, min_samples=ms, center=e[5]
         )
@@ -669,6 +744,10 @@ def to_pl_expr(e, types):
         )
     if op == "list.get":
         return E(1).list.get(e[2], null_on_oob=True)
+    if op == "arr.get":
+        return E(1).arr.get(e[2], null_on_oob=True)
+    if op == "arr.contains":
+        return E(1).arr.contains(e[2])
     if op in ("list.median", "list.arg_min", "list.arg_max"):
         return getattr(E(1).list, op[5:])()
     if op in ("list.std", "list.var"):
@@ -1151,7 +1230,7 @@ class Gen:
 
     def temporal_or_nested(self):
         r = self.rng
-        cs = self.cols(lambda s: s in ("date", "datetime", "list[int64]", "list[string]", "struct"))
+        cs = self.cols(lambda s: s in ("date", "datetime", "list[int64]", "list[string]", "array[int64,3]", "struct"))
         if not cs:
             return None
         c = r.choice(cs)
@@ -1167,9 +1246,24 @@ class Gen:
             return (r.choice(["list.len", "list.sum", "list.min", "list.max", "list.first"]), e), "int"
         if t == "list[string]":
             return (r.choice(["list.len", "list.first"]), e), "int"
+        if t == "array[int64,3]":
+            return self.arr_expr(e)
         if t == "struct":
             return ("field", e, r.choice(["x", "y"])), None
         return None
+
+    def arr_expr(self, e):
+        """One .arr operation on e, an array[int64,3] column."""
+        r = self.rng
+        k = r.randrange(4)
+        if k == 0:
+            return ("arr.get", e, r.randint(-4, 3)), "int"
+        if k == 1:
+            return ("arr.contains", e, r.randint(-3, 3)), None
+        if k == 2:
+            return ("arr.to_list", e), None
+        ops = ["arr.len", "arr.sum", "arr.min", "arr.max", "arr.first", "arr.last", "arr.n_unique"]
+        return (r.choice(ops), e), "int"
 
     def list_transform(self, e, t):
         """One list -> list transform of e, a list[int64] or list[string]."""
@@ -1351,6 +1445,10 @@ class PlanGen:
                 return None
             return ("with_columns", plan, ("list",) + tuple(es)), ordered
         if kind == "list_ops":
+            arrays = g.cols(lambda s: s == "array[int64,3]")
+            if arrays and r.random() < 0.5:
+                es = [("alias", g.arr_expr(("col", r.choice(arrays)))[0], g.name()) for _ in range(r.randint(1, 3))]
+                return ("with_columns", plan, ("list",) + tuple(es)), ordered
             cs = g.cols(lambda s: s in ("list[int64]", "list[string]"))
             if not cs:
                 return None
@@ -2072,6 +2170,8 @@ def dtype_class(dtype):
         return "datetime"
     if isinstance(dtype, pl.List):
         return "list[" + dtype_class(dtype.inner) + "]"
+    if isinstance(dtype, pl.Array):
+        return "array[" + dtype_class(dtype.inner) + "]"
     if isinstance(dtype, pl.Struct):
         return "struct"
     return str(dtype)

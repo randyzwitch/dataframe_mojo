@@ -149,8 +149,8 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
     var matched = plan_dictionary_group(translated)
     assert_true(Bool(matched))
     assert_equal(len(matched.value().maps), 2)
-    assert_false(Bool(matched.value().maps[0].ends))
-    assert_equal(matched.value().maps[1].values, [UInt32(1), 0])
+    assert_false(Bool(matched.value().maps[0][].ends))
+    assert_equal(matched.value().maps[1][].values, [UInt32(1), 0])
     comptime if METAL_TARGET:
         var expected = plan.collect(engine="cpu")
         var profiled = plan.profile(accelerator=MetalRuntime())
@@ -356,6 +356,35 @@ def test_single_dictionary_sum_combines_full_width_addends_without_overflow() ra
         assert_equal(
             result.column("total").numeric[DType.int64]().value(0), Int64(17)
         )
+
+
+# requires: metal
+def test_lazy_parquet_dictionary_group_submits_only_complete_code_inputs() raises:
+    from dataframe import scan_parquet
+    from tests.interchange.test_parquet import fixture
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    for file in ["dictionary", "plain", "mixed-dictionary"]:
+        var query = (
+            scan_parquet(fixture(file))
+            .group_by("s", maintain_order=True)
+            .agg(
+                [
+                    col("x").min().alias("lo"),
+                    col("x").count().alias("n"),
+                ]
+            )
+        )
+        var result = query.profile(accelerator=runtime, batch_size=2)
+        assert_true(result[0].equals(query.collect(engine="cpu")))
+        var submitted = Int64(0)
+        var completed = Int64(0)
+        for i in range(result[1].height()):
+            submitted += result[1].item(i, "gpu_launches").int64()
+            completed += result[1].item(i, "gpu_completed_launches").int64()
+        assert_equal(submitted, completed)
+        assert_equal(completed > 0, file == "dictionary")
 
 
 def test_dictionary_stripe_sampling_respects_keys_nulls_and_dispatch_boundaries() raises:
@@ -763,8 +792,8 @@ def test_metal_chunk_local_dictionary_domains() raises:
         ref op = matched.value()
         assert_equal(len(op.maps), nkeys)
         assert_equal(len(op.dictionaries[0].dictionary()[]), 3)
-        assert_equal(op.maps[0].ends, [3, 7, 9])
-        assert_equal(op.maps[0].values, [UInt32(1), 2, 0])
+        assert_equal(op.maps[0][].ends, [3, 7, 9])
+        assert_equal(op.maps[0][].values, [UInt32(1), 2, 0])
         assert_true(String(":translated") in op.grouped_key(q))
         var raw = _signed_group_codes(key)
         assert_equal(
@@ -822,7 +851,7 @@ def test_metal_chunk_local_dictionary_domains() raises:
             var extrema_plan = matched.take()
             var lookup_bytes = 0
             for mapping in extrema_plan.maps:
-                lookup_bytes += 4 * len(mapping.values)
+                lookup_bytes += 4 * len(mapping[].values)
             for wrap in [True, False]:
                 var observed = ArcPointer(DeviceObservation())
                 extrema._plan._device_observation = observed
@@ -986,3 +1015,247 @@ def test_translated_pair_registers_both_table_layouts_and_extrema_passes() raise
             )
             # One paired dispatch per Int64 extrema pass for either table layout.
             assert_equal(observed[].completed_launches.load(), Int64(2))
+
+
+def test_dictionary_ranges_filter_before_group_claim_and_extrema_replay() raises:
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import region_key
+
+    var left = _coded_key(
+        "k", ["a", "b", "c"], [0, 0, 1, 2, 0], [True, True, True, True, True]
+    )
+    var tail = _coded_key(
+        "k", ["c", "b", "a"], [1, 0, 0, 2], [True, True, False, True]
+    )
+    var key = Series._from_chunks([left.slice(1, 4), tail.copy()])
+    var right = _coded_key(
+        "r",
+        ["x", "y"],
+        [0, 1, 0, 1, 1, 0, 0, 0],
+        [True, True, False, True, True, True, False, True],
+    )
+    var a = Series("p", Column[Int64]([7, 0, 2, 2], [True, True, True, False]))
+    var b = Series(
+        "p",
+        Column[Int64](
+            [7, 3, 9, 2, 3, 1], [False, True, True, True, True, True]
+        ),
+    )
+    var p = Series._from_chunks([a.slice(1, 3), b.slice(1, 5)])
+    var wide = Series(
+        "v",
+        Column[Int64](
+            [
+                0x200000000,
+                0x100000005,
+                2,
+                0x100000004,
+                -0x100000000,
+                0x100000008,
+                0x100000001,
+                0x100000003,
+            ]
+        ),
+    )
+    var narrow = Series(
+        "n",
+        Column[Int32](
+            [9, 4, 8, 7, 9, 5, 3, 8],
+            [True, False, True, True, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame([key^, right^, p^, wide^, narrow^])
+    for arity in [1, 2]:
+        var keys: List[String] = ["k"]
+        if arity == 2:
+            keys.append("r")
+        var groups = (
+            frame.lazy()
+            .filter(col("p") > 1)
+            .filter(col("p") <= 3)
+            .group_by(keys, maintain_order=True)
+        )
+        var query = groups.agg(
+            [
+                col("k").len().alias("rows"),
+                col("n").sum(min_count=1).alias("sum"),
+                col("v").min().alias("lo"),
+                col("v").max().alias("hi"),
+            ]
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_true(Bool(matched.value().predicate))
+        assert_true(Bool(matched.value().maps))
+        assert_true(String(":range:v1:") in region_key(query))
+        var answer = query.collect(engine="cpu")
+        if arity == 1:
+            assert_equal(answer.height(), 4)
+            assert_true(
+                answer.column("k").equals(
+                    Series(
+                        "k",
+                        Column[String](
+                            ["b", "a", "c", ""], [True, True, True, False]
+                        ),
+                    )
+                )
+            )
+        comptime if METAL_TARGET:
+            for wrap in [False, True]:
+                var observed = query.copy()
+                var obs = ArcPointer(DeviceObservation())
+                observed._plan._device_observation = obs
+                var actual = execute_dictionary_group(
+                    observed, matched.value(), wrap
+                )
+                assert_true(actual[0].equals(answer))
+                assert_true(obs[].completed_launches.load() > 0)
+            assert_true(
+                query.collect(accelerator=MetalRuntime()).equals(answer)
+            )
+    # A predicate-only column can be bound beside four aggregate inputs.
+    var full = frame.with_column(frame.column("n").renamed("x"))
+    full = full.with_column(frame.column("v").renamed("y"))
+    var four = (
+        full.lazy()
+        .filter(col("p") == 2)
+        .group_by("k", maintain_order=True)
+        .agg([col("n").sum(), col("v").sum(), col("x").count(), col("y").max()])
+    )
+    var four_plan = plan_dictionary_group(four)
+    assert_equal(len(four_plan.value().inputs), 4)
+    comptime if METAL_TARGET:
+        var actual = execute_dictionary_group(four, four_plan.value(), True)
+        assert_true(actual[0].equals(four.collect(engine="cpu")))
+    var empty = (
+        frame.lazy()
+        .filter((col("p") > 9) & (col("p") < 0))
+        .group_by("k")
+        .agg(col("k").len().alias("rows"))
+    )
+    assert_true(Bool(plan_dictionary_group(empty)))
+    comptime if METAL_TARGET:
+        var actual = execute_dictionary_group(
+            empty, plan_dictionary_group(empty).value(), True
+        )
+        assert_true(actual[0].equals(empty.collect(engine="cpu")))
+    var disjoint = (
+        frame.lazy()
+        .filter((col("p") > 0) | (col("n") < 5))
+        .group_by("k")
+        .agg(col("v").sum())
+    )
+    assert_false(Bool(plan_dictionary_group(disjoint)))
+
+
+def test_dictionary_ranges_match_float_total_order_and_sparse_groups() raises:
+    from std.memory import bitcast
+
+    var labels = List[String]()
+    for i in range(257):
+        labels.append(String(i))
+    var k = _coded_key(
+        "k", labels, [0, 1, 2, 3, 4], [True, True, True, True, False]
+    )
+    var r = _coded_key(
+        "r", labels, [256, 255, 254, 253, 252], [True, True, True, False, False]
+    )
+    var floating: List[Float32] = [
+        bitcast[DType.float32](UInt32(1)),
+        -0.0,
+        bitcast[DType.float32](UInt32(0x7FC00001)),
+        5.0,
+        -1.0,
+    ]
+    var frame = DataFrame(
+        [
+            k^,
+            r^,
+            Series(
+                "p", Column[Float32](floating^, [True, True, True, False, True])
+            ),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5])),
+        ]
+    )
+    for predicate in [
+        col("p") > 0,
+        (col("p") >= 0) & (col("p") <= 1),
+        col("v") >= 3,
+    ]:
+        var query = (
+            frame.lazy()
+            .filter(predicate)
+            .group_by(["k", "r"], maintain_order=True)
+            .agg(col("v").sum(min_count=1))
+        )
+        var matched = plan_dictionary_group(query)
+        assert_true(Bool(matched))
+        assert_false(matched.value().dense_dictionary(frame.height()))
+        comptime if METAL_TARGET:
+            var expected = query.collect(engine="cpu")
+            for wrap in [True, False]:
+                var actual = execute_dictionary_group(
+                    query, matched.value(), wrap
+                )
+                assert_true(actual[0].equals(expected))
+
+
+def test_metal_resident_chunk_dictionary_translation() raises:
+    from dataframe.storage.retained import RetainedBuffers
+    from dataframe_metal.dictionary_domain import group_dictionary_domain
+
+    var first = _coded_key("k", ["aa", "bb"], [0, 1, 0], [True, False, True])
+    var second = _coded_key("k", ["bb", "cc"], [1, 0], [True, True])
+    var keys = Series._from_chunks([first.copy(), second.copy(), first.copy()])
+    var cold = RetainedBuffers()
+    keys._retained_buffers(cold)
+    var original = group_dictionary_domain(keys).value().copy()
+    var warm = RetainedBuffers()
+    keys._retained_buffers(warm)
+    assert_true(warm.bytes > cold.bytes)
+    var allocated = warm.bytes
+    keys.renamed("another")._retained_buffers(warm)
+    assert_equal(warm.bytes, allocated)
+    var reused = group_dictionary_domain(keys.renamed("another")).value().copy()
+    assert_equal(Int(reused[1].value().ptr()), Int(original[1].value().ptr()))
+    assert_equal(
+        Int(reused[0].dictionary().ptr()), Int(original[0].dictionary().ptr())
+    )
+
+    var sliced = group_dictionary_domain(keys.slice(2, 4)).value().copy()
+    assert_true(sliced[1].value().ptr() != original[1].value().ptr())
+    assert_equal(sliced[1].value()[].ends, [1, 3, 4])
+    assert_equal(original[1].value()[].ends, [3, 5, 8])
+    var reversed = (
+        group_dictionary_domain(
+            Series._from_chunks([second.copy(), first.copy()])
+        )
+        .value()
+        .copy()
+    )
+    assert_equal(reversed[0].categories(), [String("bb"), "cc", "aa"])
+    assert_equal(reversed[1].value()[].values, [UInt32(2), 0])
+    assert_false(Bool(group_dictionary_domain(keys.slice(3, 2)).value()[1]))
+
+    # Changing eligibility or label bytes on the same dictionary object
+    # must be observed, even with identical cardinality and byte lengths.
+    var labels = second._data[StringColumn]._codes.value()[].dtype.dictionary()
+    labels[].grows = True
+    assert_false(Bool(group_dictionary_domain(keys)))
+    labels[].grows = False
+    labels[].bytes.writable()[2] = UInt8(100)
+    var changed = group_dictionary_domain(keys).value().copy()
+    assert_equal(changed[0].categories(), [String("aa"), "bb", "dc"])
+    assert_true(changed[1].value().ptr() != original[1].value().ptr())
+    assert_equal(original[0].categories(), [String("aa"), "bb", "cc"])
+    assert_equal(
+        Int(group_dictionary_domain(keys).value()[1].value().ptr()),
+        Int(changed[1].value().ptr()),
+    )
+    changed[0].dictionary()[].append("foreign")
+    var repaired = group_dictionary_domain(keys).value().copy()
+    assert_equal(repaired[0].categories(), [String("aa"), "bb", "dc"])
+    assert_true(repaired[1].value().ptr() != changed[1].value().ptr())
+    labels[].canonical = [UInt32(0), 0]
+    assert_false(Bool(group_dictionary_domain(keys)))

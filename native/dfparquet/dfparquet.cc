@@ -129,8 +129,8 @@ arrow::Status Open(const char* path, bool use_threads,
   return builder.Build(reader);
 }
 
-// Open for dfq_read_parquet_dict: string leaves dictionary-encoded in every
-// selected row group read as dictionary arrays.
+// Read string leaves as dictionary arrays when every selected nonempty row
+// group has a dictionary page. Schema-only requests inspect all row groups.
 arrow::Status OpenDictionary(const char* path, bool use_threads,
                              const std::vector<int>& groups,
                              const char** columns, int n_columns, int* chosen,
@@ -152,7 +152,7 @@ arrow::Status OpenDictionary(const char* path, bool use_threads,
     const auto& logical = column->logical_type();
     bool text = (logical && logical->is_string()) ||
                 column->converted_type() == parquet::ConvertedType::UTF8;
-    if (!text || groups.empty()) continue;
+    if (!text) continue;
     if (n_columns > 0) {
       bool selected = false;
       for (int i = 0; i < n_columns; ++i) {
@@ -160,10 +160,17 @@ arrow::Status OpenDictionary(const char* path, bool use_threads,
       }
       if (!selected) continue;
     }
-    bool dictionary = true;
-    for (int g : groups) {
-      dictionary = dictionary &&
-                   metadata->RowGroup(g)->ColumnChunk(c)->has_dictionary_page();
+    // An explicitly empty selection requests the schema. Inspect the same
+    // file's encoding metadata without reading a data page. Empty row groups
+    // carry no values and cannot invalidate a dictionary in the other groups.
+    const int count = groups.empty() ? metadata->num_row_groups()
+                                     : static_cast<int>(groups.size());
+    bool dictionary = false;
+    for (int i = 0; i < count; ++i) {
+      auto group = metadata->RowGroup(groups.empty() ? i : groups[i]);
+      if (group->num_rows() == 0) continue;
+      dictionary = group->ColumnChunk(c)->has_dictionary_page();
+      if (!dictionary) break;
     }
     if (dictionary) {
       properties.set_read_dictionary(c, true);
@@ -199,6 +206,8 @@ arrow::Result<std::vector<int>> LeafIndices(parquet::arrow::FileReader& reader,
   return leaves;
 }
 
+enum class DictionaryScope { Plain, RowGroup, Stream };
+
 // Own the file reader for the stream lifetime. Decode only the next selected
 // row group; never create a table or prebuffer spanning the whole selection.
 class RowGroupReader final : public arrow::RecordBatchReader {
@@ -206,10 +215,10 @@ class RowGroupReader final : public arrow::RecordBatchReader {
   RowGroupReader(std::unique_ptr<parquet::arrow::FileReader> reader,
                  std::vector<int> groups, std::vector<int> leaves,
                  bool projected, std::shared_ptr<arrow::Schema> schema,
-                 bool keep_dictionaries = false)
+                 DictionaryScope dictionary_scope = DictionaryScope::Plain)
       : reader_(std::move(reader)), groups_(std::move(groups)),
         leaves_(std::move(leaves)), projected_(projected),
-        schema_(std::move(schema)), keep_dictionaries_(keep_dictionaries) {}
+        schema_(std::move(schema)), dictionary_scope_(dictionary_scope) {}
 
   std::shared_ptr<arrow::Schema> schema() const override { return schema_; }
 
@@ -226,7 +235,7 @@ class RowGroupReader final : public arrow::RecordBatchReader {
     ARROW_ASSIGN_OR_RAISE(auto table, projected_
         ? reader_->ReadRowGroups(group, leaves_) : reader_->ReadRowGroups(group));
     ARROW_ASSIGN_OR_RAISE(auto batch, table->CombineChunksToBatch());
-    if (keep_dictionaries_) {
+    if (dictionary_scope_ != DictionaryScope::Plain) {
       ARROW_ASSIGN_OR_RAISE(*out, Recode(batch));
     } else {
       ARROW_ASSIGN_OR_RAISE(*out, CoerceBatch(batch));
@@ -285,7 +294,10 @@ class RowGroupReader final : public arrow::RecordBatchReader {
         columns.push_back(column);
         continue;
       }
-      auto& running = running_[i];
+      // A stream-wide domain gives eager callers stable codes. A lazy batch
+      // owns its local dictionary and can outlive this reader independently.
+      Running local;
+      auto& running = dictionary_scope_ == DictionaryScope::RowGroup ? local : running_[i];
       const auto& dictionary = static_cast<const arrow::DictionaryArray&>(*column);
       auto values = dictionary.dictionary();
       std::vector<int32_t> remap(values->length());
@@ -345,7 +357,7 @@ class RowGroupReader final : public arrow::RecordBatchReader {
   bool projected_;
   std::shared_ptr<arrow::Schema> schema_;
   size_t next_ = 0;
-  bool keep_dictionaries_;
+  DictionaryScope dictionary_scope_;
   std::unordered_map<int, Running> running_;
 };
 
@@ -410,14 +422,11 @@ int dfq_read_parquet_stream(const char* path, int use_threads,
   return status.ok() ? 0 : fail(status, error_out);
 }
 
-// As dfq_read_parquet_stream, with string columns that have a dictionary
-// page in every selected row group streamed as dictionary<int32, utf8>
-// whose dictionary is the column's running one (see RowGroupReader). Returns
-// 2, opening no stream, when no selected column is such a column.
-int dfq_read_parquet_stream_dict(const char* path, int use_threads,
-                                 const char** columns, int n_columns,
-                                 const int* row_groups, int n_row_groups,
-                                 struct ArrowArrayStream* out, char** error_out) {
+static int ReadDictionaryStream(const char* path, int use_threads,
+                                const char** columns, int n_columns,
+                                const int* row_groups, int n_row_groups,
+                                ArrowArrayStream* out, char** error_out,
+                                DictionaryScope scope) {
   *error_out = nullptr;
   out->release = nullptr;
   std::vector<int> groups;
@@ -474,9 +483,28 @@ int dfq_read_parquet_stream_dict(const char* path, int use_threads,
   }
   auto stream = std::make_shared<RowGroupReader>(
       std::move(reader), std::move(groups), std::move(leaves), n_columns > 0,
-      arrow::schema(fields, source->metadata()), true);
+      arrow::schema(fields, source->metadata()), scope);
   status = arrow::ExportRecordBatchReader(std::move(stream), out);
   return status.ok() ? 0 : fail(status, error_out);
+}
+
+// A running dictionary gives codes a consistent meaning across the stream.
+// Both dictionary readers return 2 without a stream for an uncoded projection.
+int dfq_read_parquet_stream_dict(const char* path, int use_threads,
+                                 const char** columns, int n_columns,
+                                 const int* row_groups, int n_row_groups,
+                                 ArrowArrayStream* out, char** error_out) {
+  return ReadDictionaryStream(path, use_threads, columns, n_columns, row_groups,
+                              n_row_groups, out, error_out, DictionaryScope::Stream);
+}
+
+// Codes index this batch's own labels. Reading later groups retains no prior labels.
+int dfq_read_parquet_stream_dict_local(const char* path, int use_threads,
+                                       const char** columns, int n_columns,
+                                       const int* row_groups, int n_row_groups,
+                                       ArrowArrayStream* out, char** error_out) {
+  return ReadDictionaryStream(path, use_threads, columns, n_columns, row_groups,
+                              n_row_groups, out, error_out, DictionaryScope::RowGroup);
 }
 
 // Import owns the exports on success; the caller releases any structs left

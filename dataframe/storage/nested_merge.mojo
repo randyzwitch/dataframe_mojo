@@ -107,4 +107,8 @@ def concatenate_nested(parts: List[Series]) raises -> Series:
         )
         rows += len(column)
     var child = _child(children)
-    return Series(parts[0].name(), ListColumn(offsets^, child^, bits^))
+    var result = Series(parts[0].name(), ListColumn(offsets^, child^, bits^))
+    if result.dtype() != parts[0].dtype():
+        # An array keeps its width: every part held it already.
+        return result.with_dtype(parts[0].dtype())
+    return result^

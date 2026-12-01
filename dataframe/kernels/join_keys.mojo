@@ -2,7 +2,7 @@
 dense integer lookup `replace` uses.
 
 - `int64_progression`: whether a key ascends by one step (kept with its
-  buffer, `_BufferFacts.progression`). No join reads it since the hash
+  buffer, `_BufferFacts`). No join reads it since the hash
   join port; it stays with the buffer facts it publishes.
 - `_perfect_slots`: integer keys' rows by `key - least` within
   `_PERFECT_SPAN`, the maximum direct-address slot span.
@@ -22,7 +22,7 @@ def int64_progression(key: Series) -> Tuple[Bool, Int64, UInt64]:
     shape. The scan stops at the first null or irregular step.
 
     Whether a whole buffer is one is found once and kept with it
-    (`_BufferFacts.progression`): a window onto a known progression is
+    (`_BufferFacts`): a window onto a known progression is
     checked only where it meets the chunk before.
     """
     if len(key) == 0:
@@ -36,22 +36,24 @@ def int64_progression(key: Series) -> Tuple[Bool, Int64, UInt64]:
         var n = len(column)
         if n == 0:
             continue
-        var known = column._facts[].progression_state()
+        if len(column._bits[]) > 0 and column.null_count() > 0:
+            # Every row must be valid (a Parquet column carries a bitmap
+            # even when none is null; it is counted, not read per row).
+            return (False, Int64(0), UInt64(1))
+        ref facts = column._data[].facts
+        var known = facts.progression_state()
         if (
             known == 0
             and column._offset == 0
             and column._length == len(column._data[])
         ):
-            # The window is the whole buffer: what it finds holds for
-            # every later window onto it.
-            known = 1 if _progression_scan(column)[0] else 2
-            column._facts[].publish_progression(known == 1)
+            # The window is the whole buffer: what it finds about the
+            # values holds for every later window onto them, whatever
+            # validity that window pairs them with.
+            known = 1 if _values_ascend(column)[0] else 2
+            facts.publish_progression(known == 1)
             if known == 2:
                 return (False, Int64(0), UInt64(1))
-        if known != 1 and len(column._bits[]) > 0 and column.null_count() > 0:
-            # Every row must be valid (a Parquet column carries a bitmap
-            # even when none is null; it is counted, not read per row).
-            return (False, Int64(0), UInt64(1))
         var values = column.unsafe_values()
         var start = 0
         if row == 0:
@@ -102,12 +104,10 @@ def int64_progression(key: Series) -> Tuple[Bool, Int64, UInt64]:
     return (True, base, max(stride, UInt64(1)))
 
 
-def _progression_scan(column: Column[Int64]) -> Tuple[Bool, UInt64]:
-    """Whether the column's rows are valid and ascend by one positive step,
-    and the step (1 for a single row)."""
+def _values_ascend(column: Column[Int64]) -> Tuple[Bool, UInt64]:
+    """Whether the column's values ascend by one positive step, and the
+    step (1 for a single row). Validity is not read."""
     var n = len(column)
-    if len(column._bits[]) > 0 and column.null_count() > 0:
-        return (False, UInt64(1))
     if n < 2:
         return (n == 1, UInt64(1))
     var values = column.unsafe_values()
