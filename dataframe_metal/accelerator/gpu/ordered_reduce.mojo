@@ -135,6 +135,7 @@ def ordered_partials(
                     kb3,
                     scratch.unsafe_offset(layout.table_offset()),
                     scratch,
+                    occupied_slots_offset=Int(metadata[unsafe_offset=8]),
                 )
             if slot != NO_GROUP:
                 if metadata[unsafe_offset=11]:
@@ -415,6 +416,10 @@ def ordered_ranks(
                     var state = scratch.unsafe_offset(
                         ordered_state(layout, slot, field, Int(block_idx.x))
                     )
+                    if metadata[unsafe_offset=8]:
+                        # One global partial contains the final winner tickets
+                        # as soon as ordered_partials finishes.
+                        target = ordered_state(layout, slot, field, 0)
                     if (
                         operations & 4
                         and UInt32(row) + 1 < scratch[unsafe_offset=target + 2]
@@ -435,3 +440,31 @@ def ordered_ranks(
         _ = Atomic[UInt32].fetch_add(
             scratch.unsafe_offset(layout.rows_offset()), UInt32(1)
         )
+
+
+def finish_dense_ordered(
+    metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    scratch: Pointer[UInt32, MutUntrackedOrigin],
+):
+    """Resolve one global partial per live group, in dense discovery order."""
+    var layout = ordered_layout(metadata)
+    if thread_idx.x == 0:
+        _ = Atomic[UInt32].fetch_add(scratch.unsafe_offset(3), UInt32(1))
+    var index = global_idx.x
+    var ordinal = index // layout.fields
+    if scratch[unsafe_offset=1] or ordinal >= Int(scratch[unsafe_offset=0]):
+        return
+    var slot = scratch[unsafe_offset=Int(metadata[unsafe_offset=8]) + ordinal]
+    var field = index % layout.fields
+    var source = ordered_state(layout, slot, field, 0)
+    var target = layout.words() + index * 8
+    # Only fields 0..5 represent output: first, last, two winners and their
+    # two group-local ranks. The source's unused words are never read.
+    comptime for i in range(6):
+        scratch[unsafe_offset=target + i] = scratch[unsafe_offset=source + i]
+    if field == 0:
+        # No hash lookups remain after all rank work completes. The retired
+        # table can hold first tickets; the slot-indexed source is disjoint.
+        scratch[unsafe_offset=layout.table_offset() + ordinal] = scratch[
+            unsafe_offset=layout.first_offset() + Int(slot)
+        ]

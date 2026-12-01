@@ -3,7 +3,7 @@ from dataframe import Column, DataFrame, DataType, Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.expr import ARG_MIN, ARG_MAX
 from .ordered_plan import OrderedPlan, ordered_side
-from .group_output import group_order
+from .group_output import group_order_words
 from .group_gather import gather_group_keys
 from .accelerator.gpu.ordered_value import ordered_ticket_row
 
@@ -84,7 +84,16 @@ def finish_ordered(
     first: List[UInt32],
     final: List[UInt32],
 ) raises -> DataFrame:
-    var slots = group_order(first) if plan.keys else List[Int]()
+    return finish_ordered_words(plan, frame, Span(first), Span(final))
+
+
+def finish_ordered_words(
+    plan: OrderedPlan,
+    frame: DataFrame,
+    first: Span[UInt32, _],
+    final: Span[UInt32, _],
+) raises -> DataFrame:
+    var slots = group_order_words(first) if plan.keys else List[Int]()
     var columns = List[Series]()
     if plan.keys:
         columns = gather_group_keys(frame, plan.keys.value(), first, slots)
