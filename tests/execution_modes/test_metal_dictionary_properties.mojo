@@ -161,3 +161,83 @@ def test_dictionary_histogram_matches_observed_tuple_samples() raises:
                 assert_equal(got.hottest, expected.hottest)
                 assert_equal(got.nulls, expected.nulls)
                 assert_equal(got.key(), expected.key())
+
+
+def test_packed_dictionary_costs_separate_key_locality() raises:
+    var labels = List[String]()
+    for key in range(17):
+        labels.append(String(key))
+    comptime rows = 17 * 512
+    var valid = List[Bool](length=rows, fill=True)
+    for width in [1, 16, 512]:
+        var codes = List[UInt32]()
+        for row in range(rows):
+            codes.append(UInt32((row // width) % 17))
+        var key = _coded_key("k", labels, codes^, valid)
+        var frame = DataFrame([key^])
+        var query = (
+            frame.lazy()
+            .group_by("k", maintain_order=True)
+            .agg(
+                [col("k").len().alias("rows"), col("k").count().alias("valid")]
+            )
+        )
+        var measured = layout_keys(query)
+        var expected = ":locality_v1:adjacent0:stride32_0" if width == 1 else (
+            ":locality_v1:adjacent2:stride32_0" if width
+            == 16 else ":locality_v1:adjacent2:stride32_2"
+        )
+        # Same group sizes, hot-key and null buckets. Only the row order differs.
+        assert_true(String(":groups32:hot1:null0") in measured[0], measured[0])
+        assert_true(expected in measured[0], measured[0])
+        assert_true(expected in measured[1], measured[1])
+
+
+def test_locality_uses_nullable_translated_tuples_across_windows() raises:
+    from dataframe_metal.dictionary_domain import DictionaryCodeMap
+    from dataframe_metal.dictionary_locality import dictionary_tuple_locality
+
+    comptime rows = 4096
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    var map = DictionaryCodeMap()
+    map.values = [1, 0]
+    for i in range(rows):
+        keys.append(Int32(i % 2))
+        valid.append(i % 2 == 0)
+        map.ends.append(i + 1)
+        # Odd rows hold local code 1, translated to the same label as code 0.
+        map.descriptors.append((UInt64(2) << 32) | UInt64(i % 2))
+    var column = Series("b", Column[Int32](keys.copy()))
+    var independent = Series("b", Column[Int32](keys.copy()))
+    var split = Series._from_chunks(
+        [column.slice(0, 777), independent.slice(777, rows - 777)]
+    )
+    var a = Series("a", Column[Int32](List[Int32](length=rows, fill=0)))
+    var inputs = DataFrame([a.copy(), split^])
+    var direct = List[DictionaryCodeMap]()
+    assert_equal(
+        dictionary_tuple_locality(inputs, ["a", "b"], [1, 2], direct),
+        ":locality_v1:adjacent0:stride32_2",
+    )
+    assert_equal(
+        dictionary_tuple_locality(
+            inputs, ["a", "b"], [1, 2], [DictionaryCodeMap(), map^]
+        ),
+        ":locality_v1:adjacent2:stride32_2",
+    )
+    var nulls = inputs.with_column(
+        Series("b", Column[Int32](List[Int32](length=rows, fill=0), valid))
+    )
+    assert_equal(
+        dictionary_tuple_locality(nulls, ["a", "b"], [1, 2], direct),
+        ":locality_v1:adjacent0:stride32_2",
+    )
+    assert_equal(
+        dictionary_tuple_locality(inputs.slice(0, 32), ["b"], [2], direct),
+        ":locality_v1:short",
+    )
+    assert_equal(
+        dictionary_tuple_locality(inputs, ["b"], [1], direct),
+        ":locality_v1:unknown",
+    )

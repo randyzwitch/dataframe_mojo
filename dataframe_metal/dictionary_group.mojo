@@ -9,6 +9,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .group_layout import GENERAL_GROUP_LIMIT
 from .group_reduce import execute_grouped
 from .group_properties import sample_group_tuples
+from .dictionary_locality import dictionary_tuple_locality
 from .multi_plan import MAX_FIELDS, ReductionOutput
 from .dictionary_pair_reduce import execute_dictionary_sum
 from .dictionary_projection import project_dictionary
@@ -73,9 +74,14 @@ struct DictionaryGroup(Copyable, Movable):
         var codes = List[Series]()
         for key in self.keys:
             codes.append(_signed_group_codes(frame.column(key)))
+        var frame_codes = DataFrame(codes^)
         identity += sample_group_tuples(
-            DataFrame(codes^), self.keys, sizes, self.maps
+            frame_codes, self.keys, sizes, self.maps
         ).key()
+        if 0 < frame.height() < Int(Int32.max):
+            identity += dictionary_tuple_locality(
+                frame_codes, self.keys, sizes, self.maps
+            )
         return identity^
 
 
