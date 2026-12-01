@@ -533,15 +533,21 @@ def _open_parquet_stream(
     row_groups: List[Int32],
     group_count: Int,
     use_threads: Bool,
+    *,
+    local_dictionaries: Bool = False,
 ) raises -> _ArrowArrayStream:
     """Open the projected row groups, retaining source dictionary codes when available."""
     var library = _load_library()
     var stream = _ArrowArrayStream()
     var error = 0
     var status = Int32(2)
-    if library.read_dict != 0:
+    # An older bridge can still serve a bounded lazy scan through its plain reader.
+    var dict_entry = (
+        library.read_dict_local if local_dictionaries else library.read_dict
+    )
+    if dict_entry != 0:
         status = _call_reader(
-            library,
+            dict_entry,
             path,
             columns,
             row_groups,
@@ -549,12 +555,11 @@ def _open_parquet_stream(
             use_threads,
             stream,
             error,
-            True,
         )
     if status == 2:
         # The dictionary reader opened no stream for this projection.
         status = _call_reader(
-            library,
+            library.read,
             path,
             columns,
             row_groups,
@@ -713,7 +718,7 @@ def _statistics_with_dfparquet(path: String) raises -> DataFrame:
 
 
 def _call_reader(
-    library: _Library,
+    var entry: Int,
     var path: String,
     columns: List[String],
     row_groups: List[Int32],
@@ -721,7 +726,6 @@ def _call_reader(
     use_threads: Bool,
     mut stream: _ArrowArrayStream,
     mut error: Int,
-    dictionaries: Bool = False,
 ) raises -> Int32:
     var column_pointers = List[Int](capacity=len(columns))
     var names = columns.copy()
@@ -733,7 +737,6 @@ def _call_reader(
     var groups_address = (
         Int(row_groups.unsafe_ptr()) if len(row_groups) > 0 else 0
     )
-    var entry = library.read_dict if dictionaries else library.read
     var status = Pointer(to=entry).unsafe_bitcast[_ReadFn]()[](
         Int(path.as_c_string_span().ptr()),
         Int32(1) if use_threads else Int32(0),
@@ -793,7 +796,12 @@ struct _ParquetBatches(Movable):
             for group in groups.value():
                 selected.append(Int32(group))
         self.stream = _open_parquet_stream(
-            path, columns, selected, len(selected) if groups else -1, True
+            path,
+            columns,
+            selected,
+            len(selected) if groups else -1,
+            True,
+            local_dictionaries=True,
         )
         self.pending = None
         self.offset = 0
@@ -843,8 +851,7 @@ struct _ParquetBatches(Movable):
             for c in range(frame.width()):
                 ref column = frame._columns[c]
                 if column.dtype().is_categorical():
-                    # Later row groups can extend the dictionary. Bind this
-                    # batch to its own snapshot before emitting its slices.
+                    # Keep this row group’s dictionary with its codes when slicing.
                     column = _decode_coded_strings(column, column.dtype())
             self.pending = _narrow_decimals(frame, parallel=False)
             var batch = self.pending.value().slice(0, self.size)

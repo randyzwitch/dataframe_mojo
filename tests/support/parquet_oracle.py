@@ -91,9 +91,21 @@ def mixed_dictionary_fixture():
             for g in range(metadata.num_row_groups)] == [True, False]
 
 
+def local_dictionary_fixture():
+    path = FIXTURES / "local-dictionaries.parquet"
+    schema = pa.schema([("s", pa.string()), ("v", pa.int64())])
+    with pq.ParquetWriter(path, schema, compression="NONE", use_dictionary=["s"]) as writer:
+        for group in range(12):
+            labels = [f"g{chr(65 + group)}-{k}" for k in range(8)]
+            keys = [None, *labels, *reversed(labels)]
+            values = [group * len(keys) + row for row in range(len(keys))]
+            writer.write_table(pa.table({"s": keys, "v": values}, schema=schema))
+
+
 def generate():
     FIXTURES.mkdir(parents=True, exist_ok=True)
     mixed_dictionary_fixture()
+    local_dictionary_fixture()
     core = core_table()
     for name, dictionary, statistics in [
         ("dictionary", ["s"], True),

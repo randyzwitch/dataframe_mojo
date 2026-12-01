@@ -42,6 +42,7 @@ struct _Library(Copyable, Movable):
     var read: Int
     # dfq_read_parquet_stream_dict, or 0 in a library built before it.
     var read_dict: Int
+    var read_dict_local: Int
     var statistics: Int
     var free: Int
     var version: Int
@@ -55,10 +56,12 @@ struct _Library(Copyable, Movable):
                 "read_parquet could not load " + path + ": " + String(error)
             )
         self.read = Self._entry(library, "dfq_read_parquet_stream")
-        var optional_read = library.get_symbol[NoneType](
-            "dfq_read_parquet_stream_dict"
+        self.read_dict = Self._optional_entry(
+            library, "dfq_read_parquet_stream_dict"
         )
-        self.read_dict = Int(optional_read.value()) if optional_read else 0
+        self.read_dict_local = Self._optional_entry(
+            library, "dfq_read_parquet_stream_dict_local"
+        )
         self.statistics = Self._entry(library, "dfq_row_group_statistics")
         self.free = Self._entry(library, "dfq_free")
         self.version = Self._entry(library, "dfq_arrow_version")
@@ -67,6 +70,11 @@ struct _Library(Copyable, Movable):
         # resolution above still closes the local owner automatically.
         var owner = OwnedPointer(library^)
         self.handle = Int(owner^.unsafe_take_allocation().unsafe_leak())
+
+    @staticmethod
+    def _optional_entry(library: OwnedDLHandle, name: String) -> Int:
+        var symbol = library.get_symbol[NoneType](name)
+        return Int(symbol.value()) if symbol else 0
 
     @staticmethod
     def _entry(library: OwnedDLHandle, name: String) raises -> Int:
