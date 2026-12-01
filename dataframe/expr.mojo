@@ -526,6 +526,13 @@ comptime ELEMENT = ""
 # A struct of the first elements of each list; text holds the SEP-joined
 # field names.
 comptime LIST_TO_STRUCT = 335
+# An array's rows as a list of the same elements (the storage is shared).
+# min_count 1 asks the binder to check `integer` as an element position
+# against the array's width, for arr.get without null_on_oob.
+comptime ARR_TO_LIST = 336
+# A list's rows as an array of width `integer`; a valid row of another
+# length is an error.
+comptime LIST_TO_ARRAY = 337
 
 # Row-wise reductions across expressions (#221): sum_horizontal and the
 # rest. HORIZONTAL's left is its one input, or a tree of HORIZONTAL_ARGS
@@ -806,12 +813,15 @@ def is_window(op: Int) -> Bool:
 
 
 def is_nested_op(op: Int) -> Bool:
-    """Whether op is str.split, a .list operation, or struct field access."""
+    """Whether op is str.split, a .list or .arr operation, or struct field
+    access."""
     return (
         (op >= STR_SPLIT and op <= STRUCT_FIELD)
         or is_list_transform(op)
         or op == STR_EXTRACT_ALL
         or op == STR_EXTRACT_GROUPS
+        or op == ARR_TO_LIST
+        or op == LIST_TO_ARRAY
     )
 
 
@@ -3050,6 +3060,10 @@ struct Expr(Copyable):
         """Operations on list columns."""
         return ListNamespace(self.copy())
 
+    def arr(self) -> ArrNamespace:
+        """Operations on array (fixed-size list) columns."""
+        return ArrNamespace(self.copy())
+
     def implode(self) -> Self:
         """Gather values into one list: per group inside agg, otherwise one
         row holding every value, in input order (nulls included)."""
@@ -4353,6 +4367,12 @@ struct ListNamespace(Copyable):
         for a null list."""
         return self._op(LIST_TO_STRUCT, text=_joined(fields))
 
+    def to_array(self, width: Int) -> Expr:
+        """Each list as an array of `width` elements: the same values with
+        the width fixed by the type. A valid list of another length raises;
+        a null list stays null."""
+        return self._op(LIST_TO_ARRAY, integer=Int64(width))
+
     def explode(
         self, *, empty_as_null: Bool = False, keep_nulls: Bool = True
     ) -> Expr:
@@ -4629,6 +4649,144 @@ def subtree(expr: Expr, root: Int) -> Expr:
             _set_node_children(copied, children)
             nodes.append(copied^)
     return Expr(nodes^, expr._name)
+
+
+@fieldwise_init
+struct ArrNamespace(Copyable):
+    """Expressions on array (fixed-size list) columns: every valid row
+    holds the same number of elements, the type's width. Each operation is
+    the list operation of the same name over the array's rows, so results
+    (types, null handling) match `.list()`. A null array gives a null
+    result."""
+
+    var _expr: Expr
+
+    def _as_list(self, index: Int = 0, check: Bool = False) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        nodes.append(
+            _node(
+                ARR_TO_LIST,
+                len(nodes) - 1,
+                integer=Int64(index),
+                min_count=1 if check else 0,
+            )
+        )
+        return Expr(nodes^, self._expr._name)
+
+    def _list(self) -> ListNamespace:
+        return ListNamespace(self._as_list())
+
+    def to_list(self) -> Expr:
+        """Each array as a list of the same elements."""
+        return self._as_list()
+
+    def len(self) -> Expr:
+        """Elements per array (the width) as Int64; null for a null
+        array."""
+        return self._list().len()
+
+    def get(self, index: Int, *, null_on_oob: Bool = False) -> Expr:
+        """Element at index (negative counts from the end). An index
+        outside the width raises when the expression is bound, unless
+        null_on_oob, which gives null instead."""
+        return ListNamespace(self._as_list(index, not null_on_oob)).get(index)
+
+    def first(self) -> Expr:
+        """The first element; null for a zero-width array."""
+        return self._list().first()
+
+    def last(self) -> Expr:
+        """The last element; null for a zero-width array."""
+        return self._list().last()
+
+    def contains(self, item: Expr) -> Expr:
+        """Whether each array holds the row's value of item; a null item
+        matches a null element."""
+        return self._list().contains(item)
+
+    def contains(self, value: String) -> Expr:
+        return self._list().contains(value)
+
+    def contains(self, value: Bool) -> Expr:
+        return self._list().contains(value)
+
+    def contains(self, value: Int) -> Expr:
+        return self._list().contains(value)
+
+    def contains(self, value: Int64) -> Expr:
+        return self._list().contains(value)
+
+    def contains(self, value: Float64) -> Expr:
+        return self._list().contains(value)
+
+    def count_matches(self, item: Expr) -> Expr:
+        """How many elements equal the row's value of item, as UInt32."""
+        return self._list().count_matches(item)
+
+    def count_matches(self, value: String) -> Expr:
+        return self._list().count_matches(value)
+
+    def join(self, separator: String) -> Expr:
+        """Join a string array's elements, skipping null elements."""
+        return self._list().join(separator)
+
+    def sum(self) -> Expr:
+        """The sum of each array's valid elements (0 when none is valid),
+        widened as Expr.sum widens."""
+        return self._list().sum()
+
+    def min(self) -> Expr:
+        return self._list().min()
+
+    def max(self) -> Expr:
+        return self._list().max()
+
+    def mean(self) -> Expr:
+        return self._list().mean()
+
+    def median(self) -> Expr:
+        return self._list().median()
+
+    def std(self, ddof: Int = 1) -> Expr:
+        return self._list().std(ddof)
+
+    def var(self, ddof: Int = 1) -> Expr:
+        return self._list().var(ddof)
+
+    def any(self) -> Expr:
+        return self._list().any()
+
+    def all(self) -> Expr:
+        return self._list().all()
+
+    def arg_min(self) -> Expr:
+        return self._list().arg_min()
+
+    def arg_max(self) -> Expr:
+        return self._list().arg_max()
+
+    def unique(self, maintain_order: Bool = False) -> Expr:
+        """The distinct elements of each array, as a list (the count
+        varies by row)."""
+        return self._list().unique(maintain_order)
+
+    def n_unique(self) -> Expr:
+        """Distinct elements per array as Int64, a null element counting
+        as one value."""
+        return self._list().n_unique()
+
+    def to_struct(self, fields: List[String]) -> Expr:
+        """A struct with one field per name holding the element at that
+        position."""
+        return self._list().to_struct(fields)
+
+    def explode(
+        self, *, empty_as_null: Bool = False, keep_nulls: Bool = True
+    ) -> Expr:
+        """One row per element; see Expr.explode."""
+        return self._expr.explode(
+            empty_as_null=empty_as_null, keep_nulls=keep_nulls
+        )
 
 
 @fieldwise_init

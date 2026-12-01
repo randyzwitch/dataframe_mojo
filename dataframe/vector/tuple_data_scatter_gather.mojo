@@ -1788,7 +1788,10 @@ def _node_series(
                     for k in range(Int(entries[unsafe_offset=2 * i + 1])):
                         picked.append(start + k)
             child = child.take(picked)
-        return Series(name^, ListColumn(offsets^, child^, packed^))
+        var lists = Series(name^, ListColumn(offsets^, child^, packed^))
+        if lists.dtype() != node.dtype:
+            return lists.with_dtype(node.dtype)
+        return lists^
     var result: Series
     if physical == PHYSICAL_VARCHAR:
         var builder = StringBuilder(length)

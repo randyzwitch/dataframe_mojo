@@ -41,6 +41,10 @@ comptime _LIST = 16
 # are bit-packed, so DType.bool never names a numeric storage type.
 comptime _NO_STORAGE = DType.bool
 comptime _STRUCT = 17
+# A list whose every row holds exactly `_unit` elements (Arrow
+# fixed_size_list). Stored as a list column; the width is a property of the
+# type, so a row of another length is rejected when the type is assigned.
+comptime _ARRAY = 18
 # Binder-only types of untyped numeric literals (`col("x") > 0`) before they
 # adopt the dtype of the operand they meet. Never stored in a column.
 comptime _UNTYPED_INT = 100
@@ -210,7 +214,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     (nanoseconds since midnight), and datetime(unit, time_zone) /
     duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
     holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
-    list(inner) holds a variable number of `inner` values per row, and
+    list(inner) holds a variable number of `inner` values per row,
+    array(inner, width) holds exactly `width` of them in every valid row, and
     struct(names, dtypes) holds one value of each named field per row.
     """
 
@@ -266,6 +271,19 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
         return DataType(_LIST, "L" + inner._encode())
 
     @staticmethod
+    def array(inner: DataType, width: Int) raises -> DataType:
+        """A fixed-size list column: every valid row holds exactly `width`
+        elements of dtype `inner`. It is stored as a list column, so list
+        storage, casts and kernels serve it."""
+        if width < 0:
+            raise Error("array width must not be negative")
+        var dtype = DataType(
+            _ARRAY, "A" + String(width) + ":" + inner._encode()
+        )
+        dtype._unit = width
+        return dtype^
+
+    @staticmethod
     def struct(names: List[String], dtypes: List[DataType]) raises -> DataType:
         """A struct column with one field per name, in order."""
         if len(names) != len(dtypes):
@@ -284,7 +302,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
 
     def _encode(self) -> String:
         """A self-delimiting spec: P<len>:<name> for a flat type,
-        L<inner> for a list, S<n>:(<len>:<name><dtype>)* for a struct."""
+        L<inner> for a list, A<width>:<inner> for an array,
+        S<n>:(<len>:<name><dtype>)* for a struct."""
         if self.is_nested():
             return self._nested.value()[].text
         var name = self.name()
@@ -296,15 +315,31 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     def is_struct(self) -> Bool:
         return self._code == _STRUCT
 
+    def is_array(self) -> Bool:
+        return self._code == _ARRAY
+
+    def is_list_like(self) -> Bool:
+        """A list or an array: a type stored as a list column."""
+        return self._code == _LIST or self._code == _ARRAY
+
     def is_nested(self) -> Bool:
-        return self._code == _LIST or self._code == _STRUCT
+        return (
+            self._code == _LIST or self._code == _STRUCT or self._code == _ARRAY
+        )
+
+    def width(self) -> Int:
+        """An array's number of elements per row (0 for other types)."""
+        return self._unit if self._code == _ARRAY else 0
 
     def inner(self) raises -> DataType:
-        """The element type of a list."""
-        if not self.is_list():
+        """The element type of a list or an array."""
+        if not self.is_list_like():
             raise Error("inner() needs a list dtype, found " + self.name())
+        ref spec = self._nested.value()[].text
         var cursor = 1
-        return _decode(self._nested.value()[].text, cursor)
+        if self._code == _ARRAY:
+            _ = _read_count(spec, cursor)
+        return _decode(spec, cursor)
 
     def field_count(self) -> Int:
         """A struct's number of fields (0 for other types)."""
@@ -666,6 +701,24 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.list(
                 DataType.parse(String(name[byte = 5 : name.byte_length() - 1]))
             )
+        if name.startswith("array[") and name.endswith("]"):
+            # array[<inner>, <width>]: the width follows the last comma, as
+            # the inner name may hold commas of its own.
+            var body = String(name[byte = 6 : name.byte_length() - 1])
+            var comma = body.rfind(",").or_else(-1)
+            if comma < 0:
+                raise Error("Unknown dtype: " + name)
+            var width: Int
+            try:
+                width = Int(
+                    String(body[byte = comma + 1 : body.byte_length()]).strip()
+                )
+            except:
+                raise Error("Unknown dtype: " + name)
+            return DataType.array(
+                DataType.parse(String(String(body[byte=0:comma]).strip())),
+                width,
+            )
         raise Error("Unknown dtype: " + name)
 
     @staticmethod
@@ -770,6 +823,17 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
                 return "list[" + self.inner().name() + "]"
             except:
                 return "list[?]"
+        if self._code == _ARRAY:
+            try:
+                return (
+                    "array["
+                    + self.inner().name()
+                    + ", "
+                    + String(self.width())
+                    + "]"
+                )
+            except:
+                return "array[?]"
         if self._code == _STRUCT:
             var out = String("struct[")
             try:
@@ -806,6 +870,17 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
                 return "list[" + self.inner().short_name() + "]"
             except:
                 return "list[?]"
+        if self._code == _ARRAY:
+            try:
+                return (
+                    "array["
+                    + self.inner().short_name()
+                    + ", "
+                    + String(self.width())
+                    + "]"
+                )
+            except:
+                return "array[?]"
         if self._code == _STRUCT:
             return "struct[" + String(self.field_count()) + "]"
         return self.name()
@@ -855,7 +930,13 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
 
     def physical(self) -> DataType:
         """The storage type: INT64 for temporal types, STRING for binary
-        (the same offsets-and-bytes layout), otherwise self."""
+        (the same offsets-and-bytes layout), list(inner) for an array,
+        otherwise self."""
+        if self._code == _ARRAY:
+            try:
+                return DataType.list(self.inner())
+            except:
+                return self
         if self._code == _NULL:
             return DataType.INT8
         if self.is_temporal():
@@ -977,6 +1058,9 @@ def _decode(spec: String, mut cursor: Int) raises -> DataType:
         return DataType.parse(_read_text(spec, cursor))
     if kind == 76:  # 'L'
         return DataType(_LIST, "L" + _decode(spec, cursor)._encode())
+    if kind == 65:  # 'A'
+        var width = _read_count(spec, cursor)
+        return DataType.array(_decode(spec, cursor), width)
     if kind == 83:  # 'S'
         var start = cursor - 1
         var count = _read_count(spec, cursor)

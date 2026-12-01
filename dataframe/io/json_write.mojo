@@ -139,7 +139,7 @@ def _prepare(mut nodes: List[_Node], series: Series) raises -> Int:
         nodes[index].values = Int(column._data[].unsafe_ptr())
         if len(column._bits[]):
             nodes[index].bits = Int(column._bits[].unsafe_ptr())
-    elif dtype.is_list():
+    elif dtype.is_list_like():
         ref column = series._data[ListColumn]
         nodes[index].kind = 3
         nodes[index].offset = column._offset

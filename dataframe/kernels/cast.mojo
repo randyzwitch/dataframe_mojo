@@ -15,8 +15,10 @@ from dataframe.storage.column import (
     _append_validity,
     _copy_validity,
     _append_validity_bit,
+    _pack_bits,
     SCALAR_DTYPES,
 )
+from dataframe.storage.nested import ListColumn
 from dataframe.storage.string import StringColumn, StringBuilder
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.text.parse import parse_bool, parse_float64, parse_integer
@@ -2138,17 +2140,86 @@ def _cast_decimal_chunks(
     return None
 
 
+def cast_list_like(
+    input: Series, target: DataType, strict: Bool, mask: List[Bool]
+) raises -> Series:
+    """A list or array column as another list or array type. Elements are
+    cast to the target's element type. An array target fixes every row's
+    length, so a valid row of another length raises; a null row stays null.
+    Rows outside a nonempty mask become null and are not checked."""
+    var whole = input.rechunk() if input.is_chunked() else input.copy()
+    var lists = whole.list_column()
+    var n = len(lists)
+    var valid = lists.validity()
+    var hidden = False
+    if len(mask) == n:
+        for i in range(n):
+            if valid[i] and not mask[i]:
+                valid[i] = False
+                hidden = True
+    if target.is_array():
+        var width = target.width()
+        for i in range(n):
+            if valid[i] and lists.element_count(i) != width:
+                raise Error(
+                    "cannot cast "
+                    + input.dtype().name()
+                    + " to "
+                    + target.name()
+                    + ": not all elements have the specified width "
+                    + String(width)
+                    + " (row "
+                    + String(i)
+                    + " has "
+                    + String(lists.element_count(i))
+                    + ")"
+                )
+    var inner = target.inner()
+    if lists.child().dtype() == inner and not hidden:
+        # Same elements: only the logical type changes, sharing storage.
+        return whole.with_dtype(target)
+    # Rebuild over this window's child rows, casting only the elements of
+    # valid rows: payload beneath a null row is never read.
+    var start = lists._start(0) if n > 0 else 0
+    var offsets = List[Int64](capacity=n + 1)
+    offsets.append(0)
+    var total = 0
+    for i in range(n):
+        total += lists._physical_count(i)
+        offsets.append(Int64(total))
+    var child = lists.child().slice(start, total)
+    if child.dtype() != inner:
+        var observed = List[Bool](length=total, fill=False)
+        for i in range(n):
+            if valid[i]:
+                for k in range(Int(offsets[i]), Int(offsets[i + 1])):
+                    observed[k] = True
+        child = cast_series(child, inner, strict, 0, observed)
+    var bits = List[UInt8]()
+    for ok in valid:
+        if not ok:
+            bits = _pack_bits(valid)
+            break
+    var result = Series(
+        whole.name(), ListColumn(offsets^, child.renamed("item"), bits^)
+    )
+    return result.with_dtype(target) if target.is_array() else result^
+
+
 def cast_series(
     input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
 ) raises -> Series:
     """Convert every valid, observed row; others become null."""
+    if input.dtype().is_list_like() and target.is_list_like():
+        return cast_list_like(input, target, strict, mask)
     if input.dtype().is_nested() or target.is_nested():
         raise Error(
             "cannot cast "
             + input.dtype().name()
             + " to "
             + target.name()
-            + ": list and struct casts are not supported yet"
+            + ": struct casts are not supported yet, and lists and arrays"
+            + " cast only to lists and arrays"
         )
     var source = _dtype(input)
     if source.is_geometry() or target.is_geometry():

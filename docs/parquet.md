@@ -50,6 +50,10 @@ widths, strings, booleans, dates, timestamp/duration units, time, and nested
 list/struct fields. Nulls and empty typed frames are preserved. Other readers
 that ignore Arrow schema metadata may expose durations as their physical
 integer representation. Binary columns write as `large_binary`. Timestamp zones cannot be restored after a read that discarded them.
+Array (fixed-size list) columns from other writers read as arrays; arrays
+write as lists of the same elements, since the bundled Arrow 24 writer cannot
+write a null fixed-size row between valid ones, and read back as lists
+(`list().to_array(width)` restores the type).
 
 The writer resolves `dfq_write_parquet` only when called. Reader-only use can
 still load a library with the existing read ABI; rebuild an older library

@@ -7,6 +7,8 @@ from dataframe.storage.column import Column, _append_validity
 from dataframe.checked import wide_add
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.expr import (
+    ARR_TO_LIST,
+    LIST_TO_ARRAY,
     LIST_CONTAINS,
     LIST_GET,
     LIST_JOIN,
@@ -46,7 +48,17 @@ def nested_op(
     compiled: Optional[Regex] = None,
 ) raises -> Series:
     from dataframe.storage.nested_merge import _child
+    from dataframe.kernels.cast import cast_list_like
 
+    if node.op == ARR_TO_LIST:
+        return input.with_dtype(input_dtype.physical())
+    if node.op == LIST_TO_ARRAY:
+        return cast_list_like(
+            input,
+            DataType.array(input_dtype.inner(), Int(node.integer)),
+            True,
+            List[Bool](),
+        )
     if input.is_chunked():
         if node.op == LIST_LEN:
             return _chunked_list_len(input)

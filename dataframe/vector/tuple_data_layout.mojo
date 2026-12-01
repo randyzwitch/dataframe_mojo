@@ -56,7 +56,7 @@ def constant_size(physical: Int) -> Bool:
 def physical_of_dtype(dtype: DataType) raises -> Int:
     """The physical type of a column of `dtype` in a row: its storage for
     numeric, decimal and temporal types."""
-    if dtype.is_list():
+    if dtype.is_list_like():
         return PHYSICAL_LIST
     if dtype.is_struct():
         return PHYSICAL_STRUCT
