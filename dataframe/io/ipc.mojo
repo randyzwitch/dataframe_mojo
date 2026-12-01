@@ -11,6 +11,7 @@ from std.collections import Optional
 from std.memory import Pointer
 from ..frame import DataFrame, Field, concat, _shared_dictionaries
 from ..series import Series
+from ..dtype import DataType
 from dataframe.storage.nested import (
     ListColumn,
     StructColumn,
@@ -205,7 +206,7 @@ def _align_children(parts: List[Series]) raises -> List[Series]:
             result.append(frame._columns[0].copy())
         return result^
     var result = List[Series]()
-    if parts[0].dtype().is_list():
+    if parts[0].dtype().is_list_like():
         var children = List[Series]()
         for part in parts:
             children.append(part._data[ListColumn].child())
@@ -214,6 +215,10 @@ def _align_children(parts: List[Series]) raises -> List[Series]:
             var column = parts[i]._data[ListColumn].copy()
             column._child = _hold(aligned[i].copy())
             var updated = Series(parts[i].name(), column^)
+            if parts[i].dtype().is_array():
+                updated = updated.with_dtype(
+                    DataType.array(aligned[i].dtype(), parts[i].dtype().width())
+                )
             updated._field_metadata = parts[i]._field_metadata
             result.append(updated^)
     elif parts[0].dtype().is_struct():

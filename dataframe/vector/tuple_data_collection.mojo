@@ -339,7 +339,7 @@ def _initialize_format(
         formats[index].children = children.copy()
         for i in range(len(fields)):
             _initialize_format(formats, first + i, fields[i])
-    elif dtype.is_list():
+    elif dtype.is_list_like():
         var inner = dtype.inner()
         var child = len(formats)
         formats.append(TupleDataVectorFormat(physical_of_dtype(inner)))

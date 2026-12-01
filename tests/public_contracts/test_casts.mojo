@@ -414,7 +414,13 @@ def test_temporal_units_and_nested_cast_rejections_preserve_contracts() raises:
         for candidate in [value.copy(), value.slice(0, 0)]:
             with assert_raises():
                 _ = candidate.cast(DataType.STRING)
-            with assert_raises():
-                _ = candidate.cast(candidate.dtype(), strict=False)
+            if candidate.dtype().is_list():
+                # A list casts to its own type (and to arrays); a struct
+                # does not cast yet.
+                var same = candidate.cast(candidate.dtype(), strict=False)
+                assert_true(same.equals(candidate))
+            else:
+                with assert_raises():
+                    _ = candidate.cast(candidate.dtype(), strict=False)
     with assert_raises():
         _ = Series("x", Column[Int64]([1])).cast(DataType.list(DataType.INT64))

@@ -428,6 +428,8 @@ def _format(dtype: DataType) raises -> String:
         return "ttn"
     if dtype.is_list():
         return "+L"
+    if dtype.is_array():
+        return "+w:" + String(dtype.width())
     if dtype.is_struct():
         return "+s"
     var unit = String(dtype.unit()[byte=0])
@@ -445,7 +447,7 @@ def _fill_schema(mut schema: ArrowSchema, series: Series) raises:
     # export uses StringColumn.to_large_utf8() until that complete ABI lands.
     var state = _SchemaState(_format(series.dtype()), series.name())
     var dtype = series.dtype()
-    if dtype.is_list():
+    if dtype.is_list_like():
         var child = _leak(ArrowSchema())
         _fill_schema(
             _at[ArrowSchema](child)[],
@@ -539,6 +541,26 @@ def _fill_array(
             Int(column.unsafe_validity()) if len(column._bits[]) != 0 else 0
         )
         state.buffers.append(Int(column._data[].unsafe_ptr()))
+    elif dtype.is_array():
+        # fixed_size_list: no offsets; row i's elements are child rows
+        # [i * width, (i + 1) * width), a null row's included.
+        ref column = kept._data[ListColumn]
+        array.offset = 0
+        state.owned.append(
+            _copy_validity(column._bits[], column._offset, length)
+        )
+        state.buffers.append(
+            Int(state.owned[0].unsafe_ptr()) if len(state.owned[0]) else 0
+        )
+        var child = _leak(ArrowArray())
+        _fill_array(
+            _at[ArrowArray](child)[],
+            _array_child(column, dtype.width()),
+            releases,
+        )
+        state.children.append(child)
+        array.n_children = 1
+        array.children = Int(state.children.unsafe_ptr())
     elif kept._data.isa[ListColumn]():
         # large_list: shared Int64 offsets (absolute into the child) plus
         # the whole child exported as one child array; the window is the
@@ -639,6 +661,33 @@ def _fill_array(
     array.buffers = Int(state.buffers.unsafe_ptr()) if len(state.buffers) else 0
     array.private_data = _leak(state^)
     array.release = _array_release_address()
+
+
+def _array_child(column: ListColumn, width: Int) raises -> Series:
+    """The child rows of an array column laid out as Arrow's
+    fixed_size_list needs them: `width` per row, and null elements beneath
+    a null row. What a null row stores is never visible, so it is not
+    exported; a consumer sees nulls there rather than stale values."""
+    var n = len(column)
+    var start = column._start(0) if n > 0 else 0
+    var regular = True
+    for i in range(n):
+        if (
+            column._start(i) != start + i * width
+            or column._physical_count(i) != width
+            or not column._valid(i)
+        ):
+            regular = False
+            break
+    if regular:
+        return column.child().slice(start, n * width)
+    var rows = List[Int](capacity=n * width)
+    for i in range(n):
+        var at = column._start(i)
+        var stored = column._valid(i) and column._physical_count(i) == width
+        for k in range(width):
+            rows.append(at + k if stored else -1)
+    return column.child().take_or_null(rows)
 
 
 def export_arrow_series(
@@ -957,9 +1006,8 @@ def _import_storage(
         raise Error("Arrow array length and offset are invalid")
 
     var required_buffers = (
-        0 if format
-        == "n" else 1 if format
-        == "+s" else 3 if format
+        0 if format == "n" else 1 if format == "+s"
+        or format.startswith("+w:") else 3 if format
         in ["u", "U", "z", "Z", "vu", "vz"] else 2
     )
     if (required_buffers > 0 and array.buffers == 0) or array.n_buffers < Int64(
@@ -1188,6 +1236,35 @@ def _import_storage(
             name,
             ListColumn(offsets^, child.slice(first, last - first), bits^),
         )
+    if format.startswith("+w:"):
+        # fixed_size_list: row i's elements are child rows
+        # [i * width, (i + 1) * width), counted from the array's offset.
+        var width: Int
+        try:
+            width = Int(String(format[byte = 3 : format.byte_length()]))
+        except:
+            raise Error("Invalid Arrow fixed-size list format " + format)
+        if width < 0:
+            raise Error("Invalid Arrow fixed-size list format " + format)
+        if array.n_children != 1 or schema.n_children != 1:
+            raise Error("Arrow list array must have one child: " + name)
+        var child_array = _at[ArrowArray](_at[Int](array.children)[])
+        var child_schema = _at[ArrowSchema](_at[Int](schema.children)[])
+        var child = _import_child(child_array[], child_schema[], owner)
+        if len(child) < (offset + length) * width:
+            raise Error("Arrow fixed-size list child is too short: " + name)
+        var offsets = List[Int64](capacity=length + 1)
+        for i in range(length + 1):
+            offsets.append(Int64(i * width))
+        var dtype = DataType.array(child.dtype(), width)
+        return Series(
+            name,
+            ListColumn(
+                offsets^,
+                child.slice(offset * width, length * width),
+                bits^,
+            ),
+        ).with_dtype(dtype)
     if format == "+s":
         if array.n_children != schema.n_children:
             raise Error("Arrow struct children counts differ: " + name)

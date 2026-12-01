@@ -218,7 +218,7 @@ def geoparquet_metadata(
 def _contains_geometry(dtype: DataType) raises -> Bool:
     if dtype.is_geometry():
         return True
-    if dtype.is_list():
+    if dtype.is_list_like():
         return _contains_geometry(dtype.inner())
     if dtype.is_struct():
         for child in dtype.field_dtypes():

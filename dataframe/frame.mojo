@@ -1266,7 +1266,7 @@ struct DataFrame(Copyable, Sized, Writable):
             for p in positions:
                 if p == index:
                     raise Error("explode: column listed twice: " + name)
-            if not self._columns[index].dtype().is_list():
+            if not self._columns[index].dtype().is_list_like():
                 raise Error(
                     "explode needs list columns; "
                     + name

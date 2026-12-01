@@ -1097,6 +1097,20 @@ type; `join(separator)` joins a string list, skipping null elements; `sum`,
 integers to Int64, `mean` is Float64, and an empty or all-null list gives
 null except for `sum`, which gives 0). A null list gives a null result.
 
+`DataType.array(inner, width)` is a list whose every valid row holds exactly
+`width` elements (`array[int64, 3]`, shown as `array[i64, 3]`); a null row is
+null as a whole. It is stored as a list column, so it shares the list kernels.
+`cast` converts between lists and arrays (and their element types); casting
+to an array raises when a valid row has another length, and
+`list().to_array(width)` is the same conversion. The `.arr()` namespace takes
+the `.list()` methods over the array's rows, with the same result types:
+`len`, `get`, `first`, `last`, `contains`, `count_matches`, `join`, `sum`,
+`min`, `max`, `mean`, `median`, `std`, `var`, `any`, `all`, `arg_min`,
+`arg_max`, `unique` and `n_unique` (as lists or counts), `to_struct`,
+`explode` and `to_list`. `arr().get(i)` raises when `i` is outside the width
+unless `null_on_oob=True`. The `.list()` methods raise on an array column;
+take `arr().to_list()` first.
+
 `col(s).field(name)` reads one field of a struct column; rows where the
 struct itself is null are null. `DataFrame.pack_struct(name, columns)` builds
 a struct column from existing columns and `unnest(name)` puts its fields back
@@ -1121,7 +1135,8 @@ per list element and repeat the other columns; an empty or null list gives
 one row holding null, and several columns explode together only when every
 row has the same element count in each.
 
-Nested columns cannot yet be sort keys, be cast, be reduced (other than
+Nested columns cannot yet be sort keys, be cast (other than lists and
+arrays to each other), be reduced (other than
 `implode`), be used in `when`/`then`, or be written to CSV; each raises an
 error that says so.
 

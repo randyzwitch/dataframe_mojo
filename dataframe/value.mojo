@@ -100,7 +100,7 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
 
     def list(self) raises -> Series:
         """A list value's elements."""
-        if not self._dtype.is_list():
+        if not self._dtype.is_list_like():
             raise Error("Expected a list value, found " + self._dtype.name())
         if not self._valid:
             raise Error("Cannot read a null value")
@@ -263,7 +263,7 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
             writer.write(_wkb_display(self._binary_span()))
         elif self._dtype._is_bytes():
             writer.write(escape_bytes(self._binary_span()))
-        elif self._dtype.is_list():
+        elif self._dtype.is_list_like():
             writer.write("[")
             try:
                 var items = self.list()

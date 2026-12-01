@@ -256,6 +256,8 @@ from .expr import (
     is_list_set,
     LIST_EVAL,
     LIST_TO_STRUCT,
+    ARR_TO_LIST,
+    LIST_TO_ARRAY,
     EXPR_EXPLODE,
     LIST_EVAL_AGG,
     LIST_EVAL_FILTER,
@@ -1875,7 +1877,7 @@ def _bind(
                     raise Error("Expression gather requires integer indices")
                 has_aggregate = has_aggregate or aggregated[node.right]
             elif node.op == EXPR_EXPLODE:
-                if not dtype.is_list():
+                if not dtype.is_list_like():
                     raise Error(
                         "explode requires a list expression, found "
                         + dtype.name()
@@ -2031,7 +2033,7 @@ def _bind(
             ):
                 # Compare struct fields in sequence to obtain a lexicographic
                 # multi-column rank.
-                if input.is_list():
+                if input.is_list_like():
                     raise Error(
                         op_name(node.op) + " does not support list values"
                     )
@@ -2620,6 +2622,30 @@ def _bind(
                     dtype = DataType.list(list_diff_inner(input.inner()))
                 else:
                     dtype = input
+            elif node.op == ARR_TO_LIST:
+                if not input.is_array():
+                    raise Error(
+                        "arr operations require an array expression, found "
+                        + input.name()
+                    )
+                if node.min_count == 1:
+                    var width = input.width()
+                    var at = Int(node.integer)
+                    if at < -width or at >= width:
+                        raise Error(
+                            "get index "
+                            + String(at)
+                            + " is out of bounds for array of width "
+                            + String(width)
+                        )
+                dtype = input.physical()
+            elif node.op == LIST_TO_ARRAY:
+                if not input.is_list():
+                    raise Error(
+                        "list.to_array requires a list expression, found "
+                        + input.name()
+                    )
+                dtype = DataType.array(input.inner(), Int(node.integer))
             elif node.op == STRUCT_FIELD:
                 if not input.is_struct():
                     raise Error(

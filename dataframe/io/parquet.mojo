@@ -43,6 +43,7 @@ retained for process lifetime so exported callbacks remain callable.
 """
 from .file_sources import has_pattern, resolve_paths
 from .dataset_options import DatasetOptions, DatasetSpec
+from .parquet_writer import _parquet_lists
 from .native_library import (
     PARQUET_LIBRARY_ENV,
     _Library,
@@ -209,7 +210,7 @@ def _write_parquet(
     var writer = _Library._symbol(library.handle, "dfq_write_parquet")
     var array = ArrowArray()
     var schema = ArrowSchema()
-    export_arrow(frame, array, schema)
+    export_arrow(_parquet_lists(frame), array, schema)
     try:
         if geo != "":
             _set_metadata(schema, ["geo"], [geo])

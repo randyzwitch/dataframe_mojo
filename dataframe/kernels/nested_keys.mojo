@@ -86,7 +86,7 @@ struct _Readers(Movable):
         self.nodes.append(_Reader(0, 0, 0, 0, 0, 0, List[Int]()))
         var dtype = series.dtype()
         var node = _Reader(0, 0, 0, 0, 0, 0, List[Int]())
-        if dtype.is_list():
+        if dtype.is_list_like():
             var lists = series.list_column()
             node.kind = _LIST
             if len(lists._bits[]) > 0:
@@ -271,7 +271,7 @@ def nested_key_supported(dtype: DataType) -> Bool:
     however deep, is a number, a Boolean, a string or binary, or one of
     the types stored as those (dates, times, decimals, categoricals)."""
     try:
-        if dtype.is_list():
+        if dtype.is_list_like():
             return _leaf_supported(dtype.inner())
         if dtype.is_struct():
             for field in dtype.field_dtypes():
@@ -370,7 +370,7 @@ struct _Builders(Movable):
     def _add(mut self, template: Series) raises -> Int:
         var at = len(self.nodes)
         var dtype = template.dtype()
-        if dtype.is_list():
+        if dtype.is_list_like():
             var column = (
                 template.rechunk() if template.is_chunked() else template.copy()
             )

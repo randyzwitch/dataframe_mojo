@@ -545,6 +545,26 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).list().max()
     if op == "list.first":
         return ea(t, i, 1).list().first()
+    if op == "arr.len":
+        return ea(t, i, 1).arr().len()
+    if op == "arr.sum":
+        return ea(t, i, 1).arr().sum()
+    if op == "arr.min":
+        return ea(t, i, 1).arr().min()
+    if op == "arr.max":
+        return ea(t, i, 1).arr().max()
+    if op == "arr.first":
+        return ea(t, i, 1).arr().first()
+    if op == "arr.last":
+        return ea(t, i, 1).arr().last()
+    if op == "arr.n_unique":
+        return ea(t, i, 1).arr().n_unique()
+    if op == "arr.to_list":
+        return ea(t, i, 1).arr().to_list()
+    if op == "arr.get":
+        return ea(t, i, 1).arr().get(t.int(t.kid(i, 2)), null_on_oob=True)
+    if op == "arr.contains":
+        return ea(t, i, 1).arr().contains(lit(Int64(t.int(t.kid(i, 2)))))
     if op == "interpolate":
         return ea(t, i, 1).interpolate(t.text(t.kid(i, 2)))
     if op == "interpolate_by":

@@ -85,6 +85,53 @@ The angle of the point (x, y) in radians, in [-pi, pi], as Float64, or Float32 w
 def arctan2(y: Expr, x: Expr) -> Expr
 ```
 
+## `ArrNamespace`
+
+Expressions on array (fixed-size list) columns: every valid row holds the same number of elements, the type's width. Each operation is the list operation of the same name over the array's rows, so results (types, null handling) match `.list()`. A null array gives a null result.
+
+- `def to_list(self) -> Expr`
+  Each array as a list of the same elements.
+- `def len(self) -> Expr`
+  Elements per array (the width) as Int64; null for a null array.
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Expr`
+  Element at index (negative counts from the end). An index outside the width raises when the expression is bound, unless null_on_oob, which gives null instead.
+- `def first(self) -> Expr`
+  The first element; null for a zero-width array.
+- `def last(self) -> Expr`
+  The last element; null for a zero-width array.
+- `def contains(self, item: Expr) -> Expr`
+  Whether each array holds the row's value of item; a null item matches a null element.
+- `def contains(self, value: Bool) -> Expr`
+- `def contains(self, value: Float64) -> Expr`
+- `def contains(self, value: Int) -> Expr`
+- `def contains(self, value: Int64) -> Expr`
+- `def contains(self, value: String) -> Expr`
+- `def count_matches(self, item: Expr) -> Expr`
+  How many elements equal the row's value of item, as UInt32.
+- `def count_matches(self, value: String) -> Expr`
+- `def join(self, separator: String) -> Expr`
+  Join a string array's elements, skipping null elements.
+- `def sum(self) -> Expr`
+  The sum of each array's valid elements (0 when none is valid), widened as Expr.sum widens.
+- `def min(self) -> Expr`
+- `def max(self) -> Expr`
+- `def mean(self) -> Expr`
+- `def median(self) -> Expr`
+- `def std(self, ddof: Int = Int(1)) -> Expr`
+- `def var(self, ddof: Int = Int(1)) -> Expr`
+- `def any(self) -> Expr`
+- `def all(self) -> Expr`
+- `def arg_min(self) -> Expr`
+- `def arg_max(self) -> Expr`
+- `def unique(self, maintain_order: Bool = False) -> Expr`
+  The distinct elements of each array, as a list (the count varies by row).
+- `def n_unique(self) -> Expr`
+  Distinct elements per array as Int64, a null element counting as one value.
+- `def to_struct(self, fields: List[String]) -> Expr`
+  A struct with one field per name holding the element at that position.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Expr`
+  One row per element; see Expr.explode.
+
 ## `ArrowArray`
 
 `struct ArrowArray` from the C Data Interface (80 bytes).
@@ -631,7 +678,8 @@ UINT64, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days 
 (nanoseconds since midnight), and datetime(unit, time_zone) /
 duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
 holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
-list(inner) holds a variable number of `inner` values per row, and
+list(inner) holds a variable number of `inner` values per row,
+array(inner, width) holds exactly `width` of them in every valid row, and
 struct(names, dtypes) holds one value of each named field per row.
 
 - `def __init__(out self, code: Int, unit: Int)`
@@ -644,13 +692,20 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def __ne__(self, other: Self) -> Bool`
 - `def list(inner) -> Self`
   A list column whose elements have dtype `inner`.
+- `def array(inner, width: Int) -> Self`
+  A fixed-size list column: every valid row holds exactly `width` elements of dtype `inner`. It is stored as a list column, so list storage, casts and kernels serve it.
 - `def struct(names: List[String], dtypes: List[Self]) -> Self`
   A struct column with one field per name, in order.
 - `def is_list(self) -> Bool`
 - `def is_struct(self) -> Bool`
+- `def is_array(self) -> Bool`
+- `def is_list_like(self) -> Bool`
+  A list or an array: a type stored as a list column.
 - `def is_nested(self) -> Bool`
+- `def width(self) -> Int`
+  An array's number of elements per row (0 for other types).
 - `def inner(self) -> Self`
-  The element type of a list.
+  The element type of a list or an array.
 - `def field_count(self) -> Int`
   A struct's number of fields (0 for other types).
 - `def field_names(self) -> List[String]`
@@ -719,7 +774,7 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def is_time(self) -> Bool`
 - `def is_binary(self) -> Bool`
 - `def physical(self) -> Self`
-  The storage type: INT64 for temporal types, STRING for binary (the same offsets-and-bytes layout), otherwise self.
+  The storage type: INT64 for temporal types, STRING for binary (the same offsets-and-bytes layout), list(inner) for an array, otherwise self.
 - `def is_numeric(self) -> Bool`
 - `def is_integer(self) -> Bool`
 - `def is_float(self) -> Bool`
@@ -1268,6 +1323,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def over(self, partition_by: String, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
 - `def list(self) -> ListNamespace`
   Operations on list columns.
+- `def arr(self) -> ArrNamespace`
+  Operations on array (fixed-size list) columns.
 - `def implode(self) -> Self`
   Gather values into one list: per group inside agg, otherwise one row holding every value, in input order (nulls included).
 - `def field(self, name: String) -> Self`
@@ -1824,6 +1881,8 @@ Expressions on list columns. A null list gives a null result.
   Like eval, but an aggregation gives its value itself rather than a one-element list.
 - `def to_struct(self, fields: List[String]) -> Expr`
   A struct with one field per name holding each list's element at that position; null where the list is shorter, and a null struct for a null list.
+- `def to_array(self, width: Int) -> Expr`
+  Each list as an array of `width` elements: the same values with the width fixed by the type. A valid list of another length raises; a null list stays null.
 - `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Expr`
   One row per element; see Expr.explode.
 - `def set_union(self, other: Expr) -> Expr`
