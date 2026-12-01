@@ -72,6 +72,7 @@ structural: nulls equal nulls of the same dtype and NaN equals NaN.
 - `def uint32(self) -> UInt32`
 - `def uint64(self) -> UInt64`
 - `def float32(self) -> Float32`
+- `def float16(self) -> Float16`
 - `def int128(self) -> Int128`
 - `def bool(self) -> Bool`
 - `def string(self) -> String`
@@ -674,7 +675,7 @@ Own equal-length, uniquely named columns; transformations copy storage.
 A logical column type.
 
 Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
-UINT64, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+UINT64, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
 (nanoseconds since midnight), and datetime(unit, time_zone) /
 duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
 holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -1030,7 +1031,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def log(self) -> Self`
   Natural logarithm.
 - `def log(self, base: Float64) -> Self`
-  Logarithm to `base`: ln(x) / ln(base), with log10 and log2 exact at powers of their base. Float64, or Float32 for Float32 input; log(0) is -inf and negative input NaN, as in IEEE.
+  Logarithm to `base`: ln(x) / ln(base), with log10 and log2 exact at powers of their base. Float64, or the input's type for Float32 and Float16 input; log(0) is -inf and negative input NaN, as in IEEE.
 - `def log10(self) -> Self`
   Base-10 logarithm; see log(base).
 - `def log1p(self) -> Self`
@@ -1042,7 +1043,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def truncate(self) -> Self`
   Round toward zero, keeping the input's type; integers are unchanged.
 - `def sin(self) -> Self`
-  Sine of radians, as Float64 (Float32 for Float32 input).
+  Sine of radians, as Float64 (Float32 and Float16 keep their type).
 - `def cos(self) -> Self`
   Cosine of radians; see sin.
 - `def tan(self) -> Self`
@@ -1290,7 +1291,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def rolling_quantile_by(self, by: String, window_size: String, quantile: Float64, interpolation: String = "nearest", closed: String = "right", min_samples: Int = Int(1)) -> Self`
   Rolling quantile over a Date/Datetime duration window (any row order); interpolation and types as in rolling_quantile.
 - `def ewm_mean(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
-  Exponentially weighted mean. Give exactly one of com (alpha = 1 / (1 + com)), span (2 / (span + 1)), half_life (1 - exp(-ln 2 / half_life)) or alpha. adjust weighs the values as an infinite series cut at the first one; without it each new value enters with weight alpha. A null row stays null and, unless ignore_nulls, ages the earlier values one step; rows before min_samples values are null. Float64 (Float32 stays Float32).
+  Exponentially weighted mean. Give exactly one of com (alpha = 1 / (1 + com)), span (2 / (span + 1)), half_life (1 - exp(-ln 2 / half_life)) or alpha. adjust weighs the values as an infinite series cut at the first one; without it each new value enters with weight alpha. A null row stays null and, unless ignore_nulls, ages the earlier values one step; rows before min_samples values are null. Float64 (Float32 and Float16 keep their type).
 - `def ewm_var(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
   Exponentially weighted variance (see ewm_mean); without bias it is corrected by the weights' effective sample size, and null until that correction is defined.
 - `def ewm_std(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
@@ -1342,7 +1343,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def max(self) -> Self`
   Largest non-null value. NaN is skipped, so it is the maximum only when every valid value is NaN.
 - `def mean(self) -> Self`
-  Arithmetic mean of non-null values as Float64; null when empty. A Bool's mean is the share of true values.
+  Arithmetic mean of non-null values as Float64 (Float16 stays Float16, computed in Float64 and rounded once); null when empty. A Bool's mean is the share of true values.
 - `def first(self, *, ignore_nulls: Bool = False) -> Self`
   First value, optionally skipping nulls; null for an empty selection.
 - `def last(self, *, ignore_nulls: Bool = False) -> Self`
@@ -1350,13 +1351,13 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def n_unique(self, *, ignore_nulls: Bool = False) -> Self`
   Distinct values, counting null once unless ignore_nulls=True.
 - `def std(self, ddof: Int = Int(1)) -> Self`
-  Standard deviation; null when fewer than ddof + 1 values.
+  Standard deviation; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def var(self, ddof: Int = Int(1)) -> Self`
-  Variance; null when fewer than ddof + 1 values.
+  Variance; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def median(self) -> Self`
-  The median of the valid values: Float32 for a Float32 input, Float64 for other numbers.
+  The median of the valid values: Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> Self`
-  Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 for a Float32 input, Float64 for other numbers.
+  Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
 - `def sum(self, min_count: Int = Int(0)) -> Self`
@@ -1935,6 +1936,10 @@ def lit(value: Bool) -> Expr
 ```
 
 ```mojo
+def lit(value: Float16) -> Expr
+```
+
+```mojo
 def lit(value: Float32) -> Expr
 ```
 
@@ -2393,6 +2398,7 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def uint32(self) -> Column[UInt32]`
 - `def uint64(self) -> Column[UInt64]`
 - `def float32(self) -> Column[Float32]`
+- `def float16(self) -> Column[Float16]`
 - `def bool(self) -> BoolColumn`
   Return an owned typed copy, raising on a dtype mismatch.
 - `def string(self) -> StringColumn`

@@ -192,6 +192,7 @@ comptime _Buffers = Variant[
     _NumericBuffer[DType.uint64],
     _NumericBuffer[DType.float32],
     _NumericBuffer[DType.int128],
+    _NumericBuffer[DType.float16],
     _BoolBuffer,
     _Utf8Buffer[False],
     _Utf8Buffer[True],
@@ -336,7 +337,8 @@ struct _CsvColumnBuffer(Movable):
                         self.storage[_NumericBuffer[D]].append(
                             parse_csv_float32(text).cast[D](), True
                         )
-                    elif D == DType.float64:
+                    elif D == DType.float64 or D == DType.float16:
+                        # Float16 rounds the Float64 reading once.
                         self.storage[_NumericBuffer[D]].append(
                             parse_csv_float64(text).cast[D](), True
                         )
@@ -400,7 +402,7 @@ struct _CsvColumnBuffer(Movable):
                                 self.storage[_NumericBuffer[D]].append(
                                     parse_csv_float32(text).cast[D](), True
                                 )
-                            elif D == DType.float64:
+                            elif D == DType.float64 or D == DType.float16:
                                 self.storage[_NumericBuffer[D]].append(
                                     parse_csv_float64(text).cast[D](), True
                                 )

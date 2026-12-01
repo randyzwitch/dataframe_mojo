@@ -59,7 +59,19 @@ def ewm_frames(
 ) raises -> Series:
     """The exponentially weighted `kind` of `input` within each partition
     (row ranges at `starts`). Float32 is computed and returned as Float32,
-    other numbers as Float64."""
+    other numbers as Float64. Float16 is computed in Float64 and rounded
+    once to Float16."""
+    if input.dtype() == DataType.FLOAT16:
+        return ewm_frames(
+            input.cast(DataType.FLOAT64),
+            starts,
+            kind,
+            alpha,
+            adjust,
+            bias,
+            min_samples,
+            ignore_nulls,
+        ).cast(DataType.FLOAT16)
     if input.dtype() == DataType.FLOAT32:
         var narrow = input.rechunk()
         return _ewm[DType.float32](
@@ -191,7 +203,17 @@ def ewm_by_frames(
     the rows themselves when `visit` is empty), in time order; `times`
     and `half_life` share a unit. A row whose value or time is null stays
     null and leaves the state as it is. Float32 is computed and returned
-    as Float32, other numbers as Float64."""
+    as Float32, other numbers as Float64. Float16 is computed in Float64 and
+    rounded once to Float16."""
+    if input.dtype() == DataType.FLOAT16:
+        return ewm_by_frames(
+            input.cast(DataType.FLOAT64),
+            times,
+            starts,
+            visit,
+            half_life,
+            mean,
+        ).cast(DataType.FLOAT16)
     if input.dtype() == DataType.FLOAT32:
         var narrow = input.rechunk()
         return _ewm_by[DType.float32](

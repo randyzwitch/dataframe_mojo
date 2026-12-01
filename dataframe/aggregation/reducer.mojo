@@ -951,12 +951,37 @@ def _select(mut values: List[Float64], k: Int):
         data[unsafe_offset=j] = x
 
 
+def half_output(var result: Series, op: Int, input: DataType) raises -> Series:
+    """A statistic of a Float16 column as Float16. Float16 is a storage
+    format: sums, means and moments accumulate in Float64, where 10 bits of
+    mantissa would lose most of the digits, and the finished value is
+    rounded once to the column's type, so a total above 65504 becomes
+    infinity. Reductions that pick a value (min, max, first) and those of
+    other types are unchanged."""
+    if (
+        input == DataType.FLOAT16
+        and (
+            op == SUM
+            or op == MEAN
+            or op == STD
+            or op == VAR
+            or op == MEDIAN
+            or op == QUANTILE
+            or op == PRODUCT
+        )
+        and result.dtype().is_float()
+        and result.dtype() != DataType.FLOAT16
+    ):
+        return result.cast(DataType.FLOAT16)
+    return result^
+
+
 def quantile_output(var result: Series, input: DataType) raises -> Series:
     """A median or quantile, computed in Float64, as its result type:
     Float32 for a Float32 input (it lies among or between Float32 values),
-    Float64 otherwise."""
-    if input == DataType.FLOAT32:
-        return result.cast(DataType.FLOAT32)
+    Float16 for a Float16 input (rounded once), Float64 otherwise."""
+    if input == DataType.FLOAT32 or input == DataType.FLOAT16:
+        return result.cast(input)
     return result^
 
 
@@ -1129,6 +1154,7 @@ comptime _VECTOR_NUMBERS = [
     DType.uint64,
     DType.float32,
     DType.int128,
+    DType.float16,
 ]
 
 
@@ -3045,6 +3071,9 @@ struct Reducer(Movable):
         self.group_count = count
 
     def finish(self) raises -> Series:
+        return half_output(self._finish_states(), self.op, self.logical)
+
+    def _finish_states(self) raises -> Series:
         if self.finished:
             return self.finished.value().copy()
         if self.op == EXPR_MAX_BY or self.op == EXPR_MIN_BY:
@@ -3113,11 +3142,10 @@ struct Reducer(Movable):
                 for value in self.int_products:
                     signed.append(value.cast[DType.int64]())
                 return Series("", Column[Int64](signed^))
-            if dtype == DataType.FLOAT32:
-                var narrow = List[Float32](capacity=self.group_count)
-                for value in self.float_products:
-                    narrow.append(value.cast[DType.float32]())
-                return Series("", Column[Float32](narrow^))
+            if dtype == DataType.FLOAT32 or dtype == DataType.FLOAT16:
+                return Series(
+                    "", Column[Float64](self.float_products.copy())
+                ).cast(dtype)
             return Series("", Column[Float64](self.float_products.copy()))
         if op == MODE:
             return self._finish_mode()

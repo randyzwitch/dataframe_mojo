@@ -4913,6 +4913,11 @@ def _sequence_value[
                 for row in range(len(input)):
                     if not valid[row] or not isnan(values._get(row)):
                         picks.append(row)
+            elif contiguous._data.isa[Column[Float16]]():
+                ref values = contiguous._data[Column[Float16]]
+                for row in range(len(input)):
+                    if not valid[row] or not isnan(values._get(row)):
+                        picks.append(row)
             else:
                 ref values = contiguous._data[Column[Float64]]
                 for row in range(len(input)):

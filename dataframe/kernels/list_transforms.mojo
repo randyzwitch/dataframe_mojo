@@ -181,7 +181,13 @@ def list_concat_inner(left: DataType, right: DataType) raises -> DataType:
         if left.is_float() or right.is_float():
             if left == DataType.FLOAT64 or right == DataType.FLOAT64:
                 return DataType.FLOAT64
+            if left.is_float() and right.is_float():
+                return DataType.FLOAT32
             var integer = right if left.is_float() else left
+            if left == DataType.FLOAT16 or right == DataType.FLOAT16:
+                # Float16 holds integers of up to 8 bits exactly.
+                if integer.bit_width() <= 8:
+                    return DataType.FLOAT16
             return (
                 DataType.FLOAT32 if integer.bit_width()
                 <= 16 else DataType.FLOAT64

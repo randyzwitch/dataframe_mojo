@@ -103,7 +103,13 @@ def horizontal_supertype(
         if left.is_float() or right.is_float():
             if left == DataType.FLOAT64 or right == DataType.FLOAT64:
                 return DataType.FLOAT64
+            if left.is_float() and right.is_float():
+                return DataType.FLOAT32
             var integer = right if left.is_float() else left
+            if left == DataType.FLOAT16 or right == DataType.FLOAT16:
+                # Float16 holds integers of up to 8 bits exactly.
+                if integer.bit_width() <= 8:
+                    return DataType.FLOAT16
             return (
                 DataType.FLOAT32 if integer.bit_width()
                 <= 16 else DataType.FLOAT64
@@ -159,8 +165,9 @@ def horizontal_result(
                 "mean_horizontal requires numeric inputs, found "
                 + common.name()
             )
-        return DataType.FLOAT32 if common == DataType.FLOAT32 else (
-            DataType.FLOAT64
+        return (
+            common if common == DataType.FLOAT32
+            or (common == DataType.FLOAT16) else DataType.FLOAT64
         )
     if common == DataType.BOOL:
         return DataType.UINT32
@@ -572,6 +579,18 @@ def horizontal(
             )
         return out^
     if kind == H_MEAN or (kind == H_SUM and target.is_float()):
+        if target == DataType.FLOAT16:
+            # Folded in Float64 and rounded once.
+            var wide = List[Series](capacity=len(inputs))
+            for input in inputs:
+                wide.append(input.cast(DataType.FLOAT64))
+            if kind == H_MEAN:
+                return _float_fold[DType.float64, True](
+                    wide, n, ignore_nulls
+                ).cast(target)
+            return _float_fold[DType.float64, False](
+                wide, n, ignore_nulls
+            ).cast(target)
         if target == DataType.FLOAT32:
             if kind == H_MEAN:
                 return _float_fold[DType.float32, True](inputs, n, ignore_nulls)

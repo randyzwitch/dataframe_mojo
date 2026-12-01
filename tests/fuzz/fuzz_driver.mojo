@@ -273,6 +273,8 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         if t.nodes[v].tag == FLOAT:
             if dt == DataType.FLOAT32:
                 return lit(Float32(t.nodes[v].fval))
+            if dt == DataType.FLOAT16:
+                return lit(t.nodes[v].fval.cast[DType.float16]())
             return lit(t.nodes[v].fval)
         if t.nodes[v].tag == STR:
             return lit(t.text(v))

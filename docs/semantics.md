@@ -7,7 +7,7 @@ case-sensitive. Empty names are allowed. Its row count is retained by projection
 even when no columns are selected. Explicit constructor height must match the
 columns. An unspecified height on a zero-column frame is zero.
 
-Supported dataframe logical types include signed and unsigned integer widths (Int8 through Int128), Float32 and Float64, Bool, String, temporal and nested types, and `DataType.decimal(precision, scale)` for decimal128 fixed-point values. `Series.dtype()`, `DataFrame.dtypes()`, `Field.dtype`,
+Supported dataframe logical types include signed and unsigned integer widths (Int8 through Int128), Float16, Float32 and Float64, Bool, String, temporal and nested types, and `DataType.decimal(precision, scale)` for decimal128 fixed-point values. `Series.dtype()`, `DataFrame.dtypes()`, `Field.dtype`,
 `AnyValue.dtype()`, and `CsvField.dtype` return `DataType` values, which compare
 with `==` and print their canonical names (`int64`, `float64`, `bool`,
 `string`); `DataType.parse(name)` is the inverse, and `is_numeric`,
@@ -22,6 +22,12 @@ booleans, temporal types and categoricals stay strict. Typed extraction
 Int128 arithmetic is overflow-checked like the other integers. Arrow has no
 128-bit integer, so Arrow, IPC and Parquet export write Int128 as
 `decimal[38,0]` (same 16-byte layout), which reads back as that decimal.
+Float16 (`float16`, shown as `f16`) is a storage type: arithmetic computes
+in Float32 and rounds each result back to Float16 (values beyond 65504 become
+infinity); sums, means and other statistics accumulate in Float64 and round
+once, keeping Float16 as Polars does. Arrow and IPC carry it as half float
+(`"e"`) and Parquet as its FLOAT16 logical type, so it reads back as
+Float16 (Parquet files used to widen it to Float32).
 `Column[T]` is more general, but `Series` accepts only the four listed types.
 
 ## Nulls and access

@@ -18,7 +18,13 @@ UInt128 beside a signed integer has no integer type that holds both, so both
 rules give Float64, the one type with the range of both (inexact above 2**53).
 
 Integers mixed with floats compute in the float type (Float32 stays Float32,
-since the float operand already decides the precision). Integers mixed with
+since the float operand already decides the precision). Float16 is the
+exception: with 11 significant bits it is a storage format, and computing
+an Int32 or a decimal in it would lose most of the other operand's digits
+(and overflow above 65504). Beside a non-float it widens to the narrowest
+float that holds every value of the other type exactly: Float16 for 8-bit
+integers, Float32 for 16-bit ones, Float64 for wider integers and
+decimals. Two floats compute in the wider one. Integers mixed with
 decimals become decimals of scale 0 with enough digits for every value of the
 integer type, after which the decimal rules decide the result. Decimals mixed
 with floats compute in the float type.
@@ -99,6 +105,25 @@ def _integer_type(
     return _signed(max(signed.bit_width(), 2 * unsigned.bit_width()))
 
 
+def _float_type(left: DataType, right: DataType) -> DataType:
+    """The float type a float beside another number computes in."""
+    if left.is_float() and right.is_float():
+        return left if left.bit_width() >= right.bit_width() else right
+    var float = left if left.is_float() else right
+    var other = right if left.is_float() else left
+    if float != DataType.FLOAT16:
+        return DataType.FLOAT64 if float == DataType.FLOAT64 else (
+            DataType.FLOAT32
+        )
+    # Exact integers need as many significant bits as the integer has:
+    # Float16 carries 11, Float32 24 and Float64 53.
+    if other.is_integer() and other.bit_width() <= 8:
+        return DataType.FLOAT16
+    if other.is_integer() and other.bit_width() <= 16:
+        return DataType.FLOAT32
+    return DataType.FLOAT64
+
+
 def promoted_operands(
     left: DataType, right: DataType, arithmetic: Bool
 ) raises -> Optional[Tuple[DataType, DataType]]:
@@ -114,9 +139,7 @@ def promoted_operands(
     if left.is_decimal() and right.is_decimal():
         return None
     if left.is_float() or right.is_float():
-        var wide = DataType.FLOAT64 if (
-            left == DataType.FLOAT64 or right == DataType.FLOAT64
-        ) else DataType.FLOAT32
+        var wide = _float_type(left, right)
         return Optional((wide, wide))
     if left.is_decimal():
         return Optional((left, _integer_decimal(right)))

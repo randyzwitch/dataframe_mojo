@@ -75,6 +75,10 @@ SCALAR_TYPES = INTS + FLOATS + [
     "date",
     "datetime",
     "decimal[10,2]",
+    # Float16 is carried, compared, sorted, grouped and joined on, but not
+    # computed with: it is not in FLOATS, so the numeric generators leave it
+    # alone (see the README on tolerances).
+    "float16",
 ]
 NESTED_TYPES = ["list[int64]", "list[string]", "array[int64,3]", "struct"]
 # How often an expression calls a user function (map_batches,
@@ -93,6 +97,7 @@ def pl_dtype(spec):
         "uint32": pl.UInt32,
         "uint64": pl.UInt64,
         "int128": pl.Int128,
+        "float16": pl.Float16,
         "float32": pl.Float32,
         "float64": pl.Float64,
         "bool": pl.Boolean,
@@ -231,7 +236,7 @@ def gen_values(rng, spec, n, card):
             lim = {"uint8": 40, "uint16": 600, "uint32": 9000, "uint64": 200000}[spec]
             lim = min(lim, card) if rng.random() < 0.8 else lim
             return rng.randint(0, lim)
-        if spec in FLOATS:
+        if spec in FLOATS or spec == "float16":
             r = rng.random()
             if r < 0.05:
                 return float("nan")
@@ -240,7 +245,8 @@ def gen_values(rng, spec, n, card):
             if r < 0.6:
                 return float(rng.randint(-card, card)) / 2.0
             v = rng.uniform(-1000, 1000)
-            return float(pl.Series([v], dtype=pl_dtype(spec))[0]) if spec == "float32" else v
+            narrow = spec in ("float32", "float16")
+            return float(pl.Series([v], dtype=pl_dtype(spec))[0]) if narrow else v
         if spec == "bool":
             return rng.random() < 0.5
         if spec == "string":
@@ -1007,7 +1013,7 @@ class Gen:
         r = self.rng
         if is_int(spec):
             return self.small_int(spec) * r.choice([1, 1, 2, 10])
-        if is_float(spec):
+        if is_float(spec) or spec == "float16":
             return r.choice([0.0, 0.5, -1.5, 2.0, 10.0])
         if spec in ("string", "categorical"):
             return r.choice(WORDS + CATS)

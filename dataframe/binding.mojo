@@ -686,7 +686,17 @@ def _weighted_rolling_type(
     )
     if keeps and input == DataType.FLOAT32:
         return DataType.FLOAT32
+    if keeps and input == DataType.FLOAT16 and node.op != ROLLING_QUANTILE:
+        # A rolling sum, min or max of Float16 stays Float16 (computed in
+        # Float64 and rounded once); interpolated windows give Float64.
+        return DataType.FLOAT16
     return DataType.FLOAT64
+
+
+def _narrow_float(dtype: DataType) -> Bool:
+    """Float32 or Float16: a float whose elementwise results keep its own
+    width rather than widening to Float64."""
+    return dtype == DataType.FLOAT32 or dtype == DataType.FLOAT16
 
 
 def _ewm_type(
@@ -697,8 +707,8 @@ def _ewm_type(
     i: Int,
 ) raises -> DataType:
     """The type of an exponentially weighted function of `input`, after
-    checking its options: Float32 stays Float32, other numbers give
-    Float64."""
+    checking its options: Float32 and Float16 keep their type, other
+    numbers give Float64."""
     from dataframe.time.windows import ewm_half_life
 
     if not _numeric(input):
@@ -717,7 +727,7 @@ def _ewm_type(
         if not (index.is_date() or index.is_datetime()):
             raise Error("ewm_*_by requires a Date or Datetime index")
         _ = ewm_half_life(node.text, index)
-    return DataType.FLOAT32 if input == DataType.FLOAT32 else DataType.FLOAT64
+    return input if _narrow_float(input) else DataType.FLOAT64
 
 
 def _rolling_quantile_type(node: Node, input: DataType) raises -> DataType:
@@ -884,10 +894,8 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
             op_name(op) + " requires numeric operands, found " + left.name()
         )
     if op == DIV:
-        # Integer division yields float64; float32 stays float32.
-        return (
-            DataType.FLOAT32 if left == DataType.FLOAT32 else DataType.FLOAT64
-        )
+        # Integer division yields float64; narrower floats keep their type.
+        return left if _narrow_float(left) else DataType.FLOAT64
     return left
 
 
@@ -913,9 +921,7 @@ def _unary_dtype(op: Int, input: DataType) raises -> DataType:
     if op == SIGN or op == TRUNCATE:
         return input
     if op == SQRT or op == EXP or op == LOG or is_math(op):
-        return (
-            DataType.FLOAT32 if input == DataType.FLOAT32 else DataType.FLOAT64
-        )
+        return input if _narrow_float(input) else DataType.FLOAT64
     return input
 
 
@@ -1044,6 +1050,11 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
             # A median or quantile lies among or between the values, so
             # Float32 stays Float32.
             return DataType.FLOAT32
+        if input == DataType.FLOAT16:
+            # Float16 is a storage format: the statistic is computed in
+            # Float64 and rounded once to the column's own type, so a
+            # Float16 column summarizes as Float16 (as Polars does).
+            return DataType.FLOAT16
         return DataType.FLOAT64
     raise Error("Unsupported reduction: " + op_name(op))
 

@@ -373,6 +373,8 @@ def _numeric_format(dtype: DType) -> String:
         return "L"
     if dtype == DType.float32:
         return "f"
+    if dtype == DType.float16:
+        return "e"
     if dtype == DType.float64:
         return "g"
     # Arrow has no 128-bit integer type.

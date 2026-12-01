@@ -61,7 +61,8 @@ as its labels like any categorical, so operations that order values (`<`,
 
 There is no index alignment. Nulls propagate through every operator below;
 NaN is distinct from null. Numeric types are Int8, Int16, Int32, Int64, UInt8,
-UInt16, UInt32, UInt64 ("integers"), Float32, Float64 ("floats") and decimals.
+UInt16, UInt32, UInt64 ("integers"), Float16, Float32, Float64 ("floats") and
+decimals.
 Integer arithmetic checks overflow per valid element at the operand's width
 and raises (`int8 addition overflow`); widths below 64 bits and UInt64 compute
 in 128 bits and range-check the result.
@@ -78,6 +79,11 @@ sees the same types):
   `UInt8` compares in Int16), so `-1 < UInt8(255)` is true.
 - An integer with a float computes in the float type: `Int64 + Float32` is
   Float32. Float32 with Float64 is Float64.
+- Float16 has no DuckDB counterpart and follows Polars: beside an integer or
+  decimal it widens to the narrowest float that holds the other type exactly
+  (Float16 for 8-bit integers, Float32 for 16-bit ones, Float64 for wider
+  integers and decimals); beside another float the wider float wins. Float16
+  arithmetic computes in Float32 and rounds back to Float16.
 - A decimal with an integer treats the integer as a decimal of scale 0 with
   enough digits for its type (Int64 as `decimal[19,0]`, UInt8 as
   `decimal[3,0]`), then follows the decimal rules: `decimal[10,2] + Int64` is
@@ -99,18 +105,18 @@ beside an integer or decimal is Float64; promotion then applies, so
 | Operation | Operands | Result | Notes |
 |---|---|---|---|
 | `+`, `-`, `*` | numeric | same | checked for integers; unsigned `0 - 1` raises |
-| `/` | numeric | Float64 (Float32 for Float32) | integers yield Float64; IEEE division by zero |
+| `/` | numeric | Float64 (Float32 and Float16 keep their type) | integers yield Float64; IEEE division by zero |
 | `//` | numeric | same | floor division; integer by zero is null; signed `MIN // -1` raises |
 | `%` | numeric | same | remainder takes the divisor's sign; integer modulo zero is null; float `x % 0`, `inf % y`, and NaN operands give NaN |
 | `**`, `.pow()` | numeric | same | integers are checked and raise on a negative exponent |
 | `<`, `<=`, `>`, `>=` | any | Bool | floats in sort order: NaN is greater than every number (docs/semantics.md); strings byte-lexicographic, as in sort; `false < true` |
 | `==`, `!=`, `.eq()`, `.ne()` | any | Bool | NaN `==` NaN is true and `-0.0 == 0.0` |
 | unary `-`, `.abs()` | numeric | same | signed `MIN` raises; unsigned negation raises unless zero |
-| `.sqrt()`, `.exp()`, `.log()` | numeric | Float64 (Float32 for Float32) | natural log; IEEE results for negative inputs and zero |
-| `.log(base)`, `.log10()`, `.log1p()`, `.cbrt()` | numeric | Float64 (Float32 for Float32) | `log(base)` is `ln(x) / ln(base)`, with `log10` and base 2 exact at powers of the base; `log10(0)` is -inf, `log10(-1)` NaN; `log1p(-1)` is -inf |
-| `.sin()`, `.cos()`, `.tan()`, `.cot()`, `.arcsin()`, `.arccos()`, `.arctan()` | numeric | Float64 (Float32 for Float32) | radians; out-of-domain input (`arcsin(2)`) is NaN; `cot(0)` is inf |
-| `.sinh()`, `.cosh()`, `.tanh()`, `.arcsinh()`, `.arccosh()`, `.arctanh()` | numeric | Float64 (Float32 for Float32) | `arccosh` is NaN below 1; `arctanh(1)` is inf |
-| `.degrees()`, `.radians()` | numeric | Float64 (Float32 for Float32) | one multiply by `180 / pi` or `pi / 180` |
+| `.sqrt()`, `.exp()`, `.log()` | numeric | Float64 (Float32 and Float16 keep their type) | natural log; IEEE results for negative inputs and zero |
+| `.log(base)`, `.log10()`, `.log1p()`, `.cbrt()` | numeric | Float64 (Float32 and Float16 keep their type) | `log(base)` is `ln(x) / ln(base)`, with `log10` and base 2 exact at powers of the base; `log10(0)` is -inf, `log10(-1)` NaN; `log1p(-1)` is -inf |
+| `.sin()`, `.cos()`, `.tan()`, `.cot()`, `.arcsin()`, `.arccos()`, `.arctan()` | numeric | Float64 (Float32 and Float16 keep their type) | radians; out-of-domain input (`arcsin(2)`) is NaN; `cot(0)` is inf |
+| `.sinh()`, `.cosh()`, `.tanh()`, `.arcsinh()`, `.arccosh()`, `.arctanh()` | numeric | Float64 (Float32 and Float16 keep their type) | `arccosh` is NaN below 1; `arctanh(1)` is inf |
+| `.degrees()`, `.radians()` | numeric | Float64 (Float32 and Float16 keep their type) | one multiply by `180 / pi` or `pi / 180` |
 | `arctan2(y, x)` | two numeric | Float64 (Float32 when `y` is Float32) | `x` is cast to `y`'s float type; null when either side is null |
 | `.sign()` | numeric | same | -1, 0 or 1 (unsigned: 0 or 1); a float NaN stays NaN and a signed zero keeps its sign; a decimal's sign is at its scale |
 | `.truncate()` | numeric | same | toward zero; identity for integers |
@@ -716,7 +722,7 @@ inputs' type. Other combinations, such as a String with an integer, raise.
 | Function | Result | Nulls |
 |---|---|---|
 | `sum_horizontal(exprs, ignore_nulls=True)` | common type; UInt32 for all-Bool inputs | with `ignore_nulls` a null counts as zero, so a row of nulls sums to 0; without it any null makes the row null |
-| `mean_horizontal(exprs, ignore_nulls=True)` | Float32 when the common type is Float32, else Float64 | with `ignore_nulls` the mean of the row's non-null values, null when there are none; without it any null makes the row null |
+| `mean_horizontal(exprs, ignore_nulls=True)` | Float32 or Float16 when that is the common type, else Float64 | with `ignore_nulls` the mean of the row's non-null values, null when there are none; without it any null makes the row null |
 | `min_horizontal(exprs)`, `max_horizontal(exprs)` | common type (numeric, Bool, String, temporal) | nulls are skipped; a row of nulls is null |
 | `any_horizontal(exprs)`, `all_horizontal(exprs)` | Bool | Kleene OR and AND, as `\|` and `&` are; numeric inputs read nonzero as true |
 
@@ -870,12 +876,12 @@ columns outside grouping.
 | `sum(min_count=0)` | numeric or Bool | same; 8/16-bit integers give Int64; Bool gives UInt32, the number of true values | 0, or null below `min_count` | yes (128-bit exact for integers) |
 | `count()`, `null_count()`, `len()` | any | Int64 | 0 | yes |
 | `min()`, `max()` | any | same | null | yes |
-| `mean()` | numeric or Bool | Float64; for Bool the share of true values | null | yes (sum + count) |
+| `mean()` | numeric or Bool | Float64 (Float16 stays Float16, computed in Float64); for Bool the share of true values | null | yes (sum + count) |
 | `product()` | numeric or Bool | Int64 for Bool and integers up to 32 bits; UInt64, Int64 and floats keep theirs; decimals Float64 | 1 | yes (128-bit exact for integers; raises on leaving the result type) |
 | `first()`, `last()` | any | same | null | needs partition order |
 | `n_unique(ignore_nulls=False)` | any | Int64 | 0, or 1 for all-null (0 when ignoring nulls) | yes (distinct set) |
-| `var(ddof=1)`, `std(ddof=1)` | numeric | Float64 | null when fewer than `ddof + 1` values | yes (Welford/Chan) |
-| `median()`, `quantile(q, interpolation)` | numeric | Float64 | null | no: keeps every valid value |
+| `var(ddof=1)`, `std(ddof=1)` | numeric | Float64 (Float16 stays Float16) | null when fewer than `ddof + 1` values | yes (Welford/Chan) |
+| `median()`, `quantile(q, interpolation)` | numeric | Float64 (Float32 and Float16 keep their type) | null | no: keeps every valid value |
 | `any()`, `all()` | Bool | Bool | false / true | yes |
 | `arg_min()`, `arg_max()` | any | UInt32 | null | needs partition order |
 | `mode()` | any | list of the input type | empty | yes (value counts) |

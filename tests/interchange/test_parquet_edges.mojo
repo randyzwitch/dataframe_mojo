@@ -18,14 +18,14 @@ from dataframe import (
 from tests.support.parquet_runtime import Observer
 
 
-def test_parquet_external_float16_and_utf8_view_coerce_without_changing_null_cells() raises:
+def test_parquet_external_float16_stays_and_utf8_view_coerces_without_changing_null_cells() raises:
     var observer = Observer()
     var frame = read_parquet("tests/fixtures/parquet/coercions.parquet")
     assert_equal(frame.columns(), List[String](["half", "view"]))
-    assert_equal(frame.column("half").dtype(), DataType.FLOAT32)
+    assert_equal(frame.column("half").dtype(), DataType.FLOAT16)
     assert_equal(frame.column("view").dtype(), DataType.STRING)
-    assert_equal(frame.item(0, "half").float32(), Float32(1.5))
-    assert_equal(frame.item(2, "half").float32(), Float32(-2.25))
+    assert_equal(frame.item(0, "half").float16(), Float16(1.5))
+    assert_equal(frame.item(2, "half").float16(), Float16(-2.25))
     assert_equal(frame.item(0, "view").string(), "long external string")
     assert_equal(frame.item(2, "view").string(), "é")
     for name in frame.columns():
