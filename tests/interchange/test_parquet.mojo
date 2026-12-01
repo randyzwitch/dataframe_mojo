@@ -216,6 +216,80 @@ def test_parquet_dictionary_and_plain_encodings_keep_strings_nulls_and_group_sem
             observer.assert_balanced()
 
 
+def test_lazy_parquet_preserves_per_batch_codes_and_plain_groups() raises:
+    from dataframe.categorical import decode
+
+    for encoded in [True, False]:
+        var path = fixture("dictionary" if encoded else "mixed-dictionary")
+        var schema = read_parquet(path, columns=["s"], row_groups=List[Int]())
+        var key = schema.column("s")
+        assert_equal(schema.height(), 0)
+        assert_equal(key.dtype(), DataType.STRING)
+        assert_equal(Bool(key._direct_dictionary()), encoded)
+
+    for groups in [List[Int]([0]), List[Int]([1]), List[Int]([0, 1])]:
+        var path = fixture("mixed-dictionary")
+        var eager = read_parquet(path, columns=["s"], row_groups=groups.copy())
+        var cursor = _ParquetBatches(path, ["s"], groups.copy(), 113)
+        var seen = 0
+        while True:
+            var part = cursor.next()
+            if not part:
+                break
+            var keys = part.value().column("s")
+            assert_true(keys.equals(eager.column("s").slice(seen, len(keys))))
+            var codes = keys._dictionary_codes()
+            assert_equal(Bool(codes), groups == List[Int]([0]))
+            if codes:
+                assert_true(decode(codes.take()).equals(keys))
+            seen += len(keys)
+        assert_equal(seen, eager.height())
+
+    var path = fixture("dictionary")
+    var frame = (
+        scan_parquet(path).select(["s"]).collect(engine="cpu", batch_size=2)
+    )
+    assert_true(frame.equals(read_parquet(path, columns=["s"])))
+    for chunk in frame.column("s").chunks():
+        if len(chunk):
+            assert_true(Bool(chunk._direct_dictionary()))
+
+
+def test_lazy_parquet_dictionary_storage_is_bounded_per_row_group() raises:
+    from dataframe.categorical import decode
+
+    var path = fixture("local-dictionaries")
+    var eager = read_parquet(path).column("s")
+    var eager_type = eager._direct_dictionary()
+    assert_equal(len(eager_type.value().dictionary()[]), 12 * 8)
+
+    # Hold every slice after closing the stream, including a repeated group.
+    var groups: List[Int] = [11, 0, 10, 1, 9, 2, 8, 3, 7, 4, 6, 5, 11]
+    var cursor = _ParquetBatches(path, ["s"], groups.copy(), 6)
+    var held = List[Series]()
+    while True:
+        var frame = cursor.next()
+        if not frame:
+            break
+        held.append(frame.value().column("s"))
+    _ = cursor^
+    assert_equal(len(held), len(groups) * 3)
+    var dictionary_bytes = 0
+    for i in range(len(held)):
+        ref part = held[i]
+        var dtype = part._direct_dictionary()
+        var dictionary = dtype.value().dictionary()
+        assert_equal(len(dictionary[]), 8)
+        assert_equal(len(dictionary[].bytes), 32)
+        if i % 3 == 0:
+            dictionary_bytes += len(dictionary[].bytes)
+        var start = groups[i // 3] * 17 + (i % 3) * 6
+        assert_true(part.equals(eager.slice(start, len(part))))
+        var codes = part._dictionary_codes()
+        assert_true(decode(codes.take()).equals(part))
+    assert_equal(dictionary_bytes, len(groups) * 32)
+
+
 def test_parquet_empty_groups_and_empty_typed_files_preserve_schema_and_eof_cleanup() raises:
     var observer = Observer()
     var statistics = parquet_row_group_statistics(fixture("plain"))

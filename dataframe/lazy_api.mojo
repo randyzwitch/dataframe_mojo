@@ -160,6 +160,7 @@ from dataframe.parallel import (
 )
 from dataframe.placement import (
     LinearCost,
+    _calibration,
     calibration_path,
     load_costs,
 )
@@ -2962,17 +2963,6 @@ def _retained_reduction_placement[
         bytes += _frame_bytes(frame)
     var features = PipelineFeatures(rows, bytes, 1, -1, -1, not explain)
     var problem = PlacementProblem(1, len(devices) + 1)
-    problem.source_bytes[0] = bytes
-    problem.output_bytes[0] = _frame_bytes(
-        offered._plan._execute(len(offered._plan._nodes) - 1, True)
-    )
-    # Source rows need not bound join matches. Leave working bytes unknown so
-    # a device with a finite placement budget declines this alternative.
-    for d in range(len(devices)):
-        var model = backend.transfer_model(devices[d].ordinal)
-        problem.transfers[d + 1] = model.copy()
-        problem.budgets[d + 1] = devices[d].budget_bytes
-        problem.startup_ns[d + 1] = model.startup_ns
     var materialized = _price_unit(
         backend,
         offered,
@@ -2986,7 +2976,25 @@ def _retained_reduction_placement[
     )
     if problem.run_ns[0][_PLACE_CPU] < 0:
         return None
+    problem.source_bytes[0] = bytes
+    problem.output_bytes[0] = _frame_bytes(
+        offered._plan._execute(len(offered._plan._nodes) - 1, True)
+    )
+    # Source rows need not bound join matches. Leave working bytes unknown so
+    # a device with a finite placement budget declines this alternative.
+    for d in range(len(devices)):
+        var model = backend.transfer_model(devices[d].ordinal)
+        problem.transfers[d + 1] = model.copy()
+        problem.budgets[d + 1] = devices[d].budget_bytes
+        problem.startup_ns[d + 1] = model.startup_ns
     var choice = solve_placement(problem)
+    if (
+        choice.devices[0] == _PLACE_CPU
+        and materialized == materialized_cpu
+        and not (explain or plan._plan._report)
+    ):
+        # Pricing left both the location and the CPU executor unchanged.
+        return None
     var top = len(offered._plan._nodes) - 1
     var unit = PlacementPipeline(
         top,
@@ -3218,15 +3226,6 @@ def _device_placement_lines[
     return out^
 
 
-def _has_pipeline_costs() raises -> Bool:
-    """Whether this machine's CPU calibration measures any pipeline; when
-    it does not, no unit can be compared, so collect skips placement."""
-    for key in load_costs("cpu").keys():
-        if key.startswith("pipeline:"):
-            return True
-    return False
-
-
 def _frame_location(frame: DataFrame, labels: List[String]) -> Int:
     """The device holding every column of `frame`, or the CPU."""
     if frame.width() == 0:
@@ -3355,7 +3354,10 @@ def _collect_placed[
     from a device propagate; nothing reruns on the CPU."""
     # The calibration is read once per process; asking for devices may
     # query a driver, so it comes second.
-    if not _has_pipeline_costs():
+    var costs = _calibration()
+    if not costs or not (
+        costs.value()[].ordinary_pipelines or costs.value()[].retained_reduction
+    ):
         if query._plan._report:
             query._plan._report.value()[].default_reason = "missing_calibration"
         return None
@@ -3374,16 +3376,33 @@ def _collect_placed[
         plan_lower_join_where(plan._plan)
         plan_align_join_keys(plan._plan)
     var layout = Optional[ArcPointer[_ResidentLayout]]()
-    if optimize and batch_size == 65536:
-        layout = query._resident_layout(False)
-    var solved = _solve_devices(
-        plan,
-        backend,
-        found^,
-        streaming=streaming,
-        calibrated_settings=optimize and batch_size == 65536,
-        layout=layout,
-    )
+    var calibrated_settings = optimize and batch_size == 65536
+    var solved: _DevicePlacement
+    if not costs.value()[].ordinary_pipelines and not query._plan._report:
+        # Without a measured ordinary pipeline, all ordinary units must keep
+        # the requested CPU executor. Price the complete retained alternative
+        # directly against the current source, device costs and startup.
+        if not (streaming and calibrated_settings):
+            optimized = plan^
+            return None
+        var retained = _retained_reduction_placement(
+            plan, backend, found, False, False
+        )
+        if not retained:
+            optimized = plan^
+            return None
+        solved = retained.take()
+    else:
+        if calibrated_settings:
+            layout = query._resident_layout(False)
+        solved = _solve_devices(
+            plan,
+            backend,
+            found^,
+            streaming=streaming,
+            calibrated_settings=calibrated_settings,
+            layout=layout,
+        )
     if not solved.priced_resident:
         layout = None
     var chosen = solved.placement.devices.copy()

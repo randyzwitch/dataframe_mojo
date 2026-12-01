@@ -25,13 +25,14 @@ on the CPU as it always has.
 from std.atomic import Atomic
 from std.collections import Dict
 from std.ffi import _get_global
-from std.memory import Pointer
+from std.memory import ArcPointer, Pointer
 from std.memory.alloc import Layout, alloc
 from std.os import getenv
 from std.os.path import exists
 from std.sys import CompilationTarget
 
 from dataframe._build_identity import CPU_BUILD_ID
+from dataframe.devices import RETAINED_REDUCTION
 from dataframe.json.value import JsonValue
 from dataframe.parallel import configured_workers
 
@@ -99,18 +100,37 @@ def _number(value: JsonValue) raises -> Float64:
     return Float64(value.canonical())
 
 
+struct _Calibration(Movable):
+    """Immutable costs and pipeline coverage for one calibration file."""
+
+    var cpu: Dict[String, LinearCost]
+    var accel: Dict[String, LinearCost]
+    var ordinary_pipelines: Bool
+    var retained_reduction: Bool
+
+    def __init__(out self, path: String) raises:
+        self.cpu = _read_costs(path, "cpu")
+        self.accel = _read_costs(path, "accel")
+        self.retained_reduction = RETAINED_REDUCTION in self.cpu
+        self.ordinary_pipelines = False
+        for key in self.cpu.keys():
+            if key.startswith("pipeline:") and key != RETAINED_REDUCTION:
+                self.ordinary_pipelines = True
+                break
+
+
 struct _CostCache(Movable):
     """The calibration last read, by path, so a query reads the file once
     however many nodes it offers."""
 
     var lock: Atomic[Int64]
     var path: String
-    var costs: Dict[String, Dict[String, LinearCost]]
+    var costs: Optional[ArcPointer[_Calibration]]
 
     def __init__(out self):
         self.lock = Atomic[Int64](0)
         self.path = String()
-        self.costs = Dict[String, Dict[String, LinearCost]]()
+        self.costs = None
 
 
 def _cache_init() -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
@@ -124,13 +144,10 @@ def _cache_keep(address: Optional[Pointer[NoneType, MutUntrackedOrigin]]):
     pass
 
 
-def load_costs(engine: String) raises -> Dict[String, LinearCost]:
-    """Each operator's measured cost on `engine` ("cpu" or "accel"); empty
-    when no calibration is configured. The file is read once per path;
-    nodes offered at once, on several workers, share it under a lock."""
+def _calibration() raises -> Optional[ArcPointer[_Calibration]]:
     var path = calibration_path()
     if not path:
-        return Dict[String, LinearCost]()
+        return None
     var address = _get_global[
         "DATAFRAME_HANDOFF_COSTS", _cache_init, _cache_keep
     ]()
@@ -142,16 +159,25 @@ def load_costs(engine: String) raises -> Dict[String, LinearCost]:
         unlocked = 0
     try:
         if cache.path != path:
-            cache.costs = Dict[String, Dict[String, LinearCost]]()
-            cache.costs["cpu"] = _read_costs(path, "cpu")
-            cache.costs["accel"] = _read_costs(path, "accel")
+            cache.costs = ArcPointer(_Calibration(path))
             cache.path = path
-        var found = cache.costs.get(engine)
+        var found = cache.costs.copy()
         cache.lock.store(0)
-        return found.value().copy() if found else Dict[String, LinearCost]()
+        return found^
     except error:
         cache.lock.store(0)
         raise error^
+
+
+def load_costs(engine: String) raises -> Dict[String, LinearCost]:
+    """Each operator's measured cost on `engine`. Empty without calibration."""
+    var loaded = _calibration()
+    if loaded:
+        if engine == "cpu":
+            return loaded.value()[].cpu.copy()
+        if engine == "accel":
+            return loaded.value()[].accel.copy()
+    return Dict[String, LinearCost]()
 
 
 def _read_costs(

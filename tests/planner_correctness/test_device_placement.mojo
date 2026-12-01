@@ -314,6 +314,7 @@ struct Runs(Movable):
 
     var pipelines: Int
     var prices: Int
+    var transfers: Int
     var priced_bytes: Int
     var demand: Bool
     var copies: Atomic[Int64]
@@ -324,6 +325,7 @@ struct Runs(Movable):
     def __init__(out self, fail: Bool = False):
         self.pipelines = 0
         self.prices = 0
+        self.transfers = 0
         self.priced_bytes = -1
         self.demand = False
         self.copies = Atomic[Int64](0)
@@ -436,6 +438,8 @@ struct FakeDevice(AcceleratorBackend):
         return [DeviceInfo("fake", 0, "Fake GPU", MEMORY_DISCRETE, self.budget)]
 
     def transfer_model(self, device: Int) -> TransferModel:
+        if self.runs:
+            runs_at(self.runs)[].transfers += 1
         return TransferModel(ByteCost(1000, 0.01), ByteCost(1000, 0.01), 0)
 
     def pipeline_supports(self, pipeline: LazyFrame, device: Int) -> Bool:
@@ -589,6 +593,35 @@ def test_explain_reports_the_placement_it_would_make() raises:
         "DEVICES" in summed.explain(accelerator=no_devices, engine="auto")
     )
     _ = trace^
+
+
+def test_retained_only_calibration_skips_unmeasured_ordinary_units() raises:
+    from dataframe.devices import RETAINED_REDUCTION
+
+    var query = sources()[0].lazy().filter(col("v") > 1).select(col("v").sum())
+    var expected = query.collect(engine="cpu")
+    var key = plan_pipelines(query._optimized()._plan)[0].key.copy()
+    var retained_path = String("build/test-device-only-retained.json")
+    var mixed_path = String("build/test-device-mixed-retained.json")
+    calibrate(retained_path, [RETAINED_REDUCTION], 1e6)
+    calibrate(mixed_path, [RETAINED_REDUCTION, key], 1e6)
+    var runs = Runs()
+    var device = FakeDevice(-1, Int(Pointer(to=runs)), 0)
+    # The same query sees changes of calibration path on every collect.
+    for mixed in [False, True, False]:
+        var calibrated = ScopedEnvironment(
+            "DATAFRAME_HANDOFF_CALIBRATION",
+            mixed_path.copy() if mixed else retained_path.copy(),
+        )
+        var transfers = runs.transfers
+        var pipelines = runs.pipelines
+        assert_true(
+            query.collect(accelerator=device, engine="auto").equals(expected)
+        )
+        assert_equal(runs.transfers > transfers, mixed)
+        assert_equal(runs.pipelines - pipelines, Int(mixed))
+        _ = calibrated^
+    _ = runs^
 
 
 def test_collect_runs_placed_units_on_the_device() raises:

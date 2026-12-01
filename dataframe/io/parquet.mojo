@@ -522,20 +522,10 @@ def _read_with_dfparquet(
     Foreign memory is released after each import. The eager result still
     owns the entire output, but Arrow decoding buffers are row-group bounded.
     """
-    var library = _load_library()
-    if library.read_dict != 0:
-        # String columns dictionary-encoded in the file keep their codes
-        # beside the strings (`StringCodes`), so grouping by them groups
-        # the codes. The strings are what the file declares.
-        var coded = _open_parquet_stream(
-            path, columns, row_groups, group_count, use_threads, True
-        )
-        if coded.release != 0:
-            return _collect_stream(coded, True)
     var stream = _open_parquet_stream(
         path, columns, row_groups, group_count, use_threads
     )
-    return _collect_stream(stream)
+    return _collect_stream(stream, True)
 
 
 def _open_parquet_stream(
@@ -544,31 +534,41 @@ def _open_parquet_stream(
     row_groups: List[Int32],
     group_count: Int,
     use_threads: Bool,
-    dictionaries: Bool = False,
+    *,
+    local_dictionaries: Bool = False,
 ) raises -> _ArrowArrayStream:
-    """Consume one row group at a time and retain imported buffers as chunks.
-
-    Foreign memory is released after each import. The eager result still
-    owns the entire output, but Arrow decoding buffers are row-group bounded.
-    """
+    """Open the projected row groups, retaining source dictionary codes when available."""
     var library = _load_library()
     var stream = _ArrowArrayStream()
     var error = 0
-    var status = _call_reader(
-        library,
-        path,
-        columns,
-        row_groups,
-        group_count,
-        use_threads,
-        stream,
-        error,
-        dictionaries,
+    var status = Int32(2)
+    # An older bridge can still serve a bounded lazy scan through its plain reader.
+    var dict_entry = (
+        library.read_dict_local if local_dictionaries else library.read_dict
     )
-    if dictionaries and status == 2:
-        # No selected column is dictionary encoded: nothing was opened, and
-        # the stream's release stays 0.
-        return stream^
+    if dict_entry != 0:
+        status = _call_reader(
+            dict_entry,
+            path,
+            columns,
+            row_groups,
+            group_count,
+            use_threads,
+            stream,
+            error,
+        )
+    if status == 2:
+        # The dictionary reader opened no stream for this projection.
+        status = _call_reader(
+            library.read,
+            path,
+            columns,
+            row_groups,
+            group_count,
+            use_threads,
+            stream,
+            error,
+        )
     if status != 0:
         _release_stream(stream)
         _raise_backend_error(library, error, "read_parquet")
@@ -639,6 +639,28 @@ def _collect_stream(
         raise e^
 
 
+def _decode_coded_strings(
+    source: Series, dictionary: DataType
+) raises -> Series:
+    """Decode public String values and retain the codes and their exact domain."""
+    var chunk = source.rechunk() if source.is_chunked() else source.copy()
+    ref coded = chunk._data[Column[UInt32]]
+    var shared = coded._data.copy()
+    if coded._offset != 0 or len(coded._data[]) != len(coded):
+        var copied = List[UInt32](capacity=len(coded))
+        for i in range(len(coded)):
+            copied.append(coded._get(i))
+        shared = _Buffer(copied^)
+    var strings = decode_contiguous(chunk.with_dtype(dictionary))
+    if strings.is_chunked():
+        strings = strings.rechunk()
+    strings._data[StringColumn]._codes = ArcPointer(
+        StringCodes(shared, dictionary)
+    )
+    strings._field_metadata = source._field_metadata
+    return strings^
+
+
 struct _CodedStringsJob(Job):
     """Decode one chunk of a dictionary column into strings carrying its
     codes, under the column's final dictionary."""
@@ -653,24 +675,7 @@ struct _CodedStringsJob(Job):
         self.result = Series("", Column[UInt32](List[UInt32]()))
 
     def run(mut self) raises:
-        var chunk = self.chunk.rechunk() if self.chunk.is_chunked() else (
-            self.chunk.copy()
-        )
-        ref coded = chunk._data[Column[UInt32]]
-        var shared = coded._data.copy()
-        if coded._offset != 0 or len(coded._data[]) != len(coded):
-            var copied = List[UInt32](capacity=len(coded))
-            for i in range(len(coded)):
-                copied.append(coded._get(i))
-            shared = _Buffer(copied^)
-        var strings = decode_contiguous(chunk.with_dtype(self.final))
-        if strings.is_chunked():
-            strings = strings.rechunk()
-        strings._data[StringColumn]._codes = ArcPointer(
-            StringCodes(shared, self.final)
-        )
-        strings._field_metadata = self.chunk._field_metadata
-        self.result = strings^
+        self.result = _decode_coded_strings(self.chunk, self.final)
 
 
 def _strings_with_codes(var frames: List[DataFrame]) raises -> List[DataFrame]:
@@ -714,7 +719,7 @@ def _statistics_with_dfparquet(path: String) raises -> DataFrame:
 
 
 def _call_reader(
-    library: _Library,
+    var entry: Int,
     var path: String,
     columns: List[String],
     row_groups: List[Int32],
@@ -722,7 +727,6 @@ def _call_reader(
     use_threads: Bool,
     mut stream: _ArrowArrayStream,
     mut error: Int,
-    dictionaries: Bool = False,
 ) raises -> Int32:
     var column_pointers = List[Int](capacity=len(columns))
     var names = columns.copy()
@@ -734,7 +738,6 @@ def _call_reader(
     var groups_address = (
         Int(row_groups.unsafe_ptr()) if len(row_groups) > 0 else 0
     )
-    var entry = library.read_dict if dictionaries else library.read
     var status = Pointer(to=entry).unsafe_bitcast[_ReadFn]()[](
         Int(path.as_c_string_span().ptr()),
         Int32(1) if use_threads else Int32(0),
@@ -794,7 +797,12 @@ struct _ParquetBatches(Movable):
             for group in groups.value():
                 selected.append(Int32(group))
         self.stream = _open_parquet_stream(
-            path, columns, selected, len(selected) if groups else -1, True
+            path,
+            columns,
+            selected,
+            len(selected) if groups else -1,
+            True,
+            local_dictionaries=True,
         )
         self.pending = None
         self.offset = 0
@@ -840,10 +848,13 @@ struct _ParquetBatches(Movable):
                 self.pool_ready = True
             # Decimals at the width read_parquet gives them, so batches
             # and the eager reader agree on every column's type.
-            self.pending = _narrow_decimals(
-                _import_arrow_with_pool(array, schema, self.pool),
-                parallel=False,
-            )
+            var frame = _import_arrow_with_pool(array, schema, self.pool)
+            for c in range(frame.width()):
+                ref column = frame._columns[c]
+                if column.dtype().is_categorical():
+                    # Keep this row group’s dictionary with its codes when slicing.
+                    column = _decode_coded_strings(column, column.dtype())
+            self.pending = _narrow_decimals(frame, parallel=False)
             var batch = self.pending.value().slice(0, self.size)
             self.offset = batch.height()
             return batch^
