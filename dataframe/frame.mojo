@@ -503,16 +503,19 @@ struct DataFrame(Copyable, Sized, Writable):
         """Rows [offset, offset + length), clipped to the frame.
 
         A negative offset counts from the end. length=-1 takes all remaining
-        rows; other negative lengths raise.
+        rows; other negative lengths raise. The window is placed before it
+        is clipped, so one that starts before the first row is shortened:
+        slice(-5, 3) of a 1-row frame covers rows -4 to -2 and is empty.
         """
         if length < -1:
             raise Error("Slice length must be nonnegative")
         var start = offset
         if start < 0:
-            start = max(self._height + start, 0)
-        start = min(start, self._height)
-        var available = self._height - start
-        var count = available if length == -1 else min(length, available)
+            start = self._height + start
+        var end = self._height if length == -1 else start + length
+        start = max(min(start, self._height), 0)
+        end = max(min(end, self._height), start)
+        var count = end - start
         var columns = List[Series](capacity=self.width())
         for column in self._columns:
             columns.append(column.slice(start, count))

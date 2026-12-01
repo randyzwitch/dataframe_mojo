@@ -158,9 +158,19 @@ def test_slice_gather_and_scalar_get_apply_to_each_group_before_aggregation() ra
             source.select(col("x").gather(List[Int]())),
             source.select(col("x")).head(0),
         )
+        # The window is placed, then clipped: of 6 rows, slice(-7, 3)
+        # covers rows -1 to 1 and keeps two, slice(-100, 2) keeps none.
+        assert_frame(
+            source.select(col("x").slice(-7, 3)),
+            source.select(col("x")).head(2),
+        )
+        assert_frame(
+            source.lazy().select(col("x").slice(-7, 3)).collect(),
+            source.select(col("x")).head(2),
+        )
         assert_frame(
             source.select(col("x").slice(-100, 2)),
-            source.select(col("x")).head(2),
+            source.select(col("x")).head(0),
         )
 
 
