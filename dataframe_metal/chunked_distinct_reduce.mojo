@@ -69,13 +69,21 @@ def execute_chunked_distinct(
                     )
                 )
         var spans = intersect_numeric_views(columns, frame.height())
-        var sizes = chunked_distinct_capacities(frame, key, field.column)
+        var aggregate_stride = plan.aggregate_stride()
+        var memory = scope.info()
+        var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
+        var sizes = chunked_distinct_capacities(
+            frame,
+            key,
+            field.column,
+            aggregate_stride=aggregate_stride,
+            available=available,
+        )
         var groups = sizes[0]
         var values = sizes[1]
         var record_words = 3 + Int(field.dtype == DataType.INT64)
         timings.upload_ns += Int(perf_counter_ns()) - started
 
-        var aggregate_stride = plan.aggregate_stride()
         for attempt in range(2):
             started = Int(perf_counter_ns())
             var aggregate_offset = 4 + 4 * groups + record_words * values
