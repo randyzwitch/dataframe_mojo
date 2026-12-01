@@ -1033,3 +1033,96 @@ def test_metal_distinct_sized_for_rare_keys_preserves_order_and_counts() raises:
     assert_equal(obs[].upload_bytes.load(), Int64(0))
     assert_equal(obs[].download_bytes.load(), Int64(4 * (4 + 8 * sizes[0])))
     assert_equal(scope.info()[0], 0)
+
+
+def test_segmented_distinct_retry_bounds_hidden_pairs_and_probe_faults() raises:
+    from dataframe_metal.distinct_sizing import (
+        retry_chunked_distinct_capacities,
+    )
+    from dataframe_metal.distinct_layout import DISTINCT_CAPACITY_FAULT
+    from dataframe_metal.group_layout import (
+        GROUP_CAPACITY_FAULT,
+        GENERAL_TABLE_LIMIT,
+    )
+
+    var group = retry_chunked_distinct_capacities(
+        4096, 16384, GROUP_CAPACITY_FAULT, 218081, False
+    )
+    assert_equal(group[0], 8192)
+    assert_equal(group[1], 131072)
+    var pairs = retry_chunked_distinct_capacities(
+        4096, 16384, DISTINCT_CAPACITY_FAULT, 218081, False
+    )
+    assert_equal(pairs[0], 4096)
+    assert_equal(pairs[1], 524288)
+    var hidden = retry_chunked_distinct_capacities(
+        group[0], group[1], DISTINCT_CAPACITY_FAULT, 218081, True
+    )
+    assert_equal(hidden[0], group[0])
+    assert_equal(hidden[1], MAX_DISTINCT_CAPACITY)
+    var both = retry_chunked_distinct_capacities(
+        group[0],
+        group[1],
+        GROUP_CAPACITY_FAULT | DISTINCT_CAPACITY_FAULT,
+        218081,
+        True,
+    )
+    assert_equal(both[0], GENERAL_TABLE_LIMIT)
+    assert_equal(both[1], MAX_DISTINCT_CAPACITY)
+
+
+# requires: metal
+def test_metal_distinct_rare_unsampled_groups_reach_final_retry() raises:
+    from std.memory import ArcPointer
+    from std.random.philox import Random
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 10403
+    var draw_count = 4096
+    var sampled = List[Bool](length=n, fill=False)
+    var random = Random(seed=0x9E3779B97F4A7C15)
+    for i in range(draw_count):
+        var draw = random.step()
+        var word = (UInt64(draw[0]) << 32) | UInt64(draw[1])
+        var start = i * n // draw_count
+        sampled[
+            start + Int(word % UInt64((i + 1) * n // draw_count - start))
+        ] = True
+    var kg = List[Series]()
+    var vv = List[Series]()
+    var distinct = 0
+    for part in range(2):
+        var k = List[Int32]()
+        var v = List[Int32]()
+        for i in range(part * n // 2, (part + 1) * n // 2):
+            # Both initial tables miss the hidden groups. The final allocation
+            # must count rows and classes once even after re-running all spans.
+            if sampled[i]:
+                k.append(0)
+            else:
+                k.append(Int32(1 + distinct % 800))
+                distinct += 1
+            v.append(Int32(i % 5))
+        kg.append(Series("k", Column[Int32](k^)))
+        vv.append(Series("v", Column[Int32](v^)))
+    var frame = DataFrame([Series._from_chunks(kg), Series._from_chunks(vv)])
+    var query = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").n_unique().alias("classes"),
+                col("v").len().alias("rows"),
+                col("v").sum().alias("sum"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu")
+    assert_equal(expected.height(), 801)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_distinct(query)[0].equals(expected))
+    assert_equal(obs[].completed_launches.load(), Int64(6))

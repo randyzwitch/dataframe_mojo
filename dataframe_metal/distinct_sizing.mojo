@@ -6,7 +6,7 @@ from std.random.philox import Random
 from dataframe import AnyValue, DataFrame, DataType, Series
 from .accelerator.gpu.distinct_value import distinct_canonical
 from .distinct_layout import MAX_DISTINCT_CAPACITY
-from .group_layout import GENERAL_TABLE_LIMIT
+from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
 from .group_properties import GroupSample
 
 
@@ -82,6 +82,33 @@ def _group_capacity_for_sample(
         ):
             slots //= 2
     return slots
+
+
+def retry_chunked_distinct_capacities(
+    groups: Int, values: Int, fault: UInt32, rows: Int, final: Bool
+) -> Tuple[Int, Int]:
+    """Choose one intermediate allocation before the final capacity fallback."""
+    var group_fault = Bool(fault & GROUP_CAPACITY_FAULT)
+    var max_groups = GENERAL_TABLE_LIMIT if group_fault else groups
+    if final:
+        return (max_groups, MAX_DISTINCT_CAPACITY)
+    # A group fault proves the current table filled, but it can hide unseen
+    # values as well. Double the group table and grow the value table toward
+    # its row-count bound. A power-of-two midpoint balances oversizing with
+    # the risk of a second value-table retry.
+    var next_groups = min(2 * groups, max_groups)
+    var upper = min(MAX_DISTINCT_CAPACITY, next_power_of_two(2 * rows))
+    var next_values = max(values, upper)
+    if group_fault:
+        next_values = values
+        while next_values < upper:
+            next_values *= 2
+            upper //= 2
+    # The pair probe limit can be reached even below half occupancy. If the
+    # row-bound allocation is already in use, progress to the final table.
+    if next_groups == groups and next_values == values:
+        return (max_groups, MAX_DISTINCT_CAPACITY)
+    return (next_groups, next_values)
 
 
 def chunked_distinct_capacities(

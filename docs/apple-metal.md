@@ -1035,9 +1035,11 @@ input payloads, construct a per-row group-ID array or estimate the result.
 The host finishes only result rows.
 
 GPU resources are bounded to 65,536 groups and 1,048,576 distinct
-`(group, value)` pairs per source column. A table can grow once on GPU;
-excess cardinality or the bounded probe limit triggers the existing checked
-CPU fallback. For distinct counts alone, four maximum-capacity states use
+`(group, value)` pairs per source column. Segmented scans size the initial
+group table from sampled key frequencies. If a table fills, they try an
+intermediate allocation before using the maximum supported capacity.
+Other exact distinct scans can grow once. Excess cardinality or the bounded
+probe limit at the final capacity triggers the existing checked CPU fallback. For distinct counts alone, four maximum-capacity states use
 less than 40 MB of scratch.
 
 A grouped projection can combine exact distinct counts with row `len()`

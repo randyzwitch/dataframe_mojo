@@ -16,11 +16,14 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .distinct_finish import finish_distinct
-from .distinct_layout import DISTINCT_CAPACITY_FAULT, MAX_DISTINCT_CAPACITY
+from .distinct_layout import DISTINCT_CAPACITY_FAULT
 from .distinct_metadata import distinct_descriptor
 from .distinct_plan import DistinctPlan
-from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
-from .distinct_sizing import chunked_distinct_capacities
+from .group_layout import GROUP_CAPACITY_FAULT
+from .distinct_sizing import (
+    chunked_distinct_capacities,
+    retry_chunked_distinct_capacities,
+)
 
 
 def execute_chunked_distinct(
@@ -84,7 +87,7 @@ def execute_chunked_distinct(
         var record_words = 3 + Int(field.dtype == DataType.INT64)
         timings.upload_ns += Int(perf_counter_ns()) - started
 
-        for attempt in range(2):
+        for attempt in range(3):
             started = Int(perf_counter_ns())
             var aggregate_offset = 4 + 4 * groups + record_words * values
             var aggregates = List[UInt32](
@@ -196,15 +199,21 @@ def execute_chunked_distinct(
             _ = (scratch^, reservation^)
             timings.kernel_ns += Int(perf_counter_ns()) - started
             if control[1] & (GROUP_CAPACITY_FAULT | DISTINCT_CAPACITY_FAULT):
-                if attempt:
+                var expansion = retry_chunked_distinct_capacities(
+                    groups,
+                    values,
+                    control[1],
+                    frame.height(),
+                    final=attempt != 0,
+                )
+                if attempt == 2 or (
+                    expansion[0] == groups and expansion[1] == values
+                ):
                     raise data_fault(
                         "exact distinct exceeded bounded group/value table capacity"
                     )
-                if control[1] & GROUP_CAPACITY_FAULT:
-                    # A missing group can hide unseen pairs. Reserve room for
-                    # both tables when group discovery itself was incomplete.
-                    groups = GENERAL_TABLE_LIMIT
-                values = MAX_DISTINCT_CAPACITY
+                groups = expansion[0]
+                values = expansion[1]
                 continue
             if control[1] or control[2] != UInt32(len(spans)):
                 raise Error(
