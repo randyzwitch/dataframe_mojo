@@ -558,8 +558,8 @@ def _cum_prod(input: Series, ids: List[Int], reverse: Bool) raises -> Series:
             state[g] *= column._get(i)
             out[i] = state[g]
         result = Series("", Column[Float64](out^, valid))
-        if target == DataType.FLOAT32:
-            result = result.cast(DataType.FLOAT32)
+        if target == DataType.FLOAT32 or target == DataType.FLOAT16:
+            result = result.cast(target)
         return result^
     var unsigned = target == DataType.UINT64
     var state = List[Int128](length=groups, fill=1)
@@ -1309,7 +1309,8 @@ def _ewm_window(node: Node, input: Series, ids: List[Int]) raises -> Series:
     partition, the partitions laid out one after another and the result
     put back in row order."""
     var values = (
-        input.copy() if input.dtype() == DataType.FLOAT32 else _as_float(input)
+        input.copy() if input.dtype() == DataType.FLOAT32
+        or input.dtype() == DataType.FLOAT16 else _as_float(input)
     )
     var parts = _contiguous(len(values), ids)
     var laid = values.take(parts.order) if len(parts.order) > 0 else values^
@@ -1342,7 +1343,10 @@ def ewm_by_op(
     from dataframe.time.windows import ewm_half_life
 
     var values = input.rechunk()
-    if values.dtype() != DataType.FLOAT32:
+    if (
+        values.dtype() != DataType.FLOAT32
+        and values.dtype() != DataType.FLOAT16
+    ):
         values = _as_float(values)
     var stamps = index.rechunk()
     if not stamps._data.isa[Column[Int64]]():
@@ -1426,6 +1430,10 @@ def _weighted_window(
         kind == W_SUM or kind == W_MIN or kind == W_MAX or kind == W_QUANTILE
     ):
         return result.cast(DataType.FLOAT32)
+    if input.dtype() == DataType.FLOAT16 and (
+        kind == W_SUM or kind == W_MIN or kind == W_MAX
+    ):
+        return result.cast(DataType.FLOAT16)
     return result^
 
 

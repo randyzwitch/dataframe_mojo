@@ -163,6 +163,7 @@ comptime _FIX = 0
 comptime _F32 = 1
 comptime _F64 = 2
 comptime _TEXT = 3
+comptime _F16 = 4
 # A 16-byte string record's inline capacity: 16 bytes less the 4-byte length.
 comptime _INLINE = 12
 
@@ -298,6 +299,8 @@ def _field_kind(key: Series) -> Int:
         return _F64
     if key._data.isa[Column[Float32]]():
         return _F32
+    if key._data.isa[Column[Float16]]():
+        return _F16
     return _FIX
 
 
@@ -520,6 +523,11 @@ def _same_keys(
         elif k == _F32:
             var x = _load_as[DType.float32](a + at)
             var y = _load_as[DType.float32](b + at)
+            if not (x == y or (x != x and y != y)):
+                return False
+        elif k == _F16:
+            var x = _load_as[DType.float16](a + at)
+            var y = _load_as[DType.float16](b + at)
             if not (x == y or (x != x and y != y)):
                 return False
         elif not _same_bytes(a + at, b + at, width[unsafe_offset=f]):

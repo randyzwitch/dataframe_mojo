@@ -36,6 +36,9 @@ comptime PHYSICAL_UINT64 = 8
 comptime PHYSICAL_INT64 = 9
 comptime PHYSICAL_FLOAT = 11
 comptime PHYSICAL_DOUBLE = 12
+# IEEE half precision, which DuckDB's physical types lack. Its own code keeps
+# a Float16 vector from being read as a 16-bit integer.
+comptime PHYSICAL_HALF = 13
 # Nested physical types. A vector of either
 # is still OPAQUE in the chunk: it is read through its at-rest column. The
 # row layout (`tuple_data_layout.mojo`) uses these to describe columns.
@@ -54,7 +57,11 @@ def physical_size(physical: Int) -> Int:
         or physical == PHYSICAL_INT8
     ):
         return 1
-    if physical == PHYSICAL_UINT16 or physical == PHYSICAL_INT16:
+    if (
+        physical == PHYSICAL_UINT16
+        or physical == PHYSICAL_INT16
+        or physical == PHYSICAL_HALF
+    ):
         return 2
     if (
         physical == PHYSICAL_UINT32
@@ -97,6 +104,8 @@ def physical_of[D: DType]() -> Int:
         return PHYSICAL_FLOAT
     elif D == DType.float64:
         return PHYSICAL_DOUBLE
+    elif D == DType.float16:
+        return PHYSICAL_HALF
     elif D == DType.int128:
         return PHYSICAL_INT128
     else:

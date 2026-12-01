@@ -720,6 +720,7 @@ comptime _KEY_FLOAT64 = 2
 comptime _KEY_FLOAT32 = 3
 comptime _KEY_STRING = 4
 comptime _KEY_VIEW = 5
+comptime _KEY_FLOAT16 = 6
 
 
 struct _KeyView(Copyable, Movable):
@@ -765,6 +766,8 @@ struct _KeyView(Copyable, Movable):
                     self.kind = _KEY_FLOAT64
                 elif D == DType.float32:
                     self.kind = _KEY_FLOAT32
+                elif D == DType.float16:
+                    self.kind = _KEY_FLOAT16
                 else:
                     self.kind = _KEY_FIXED
                 self.width = size_of[Scalar[D]]()
@@ -829,6 +832,10 @@ struct _KeyView(Copyable, Movable):
         if self.kind == _KEY_FLOAT32:
             return float_key(
                 Float64(base.unsafe_offset(4 * row).unsafe_bitcast[Float32]()[])
+            )
+        if self.kind == _KEY_FLOAT16:
+            return float_key(
+                Float64(base.unsafe_offset(2 * row).unsafe_bitcast[Float16]()[])
             )
         if self.width == 8 or self.width == 16:
             return base.unsafe_offset(self.width * row).unsafe_bitcast[

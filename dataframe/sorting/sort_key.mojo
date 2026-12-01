@@ -132,6 +132,8 @@ def _encoding_of(series: Series) raises -> Tuple[Int, Int]:
         return (_ENC_FLOAT, 8)
     if column._data.isa[Column[Float32]]():
         return (_ENC_FLOAT, 4)
+    if column._data.isa[Column[Float16]]():
+        return (_ENC_FLOAT, 2)
     if column._data.isa[Column[Int64]]():
         return (_ENC_SIGNED, 8)
     if column._data.isa[Column[Int32]]():
@@ -385,6 +387,18 @@ def _encode_float(x: Float32) -> UInt32:
     return ~buff
 
 
+def _encode_half(x: Float16) -> UInt16:
+    """`x`'s bits as an unsigned integer in value order, as `_encode_float`."""
+    if x == 0:
+        return UInt16(1) << 15
+    if x != x:
+        return UInt16.max
+    var buff = bitcast[DType.uint16](x)
+    if (buff & (UInt16(1) << 15)) == 0:
+        return buff | (UInt16(1) << 15)
+    return ~buff
+
+
 @always_inline
 def _blob_length(bytes: Span[UInt8, ImmutAnyOrigin]) -> Int:
     """The encoded length of a binary value: one extra byte per escaped 0 or 1
@@ -458,6 +472,8 @@ def _order_bits[D: DType, U: DType](value: Scalar[D]) -> Scalar[U]:
         return rebind[Scalar[U]](_encode_double(rebind[Float64](value)))
     elif D == DType.float32:
         return rebind[Scalar[U]](_encode_float(rebind[Float32](value)))
+    elif D == DType.float16:
+        return rebind[Scalar[U]](_encode_half(rebind[Float16](value)))
     elif D.is_signed():
         return bitcast[U](value) ^ (
             Scalar[U](1) << Scalar[U](bit_width_of[D]() - 1)
@@ -590,6 +606,8 @@ def _encode_part(
         _encode_numeric(part._data[Column[Float64]], c, first, count, cursors)
     elif part._data.isa[Column[Float32]]():
         _encode_numeric(part._data[Column[Float32]], c, first, count, cursors)
+    elif part._data.isa[Column[Float16]]():
+        _encode_numeric(part._data[Column[Float16]], c, first, count, cursors)
     elif part._data.isa[Column[Int16]]():
         _encode_numeric(part._data[Column[Int16]], c, first, count, cursors)
     elif part._data.isa[Column[Int8]]():
@@ -678,6 +696,8 @@ def _part_lengths(
         _fixed_lengths(part._data[Column[Float64]], c, first, count, lengths)
     elif part._data.isa[Column[Float32]]():
         _fixed_lengths(part._data[Column[Float32]], c, first, count, lengths)
+    elif part._data.isa[Column[Float16]]():
+        _fixed_lengths(part._data[Column[Float16]], c, first, count, lengths)
     elif part._data.isa[Column[Int16]]():
         _fixed_lengths(part._data[Column[Int16]], c, first, count, lengths)
     elif part._data.isa[Column[Int8]]():
@@ -722,6 +742,7 @@ comptime _VECTOR_NUMERIC = [
     DType.uint32,
     DType.uint16,
     DType.uint8,
+    DType.float16,
 ]
 
 # Keys bound to a chunk's vectors (`SortKeyLayout.rebind_vectors`): row `first +

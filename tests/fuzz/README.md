@@ -70,6 +70,14 @@ the oracle is adjusted, or the error is allowed:
   Int16 there); values are compared, not widths.
 - String functions on a categorical read its labels; the oracle casts to
   String first.
+- Float16 columns are generated (values rounded to Float16, with NaN,
+  infinities and -0.0) and go through filters, sorts, group and join keys,
+  min/max and the file formats, but the numeric generators do not compute
+  with them, so they compare exactly. Computing with them needs a tolerance
+  near Float16's precision (rtol about 1e-3, eleven significant bits)
+  instead of the 1e-6 used here, and both engines round differently in
+  places: Polars divides by a literal through its rounded reciprocal and
+  rounds each step of an `ewm` to Float16, where we round each result once.
 - Mean, std and var of Float32 are Float64 here (Float32 in Polars); the
   generator does not build them on Float32 columns, so later steps type
   alike. Median and quantile of Float32 are Float32, as in Polars.

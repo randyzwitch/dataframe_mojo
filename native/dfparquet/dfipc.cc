@@ -24,12 +24,11 @@ int Fail(const arrow::Status& status, char** error) {
   return 1;
 }
 
-// Preserve logical metadata, decimal widths and view buffers. Float16
-// needs normalization to the Mojo importer's supported Float32 storage.
+// Preserve logical metadata, decimal widths, view buffers and Float16,
+// which the Mojo importer holds as its own column type.
 std::shared_ptr<arrow::DataType> ImportType(
     const std::shared_ptr<arrow::DataType>& type) {
   switch (type->id()) {
-    case arrow::Type::HALF_FLOAT: return arrow::float32();
     case arrow::Type::LIST:
     case arrow::Type::LARGE_LIST: {
       auto field = type->field(0);

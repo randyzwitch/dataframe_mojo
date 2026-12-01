@@ -210,6 +210,9 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
     def float32(self) raises -> Float32:
         return self.numeric[DType.float32]()
 
+    def float16(self) raises -> Float16:
+        return self.numeric[DType.float16]()
+
     def int128(self) raises -> Int128:
         return self.numeric[DType.int128]()
 
@@ -296,6 +299,8 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
             writer.write(format_temporal(self._int, self._dtype))
         elif self._dtype == DataType.FLOAT32:
             writer.write(self._float.cast[DType.float32]())
+        elif self._dtype == DataType.FLOAT16:
+            writer.write(self._float.cast[DType.float16]())
         elif self._dtype == DataType.FLOAT64:
             writer.write(self._float)
         elif self._dtype == DataType.BOOL:
