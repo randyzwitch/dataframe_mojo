@@ -3,12 +3,14 @@
 # contract-group: expr.chunk_windows
 # contract-group: expr.decimal_conversions
 from std.memory import ArcPointer
+from std.utils.numerics import inf, nan
 from std.testing import assert_equal, assert_true
 from dataframe import (
     BoolColumn,
     Column,
     DataFrame,
     DataType,
+    Expr,
     Series,
     StringColumn,
     col,
@@ -223,7 +225,7 @@ def test_integer_boolean_and_uint64_sources_keep_decimal_exactness() raises:
     )
 
 
-def test_float_and_string_decimal_sources_keep_text_parser_rules() raises:
+def test_float_sources_round_and_string_sources_keep_text_parser_rules() raises:
     for width in [32, 64, 128]:
         var target = DataType.decimal(6, 2, width)
         var valid: List[Bool] = [True, True, True, False, True]
@@ -232,11 +234,15 @@ def test_float_and_string_decimal_sources_keep_text_parser_rules() raises:
         var floats = _numbers[DType.float32](
             [1.25, -2.5, 0.125, 7.0, 0.0], valid
         )
+        # Floats round to the scale (0.125 is a tie and goes to even, 0.12);
+        # text with excess digits fails.
+        var float_wants: List[Int128] = [125, -250, 12, 0, 0]
+        var float_accepted: List[Bool] = [True, True, True, False, True]
         _check_decimal(
             floats.cast(target, strict=False),
             target,
-            wants,
-            accepted,
+            float_wants,
+            float_accepted,
         )
         assert_equal(floats._chunked.value()[].cache[].state.load(), Int64(0))
         _check_decimal(
@@ -244,8 +250,8 @@ def test_float_and_string_decimal_sources_keep_text_parser_rules() raises:
                 target, strict=False
             ),
             target,
-            wants,
-            accepted,
+            float_wants,
+            float_accepted,
         )
         var text = _texts(["+1.25", "-2.50", "1.250", "bad", "0"], valid)
         _check_decimal(
@@ -787,3 +793,571 @@ def test_integer_decimal_byte_groups_preserve_raw_bits_and_tail_padding() raises
     _integer_decimal_bitmap_cases[DType.uint16]("uint16")
     _integer_decimal_bitmap_cases[DType.uint32]("uint32")
     _integer_decimal_bitmap_cases[DType.uint64]("uint64")
+
+
+# Float-to-decimal answers at decimal[38,s] for s = 0..38, one list per source
+# value (null where the result needs more than 38 digits). Checked against
+# DuckDB 2.0 (`CAST(x::DOUBLE AS DECIMAL(38,s))::VARCHAR`) and Polars 2.0:
+# every cell matches Polars; DuckDB rounds exact ties away from zero, so it
+# differs on the three exact ties in these lists (0.333251953125 at scale 11,
+# 1000.5 at scale 0 and -123456.7890625 at scale 6), where this cast rounds
+# half to even like scale-reducing decimal casts. Narrower precisions keep the same
+# digits and become null once they reach 10**precision.
+comptime _NULL = Int128.min
+
+
+def _FLOAT16_GRID() -> List[List[Int128]]:
+    return [
+        # -2.69921875
+        [
+            -3,
+            -27,
+            -270,
+            -2699,
+            -26992,
+            -269922,
+            -2699219,
+            -26992188,
+            -269921875,
+            -2699218750,
+            -26992187500,
+            -269921875000,
+            -2699218750000,
+            -26992187500000,
+            -269921875000000,
+            -2699218750000000,
+            -26992187500000000,
+            -269921875000000000,
+            -2699218750000000000,
+            -26992187500000002048,
+            -269921874999999987712,
+            -2699218749999999877120,
+            -26992187500000001916928,
+            -269921874999999977226240,
+            -2699218749999999839371264,
+            -26992187500000003762421760,
+            -269921875000000011854413824,
+            -2699218749999999843666231296,
+            -26992187499999998436662312960,
+            -269921874999999975570530107392,
+            -2699218750000000107549021962240,
+            -26992187499999997697790499094528,
+            -269921875000000013006702009909248,
+            -2699218749999999841836643947380736,
+            -26992187499999998418366439473807360,
+            -269921874999999993407036431592849408,
+            -2699218750000000007857340610766700544,
+            -26992187499999998897981785390255702016,
+            _NULL,
+        ],
+        # 0.333251953125
+        [
+            0,
+            3,
+            33,
+            333,
+            3333,
+            33325,
+            333252,
+            3332520,
+            33325195,
+            333251953,
+            3332519531,
+            33325195312,
+            333251953125,
+            3332519531250,
+            33325195312500,
+            333251953125000,
+            3332519531250000,
+            33325195312500000,
+            333251953125000000,
+            3332519531249999872,
+            33325195312499998720,
+            333251953125000019968,
+            3332519531250000068608,
+            33325195312499995443200,
+            333251953124999987986432,
+            3332519531250000416735232,
+            33325195312499999872385024,
+            333251953125000015903719424,
+            3332519531249999609281380352,
+            33325195312499998291837059072,
+            333251953124999974122277568512,
+            3332519531249999881960264040448,
+            33325195312500001071402454089728,
+            333251953125000010714024540897280,
+            3332519531249999530679493105549312,
+            33325195312500001071402454089728000,
+            333251953124999992267280467187728384,
+            3332519531250000070246757261553696768,
+            33325195312499998341284331180714360832,
+        ],
+        # 1000.5
+        [
+            1000,
+            10005,
+            100050,
+            1000500,
+            10005000,
+            100050000,
+            1000500000,
+            10005000000,
+            100050000000,
+            1000500000000,
+            10005000000000,
+            100050000000000,
+            1000500000000000,
+            10005000000000000,
+            100050000000000000,
+            1000500000000000000,
+            10005000000000000000,
+            100050000000000000000,
+            1000500000000000000000,
+            10005000000000000786432,
+            100049999999999999475712,
+            1000499999999999994757120,
+            10004999999999999410700288,
+            100049999999999998401970176,
+            1000499999999999915300225024,
+            10005000000000001077147598848,
+            100050000000000001975382966272,
+            1000499999999999949385085485056,
+            10005000000000000056800808271872,
+            100049999999999989309009014292480,
+            1000500000000000001176481199816704,
+            10004999999999999435304059694743552,
+            100050000000000001270569624588517376,
+            1000500000000000012705696245885173760,
+            10004999999999998946465341741440434176,
+            _NULL,
+            _NULL,
+            _NULL,
+            _NULL,
+        ],
+    ]
+
+
+def _FLOAT32_GRID() -> List[List[Int128]]:
+    return [
+        # 0.2857142984867096
+        [
+            0,
+            3,
+            29,
+            286,
+            2857,
+            28571,
+            285714,
+            2857143,
+            28571430,
+            285714298,
+            2857142985,
+            28571429849,
+            285714298487,
+            2857142984867,
+            28571429848671,
+            285714298486710,
+            2857142984867096,
+            28571429848670960,
+            285714298486709600,
+            2857142984867096064,
+            28571429848670957568,
+            285714298486709583872,
+            2857142984867096035328,
+            28571429848670955110400,
+            285714298486709584658432,
+            2857142984867095980802048,
+            28571429848670961955504128,
+            285714298486709593785237504,
+            2857142984867096006571851776,
+            28571429848670956767183634432,
+            285714298486709611652301455360,
+            2857142984867095835048037842944,
+            28571429848670962854080005799936,
+            285714298486709565490405274812416,
+            2857142984867095582846458710196224,
+            28571429848670958134307596315656192,
+            285714298486709618236564110575665152,
+            2857142984867095813430759631565619200,
+            28571429848670960495490837750478798848,
+        ],
+        # -0.10000000149011612
+        [
+            0,
+            -1,
+            -10,
+            -100,
+            -1000,
+            -10000,
+            -100000,
+            -1000000,
+            -10000000,
+            -100000001,
+            -1000000015,
+            -10000000149,
+            -100000001490,
+            -1000000014901,
+            -10000000149012,
+            -100000001490116,
+            -1000000014901161,
+            -10000000149011612,
+            -100000001490116112,
+            -1000000014901161216,
+            -10000000149011611648,
+            -100000001490116116480,
+            -1000000014901161230336,
+            -10000000149011610730496,
+            -100000001490116111499264,
+            -1000000014901161249210368,
+            -10000000149011612760539136,
+            -100000001490116127605391360,
+            -1000000014901161172974698496,
+            -10000000149011612004624891904,
+            -100000001490116115648202407936,
+            -1000000014901161156482024079360,
+            -10000000149011612690720147636224,
+            -100000001490116120151802035306496,
+            -1000000014901161201518020353064960,
+            -10000000149011611726949827378937856,
+            -100000001490116121881184292216766464,
+            -1000000014901161108131378479910354944,
+            -10000000149011611671609595157809201152,
+        ],
+        # -123456.7890625
+        [
+            -123457,
+            -1234568,
+            -12345679,
+            -123456789,
+            -1234567891,
+            -12345678906,
+            -123456789062,
+            -1234567890625,
+            -12345678906250,
+            -123456789062500,
+            -1234567890625000,
+            -12345678906250000,
+            -123456789062500000,
+            -1234567890624999936,
+            -12345678906250000384,
+            -123456789062500007936,
+            -1234567890625000112128,
+            -12345678906249999024128,
+            -123456789062499998629888,
+            -1234567890625000019853312,
+            -12345678906249999124791296,
+            -123456789062500004132814848,
+            -1234567890625000041328148480,
+            -12345678906249999313769857024,
+            -123456789062499997535745081344,
+            -1234567890625000080910567079936,
+            -12345678906250000527630694088704,
+            -123456789062500005276306940887040,
+            -1234567890624999944676678351978496,
+            -12345678906249998870306031216361472,
+            -123456789062499997926432349018390528,
+            -1234567890624999905477347195345698816,
+            -12345678906250001711104618567632420864,
+            _NULL,
+            _NULL,
+            _NULL,
+            _NULL,
+            _NULL,
+            _NULL,
+        ],
+    ]
+
+
+def _FLOAT64_GRID() -> List[List[Int128]]:
+    return [
+        # 0.2857142857142857
+        [
+            0,
+            3,
+            29,
+            286,
+            2857,
+            28571,
+            285714,
+            2857143,
+            28571429,
+            285714286,
+            2857142857,
+            28571428571,
+            285714285714,
+            2857142857143,
+            28571428571429,
+            285714285714286,
+            2857142857142857,
+            28571428571428568,
+            285714285714285696,
+            2857142857142857216,
+            28571428571428569088,
+            285714285714285690880,
+            2857142857142856843264,
+            28571428571428568432640,
+            285714285714285709492224,
+            2857142857142857094922240,
+            28571428571428570949222400,
+            285714285714285718082158592,
+            2857142857142856631065772032,
+            28571428571428565211146092544,
+            285714285714285704888019058688,
+            2857142857142857119248934764544,
+            28571428571428572318389254488064,
+            285714285714285678147896271175680,
+            2857142857142857069709338863468544,
+            28571428571428567238328874814144512,
+            285714285714285700053404858705772544,
+            2857142857142856926747072292219518976,
+            28571428571428568086879102204783886336,
+        ],
+        # 0.1
+        [
+            0,
+            1,
+            10,
+            100,
+            1000,
+            10000,
+            100000,
+            1000000,
+            10000000,
+            100000000,
+            1000000000,
+            10000000000,
+            100000000000,
+            1000000000000,
+            10000000000000,
+            100000000000000,
+            1000000000000000,
+            10000000000000000,
+            100000000000000000,
+            1000000000000000000,
+            10000000000000000000,
+            100000000000000000000,
+            1000000000000000000000,
+            10000000000000000000000,
+            100000000000000008388608,
+            1000000000000000117440512,
+            10000000000000000905969664,
+            100000000000000004764729344,
+            1000000000000000013287555072,
+            9999999999999999583119736832,
+            100000000000000009025336901632,
+            1000000000000000019884624838656,
+            10000000000000000761796201807872,
+            100000000000000005366162204393472,
+            999999999999999945575230987042816,
+            10000000000000000608673814477275136,
+            100000000000000015310110181627527168,
+            1000000000000000042420637374017961984,
+            10000000000000000719354278919532445696,
+        ],
+        # -1234.5678
+        [
+            -1235,
+            -12346,
+            -123457,
+            -1234568,
+            -12345678,
+            -123456780,
+            -1234567800,
+            -12345678000,
+            -123456780000,
+            -1234567800000,
+            -12345678000000,
+            -123456780000000,
+            -1234567800000000,
+            -12345678000000000,
+            -123456780000000000,
+            -1234567800000000000,
+            -12345678000000000000,
+            -123456780000000000000,
+            -1234567800000000032768,
+            -12345678000000000327680,
+            -123456780000000003276800,
+            -1234567800000000099876864,
+            -12345678000000000461897728,
+            -123456779999999987439108096,
+            -1234567800000000011830034432,
+            -12345678000000000942934065152,
+            -123456780000000005031294140416,
+            -1234567799999999979944197226496,
+            -12345677999999999236492018843648,
+            -123456779999999987861320561065984,
+            -1234567800000000094785987724443648,
+            -12345678000000000083168748789301248,
+            -123456780000000005443373506320400384,
+            -1234567800000000017540246915784900608,
+            -12345677999999999880254563978496180224,
+            _NULL,
+            _NULL,
+            _NULL,
+            _NULL,
+        ],
+    ]
+
+
+def _float_series[
+    D: DType
+](values: List[Float64], valid: List[Bool], chunked: Bool) raises -> Series:
+    var typed = List[Scalar[D]]()
+    for value in values:
+        typed.append(value.cast[D]())
+    if chunked:
+        return _numbers[D](typed, valid)
+    return Series("x", Column[Scalar[D]](typed^, valid.copy()))
+
+
+def _check_valid_decimal(
+    actual: Series, dtype: DataType, want: List[Int128]
+) raises:
+    """`want` holds unscaled values, `_NULL` for a null row."""
+    assert_true(actual.dtype() == dtype)
+    assert_equal(len(actual), len(want))
+    var flat = actual.rechunk()
+    for row in range(len(want)):
+        assert_equal(flat._decimal_valid(row), want[row] != _NULL)
+        if want[row] != _NULL:
+            assert_equal(flat._decimal_raw(row), want[row])
+
+
+def _check_float_grid[
+    D: DType
+](values: List[Float64], grid: List[List[Int128]]) raises:
+    var valid = List[Bool](length=len(values), fill=True)
+    for chunked in [False, True]:
+        var source = _float_series[D](values, valid, chunked)
+        for width in [32, 64, 128]:
+            var precision = 9 if width == 32 else 18 if width == 64 else 38
+            var limit = Int128(10) ** precision
+            for scale in range(precision + 1):
+                var target = DataType.decimal(precision, scale, width)
+                var want = List[Int128]()
+                for row in range(len(values)):
+                    var cell = grid[row][scale]
+                    want.append(
+                        cell if cell != _NULL and abs(cell) < limit else _NULL
+                    )
+                _check_valid_decimal(
+                    source.cast(target, strict=False), target, want
+                )
+
+
+def test_float_to_decimal_rounds_at_every_scale_and_width() raises:
+    _check_float_grid[DType.float16](
+        [-2.69921875, 0.333251953125, 1000.5], _FLOAT16_GRID()
+    )
+    _check_float_grid[DType.float32](
+        [0.2857142984867096, -0.10000000149011612, -123456.7890625],
+        _FLOAT32_GRID(),
+    )
+    _check_float_grid[DType.float64](
+        [0.2857142857142857, 0.1, -1234.5678], _FLOAT64_GRID()
+    )
+
+
+def test_float_to_decimal_ties_round_half_to_even() raises:
+    # Ties are exact in binary (0.125, 2.5); 0.135, 0.285 and 1.005 are not
+    # ties: their binary values sit just above or below the halfway point.
+    var at_two: List[Float64] = [
+        0.125,
+        -0.125,
+        0.375,
+        -0.375,
+        0.135,
+        0.285,
+        1.005,
+        2.0 / 7.0,
+        -0.004,
+    ]
+    var at_zero: List[Float64] = [2.5, -2.5, 3.5, -0.5, 0.5, 1.5]
+    for chunked in [False, True]:
+        for width in [32, 64, 128]:
+            var two = DataType.decimal(9, 2, width)
+            _check_valid_decimal(
+                _float_series[DType.float64](
+                    at_two, List[Bool](length=9, fill=True), chunked
+                ).cast(two),
+                two,
+                [12, -12, 38, -38, 14, 28, 100, 29, 0],
+            )
+            var zero = DataType.decimal(9, 0, width)
+            _check_valid_decimal(
+                _float_series[DType.float32](
+                    at_zero, List[Bool](length=6, fill=True), chunked
+                ).cast(zero),
+                zero,
+                [2, -2, 4, 0, 0, 2],
+            )
+
+
+def test_float_to_decimal_overflow_nan_and_infinity() raises:
+    var not_a_number = nan[DType.float64]()
+    var infinity = inf[DType.float64]()
+    var values: List[Float64] = [
+        999.94,
+        999.96,
+        not_a_number,
+        infinity,
+        -infinity,
+        -999.94,
+        1.0,
+    ]
+    var valid: List[Bool] = [True, True, True, True, True, True, False]
+    for chunked in [False, True]:
+        for width in [32, 64, 128]:
+            var target = DataType.decimal(4, 1, width)
+            var source = _float_series[DType.float64](values, valid, chunked)
+            _check_valid_decimal(
+                source.cast(target, strict=False),
+                target,
+                [9999, _NULL, _NULL, _NULL, _NULL, -9999, _NULL],
+            )
+            var name = _decimal_name(width, 4, 1)
+            assert_equal(
+                _error(
+                    _float_series[DType.float64]([999.96], [True], chunked),
+                    target,
+                    [],
+                ),
+                "cast from float64 to "
+                + name
+                + " failed at row 37 for value '999.96': value exceeds decimal"
+                " precision 4",
+            )
+            for bad in [not_a_number, infinity, -infinity]:
+                var message = _error(
+                    _float_series[DType.float32]([bad], [True], chunked),
+                    target,
+                    [],
+                )
+                assert_true(
+                    message.endswith("non-finite value has no decimal value"),
+                    message,
+                )
+
+
+def test_float_to_decimal_eager_and_lazy() raises:
+    # Issue #1605: 1/7 and 2/7 were null because the float's printed digits
+    # ran past the scale.
+    var frame = DataFrame(
+        [
+            Series("f", Column[Float32]([1, 2, 7])),
+            Series("h", Column[Float16]([-2.7, 0.5, 1.5])),
+            Series("d", Column[Float64]([1, 2, 7])),
+        ]
+    )
+    var target = DataType.decimal(10, 2)
+    var exprs: List[Expr] = [
+        (col("f") / lit(Float32(7))).cast(target, strict=False).alias("f"),
+        col("h").cast(target).alias("h"),
+        (col("d") / lit(Float64(7))).cast(target).alias("d"),
+    ]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for result in [eager^, lazy^]:
+        _check_valid_decimal(result.column("f"), target, [14, 29, 100])
+        _check_valid_decimal(result.column("h"), target, [-270, 50, 150])
+        _check_valid_decimal(result.column("d"), target, [14, 29, 100])
