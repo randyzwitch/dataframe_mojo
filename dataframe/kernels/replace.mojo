@@ -138,6 +138,13 @@ def replace_supertype(first: DataType, second: DataType) raises -> DataType:
     if a == b:
         return a
     if (a.is_float() or b.is_float()) and a.is_numeric() and b.is_numeric():
+        # Float16 holds integers of up to 8 bits exactly.
+        if (
+            a == DataType.FLOAT16 or (a.is_integer() and a.bit_width() <= 8)
+        ) and (
+            b == DataType.FLOAT16 or (b.is_integer() and b.bit_width() <= 8)
+        ):
+            return DataType.FLOAT16
         # Float32 holds integers of up to 16 bits exactly.
         if (a == DataType.FLOAT32 or a.bit_width() <= 16) and (
             b == DataType.FLOAT32 or b.bit_width() <= 16

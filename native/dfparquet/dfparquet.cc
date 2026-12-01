@@ -8,8 +8,8 @@
 // linked in statically.
 //
 // Column types the caller cannot hold are coerced on the way out:
-// dictionary columns are decoded to their value type, float16 widens to
-// float32, and string/binary views become plain string/binary. Timestamps
+// dictionary columns are decoded to their value type and string/binary
+// views become plain string/binary. Float16 stays Float16. Timestamps
 // keep their time zone. dfq_read_parquet_stream_dict is the stream except
 // that a top-level string column with a dictionary page in every selected
 // row group stays dictionary-encoded: each batch's codes index one running
@@ -72,8 +72,6 @@ std::shared_ptr<arrow::DataType> CoercedType(
     case arrow::Type::DICTIONARY:
       return CoercedType(
           static_cast<const arrow::DictionaryType&>(*type).value_type());
-    case arrow::Type::HALF_FLOAT:
-      return arrow::float32();
     case arrow::Type::STRING_VIEW:
       return arrow::utf8();
     case arrow::Type::BINARY_VIEW:

@@ -47,6 +47,7 @@ comptime _NUMERIC_STORAGE = [
     DType.uint64,
     DType.float32,
     DType.int128,
+    DType.float16,
 ]
 
 

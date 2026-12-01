@@ -247,12 +247,12 @@ def test_arrow_dispatch_sized_parent_slices_preserve_order_nulls_and_recursive_e
             producer.nodes[1].describe("l", "a", N, 0, -1)
             producer.nodes[1].buffer(validity^)
             producer.nodes[1].buffer(integers(values, 8, 1), 1)
-            producer.nodes[2].describe("e" if fail else "l", "b", N)
+            producer.nodes[2].describe("?" if fail else "l", "b", N)
             producer.nodes[2].buffer([])
             producer.nodes[2].buffer(integers(other, 8, 1), 1)
             producer.seal()
             if fail:
-                with assert_raises(contains="Unsupported Arrow format 'e'"):
+                with assert_raises(contains="Unsupported Arrow format '?'"):
                     _ = import_arrow(
                         producer.nodes[0].array, producer.nodes[0].schema
                     )

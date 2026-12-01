@@ -36,6 +36,7 @@ comptime _Numbers = Variant[
     List[UInt64],
     List[Float32],
     List[Int128],
+    List[Float16],
 ]
 
 

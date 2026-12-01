@@ -53,7 +53,7 @@ comptime _UNTYPED_FLOAT = 101
 # Numeric storage types. Dispatch loops over this list at compile time, so
 # each iteration sees a concrete Scalar[D] with arithmetic, ordering, and
 # hashing; adding a numeric type means extending this list and DataType.
-comptime NUMERIC_DTYPES: Array[DType, 11] = [
+comptime NUMERIC_DTYPES: Array[DType, 12] = [
     DType.int64,
     DType.float64,
     DType.int8,
@@ -65,6 +65,7 @@ comptime NUMERIC_DTYPES: Array[DType, 11] = [
     DType.uint64,
     DType.float32,
     DType.int128,
+    DType.float16,
 ]
 
 # Time units for datetime and duration, kept in DataType._unit.
@@ -210,7 +211,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     """A logical column type.
 
     Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
-    UINT64, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+    UINT64, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
     (nanoseconds since midnight), and datetime(unit, time_zone) /
     duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
     holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -524,6 +525,10 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     comptime UINT64 = DataType(DType.uint64)
     comptime INT128 = DataType(DType.int128)
     comptime FLOAT32 = DataType(DType.float32)
+    # IEEE half precision: 11 significant bits (about 3 decimal digits) and
+    # a largest finite value of 65504. It is a storage format; see
+    # `promotion.mojo` for the widths arithmetic and reductions use.
+    comptime FLOAT16 = DataType(DType.float16)
     comptime UNTYPED_INT = DataType(_UNTYPED_INT, 0)
     comptime UNTYPED_FLOAT = DataType(_UNTYPED_FLOAT, 0)
 
@@ -651,7 +656,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.enum(categories)
         comptime for i in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[i]
-            if name == String(D):
+            # The canonical name, or the compact one tables show (f16).
+            if name == String(D) or name == DataType.of(D).short_name():
                 return DataType.of(D)
         if name == "date":
             return DataType.DATE

@@ -90,8 +90,9 @@ def _float_order[D: DType](value: Scalar[D]) -> Int:
     below 0.0. The reference comparator in test_sort.mojo caught exactly
     that.
     """
-    comptime if D == DType.float32:
-        var f = rebind[Float32](value)
+    comptime if D == DType.float32 or D == DType.float16:
+        # Float16 widens to Float32 exactly, so it takes the Float32 order.
+        var f = value.cast[DType.float32]()
         if f != f:
             # One quiet NaN stands for all of them.
             f = bitcast[DType.float32](Int32(0x7FC0_0000))

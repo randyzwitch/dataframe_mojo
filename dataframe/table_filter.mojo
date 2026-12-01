@@ -170,6 +170,11 @@ def _physical_float(value: Series) raises -> Optional[Float64]:
         if len(column) != 1 or not column._valid(0):
             return None
         return Float64(column._get(0))
+    if one._data.isa[Column[Float16]]():
+        ref column = one._data[Column[Float16]]
+        if len(column) != 1 or not column._valid(0):
+            return None
+        return Float64(column._get(0))
     return None
 
 

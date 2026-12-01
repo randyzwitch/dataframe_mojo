@@ -61,6 +61,7 @@ comptime RAW_STORAGE = [
     DType.uint64,
     DType.float32,
     DType.int128,
+    DType.float16,
 ]
 
 comptime _COPY_NONE = 0

@@ -1215,8 +1215,9 @@ struct Expr(Copyable):
 
     def log(self, base: Float64) -> Self:
         """Logarithm to `base`: ln(x) / ln(base), with log10 and log2
-        exact at powers of their base. Float64, or Float32 for Float32
-        input; log(0) is -inf and negative input NaN, as in IEEE."""
+        exact at powers of their base. Float64, or the input's type for
+        Float32 and Float16 input; log(0) is -inf and negative input NaN,
+        as in IEEE."""
         var nodes = self._nodes.copy()
         nodes.append(_node(LOG_BASE, len(nodes) - 1, floating=base))
         return Self(nodes^, self._name)
@@ -1244,7 +1245,8 @@ struct Expr(Copyable):
         return self._unary(TRUNCATE)
 
     def sin(self) -> Self:
-        """Sine of radians, as Float64 (Float32 for Float32 input)."""
+        """Sine of radians, as Float64 (Float32 and Float16 keep their
+        type)."""
         return self._unary(SIN)
 
     def cos(self) -> Self:
@@ -2754,7 +2756,7 @@ struct Expr(Copyable):
         series cut at the first one; without it each new value enters with
         weight alpha. A null row stays null and, unless ignore_nulls, ages
         the earlier values one step; rows before min_samples values are
-        null. Float64 (Float32 stays Float32)."""
+        null. Float64 (Float32 and Float16 keep their type)."""
         return self._ewm(
             "mean",
             com,
@@ -3102,7 +3104,8 @@ struct Expr(Copyable):
         return self._unary(MAX)
 
     def mean(self) -> Self:
-        """Arithmetic mean of non-null values as Float64; null when empty.
+        """Arithmetic mean of non-null values as Float64 (Float16 stays
+        Float16, computed in Float64 and rounded once); null when empty.
         A Bool's mean is the share of true values."""
         return self._unary(MEAN)
 
@@ -3127,23 +3130,26 @@ struct Expr(Copyable):
         return self._unary(N_UNIQUE, Int64(ignore_nulls))
 
     def std(self, ddof: Int = 1) -> Self:
-        """Standard deviation; null when fewer than ddof + 1 values."""
+        """Standard deviation; null when fewer than ddof + 1 values.
+        Float64, or Float16 for a Float16 input (see mean)."""
         return self._unary(STD, Int64(ddof))
 
     def var(self, ddof: Int = 1) -> Self:
-        """Variance; null when fewer than ddof + 1 values."""
+        """Variance; null when fewer than ddof + 1 values. Float64, or
+        Float16 for a Float16 input (see mean)."""
         return self._unary(VAR, Int64(ddof))
 
     def median(self) -> Self:
-        """The median of the valid values: Float32 for a Float32 input,
-        Float64 for other numbers."""
+        """The median of the valid values: Float32 or Float16 for an input
+        of that type, Float64 for other numbers."""
         return self._quantile(MEDIAN, 0.5, "linear")
 
     def quantile(
         self, quantile: Float64, interpolation: String = "linear"
     ) -> Self:
         """Interpolation: nearest, lower, higher, midpoint, or linear. The
-        result is Float32 for a Float32 input, Float64 for other numbers."""
+        result is Float32 or Float16 for an input of that type, Float64 for
+        other numbers."""
         return self._quantile(QUANTILE, quantile, interpolation)
 
     def _quantile(
@@ -3475,6 +3481,10 @@ def lit(value: Int128) -> Expr:
 
 
 def lit(value: Float32) -> Expr:
+    return _numeric_lit(value)
+
+
+def lit(value: Float16) -> Expr:
     return _numeric_lit(value)
 
 

@@ -1256,6 +1256,8 @@ struct TimeWindowSink(Movable, Rounds):
             for value in out:
                 narrow.append(value.cast[DType.float32]())
             return Series(name, Column[Float32](narrow^, valid))
+        if dtype == DataType.FLOAT16:
+            return Series(name, Column[Float64](out^, valid)).cast(dtype)
         return Series(name, Column[Float64](out^, valid))
 
     def _assemble(mut self) raises:

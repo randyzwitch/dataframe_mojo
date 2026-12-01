@@ -1986,6 +1986,11 @@ def _math_fn[
     op: Int, width: Int
 ](input: Series, base: Float64) raises -> Series:
     var dtype = input.dtype()
+    if dtype == DataType.FLOAT16:
+        # Computed in Float32 and rounded once, as `_half_binary`.
+        return _math_fn[op, width](input.cast(DataType.FLOAT32), base).cast(
+            DataType.FLOAT16
+        )
     if input.is_chunked():
         if dtype == DataType.FLOAT32:
             return _chunk_float[True, op, width, DType.float32](input, base)
@@ -2539,6 +2544,13 @@ def _missing_compare[equal: Bool](left: Series, right: Series) raises -> Series:
             _missing_nan_pairs[DType.float32](
                 left._data[Column[Float32]],
                 right._data[Column[Float32]],
+                n,
+                values,
+            )
+        elif left._data.isa[Column[Float16]]():
+            _missing_nan_pairs[DType.float16](
+                left._data[Column[Float16]],
+                right._data[Column[Float16]],
                 n,
                 values,
             )
@@ -3167,11 +3179,34 @@ def _chunk_bool_comparison[
     return _chunk_bool_binary[op](a, b)
 
 
+def _half_binary[
+    op: Int, width: Int
+](left: Series, right: Series, mask: List[Bool]) raises -> Series:
+    """Arithmetic on two Float16 operands. Float16 is a storage format:
+    x86 has no half-precision arithmetic, and an operation that rounded to
+    11 significant bits at each step would lose most of an intermediate's
+    digits. Each operation therefore computes in Float32 and rounds its
+    result to Float16. Float32 carries 24 significant bits, at least twice
+    Float16's 11 plus 2, so for + - * / (and sqrt) rounding to Float32 and
+    then to Float16 gives the same value as rounding the exact answer once:
+    the result is the correctly rounded Float16 answer. Values beyond 65504
+    become infinity on the way back, as IEEE rounding does."""
+    return binary[op, width](
+        left.cast(DataType.FLOAT32), right.cast(DataType.FLOAT32), mask
+    ).cast(DataType.FLOAT16)
+
+
 def binary[
     op: Int, width: Int = 4
 ](
     left: Series, right: Series, mask: List[Bool] = List[Bool]()
 ) raises -> Series:
+    comptime if op == ADD or op == SUB or op == MUL or op == DIV or op == FLOORDIV or op == MOD or op == POW:
+        if (
+            left.dtype() == DataType.FLOAT16
+            and right.dtype() == DataType.FLOAT16
+        ):
+            return _half_binary[op, width](left, right, mask)
     if left.is_chunked() or right.is_chunked():
         comptime if op == NE or op == LT or op == LE or op == GT or op == GE:
             if (
@@ -3290,6 +3325,10 @@ def binary[
             return _fill_nan(
                 left._data[Column[Float32]], right._data[Column[Float32]]
             )
+        if left._data.isa[Column[Float16]]():
+            return _fill_nan(
+                left._data[Column[Float16]], right._data[Column[Float16]]
+            )
         return _fill_nan(
             left._data[Column[Float64]], right._data[Column[Float64]]
         )
@@ -3378,6 +3417,12 @@ def unary[
 ) raises -> Series:
     comptime if op == IS_NULL or op == IS_NOT_NULL:
         return _null_test[op == IS_NOT_NULL](input)
+    comptime if op != NOT and not (op >= IS_NAN and op <= IS_INFINITE):
+        if input.dtype() == DataType.FLOAT16:
+            # Computed in Float32 and rounded once, as `_half_binary`.
+            return unary[op, width](
+                input.cast(DataType.FLOAT32), integer, mask
+            ).cast(DataType.FLOAT16)
     if input.is_chunked():
         comptime if op == NOT:
             if input.dtype() == DataType.BOOL:
@@ -3417,6 +3462,8 @@ def unary[
     elif op >= IS_NAN and op <= IS_INFINITE:
         if input._data.isa[Column[Float32]]():
             return _float_predicate[op](input._data[Column[Float32]])
+        if input._data.isa[Column[Float16]]():
+            return _float_predicate[op](input._data[Column[Float16]])
         return _float_predicate[op](input._data[Column[Float64]])
     else:
         return _math[op, width](input, integer, mask)

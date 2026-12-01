@@ -25,7 +25,7 @@ from std.sys import size_of
 
 # Fixed-width payloads a gather copies: the numeric types plus Int128, the
 # storage of decimal columns, which joins used to return as nulls.
-comptime GATHER_DTYPES: Array[DType, 11] = [
+comptime GATHER_DTYPES: Array[DType, 12] = [
     DType.int64,
     DType.float64,
     DType.int8,
@@ -37,6 +37,7 @@ comptime GATHER_DTYPES: Array[DType, 11] = [
     DType.uint64,
     DType.float32,
     DType.int128,
+    DType.float16,
 ]
 from dataframe.expr import GT, LT, GE, LE, EQ, NE
 from dataframe.kernels.float_ops import ordered_scalar

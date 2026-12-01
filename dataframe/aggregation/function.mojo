@@ -30,6 +30,7 @@ from dataframe.aggregation.reducer import (
     _from_canonical,
     quantile_in,
     quantile_output,
+    half_output,
     reads_vectors,
 )
 from dataframe.categorical import decode
@@ -2905,7 +2906,7 @@ struct _Finalizer(Movable):
                 result = _from_canonical(result, state.input)
             elif self.mode == _F_QUANTILE:
                 result = quantile_output(result^, state.logical)
-        state.finished = result^
+        state.finished = half_output(result^, state.op, state.logical)
         return state^
 
 
