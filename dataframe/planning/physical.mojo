@@ -546,7 +546,13 @@ def plan_cost_order_joins(
                     ((1 << g.end) - 1) & ~((1 << g.right_from) - 1),
                 )
             )
-        # Every relation of a shared name joins another of it on that name.
+        # Every relation of a shared name joins another of it on that name,
+        # at the first join that sees it on both sides: any other join of
+        # two holders keeps both columns, the right one renamed with the
+        # suffix. The rebuilt tree tracks dropped keys by name, so a shared
+        # name is never a key matched to another name either: as an inner
+        # join's key (either side may become the right one) or a left
+        # join's right key, its drop would rename it for every holder.
         var unique = True
         for c in twins.keys():
             var holders = 1 << provider[c]
@@ -555,14 +561,24 @@ def plan_cost_order_joins(
             var linked = 0
             for j in range(len(joins)):
                 ref join = self._nodes[joins[j].node]
-                if join.how != JOIN_INNER:
-                    continue
+                var inner = join.how == JOIN_INNER
+                var paired = False
                 for i in range(len(join.names)):
-                    if join.names[i] == c and join.right_keys[i] == c:
-                        var l = join_masks[j][0] & holders
-                        var r = join_masks[j][1] & holders
-                        if l != 0 and r != 0:
-                            linked |= l | r
+                    var as_left = join.names[i] == c
+                    var as_right = join.right_keys[i] == c
+                    if as_left and as_right:
+                        paired = True
+                    elif (as_left and inner) or (
+                        as_right and (inner or join.how == JOIN_LEFT)
+                    ):
+                        unique = False
+                var l = join_masks[j][0] & holders
+                var r = join_masks[j][1] & holders
+                if l != 0 and r != 0:
+                    if paired and inner:
+                        linked |= l | r
+                    else:
+                        unique = False
             unique = unique and linked == holders
         if not unique:
             continue
