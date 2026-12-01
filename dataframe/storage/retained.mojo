@@ -55,7 +55,7 @@ struct RetainedBuffers(Movable):
             var shared: _ReleaseForeign = _release_shared_buffer[T]
             var list: _ReleaseForeign = _release_shared_list[T]
             if owner.release == Pointer(to=shared).unsafe_bitcast[Int]()[]:
-                ref held = Pointer[ArcPointer[_BufferData[T]], ImmutAnyOrigin](
+                ref held = Pointer[_Buffer[T], ImmutAnyOrigin](
                     unsafe_from_address=owner.context
                 )[]
                 self._data(held[])

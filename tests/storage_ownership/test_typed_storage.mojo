@@ -48,6 +48,7 @@ from tests.support.typed_storage_reference import (
     storage_identity,
     storage_offset,
     storage_root_count,
+    UNCOUNTED,
 )
 
 
@@ -90,7 +91,10 @@ def test_every_typed_window_outlives_actual_owner_and_preserves_nested_bitmap_of
                         stamp,
                     )
                     assert_equal(destroyed, 1)
-                    assert_equal(storage_root_count(view), before - 1)
+                    # An empty column's values are the one shared empty
+                    # buffer, which is never counted.
+                    if before != UNCOUNTED:
+                        assert_equal(storage_root_count(view), before - 1)
                     assert_equal(storage_identity(view), stamp)
                     assert_storage_series(
                         view, kind, positional_rows(n, offset), mode
@@ -508,11 +512,12 @@ def export_from_destroyed_owner(
     )
     var before = storage_root_count(owner.series)
     _export_series(owner.series, array, schema, releases)
-    assert_equal(
-        storage_root_count(owner.series),
-        before + 1,
-        "export must retain its actual typed source owner",
-    )
+    if before != UNCOUNTED:
+        assert_equal(
+            storage_root_count(owner.series),
+            before + 1,
+            "export must retain its actual typed source owner",
+        )
     assert_export_source_buffers(owner.series, array)
 
 

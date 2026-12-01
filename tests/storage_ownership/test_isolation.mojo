@@ -1,11 +1,64 @@
 """Snapshots and nested aliases remain intact when append reassembly detaches."""
 # contract-group: storage.views
 # contract-group: storage.isolation
-from std.testing import assert_equal, assert_true
-from dataframe import Column, DataFrame, Series, col
+from std.testing import assert_equal, assert_false, assert_true
+from dataframe import BoolColumn, Column, DataFrame, Series, StringColumn, col
+from dataframe.storage.buffer import _Buffer
 from tests.support.reference_model import generated_model, ReferenceTable
 from tests.support.coverage_generators import frame_from_model
 from tests.support.coverage_compare import assert_model
+
+
+def test_null_free_columns_share_one_uncounted_empty_validity() raises:
+    """Null-free columns of every type point at one empty bitmap that is
+    never counted; giving one of them nulls writes a private bitmap and
+    leaves the others null-free."""
+    var a = Column[Int64]([Int64(1), 2, 3])
+    var b = Column[Int64]([Int64(4), 5])
+    var bools = BoolColumn([True, False])
+    var text = StringColumn(["x", "y"])
+    assert_true(a._bits.ptr() == b._bits.ptr())
+    assert_true(a._bits.ptr() == bools._bits.ptr())
+    assert_true(a._bits.ptr() == text._bits.ptr())
+    var before = a._bits.count()
+    var copies = List[Column[Int64]]()
+    for _ in range(10):
+        copies.append(a.copy())
+    assert_equal(a._bits.count(), before)
+    assert_true(a._bits.unshared())
+
+    # Null-free appends keep the shared bitmap.
+    var grown = a.copy()
+    grown._append_column(b)
+    assert_true(grown._bits.ptr() == b._bits.ptr())
+    assert_equal(grown.null_count(), 0)
+
+    # A null makes a private bitmap; the shared one stays empty.
+    grown._append_column(Column[Int64]([Int64(9), 9], [True, False]))
+    assert_false(grown._bits.ptr() == b._bits.ptr())
+    assert_equal(grown.null_count(), 1)
+    assert_true(grown.is_valid(5) and not grown.is_valid(6))
+    assert_equal(len(a._bits[]), 0)
+    assert_equal(a.null_count() + b.null_count() + copies[0].null_count(), 0)
+
+    var more_bools = bools.copy()
+    more_bools._append_column(BoolColumn([True], [False]))
+    assert_equal(more_bools.null_count(), 1)
+    assert_equal(bools.null_count(), 0)
+    var more_text = text.copy()
+    more_text._append_column(StringColumn(["z"], [False]))
+    assert_equal(more_text.null_count(), 1)
+    assert_equal(text.null_count(), 0)
+    assert_equal(len(a._bits[]) + len(text._bits[]) + len(bools._bits[]), 0)
+
+    # Writing through an empty buffer never writes the shared one.
+    var empty = _Buffer[UInt8](List[UInt8]())
+    var other = empty.copy()
+    empty.writable().append(7)
+    assert_equal(len(empty), 1)
+    assert_equal(len(other), 0)
+    assert_equal(len(_Buffer[Int64](List[Int64]())), 0)
+    _ = copies^
 
 
 def test_append_reassembly_preserves_nested_aliases() raises:

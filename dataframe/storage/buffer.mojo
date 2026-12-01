@@ -1,7 +1,7 @@
 """Shared owned or read-only foreign buffers, with explicit writable access."""
 from std.atomic import Atomic
 from std.collections import Optional
-from std.ffi import external_call
+from std.ffi import _get_global, external_call
 from std.sys import size_of
 from std.memory import ArcPointer, Pointer, Layout, Allocation, alloc, dealloc
 from dataframe.storage.allocation import release_huge
@@ -219,7 +219,11 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
     def publish_statistics(self, var record: _StatsRecord):
         """Publish statistics once; a later publisher drops its own. The
         buffer is immutable while shared, so the values cannot change
-        under them (`writable` drops them before an in-place change)."""
+        under them (`writable` drops them before an in-place change). An
+        empty buffer keeps none: it may be the shared empty block, which
+        is never written."""
+        if len(self) == 0:
+            return
         var pointer = alloc(
             Layout[ArcPointer[_StatsRecord]](length=1)
         ).unsafe_leak()
@@ -281,13 +285,115 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
         return result^
 
 
-struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
-    """Shared immutable storage; writable() detaches shared/foreign buffers."""
+# The holder count of the one process-wide empty buffer (`_empty_block`):
+# never counted up or down, and never 1, so `writable` always replaces it.
+comptime _STATIC = Int64.max
 
-    var _state: ArcPointer[_BufferData[Self.T]]
+
+struct _BufferBlock[T: Copyable & Deinitable](Movable):
+    """A buffer's state with its holder count: the one allocation behind
+    every `_Buffer` that holds data."""
+
+    var count: Atomic[Int64]
+    var data: _BufferData[Self.T]
+
+    def __init__(out self, count: Int64, var data: _BufferData[Self.T]):
+        self.count = Atomic[Int64](count)
+        self.data = data^
+
+
+def _new_block[T: Copyable & Deinitable](var data: _BufferData[T]) -> Int:
+    var pointer = alloc(Layout[_BufferBlock[T]](length=1)).unsafe_leak()
+    pointer.unsafe_write(_BufferBlock[T](1, data^))
+    return Int(pointer)
+
+
+def _free_block[T: Copyable & Deinitable](address: Int):
+    var pointer = Pointer[_BufferBlock[T], MutUntrackedOrigin](
+        unsafe_from_address=address
+    )
+    var held = pointer.unsafe_take_pointee()
+    dealloc(
+        Allocation[_BufferBlock[T]](
+            unsafe_owned_ptr=pointer,
+            layout=Layout[_BufferBlock[T]](length=1),
+        )
+    )
+    _ = held^
+
+
+def _empty_init() -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
+    var pointer = alloc(Layout[_BufferBlock[UInt8]](length=1)).unsafe_leak()
+    pointer.unsafe_write(
+        _BufferBlock[UInt8](_STATIC, _BufferData[UInt8](List[UInt8]()))
+    )
+    return pointer.unsafe_bitcast[NoneType]()
+
+
+def _empty_keep(address: Optional[Pointer[NoneType, MutUntrackedOrigin]]):
+    # Never freed: buffers anywhere in the process may still point at it.
+    pass
+
+
+def _empty_block[T: Copyable & Deinitable]() -> Int:
+    """The address of the process-wide empty buffer.
+
+    Most columns have no nulls, and an empty validity bitmap stands for
+    that; giving each one its own counted block cost an allocation and
+    about 100 bytes per column, which dominates a very wide frame of short
+    columns. Every empty buffer instead points at this one block, which is
+    never counted or freed and never written: its holder count stays
+    `_STATIC`, so `writable` gives a holder a private block first.
+
+    One block serves every element type. An empty `_BufferData` holds no
+    elements, and none of its fields' layout depends on the element type
+    (the list is a pointer and two counts, the options hold pointers), so
+    its bytes read the same as any `_BufferData[T]`."""
+    comptime assert (
+        size_of[_BufferBlock[T]]() == size_of[_BufferBlock[UInt8]]()
+    ), "an empty buffer's layout must not depend on its element type"
+    var address = _get_global[
+        "DATAFRAME_EMPTY_BUFFER", _empty_init, _empty_keep
+    ]()
+    return Int(address.value())
+
+
+struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
+    """Shared immutable storage; writable() detaches shared/foreign buffers.
+
+    Holders share one `_BufferBlock` through its holder count, as an
+    `ArcPointer` would, except that every empty buffer made from a list
+    shares one uncounted block (`_empty_block`): a column without nulls
+    allocates nothing for its validity."""
+
+    # The address of this buffer's `_BufferBlock[T]`.
+    var _address: Int
 
     def __init__(out self, var values: List[Self.T]):
-        self._state = ArcPointer(_BufferData(values^))
+        if len(values) == 0:
+            # Spare capacity is dropped with the list: a holder that
+            # writes gets a private block (`writable`).
+            self._address = _empty_block[Self.T]()
+            return
+        self._address = _new_block(_BufferData(values^))
+
+    def __init__(out self, *, copy: Self):
+        self._address = copy._address
+        ref count = copy._block().count
+        if count.load() != _STATIC:
+            _ = count.fetch_add(1)
+
+    def __deinit__(deinit self):
+        ref count = self._block().count
+        if count.load() == _STATIC:
+            return
+        if count.fetch_sub(1) == 1:
+            _free_block[Self.T](self._address)
+
+    def _block(self) -> ref[MutAnyOrigin] _BufferBlock[Self.T]:
+        return Pointer[_BufferBlock[Self.T], MutAnyOrigin](
+            unsafe_from_address=self._address
+        )[]
 
     def __init__(out self, values: ArcPointer[List[Self.T]]):
         var pointer = alloc(
@@ -301,7 +407,7 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
                 Pointer(to=callback).unsafe_bitcast[Int]()[],
             )
         )
-        self._state = ArcPointer(
+        self._address = _new_block(
             _BufferData[Self.T](
                 Int(values[].unsafe_ptr()),
                 len(values[]),
@@ -310,7 +416,7 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         )
 
     def __init__(out self, var state: _BufferData[Self.T]):
-        self._state = ArcPointer(state^)
+        self._address = _new_block(state^)
 
     @staticmethod
     def borrowed(
@@ -341,53 +447,51 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
 
     def repeats(self) -> Bool:
         """Whether every element is one value (`repeating`)."""
-        return Bool(self._state[].repeat)
+        return Bool(self[].repeat)
 
     def repeated(self) -> ref[ImmutAnyOrigin] Self.T:
         """The value every element holds; only when `repeats()`."""
         return Pointer[Self.T, ImmutAnyOrigin](
-            unsafe_from_address=Int(
-                Pointer(to=self._state[].repeat.value()[].value)
-            )
+            unsafe_from_address=Int(Pointer(to=self[].repeat.value()[].value))
         )[]
 
     def residence(self) -> Optional[ArcPointer[_DeviceResidence]]:
         """The device copy, for a backend that can read it in place."""
-        return self._state[].residence.copy()
+        return self[].residence.copy()
 
     def on_host(self) -> Bool:
         """Whether host reads need no copy."""
-        var residence = self._state[].residence.copy()
+        var residence = self[].residence.copy()
         return not residence or residence.value()[].on_host()
 
     def copy_to_host(self) raises:
         """Copy device data to the host now, raising on failure. Call before
         handing the buffer to code that reads it without raising."""
-        var residence = self._state[].residence.copy()
+        var residence = self[].residence.copy()
         if residence:
             _ = residence.value()[].host_address()
 
     def __getitem__(self) -> ref[ImmutAnyOrigin] _BufferData[Self.T]:
-        return self._state[]
+        return Pointer[_BufferBlock[Self.T], ImmutAnyOrigin](
+            unsafe_from_address=self._address
+        )[].data
 
     def __len__(self) -> Int:
-        return len(self._state[])
+        return len(self[])
 
     def __getitem__(self, index: Int) -> ref[ImmutAnyOrigin] Self.T:
-        return self._state[][index]
+        return self[][index]
 
     def unsafe_ptr(self) -> Pointer[Self.T, MutAnyOrigin]:
-        return self._state[].unsafe_ptr()
+        return self[].unsafe_ptr()
 
     def _window(self, offset: Int, length: Int) raises -> Self:
         if offset < 0 or length < 0 or offset > len(self) - length:
             raise Error("Invalid buffer window")
         if offset == 0 and length == len(self):
             return self.copy()
-        var pointer = alloc(
-            Layout[ArcPointer[_BufferData[Self.T]]](length=1)
-        ).unsafe_leak()
-        pointer.unsafe_write(self._state.copy())
+        var pointer = alloc(Layout[Self](length=1)).unsafe_leak()
+        pointer.unsafe_write(self.copy())
         var callback: _ReleaseForeign = _release_shared_buffer[Self.T]
         var owner = ArcPointer(
             _ForeignOwner(
@@ -402,12 +506,10 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         """An owner that keeps this buffer's data alive."""
         # Materialized repeated or device values live in the buffer state.
         # Their producer owner alone does not own that host address.
-        if self._state[].owner and self._state[].address != 0:
-            return self._state[].owner.value().copy()
-        var pointer = alloc(
-            Layout[ArcPointer[_BufferData[Self.T]]](length=1)
-        ).unsafe_leak()
-        pointer.unsafe_write(self._state.copy())
+        if self[].owner and self[].address != 0:
+            return self[].owner.value().copy()
+        var pointer = alloc(Layout[Self](length=1)).unsafe_leak()
+        pointer.unsafe_write(self.copy())
         var callback: _ReleaseForeign = _release_shared_buffer[Self.T]
         return ArcPointer(
             _ForeignOwner(
@@ -425,41 +527,46 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         var data = _BufferData[Self.T](
             Int(source.unsafe_ptr()), len(source), source._shared_owner()
         )
-        data.residence = source._state[].residence.copy()
+        data.residence = source[].residence.copy()
         data.selection = ArcPointer(_RowSelection(rows, first, shift))
         return Self(data^)
 
     def unselected(self) -> Self:
         """This buffer's elements without its row list."""
-        if not self._state[].selection:
+        if not self[].selection:
             return self.copy()
         var data = _BufferData[Self.T](
-            self._state[].address,
-            self._state[].length,
-            self._state[].owner.value(),
+            self[].address,
+            self[].length,
+            self[].owner.value(),
         )
-        data.residence = self._state[].residence.copy()
+        data.residence = self[].residence.copy()
         return Self(data^)
 
     def is_borrowed(self) -> Bool:
-        return Bool(self._state[].owner)
+        return Bool(self[].owner)
 
     def count(self) -> Int:
-        return Int(self._state.count())
+        """The number of holders; `Int64.max` for the shared empty buffer."""
+        return Int(self._block().count.load())
+
+    def unshared(self) -> Bool:
+        """Whether `writable` changes no other holder's values: one holder,
+        or the shared empty buffer, which `writable` swaps for a private
+        one."""
+        var count = self._block().count.load()
+        return count == 1 or count == _STATIC
 
     def ptr(self) -> Pointer[_BufferData[Self.T], ImmutAnyOrigin]:
-        return Pointer[_BufferData[Self.T], ImmutAnyOrigin](
-            unsafe_from_address=Int(self._state.ptr())
-        )
+        return Pointer(to=self[])
 
     def take_values(mut self) -> List[Self.T]:
         """The values themselves, leaving this buffer empty; only for a
         buffer that owns its values and has no other holder. They no
         longer count toward the memory limit: the caller keeps or frees
         them."""
-        ref data = Pointer(to=self._state[]).unsafe_origin_cast[
-            MutAnyOrigin
-        ]()[]
+        debug_assert(self.count() == 1)
+        ref data = self._block().data
         uncharge(data.charged)
         data.charged = 0
         var values = List[Self.T]()
@@ -467,14 +574,13 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         return values^
 
     def writable(mut self) -> ref[MutAnyOrigin] List[Self.T]:
-        if self._state.count() != 1 or self.is_borrowed():
-            self._state = ArcPointer(_BufferData(self._state[].copy()))
+        if self.count() != 1 or self.is_borrowed():
+            # A private block, never the shared empty one, even when empty.
+            self = Self(_BufferData(self[].copy()))
         else:
             # The values change in place: statistics over them go.
-            self._state[]._forget_statistics()
-        return Pointer(to=self._state[].values).unsafe_origin_cast[
-            MutAnyOrigin
-        ]()[]
+            self[]._forget_statistics()
+        return self._block().data.values
 
 
 def _release_shared_list[T: Copyable & Deinitable](context: Int) abi("C"):
@@ -492,14 +598,14 @@ def _release_shared_list[T: Copyable & Deinitable](context: Int) abi("C"):
 
 
 def _release_shared_buffer[T: Copyable & Deinitable](context: Int) abi("C"):
-    var pointer = Pointer[ArcPointer[_BufferData[T]], MutUntrackedOrigin](
+    var pointer = Pointer[_Buffer[T], MutUntrackedOrigin](
         unsafe_from_address=context
     )
     var held = pointer.unsafe_take_pointee()
     dealloc(
-        Allocation[ArcPointer[_BufferData[T]]](
+        Allocation[_Buffer[T]](
             unsafe_owned_ptr=pointer,
-            layout=Layout[ArcPointer[_BufferData[T]]](length=1),
+            layout=Layout[_Buffer[T]](length=1),
         )
     )
     _ = held^

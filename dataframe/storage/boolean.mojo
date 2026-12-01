@@ -38,9 +38,8 @@ struct BoolColumn(Copyable, Sized):
         self._length = len(values)
         self._offset = 0
         self._data = _Buffer(_pack_bits(values))
-        self._bits = _Buffer(
-            List[UInt8](length=(len(values) + 7) // 8, fill=255)
-        )
+        # No nulls: the empty bitmap, shared and never allocated.
+        self._bits = _Buffer(List[UInt8]())
 
     def __init__(out self, values: List[Bool], valid: List[Bool]) raises:
         if len(values) != len(valid):
@@ -260,9 +259,9 @@ struct BoolColumn(Copyable, Sized):
 
     def _owned(self) -> Bool:
         return (
-            self._data.count() == 1
+            self._data.unshared()
             and not self._data.is_borrowed()
-            and self._bits.count() == 1
+            and self._bits.unshared()
             and not self._bits.is_borrowed()
             and self._offset == 0
             and len(self._data[]) == (self._length + 7) // 8
@@ -306,13 +305,15 @@ struct BoolColumn(Copyable, Sized):
             other._offset,
             count,
         )
-        _append_validity(
-            self._bits.writable(),
-            self._length,
-            other._bits[],
-            other._offset,
-            count,
-        )
+        # Null-free on both sides keeps the shared empty bitmap.
+        if len(self._bits[]) != 0 or len(other._bits[]) != 0:
+            _append_validity(
+                self._bits.writable(),
+                self._length,
+                other._bits[],
+                other._offset,
+                count,
+            )
         self._length += count
 
     @staticmethod
