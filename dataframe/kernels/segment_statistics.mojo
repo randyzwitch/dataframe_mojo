@@ -249,7 +249,7 @@ comptime _KIND_WIDE = 102
 
 def _layout(storage: Storage) -> _Layout:
     """The buffer rows a storage's statistics cover: a column's declared
-    window (`_BufferFacts`), or a string buffer's every row; rows past the
+    rows (`Column._defined_first`), or a string buffer's every row; rows past the
     validity bitmap's end are left out."""
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
@@ -257,26 +257,26 @@ def _layout(storage: Storage) -> _Layout:
         comptime if D != DType.int128:
             if storage.isa[Column[Scalar[D]]]():
                 ref column = storage[Column[Scalar[D]]]
-                var rows = column._facts[].last(len(column._data[]))
+                var rows = column._defined_rows_end()
                 var has_bits = len(column._bits[]) > 0
                 if has_bits:
                     rows = min(rows, 8 * len(column._bits[]))
                 return _Layout(
                     d,
-                    column._facts[].first(),
+                    column._defined_first,
                     rows,
                     Int(column._bits.ptr()) if has_bits else 0,
                     has_bits,
                 )
     if storage.isa[Column[Int128]]():
         ref column = storage[Column[Int128]]
-        var rows = column._facts[].last(len(column._data[]))
+        var rows = column._defined_rows_end()
         var has_bits = len(column._bits[]) > 0
         if has_bits:
             rows = min(rows, 8 * len(column._bits[]))
         return _Layout(
             _KIND_WIDE,
-            column._facts[].first(),
+            column._defined_first,
             rows,
             Int(column._bits.ptr()) if has_bits else 0,
             has_bits,
