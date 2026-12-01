@@ -169,7 +169,7 @@ def test_metal_dictionary_pair_groups_by_both_labels() raises:
         var completed = Int64(0)
         for row in range(remapped[1].height()):
             completed += remapped[1].item(row, "gpu_completed_launches").int64()
-        assert_true(completed > 0)
+        assert_equal(completed, Int64(2))
 
 
 def test_metal_dense_pair_domain_and_wide_sums() raises:
@@ -721,6 +721,7 @@ def test_dictionary_fused_sparse_state_projection() raises:
 
 def test_metal_chunk_local_dictionary_domains() raises:
     from std.testing import assert_raises
+    from dataframe.execution_observation import DeviceObservation
 
     var a = _coded_key(
         "k", ["west", "east"], [1, 0, 1, 1, 0], [True, True, False, True, True]
@@ -782,6 +783,63 @@ def test_metal_chunk_local_dictionary_domains() raises:
                         query, plan_dictionary_group(query).value(), wrap
                     )
                     assert_true(actual[0].equals(query.collect(engine="cpu")))
+            # Key-domain boundaries are at rows 3 and 7 for k, plus row 5 for r.
+            # Both Int64 extrema passes must use the local dictionary of each
+            # half of a paired dispatch (and the singleton tail for k alone).
+            var high = Int64(5) << 32
+            var wide = frame.with_column(
+                Series(
+                    "v",
+                    Column[Int64](
+                        [
+                            high + 9,
+                            high + 1,
+                            -high + 5,
+                            high + 2,
+                            -high + 7,
+                            -high + 3,
+                            high + 8,
+                            high + 4,
+                            -high + 2,
+                        ],
+                        [True, True, False, True, True, True, True, True, True],
+                    ),
+                )
+            )
+            var extrema = (
+                wide.lazy()
+                .group_by(keys, maintain_order=True)
+                .agg(
+                    [
+                        col("v").min().alias("lo"),
+                        col("v").max().alias("hi"),
+                        col("v").count().alias("n"),
+                    ]
+                )
+            )
+            var oracle = extrema.collect(engine="cpu")
+            var matched = plan_dictionary_group(extrema)
+            var extrema_plan = matched.take()
+            var lookup_bytes = 0
+            for mapping in extrema_plan.maps:
+                lookup_bytes += 4 * len(mapping.values)
+            for wrap in [True, False]:
+                var observed = ArcPointer(DeviceObservation())
+                extrema._plan._device_observation = observed
+                var actual = execute_dictionary_group(
+                    extrema, extrema_plan, wrap
+                )
+                assert_true(actual[0].equals(oracle))
+                var spans = 3 if nkeys == 1 else 4
+                var launches = (spans + 1) // 2 if wrap else spans
+                assert_equal(
+                    observed[].completed_launches.load(), Int64(2 * launches)
+                )
+                if wrap:
+                    assert_equal(
+                        observed[].upload_bytes.load(), Int64(lookup_bytes)
+                    )
+                    assert_equal(observed[].download_bytes.load(), Int64(0))
     comptime if METAL_TARGET:
         # An invalid local code must not become valid in the larger union.
         var broken = a.copy()

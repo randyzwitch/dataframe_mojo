@@ -20,7 +20,7 @@ from .accelerator.gpu.dictionary_pair import (
     FUSED_LOW_WORDS,
     FUSED_SPAN_WORDS,
     FUSED_PAIR_HEADER,
-    FUSED_PAIR_WORDS,
+    FUSED_MAPPED_SPAN_WORDS,
 )
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.native_page_inputs import NativePageInputs
@@ -457,13 +457,16 @@ def execute_dictionary_sum[
                 field_flags.append(0)
         var words = slots * stride + (slots - 1 + 4 if sparse else 2)
         var shared_output = (sparse or fused) and zero_copy
-        # Independent views only occur on the wrapped path. Keep immutable
-        # metadata behind the sparse controls in the same budgeted allocation.
+        # Code lookups start immediately after the result and sparse controls.
+        # Pair descriptors follow the lookups in the same shared allocation.
         var lookup_words = 0
         for mapping in maps:
             lookup_words += len(mapping.values)
-        var pairs = span_count // 2 if fused and zero_copy and not maps else 0
-        var size = (words + pairs * FUSED_PAIR_WORDS + lookup_words) * 4
+        var pairs = span_count // 2 if fused and zero_copy else 0
+        var span_words = FUSED_MAPPED_SPAN_WORDS if maps else FUSED_SPAN_WORDS
+        var pair_words = FUSED_PAIR_HEADER + 2 * span_words
+        var metadata_at = words + lookup_words
+        var size = (metadata_at + pairs * pair_words) * 4
         var page = 1
         if shared_output:
             page = Int(external_call["getpagesize", Int32]())
@@ -488,12 +491,10 @@ def execute_dictionary_sum[
             if pairs:
                 var descriptors = Pointer[UInt32, MutAnyOrigin](
                     unsafe_from_address=address
-                ).unsafe_offset(words)
+                ).unsafe_offset(metadata_at)
                 var row = 0
                 for pair in range(pairs):
-                    var meta = descriptors.unsafe_offset(
-                        pair * FUSED_PAIR_WORDS
-                    )
+                    var meta = descriptors.unsafe_offset(pair * pair_words)
                     meta[unsafe_offset=0] = UInt32(left_labels)
                     meta[unsafe_offset=1] = UInt32(right_labels)
                     meta[unsafe_offset=2] = UInt32(row)
@@ -501,18 +502,33 @@ def execute_dictionary_sum[
                     meta[unsafe_offset=4] = UInt32(stride)
                     for side in range(2):
                         ref segment = segments[2 * pair + side]
-                        _write_span_descriptor[single_key](
-                            Span[UInt32, MutAnyOrigin](
-                                unsafe_ptr=meta.unsafe_offset(
-                                    FUSED_PAIR_HEADER + side * FUSED_SPAN_WORDS
-                                ),
-                                length=FUSED_SPAN_WORDS,
+                        var span = Span[UInt32, MutAnyOrigin](
+                            unsafe_ptr=meta.unsafe_offset(
+                                FUSED_PAIR_HEADER + side * span_words
                             ),
+                            length=span_words,
+                        )
+                        _write_span_descriptor[single_key](
+                            span,
                             segment,
                             bindings,
                             field_flags,
                             projection.value().needs_rows,
                         )
+                        if maps:
+                            for key in range(len(maps)):
+                                var domain = _domain_descriptor(
+                                    maps[key],
+                                    row,
+                                    left_labels if key == 0 else right_labels,
+                                    0 if key == 0 else len(maps[0].values),
+                                )
+                                span[FUSED_SPAN_WORDS + 2 * key] = UInt32(
+                                    domain
+                                )
+                                span[FUSED_SPAN_WORDS + 2 * key + 1] = UInt32(
+                                    domain >> 32
+                                )
                         row += segment[0].rows
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
@@ -559,42 +575,47 @@ def execute_dictionary_sum[
                             ref w1 = next_span[bindings[1]]
                             ref w2 = next_span[bindings[2]]
                             ref w3 = next_span[bindings[3]]
-                            var at = words + (index // 2) * FUSED_PAIR_WORDS
-                            ctx.enqueue_function[
-                                dictionary_fused_two_spans[single_key, sparse]
-                            ](
-                                a.values,
-                                b.values,
-                                a.bits,
-                                b.bits,
-                                v0.values,
-                                v1.values,
-                                v2.values,
-                                v3.values,
-                                v0.bits,
-                                v1.bits,
-                                v2.bits,
-                                v3.bits,
-                                c.values,
-                                d.values,
-                                c.bits,
-                                d.bits,
-                                w0.values,
-                                w1.values,
-                                w2.values,
-                                w3.values,
-                                w0.bits,
-                                w1.bits,
-                                w2.bits,
-                                w3.bits,
-                                phase_flags,
-                                state.create_sub_buffer[DType.uint32](
-                                    at, FUSED_PAIR_WORDS
-                                ),
-                                state,
-                                grid_dim=(a.rows + c.rows + 255) // 256,
-                                block_dim=256,
-                            )
+                            var at = metadata_at + (index // 2) * pair_words
+                            comptime for mode in range(2):
+                                comptime translated = mode == 1
+                                if translated == Bool(maps):
+                                    ctx.enqueue_function[
+                                        dictionary_fused_two_spans[
+                                            single_key, sparse, translated
+                                        ]
+                                    ](
+                                        a.values,
+                                        b.values,
+                                        a.bits,
+                                        b.bits,
+                                        v0.values,
+                                        v1.values,
+                                        v2.values,
+                                        v3.values,
+                                        v0.bits,
+                                        v1.bits,
+                                        v2.bits,
+                                        v3.bits,
+                                        c.values,
+                                        d.values,
+                                        c.bits,
+                                        d.bits,
+                                        w0.values,
+                                        w1.values,
+                                        w2.values,
+                                        w3.values,
+                                        w0.bits,
+                                        w1.bits,
+                                        w2.bits,
+                                        w3.bits,
+                                        phase_flags,
+                                        state.create_sub_buffer[DType.uint32](
+                                            at, pair_words
+                                        ),
+                                        state,
+                                        grid_dim=(a.rows + c.rows + 255) // 256,
+                                        block_dim=256,
+                                    )
                             scope.record_launches(1)
                             base += a.rows + c.rows
                             index += 2
