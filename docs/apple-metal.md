@@ -805,10 +805,12 @@ values/eight value inputs and a ninth independent predicate can therefore
 share a scan with four keys and row-count aliases. Empty inputs produce typed
 empty columns; all-null groups preserve reduction and minimum-count rules.
 
-Float32 dictionary-group minima and maxima compare IEEE bit patterns, preserving
-subnormal and infinite values. Numeric values take precedence over NaNs. An
-all-null group returns null and an all-NaN group returns NaN. Tied zeros keep
-the sign of the earliest valid zero across all spans.
+With one or two dictionary-backed string keys, minima and maxima on a direct
+Float32 column return Float32. They compare IEEE bit patterns, preserving
+subnormal and infinite values, and skip nulls. Numeric values take precedence
+over NaNs. An all-null group returns null; if every non-null value is NaN,
+the result is NaN. When zero wins, its sign comes from the earliest valid zero
+in input order across chunks.
 
 For one or two dictionary-backed string keys, signed Int64 minima and maxima
 can share a projection with counts, integer sums and means, and Int32 extrema.
