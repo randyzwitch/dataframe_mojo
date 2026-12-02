@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from build_identity import cpu_build_id, identity_source
 from metal_build_identity import metal_build_id, metal_identity_source
+from stdlib_identity import selected_stdlib, verify_stdlib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,11 +29,19 @@ def default_provider() -> str:
     return "metal" if mac else "cpu"
 
 
-def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
+def build(
+    output: Path,
+    provider: str,
+    *,
+    modules_only: bool = False,
+    stdlib_provenance: Path | None = None,
+) -> None:
     compiler = subprocess.check_output(["mojo", "--version"], text=True).strip()
-    identity = cpu_build_id(ROOT, compiler)
+    stdlib = selected_stdlib(ROOT, compiler, stdlib_provenance)
+    settings = tuple(stdlib["build_settings"])
+    identity = cpu_build_id(ROOT, compiler, settings)
     metal_identity = (
-        metal_build_id(ROOT, compiler) if provider == "metal" else None
+        metal_build_id(ROOT, compiler, settings) if provider == "metal" else None
     )
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="dataframe-package-") as directory:
@@ -67,6 +76,8 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
                 ],
                 check=True,
             )
+        # A Bazel output symlink or its bytes may have changed during compilation.
+        verify_stdlib(ROOT, compiler, stdlib, stdlib_provenance)
         # Publish only after every package compiles.
         for package in packages:
             shutil.copyfile(
@@ -76,9 +87,16 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
                 output / f"{package}.mojoc"
             )
     if modules_only:
+        # Conda shares lib/mojo with other packages. Give this receipt its own name.
+        receipt = output / "dataframe-stdlib.json"
+        temporary = receipt.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(stdlib, indent=2) + "\n")
+        temporary.replace(receipt)
         return
     (output / "cpu-build.json").write_text(
-        json.dumps({"cpu_build_id": identity, "mojo": compiler}, indent=2)
+        json.dumps(
+            {"cpu_build_id": identity, "mojo": compiler, "stdlib": stdlib}, indent=2
+        )
         + "\n"
     )
     revision = subprocess.check_output(
@@ -99,6 +117,7 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
                 "scripts/build_package.py",
                 "scripts/build_identity.py",
                 "scripts/metal_build_identity.py",
+                "scripts/stdlib_identity.py",
                 "packages",
                 "pixi.lock",
             ],
@@ -123,6 +142,7 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
         "engine_dirty": dirty,
         "core_dirty": dirty,
         "mojo": compiler,
+        "stdlib": stdlib,
         "packages": {
             f"{package}.mojoc": hashlib.sha256(
                 (output / f"{package}.mojoc").read_bytes()
@@ -146,5 +166,18 @@ if __name__ == "__main__":
         "--modules-only", action="store_true",
         help="install the importable modules without standalone build metadata",
     )
+    parser.add_argument(
+        "--stdlib-provenance",
+        type=Path,
+        help=(
+            "stdlib build JSON receipt with artifact_sha256, repository, "
+            "revision and upstream_base"
+        ),
+    )
     args = parser.parse_args()
-    build(args.output.resolve(), args.provider, modules_only=args.modules_only)
+    build(
+        args.output.resolve(),
+        args.provider,
+        modules_only=args.modules_only,
+        stdlib_provenance=args.stdlib_provenance,
+    )

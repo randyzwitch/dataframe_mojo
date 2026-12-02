@@ -250,6 +250,10 @@ python3 scripts/metal_calibration.py build/metal-capture.jsonl --output-dir buil
 export DATAFRAME_HANDOFF_CALIBRATION=/absolute/path/printed/by/the/fitter.json
 ```
 
+For November 30 builds that encounter the Darwin `___floattihf` link error,
+build both the package and the capture executable with the pinned standard
+library. [Mojo standard-library build](mojo-stdlib.md)
+
 To install a profile on the target Mac, pass `--install` to the fitter.
 It publishes the measured profile under `$XDG_CACHE_HOME` (default
 `~/.cache`) for the packaged CPU build and worker count. To measure startup

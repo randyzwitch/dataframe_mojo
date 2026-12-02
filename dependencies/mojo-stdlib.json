@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/randyzwitch/modular",
+  "revision": "87049755d7fbf015078cc95686898ac42019aad7",
+  "upstream_repository": "https://github.com/modular/modular",
+  "upstream_base": "b99fef14a316f28977b46f0775deeadd3bb7407b",
+  "artifact_sha256": "15e5e522bb0846d43a13ce39099ff69766a2595acf0e99829e51964c0251d7bb",
+  "reason": "The November 30 Mojo toolchain on Apple M1 cannot link the Darwin runtime helper ___floattihf for Int128-to-Float16 conversions. The fork's SIMD cast implements signed and unsigned 128-bit conversion with supported operations."
+}

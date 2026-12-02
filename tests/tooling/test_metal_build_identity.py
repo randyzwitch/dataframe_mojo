@@ -113,6 +113,8 @@ class MetalBuildIdentityTests(unittest.TestCase):
                 Path(command[-1]).write_bytes(b"compiled test package")
 
             with patch.object(build_package, "ROOT", root), patch.object(
+                build_package, "selected_stdlib", return_value={"build_settings": []}
+            ), patch.object(build_package, "verify_stdlib"), patch.object(
                 build_package.subprocess, "check_output", side_effect=output
             ), patch.object(
                 build_package.subprocess, "run", side_effect=compile_package
