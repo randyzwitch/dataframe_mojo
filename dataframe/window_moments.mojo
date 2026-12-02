@@ -97,9 +97,9 @@ def _standardized(
         return g1 * sqrt(n * (n - 1)) / (n - 2)
     var g2 = nan if flat else (state.m4 / n) / (m2 * m2)
     if not bias:
-        g2 = (n - 1) / (n - 2) * ((n + 1) / (n - 3) * g2 - 3 * (n - 1) / (
-            n - 3
-        )) + 3
+        g2 = (n - 1) / (n - 2) * (
+            (n + 1) / (n - 3) * g2 - 3 * (n - 1) / (n - 3)
+        ) + 3
     return g2 - 3 if fisher else g2
 
 
@@ -130,11 +130,11 @@ def moment_frames(
             queue.reset(begin)
         while queue.start < begin:
             if column._valid(queue.start):
-                queue.pop(values[unsafe_offset = queue.start])
+                queue.pop(values[unsafe_offset=queue.start])
             queue.start += 1
         while queue.end < end:
             if column._valid(queue.end):
-                queue.push(values[unsafe_offset = queue.end])
+                queue.push(values[unsafe_offset=queue.end])
             queue.end += 1
         var state = queue.moments()
         out[j] = 0
