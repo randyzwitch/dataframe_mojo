@@ -1265,7 +1265,12 @@ def frame_ranks(
     _ = run_bits^
     _ = run_blocks^
     _ = run_tree^
-    _ = rank
+    # Read through addresses (`_Ids`) in the loop: kept alive to here.
+    _ = run_rows^
+    _ = run_id^
+    _ = run_first^
+    _ = run_last^
+    _ = ranked^
     if average:
         if any_null:
             return Series("", Column[Float64](floats^, ok))
