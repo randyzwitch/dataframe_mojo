@@ -3400,8 +3400,16 @@ def lit(value: Float64) -> Expr:
 def _numeric_lit[D: DType](value: Scalar[D]) -> Expr:
     """A literal of a non-default numeric type. The node's text names the
     type; integers are held in `integer` (UInt64 by bit pattern) and floats
-    in `floating` (exactly)."""
-    comptime if D.is_floating_point():
+    in `floating` (exactly). Int and UInt (`Scalar[DType.int]`, which a
+    bare integer such as `lit(15)` becomes) are 64-bit, so they take
+    Int64 and UInt64."""
+    comptime if D == DType.int:
+        return _numeric_lit(value.cast[DType.int64]())
+    elif D == DType.uint:
+        return _numeric_lit(value.cast[DType.uint64]())
+    elif D == DType.int64:
+        return lit(rebind[Int64](value))
+    elif D.is_floating_point():
         return Expr(
             [
                 _node(
