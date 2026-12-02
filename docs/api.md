@@ -245,7 +245,7 @@ def by_dtype(dtypes: List[String]) -> Expr
 Categorical and enum expressions. The text operations read each row's label (computed once per distinct label) and give what the same `str()` operation gives on the labels.
 
 - `def physical(self) -> Expr`
-  The codes that index the categories, as UInt32. An enum's codes are the positions of its categories as declared.
+  The codes that index the categories. An enum's codes are the positions of its categories as declared, as UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's codes are UInt32.
 - `def len_bytes(self) -> Expr`
   UTF-8 bytes of each label, as Int64.
 - `def len_chars(self) -> Expr`
@@ -776,6 +776,8 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def is_binary(self) -> Bool`
 - `def physical(self) -> Self`
   The storage type: INT64 for temporal types, STRING for binary (the same offsets-and-bytes layout), list(inner) for an array, otherwise self.
+- `def code_type(self) -> Self`
+  The integer type a categorical's codes read as. An enum's categories are fixed, so a narrow type holds every code it can ever have: UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's dictionary can still grow, so its codes are UInt32. Columns store UInt32 codes either way.
 - `def is_numeric(self) -> Bool`
 - `def is_integer(self) -> Bool`
 - `def is_float(self) -> Bool`
@@ -1262,6 +1264,12 @@ A flat, topologically ordered tree; composition never evaluates data.
   Sample skewness of the current row and the window_size - 1 rows before it (center as for rolling_sum).
 - `def rolling_kurtosis(self, window_size: Int, *, fisher: Bool = True, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
   Sample kurtosis of the window (see rolling_skew): excess kurtosis (normal is 0.0) when fisher, Pearson's (normal is 3.0) otherwise. bias=False corrects for sample size and needs at least four values.
+- `def rolling_rank(self, window_size: Int, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  Rank (from 1) of each row's value among the valid values of its window: the current row and the window_size - 1 rows before it (center as for rolling_sum).
+- `def rolling_rank_by(self, by: Self, window_size: String, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(1), closed: String = "right") -> Self`
+  Rank of each row's value within a Date/Datetime duration window ending at its time (any row order); methods and types as in rolling_rank. The window must hold the current row: closed is right or both.
+- `def rolling_rank_by(self, by: String, window_size: String, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(1), closed: String = "right") -> Self`
+  Rank within a duration window (see rolling_rank_by).
 - `def rolling_sum_by(self, by: Self, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
   Rolling sum over a Date/Datetime duration window (any row order).
 - `def rolling_sum_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
