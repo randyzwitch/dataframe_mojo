@@ -716,11 +716,7 @@ def _check_rolling_rank(node: Node, input: DataType) raises:
         and method != "random"
     ):
         raise Error("rank method must be average, min, max, dense or random")
-    if not (
-        _numeric(input)
-        or input == DataType.BOOL
-        or input.is_temporal()
-    ):
+    if not (_numeric(input) or input == DataType.BOOL or input.is_temporal()):
         raise Error(
             op_name(node.op)
             + " requires a numeric, Boolean or temporal expression, found "

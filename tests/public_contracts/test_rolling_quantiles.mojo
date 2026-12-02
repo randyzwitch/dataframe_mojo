@@ -526,14 +526,14 @@ def _assert_answers(column: Series, text: String, label: String) raises:
     assert_equal(len(floats), len(expected), label)
     for row in range(len(expected)):
         var item = floats.get(row)
-        var where = label + " row " + String(row)
+        var label_row = label + " row " + String(row)
         if not expected[row]:
-            assert_true(item.is_null(), where + " is null")
+            assert_true(item.is_null(), label_row + " is null")
             continue
-        assert_true(not item.is_null(), where + " has a value")
+        assert_true(not item.is_null(), label_row + " has a value")
         assert_true(
             _same(item.float64(), expected[row].value()),
-            where
+            label_row
             + ": "
             + String(item.float64())
             + " != "
@@ -712,7 +712,7 @@ def test_rolling_rank_matches_a_model_of_every_window() raises:
                                 distinct_below.append(v)
                     for method in methods:
                         var item = result.column(method).get(row)
-                        var where = (
+                        var label_row = (
                             method
                             + " window "
                             + String(window)
@@ -720,7 +720,7 @@ def test_rolling_rank_matches_a_model_of_every_window() raises:
                             + String(row)
                         )
                         if not payload[1][row]:
-                            assert_true(item.is_null(), where)
+                            assert_true(item.is_null(), label_row)
                             continue
                         var got = item.cast(DataType.FLOAT64).float64()
                         if method == "average":
@@ -728,18 +728,18 @@ def test_rolling_rank_matches_a_model_of_every_window() raises:
                                 got, Float64(below) + Float64(equal + 1) / 2
                             )
                         elif method == "min":
-                            assert_equal(got, Float64(below + 1), where)
+                            assert_equal(got, Float64(below + 1), label_row)
                         elif method == "max":
-                            assert_equal(got, Float64(below + equal), where)
+                            assert_equal(got, Float64(below + equal), label_row)
                         elif method == "dense":
                             assert_equal(
-                                got, Float64(len(distinct_below) + 1), where
+                                got, Float64(len(distinct_below) + 1), label_row
                             )
                         else:
                             assert_true(
                                 got >= Float64(below + 1)
                                 and got <= Float64(below + equal),
-                                where,
+                                label_row,
                             )
 
 

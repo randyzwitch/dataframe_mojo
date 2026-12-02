@@ -1061,7 +1061,6 @@ def rank_method_code(method: String) raises -> Int:
     raise Error("rank method must be average, min, max, dense or random")
 
 
-
 @fieldwise_init
 struct _Ids(Copyable, ImplicitlyCopyable, Movable):
     """Addresses of each row's partition rank, each slot's run number and
@@ -1103,6 +1102,7 @@ def _rank_change(
     rows[unsafe_offset=lo + id] = before + delta
     if before == 0 or before + delta == 0:
         runs.add(id, delta)
+
 
 def frame_ranks(
     input: Series,
@@ -1176,7 +1176,9 @@ def frame_ranks(
     var any_null = False
     var ranks = rank.unsafe_ptr()
     var ids = _Ids(
-        Int(rank.unsafe_ptr()), Int(run_id.unsafe_ptr()), Int(run_rows.unsafe_ptr())
+        Int(rank.unsafe_ptr()),
+        Int(run_id.unsafe_ptr()),
+        Int(run_rows.unsafe_ptr()),
     )
     for p in range(parts):
         var lo = starts[p]
