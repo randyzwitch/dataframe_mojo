@@ -251,7 +251,7 @@ def by_dtype(dtypes: List[String]) -> Expr
 Categorical and enum expressions. The text operations read each row's label (computed once per distinct label) and give what the same `str()` operation gives on the labels.
 
 - `def physical(self) -> Expr`
-  The codes that index the categories, as UInt32. An enum's codes are the positions of its categories as declared.
+  The codes that index the categories. An enum's codes are the positions of its categories as declared, as UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's codes are UInt32.
 - `def len_bytes(self) -> Expr`
   UTF-8 bytes of each label, as Int64.
 - `def len_chars(self) -> Expr`
@@ -782,6 +782,8 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def is_binary(self) -> Bool`
 - `def physical(self) -> Self`
   The storage type: INT64 for temporal types, STRING for binary (the same offsets-and-bytes layout), list(inner) for an array, otherwise self.
+- `def code_type(self) -> Self`
+  The integer type a categorical's codes read as. An enum's categories are fixed, so a narrow type holds every code it can ever have: UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's dictionary can still grow, so its codes are UInt32. Columns store UInt32 codes either way.
 - `def is_numeric(self) -> Bool`
 - `def is_integer(self) -> Bool`
 - `def is_float(self) -> Bool`

@@ -666,12 +666,20 @@ def _eval[
     if node.op == INT_IS_IN:
         return integer_is_in(left, node.text)
     if node.op == CAT_PHYSICAL:
+        ref categorical = node.dtypes[0].value()
+        var codes: Series
         if left.dtype().is_categorical():
             # The codes are the storage: the same buffers, retyped.
-            return left.with_dtype(DataType.UINT32)
-        # Read as labels on this route: their codes in the column's
-        # dictionary, which binding recorded.
-        return recode(left, node.dtypes[0].value()).with_dtype(DataType.UINT32)
+            codes = left.with_dtype(DataType.UINT32)
+        else:
+            # Read as labels on this route: their codes in the column's
+            # dictionary, which binding recorded.
+            codes = recode(left, categorical).with_dtype(DataType.UINT32)
+        var target = categorical.code_type()
+        if target == DataType.UINT32:
+            return codes^
+        # Stored codes are UInt32; an enum's fit its narrower code type.
+        return cast_series(codes, target, True, 0, List[Bool]())
     if is_string_op(node.op):
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):
