@@ -3987,8 +3987,10 @@ struct CatNamespace(Copyable):
     var _expr: Expr
 
     def physical(self) -> Expr:
-        """The codes that index the categories, as UInt32. An enum's codes
-        are the positions of its categories as declared."""
+        """The codes that index the categories. An enum's codes are the
+        positions of its categories as declared, as UInt8 for fewer than 256
+        categories, UInt16 for fewer than 65,536, else UInt32. A
+        categorical's codes are UInt32."""
         var nodes = self._expr._nodes.copy()
         nodes.append(_node(CAT_PHYSICAL, len(nodes) - 1))
         return Expr(nodes^, self._expr._name)
