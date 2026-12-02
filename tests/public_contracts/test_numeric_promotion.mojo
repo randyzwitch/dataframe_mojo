@@ -24,8 +24,8 @@ from dataframe import (
 )
 
 
-# "left op right result" cells. "err" marks decimal `//` and `%`, which
-# raise. UInt64 beside a signed type computes in Int128.
+# "left op right result" cells. UInt64 beside a signed type computes in
+# Int128.
 comptime _ARITHMETIC = (
     "i8 + i16 i16;i8 + i32 i32;i8 + i64 i64;i8 + u8 i64;i8 + u16 i64;i8 + u32 i64;i8 + u64 i128;i8 + f32 f32;i8 + f64 f64;i8 + d4.1 d5.1;i8 + d10.2 d11.2;i8 + d38.2 d38.2;"
     "i16 + i8 i16;i16 + i32 i32;i16 + i64 i64;i16 + u8 i16;i16 + u16 i64;i16 + u32 i64;i16 + u64 i128;i16 + f32 f32;i16 + f64 f64;i16 + d4.1 d7.1;i16 + d10.2 d11.2;i16 + d38.2 d38.2;"
@@ -79,32 +79,32 @@ comptime _ARITHMETIC = (
     "d4.1 / i8 f64;d4.1 / i16 f64;d4.1 / i32 f64;d4.1 / i64 f64;d4.1 / u8 f64;d4.1 / u16 f64;d4.1 / u32 f64;d4.1 / u64 f64;d4.1 / f32 f32;d4.1 / f64 f64;d4.1 / d10.2 f64;d4.1 / d38.2 f64;"
     "d10.2 / i8 f64;d10.2 / i16 f64;d10.2 / i32 f64;d10.2 / i64 f64;d10.2 / u8 f64;d10.2 / u16 f64;d10.2 / u32 f64;d10.2 / u64 f64;d10.2 / f32 f32;d10.2 / f64 f64;d10.2 / d4.1 f64;d10.2 / d38.2 f64;"
     "d38.2 / i8 f64;d38.2 / i16 f64;d38.2 / i32 f64;d38.2 / i64 f64;d38.2 / u8 f64;d38.2 / u16 f64;d38.2 / u32 f64;d38.2 / u64 f64;d38.2 / f32 f32;d38.2 / f64 f64;d38.2 / d4.1 f64;d38.2 / d10.2 f64;"
-    "i8 // i16 i16;i8 // i32 i32;i8 // i64 i64;i8 // u8 i64;i8 // u16 i64;i8 // u32 i64;i8 // u64 i128;i8 // f32 f32;i8 // f64 f64;i8 // d4.1 err;i8 // d10.2 err;i8 // d38.2 err;"
-    "i16 // i8 i16;i16 // i32 i32;i16 // i64 i64;i16 // u8 i16;i16 // u16 i64;i16 // u32 i64;i16 // u64 i128;i16 // f32 f32;i16 // f64 f64;i16 // d4.1 err;i16 // d10.2 err;i16 // d38.2 err;"
-    "i32 // i8 i32;i32 // i16 i32;i32 // i64 i64;i32 // u8 i32;i32 // u16 i32;i32 // u32 i64;i32 // u64 i128;i32 // f32 f32;i32 // f64 f64;i32 // d4.1 err;i32 // d10.2 err;i32 // d38.2 err;"
-    "i64 // i8 i64;i64 // i16 i64;i64 // i32 i64;i64 // u8 i64;i64 // u16 i64;i64 // u32 i64;i64 // u64 i128;i64 // f32 f32;i64 // f64 f64;i64 // d4.1 err;i64 // d10.2 err;i64 // d38.2 err;"
-    "u8 // i8 i64;u8 // i16 i16;u8 // i32 i32;u8 // i64 i64;u8 // u16 u16;u8 // u32 u32;u8 // u64 u64;u8 // f32 f32;u8 // f64 f64;u8 // d4.1 err;u8 // d10.2 err;u8 // d38.2 err;"
-    "u16 // i8 i64;u16 // i16 i64;u16 // i32 i32;u16 // i64 i64;u16 // u8 u16;u16 // u32 u32;u16 // u64 u64;u16 // f32 f32;u16 // f64 f64;u16 // d4.1 err;u16 // d10.2 err;u16 // d38.2 err;"
-    "u32 // i8 i64;u32 // i16 i64;u32 // i32 i64;u32 // i64 i64;u32 // u8 u32;u32 // u16 u32;u32 // u64 u64;u32 // f32 f32;u32 // f64 f64;u32 // d4.1 err;u32 // d10.2 err;u32 // d38.2 err;"
-    "u64 // i8 i128;u64 // i16 i128;u64 // i32 i128;u64 // i64 i128;u64 // u8 u64;u64 // u16 u64;u64 // u32 u64;u64 // f32 f32;u64 // f64 f64;u64 // d4.1 err;u64 // d10.2 err;u64 // d38.2 err;"
+    "i8 // i16 i16;i8 // i32 i32;i8 // i64 i64;i8 // u8 i64;i8 // u16 i64;i8 // u32 i64;i8 // u64 i128;i8 // f32 f32;i8 // f64 f64;i8 // d4.1 f64;i8 // d10.2 f64;i8 // d38.2 f64;"
+    "i16 // i8 i16;i16 // i32 i32;i16 // i64 i64;i16 // u8 i16;i16 // u16 i64;i16 // u32 i64;i16 // u64 i128;i16 // f32 f32;i16 // f64 f64;i16 // d4.1 f64;i16 // d10.2 f64;i16 // d38.2 f64;"
+    "i32 // i8 i32;i32 // i16 i32;i32 // i64 i64;i32 // u8 i32;i32 // u16 i32;i32 // u32 i64;i32 // u64 i128;i32 // f32 f32;i32 // f64 f64;i32 // d4.1 f64;i32 // d10.2 f64;i32 // d38.2 f64;"
+    "i64 // i8 i64;i64 // i16 i64;i64 // i32 i64;i64 // u8 i64;i64 // u16 i64;i64 // u32 i64;i64 // u64 i128;i64 // f32 f32;i64 // f64 f64;i64 // d4.1 f64;i64 // d10.2 f64;i64 // d38.2 f64;"
+    "u8 // i8 i64;u8 // i16 i16;u8 // i32 i32;u8 // i64 i64;u8 // u16 u16;u8 // u32 u32;u8 // u64 u64;u8 // f32 f32;u8 // f64 f64;u8 // d4.1 f64;u8 // d10.2 f64;u8 // d38.2 f64;"
+    "u16 // i8 i64;u16 // i16 i64;u16 // i32 i32;u16 // i64 i64;u16 // u8 u16;u16 // u32 u32;u16 // u64 u64;u16 // f32 f32;u16 // f64 f64;u16 // d4.1 f64;u16 // d10.2 f64;u16 // d38.2 f64;"
+    "u32 // i8 i64;u32 // i16 i64;u32 // i32 i64;u32 // i64 i64;u32 // u8 u32;u32 // u16 u32;u32 // u64 u64;u32 // f32 f32;u32 // f64 f64;u32 // d4.1 f64;u32 // d10.2 f64;u32 // d38.2 f64;"
+    "u64 // i8 i128;u64 // i16 i128;u64 // i32 i128;u64 // i64 i128;u64 // u8 u64;u64 // u16 u64;u64 // u32 u64;u64 // f32 f32;u64 // f64 f64;u64 // d4.1 f64;u64 // d10.2 f64;u64 // d38.2 f64;"
     "f32 // i8 f32;f32 // i16 f32;f32 // i32 f32;f32 // i64 f32;f32 // u8 f32;f32 // u16 f32;f32 // u32 f32;f32 // u64 f32;f32 // f64 f64;f32 // d4.1 f32;f32 // d10.2 f32;f32 // d38.2 f32;"
     "f64 // i8 f64;f64 // i16 f64;f64 // i32 f64;f64 // i64 f64;f64 // u8 f64;f64 // u16 f64;f64 // u32 f64;f64 // u64 f64;f64 // f32 f64;f64 // d4.1 f64;f64 // d10.2 f64;f64 // d38.2 f64;"
-    "d4.1 // i8 err;d4.1 // i16 err;d4.1 // i32 err;d4.1 // i64 err;d4.1 // u8 err;d4.1 // u16 err;d4.1 // u32 err;d4.1 // u64 err;d4.1 // f32 f32;d4.1 // f64 f64;d4.1 // d10.2 err;d4.1 // d38.2 err;"
-    "d10.2 // i8 err;d10.2 // i16 err;d10.2 // i32 err;d10.2 // i64 err;d10.2 // u8 err;d10.2 // u16 err;d10.2 // u32 err;d10.2 // u64 err;d10.2 // f32 f32;d10.2 // f64 f64;d10.2 // d4.1 err;d10.2 // d38.2 err;"
-    "d38.2 // i8 err;d38.2 // i16 err;d38.2 // i32 err;d38.2 // i64 err;d38.2 // u8 err;d38.2 // u16 err;d38.2 // u32 err;d38.2 // u64 err;d38.2 // f32 f32;d38.2 // f64 f64;d38.2 // d4.1 err;d38.2 // d10.2 err;"
-    "i8 % i16 i16;i8 % i32 i32;i8 % i64 i64;i8 % u8 i64;i8 % u16 i64;i8 % u32 i64;i8 % u64 i128;i8 % f32 f32;i8 % f64 f64;i8 % d4.1 err;i8 % d10.2 err;i8 % d38.2 err;"
-    "i16 % i8 i16;i16 % i32 i32;i16 % i64 i64;i16 % u8 i16;i16 % u16 i64;i16 % u32 i64;i16 % u64 i128;i16 % f32 f32;i16 % f64 f64;i16 % d4.1 err;i16 % d10.2 err;i16 % d38.2 err;"
-    "i32 % i8 i32;i32 % i16 i32;i32 % i64 i64;i32 % u8 i32;i32 % u16 i32;i32 % u32 i64;i32 % u64 i128;i32 % f32 f32;i32 % f64 f64;i32 % d4.1 err;i32 % d10.2 err;i32 % d38.2 err;"
-    "i64 % i8 i64;i64 % i16 i64;i64 % i32 i64;i64 % u8 i64;i64 % u16 i64;i64 % u32 i64;i64 % u64 i128;i64 % f32 f32;i64 % f64 f64;i64 % d4.1 err;i64 % d10.2 err;i64 % d38.2 err;"
-    "u8 % i8 i64;u8 % i16 i16;u8 % i32 i32;u8 % i64 i64;u8 % u16 u16;u8 % u32 u32;u8 % u64 u64;u8 % f32 f32;u8 % f64 f64;u8 % d4.1 err;u8 % d10.2 err;u8 % d38.2 err;"
-    "u16 % i8 i64;u16 % i16 i64;u16 % i32 i32;u16 % i64 i64;u16 % u8 u16;u16 % u32 u32;u16 % u64 u64;u16 % f32 f32;u16 % f64 f64;u16 % d4.1 err;u16 % d10.2 err;u16 % d38.2 err;"
-    "u32 % i8 i64;u32 % i16 i64;u32 % i32 i64;u32 % i64 i64;u32 % u8 u32;u32 % u16 u32;u32 % u64 u64;u32 % f32 f32;u32 % f64 f64;u32 % d4.1 err;u32 % d10.2 err;u32 % d38.2 err;"
-    "u64 % i8 i128;u64 % i16 i128;u64 % i32 i128;u64 % i64 i128;u64 % u8 u64;u64 % u16 u64;u64 % u32 u64;u64 % f32 f32;u64 % f64 f64;u64 % d4.1 err;u64 % d10.2 err;u64 % d38.2 err;"
+    "d4.1 // i8 f64;d4.1 // i16 f64;d4.1 // i32 f64;d4.1 // i64 f64;d4.1 // u8 f64;d4.1 // u16 f64;d4.1 // u32 f64;d4.1 // u64 f64;d4.1 // f32 f32;d4.1 // f64 f64;d4.1 // d10.2 f64;d4.1 // d38.2 f64;"
+    "d10.2 // i8 f64;d10.2 // i16 f64;d10.2 // i32 f64;d10.2 // i64 f64;d10.2 // u8 f64;d10.2 // u16 f64;d10.2 // u32 f64;d10.2 // u64 f64;d10.2 // f32 f32;d10.2 // f64 f64;d10.2 // d4.1 f64;d10.2 // d38.2 f64;"
+    "d38.2 // i8 f64;d38.2 // i16 f64;d38.2 // i32 f64;d38.2 // i64 f64;d38.2 // u8 f64;d38.2 // u16 f64;d38.2 // u32 f64;d38.2 // u64 f64;d38.2 // f32 f32;d38.2 // f64 f64;d38.2 // d4.1 f64;d38.2 // d10.2 f64;"
+    "i8 % i16 i16;i8 % i32 i32;i8 % i64 i64;i8 % u8 i64;i8 % u16 i64;i8 % u32 i64;i8 % u64 i128;i8 % f32 f32;i8 % f64 f64;i8 % d4.1 d4.1;i8 % d10.2 d10.2;i8 % d38.2 d38.2;"
+    "i16 % i8 i16;i16 % i32 i32;i16 % i64 i64;i16 % u8 i16;i16 % u16 i64;i16 % u32 i64;i16 % u64 i128;i16 % f32 f32;i16 % f64 f64;i16 % d4.1 d6.1;i16 % d10.2 d10.2;i16 % d38.2 d38.2;"
+    "i32 % i8 i32;i32 % i16 i32;i32 % i64 i64;i32 % u8 i32;i32 % u16 i32;i32 % u32 i64;i32 % u64 i128;i32 % f32 f32;i32 % f64 f64;i32 % d4.1 d11.1;i32 % d10.2 d12.2;i32 % d38.2 d38.2;"
+    "i64 % i8 i64;i64 % i16 i64;i64 % i32 i64;i64 % u8 i64;i64 % u16 i64;i64 % u32 i64;i64 % u64 i128;i64 % f32 f32;i64 % f64 f64;i64 % d4.1 d20.1;i64 % d10.2 d21.2;i64 % d38.2 d38.2;"
+    "u8 % i8 i64;u8 % i16 i16;u8 % i32 i32;u8 % i64 i64;u8 % u16 u16;u8 % u32 u32;u8 % u64 u64;u8 % f32 f32;u8 % f64 f64;u8 % d4.1 d4.1;u8 % d10.2 d10.2;u8 % d38.2 d38.2;"
+    "u16 % i8 i64;u16 % i16 i64;u16 % i32 i32;u16 % i64 i64;u16 % u8 u16;u16 % u32 u32;u16 % u64 u64;u16 % f32 f32;u16 % f64 f64;u16 % d4.1 d6.1;u16 % d10.2 d10.2;u16 % d38.2 d38.2;"
+    "u32 % i8 i64;u32 % i16 i64;u32 % i32 i64;u32 % i64 i64;u32 % u8 u32;u32 % u16 u32;u32 % u64 u64;u32 % f32 f32;u32 % f64 f64;u32 % d4.1 d11.1;u32 % d10.2 d12.2;u32 % d38.2 d38.2;"
+    "u64 % i8 i128;u64 % i16 i128;u64 % i32 i128;u64 % i64 i128;u64 % u8 u64;u64 % u16 u64;u64 % u32 u64;u64 % f32 f32;u64 % f64 f64;u64 % d4.1 d21.1;u64 % d10.2 d22.2;u64 % d38.2 d38.2;"
     "f32 % i8 f32;f32 % i16 f32;f32 % i32 f32;f32 % i64 f32;f32 % u8 f32;f32 % u16 f32;f32 % u32 f32;f32 % u64 f32;f32 % f64 f64;f32 % d4.1 f32;f32 % d10.2 f32;f32 % d38.2 f32;"
     "f64 % i8 f64;f64 % i16 f64;f64 % i32 f64;f64 % i64 f64;f64 % u8 f64;f64 % u16 f64;f64 % u32 f64;f64 % u64 f64;f64 % f32 f64;f64 % d4.1 f64;f64 % d10.2 f64;f64 % d38.2 f64;"
-    "d4.1 % i8 err;d4.1 % i16 err;d4.1 % i32 err;d4.1 % i64 err;d4.1 % u8 err;d4.1 % u16 err;d4.1 % u32 err;d4.1 % u64 err;d4.1 % f32 f32;d4.1 % f64 f64;d4.1 % d10.2 err;d4.1 % d38.2 err;"
-    "d10.2 % i8 err;d10.2 % i16 err;d10.2 % i32 err;d10.2 % i64 err;d10.2 % u8 err;d10.2 % u16 err;d10.2 % u32 err;d10.2 % u64 err;d10.2 % f32 f32;d10.2 % f64 f64;d10.2 % d4.1 err;d10.2 % d38.2 err;"
-    "d38.2 % i8 err;d38.2 % i16 err;d38.2 % i32 err;d38.2 % i64 err;d38.2 % u8 err;d38.2 % u16 err;d38.2 % u32 err;d38.2 % u64 err;d38.2 % f32 f32;d38.2 % f64 f64;d38.2 % d4.1 err;d38.2 % d10.2 err;"
+    "d4.1 % i8 d4.1;d4.1 % i16 d6.1;d4.1 % i32 d11.1;d4.1 % i64 d20.1;d4.1 % u8 d4.1;d4.1 % u16 d6.1;d4.1 % u32 d11.1;d4.1 % u64 d21.1;d4.1 % f32 f32;d4.1 % f64 f64;d4.1 % d10.2 d10.2;d4.1 % d38.2 d38.2;"
+    "d10.2 % i8 d10.2;d10.2 % i16 d10.2;d10.2 % i32 d12.2;d10.2 % i64 d21.2;d10.2 % u8 d10.2;d10.2 % u16 d10.2;d10.2 % u32 d12.2;d10.2 % u64 d22.2;d10.2 % f32 f32;d10.2 % f64 f64;d10.2 % d4.1 d10.2;d10.2 % d38.2 d38.2;"
+    "d38.2 % i8 d38.2;d38.2 % i16 d38.2;d38.2 % i32 d38.2;d38.2 % i64 d38.2;d38.2 % u8 d38.2;d38.2 % u16 d38.2;d38.2 % u32 d38.2;d38.2 % u64 d38.2;d38.2 % f32 f32;d38.2 % f64 f64;d38.2 % d4.1 d38.2;d38.2 % d10.2 d38.2;"
 )
 
 
@@ -261,10 +261,6 @@ def test_arithmetic_result_types_match_the_matrix_eager_and_lazy() raises:
         var frame = DataFrame([_column("a", left, 7), _column("b", right, 2)])
         var expr = _apply(op, col("a"), col("b")).alias("x")
         for lazy in [False, True]:
-            if expected == "err":
-                with assert_raises():
-                    _ = _result(frame, expr, lazy)
-                continue
             var actual = _result(frame, expr, lazy)
             var found = _short(actual.column("x").dtype())
             if found != expected:
