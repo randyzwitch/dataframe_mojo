@@ -1264,6 +1264,12 @@ A flat, topologically ordered tree; composition never evaluates data.
   Sample skewness of the current row and the window_size - 1 rows before it (center as for rolling_sum).
 - `def rolling_kurtosis(self, window_size: Int, *, fisher: Bool = True, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
   Sample kurtosis of the window (see rolling_skew): excess kurtosis (normal is 0.0) when fisher, Pearson's (normal is 3.0) otherwise. bias=False corrects for sample size and needs at least four values.
+- `def rolling_rank(self, window_size: Int, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  Rank (from 1) of each row's value among the valid values of its window: the current row and the window_size - 1 rows before it (center as for rolling_sum).
+- `def rolling_rank_by(self, by: Self, window_size: String, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(1), closed: String = "right") -> Self`
+  Rank of each row's value within a Date/Datetime duration window ending at its time (any row order); methods and types as in rolling_rank. The window must hold the current row: closed is right or both.
+- `def rolling_rank_by(self, by: String, window_size: String, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(1), closed: String = "right") -> Self`
+  Rank within a duration window (see rolling_rank_by).
 - `def rolling_sum_by(self, by: Self, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
   Rolling sum over a Date/Datetime duration window (any row order).
 - `def rolling_sum_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
