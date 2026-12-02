@@ -2118,6 +2118,11 @@ def _bind(
                 and not is_drop(node.op)
                 and node.op != FORWARD_FILL
                 and node.op != BACKWARD_FILL
+                # The struct of a rolling correlation's two inputs.
+                and not (
+                    input.is_struct()
+                    and (node.op == ROLLING_CORR or node.op == ROLLING_COV)
+                )
             ):
                 raise Error(
                     op_name(node.op)
