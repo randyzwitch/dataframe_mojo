@@ -300,7 +300,16 @@ def execute_grouped(
         raise Error(
             "Metal unsupported [handoff]: grouped reductions were not accepted"
         )
-    var plan = matched.take()
+    return execute_planned_grouped(region, matched.value(), zero_copy)
+
+
+def execute_planned_grouped(
+    region: LazyFrame,
+    plan: GroupedComposition,
+    zero_copy: Bool,
+    *,
+    ordered_mean_retry: Bool = True,
+) raises -> Tuple[DataFrame, HandoffTimings]:
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
@@ -356,7 +365,7 @@ def execute_grouped(
         result = finish_numeric_groups(plan, frame, partials^)
         timings.finish_ns = Int(perf_counter_ns()) - started
     except error:
-        if String(error) not in [
+        if not ordered_mean_retry or String(error) not in [
             String(data_fault(GROUP_ROUNDED_FLOAT)),
             String(data_fault(GROUP_NONFINITE_FLOAT)),
         ]:

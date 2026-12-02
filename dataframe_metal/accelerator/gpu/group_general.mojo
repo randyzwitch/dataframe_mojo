@@ -50,6 +50,7 @@ def general_grouped_partials[
     value_types: Int = 7,
     moments: Bool = False,
     with_extrema: Bool = True,
+    translated_keys: Bool = False,
 ](
     v0: Bytes,
     v1: Bytes,
@@ -120,7 +121,7 @@ def general_grouped_partials[
             b7,
             predicate_bits,
         ):
-            var slot = claim_tuple(
+            var slot = claim_tuple[translated=translated_keys](
                 metadata,
                 row,
                 k0,
