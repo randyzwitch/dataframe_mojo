@@ -252,8 +252,8 @@ def comoment_frames(
         var state = queue.moments()
         var count = Int(state.count)
         out[j] = 0
-        ok[j] = count >= needed and count > 0 and (
-            not correlation or count >= 2
+        ok[j] = (
+            count >= needed and count > 0 and (not correlation or count >= 2)
         )
         if not ok[j]:
             continue
