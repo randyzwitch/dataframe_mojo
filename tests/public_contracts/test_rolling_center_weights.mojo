@@ -528,9 +528,7 @@ def test_rolling_skew_and_kurtosis_match_polars() raises:
         col("x")
         .rolling_kurtosis(5, fisher=False, bias=False, min_samples=4)
         .alias("kurt5"),
-        col("x")
-        .rolling_kurtosis(6, min_samples=1, center=True)
-        .alias("kurt6"),
+        col("x").rolling_kurtosis(6, min_samples=1, center=True).alias("kurt6"),
         col("x").rolling_skew(3, min_samples=2).over("g").alias("skew_g"),
         col("x")
         .rolling_kurtosis(4, min_samples=2, center=True, bias=False)
@@ -613,14 +611,8 @@ def test_rolling_moments_types_chunks_and_errors() raises:
     var result = frame.select_exprs(
         [
             col("i").rolling_skew(3).alias("int"),
-            col("i")
-            .cast(DataType.FLOAT32)
-            .rolling_kurtosis(4)
-            .alias("f32"),
-            col("i")
-            .cast(DataType.FLOAT16)
-            .rolling_skew(3)
-            .alias("f16"),
+            col("i").cast(DataType.FLOAT32).rolling_kurtosis(4).alias("f32"),
+            col("i").cast(DataType.FLOAT16).rolling_skew(3).alias("f16"),
         ]
     )
     assert_true(result.column("int").dtype() == DataType.FLOAT64)
