@@ -11,14 +11,61 @@ from dataframe.storage.dictionary_domain import (
 from .group_layout import GENERAL_GROUP_LIMIT
 
 
+def map_storage_bytes(mapping: DictionaryCodeMap) -> Int:
+    return 4 * mapping.values.capacity() + 8 * (
+        mapping.ends.capacity() + mapping.descriptors.capacity()
+    )
+
+
+def _reserve_map(
+    mut mapping: DictionaryCodeMap, values: Int, spans: Int, budget: Int
+) -> Bool:
+    if budget < 0:
+        return True
+    var old_codes = mapping.values.capacity()
+    var old_ends = mapping.ends.capacity()
+    var old_descriptors = mapping.descriptors.capacity()
+    var codes = (
+        max(values, 2 * old_codes, 8) if values > old_codes else old_codes
+    )
+    var ends = max(spans, 2 * old_ends, 8) if spans > old_ends else old_ends
+    var descriptors = (
+        max(spans, 2 * old_descriptors, 8) if spans
+        > old_descriptors else old_descriptors
+    )
+    # During reserve the allocator can hold both the new and old allocation.
+    var peak = (
+        4 * codes
+        + 8 * (ends + descriptors)
+        + max(
+            4 * old_codes if codes > old_codes else 0,
+            8 * old_ends if ends > old_ends else 0,
+            8 * old_descriptors if descriptors > old_descriptors else 0,
+        )
+    )
+    if peak > budget:
+        return False
+    mapping.values.reserve(codes)
+    mapping.ends.reserve(ends)
+    mapping.descriptors.reserve(descriptors)
+    return True
+
+
 def group_dictionary_domain(
     source: Series,
+    *,
+    map_budget: Int = -1,
 ) raises -> Optional[Tuple[DataType, Optional[ArcPointer[DictionaryCodeMap]]]]:
     if source.dtype() != DataType.STRING:
         return None
     if source.is_chunked():
         var saved = source._chunked.value()[].cache[].translation()
         if saved and saved.value()[].current():
+            if (
+                map_budget >= 0
+                and map_storage_bytes(saved.value()[].mapping[]) > map_budget
+            ):
+                return None
             return (saved.value()[].dtype, Optional(saved.value()[].mapping))
     var shared = Optional[DataType]()
     var mixed = False
@@ -77,10 +124,18 @@ def group_dictionary_domain(
                     mapped = UInt32(len(common))
                     common.append(label)
                     ids[label^] = mapped
-                maps.values.append(mapped)
-                direct = direct and mapped == UInt32(code)
-            if direct:
-                maps.values.resize(offset, 0)
+                if direct and mapped != UInt32(code):
+                    # Materialize only nonidentity local lookups. Earlier
+                    # positions are known identity codes and need no re-read.
+                    if not _reserve_map(
+                        maps, offset + len(local[]), len(maps.ends), map_budget
+                    ):
+                        return None
+                    for previous in range(code):
+                        maps.values.append(UInt32(previous))
+                    direct = False
+                if not direct:
+                    maps.values.append(mapped)
             descriptor = (UInt64(len(local[])) << 32) | UInt64(
                 0 if direct else offset + 1
             )
@@ -94,6 +149,10 @@ def group_dictionary_domain(
             ):
                 maps.ends[len(maps.ends) - 1] = end
             else:
+                if not _reserve_map(
+                    maps, len(maps.values), len(maps.ends) + 1, map_budget
+                ):
+                    return None
                 maps.ends.append(end)
                 maps.descriptors.append(descriptor)
     var dtype = DataType.categorical(common^, distinct=True)

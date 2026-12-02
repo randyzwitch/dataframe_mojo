@@ -1,9 +1,12 @@
 """Numeric cast dispatch and results against independently bounded scalars."""
 # contract-group: kernel.row_ops
+from std.benchmark import black_box
+from std.memory import bitcast
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import BoolColumn, Column, DataType, Series
 from dataframe.kernels.cast import (
     _cast_exact,
+    _numeric_cast,
     cast_series,
 )
 
@@ -185,3 +188,67 @@ def test_integer_cast_boundaries_decline_only_on_visible_out_of_range_values_and
                     if not fits:
                         with assert_raises(contains="range"):
                             _ = source.cast(DataType.of(T))
+
+
+def test_wide_integers_round_to_float16_across_numeric_cast_routes() raises:
+    var values: List[Int128] = [
+        0,
+        2049,
+        2051,
+        -2049,
+        -2051,
+        65504,
+        65519,
+        65520,
+        -65504,
+        -65519,
+        -65520,
+        Int128.min,
+        Int128.max,
+        99,
+    ]
+    var valid = List[Bool](length=len(values), fill=True)
+    valid[len(values) - 1] = False
+    var n = len(values) - 1
+    var source = Series("wide", Column[Int128](values^, valid)).slice(1, n)
+    var parts = source.slice(0, 4).append(source.slice(4, n - 4))
+    assert_equal(parts.n_chunks(), 2)
+    var expected: List[UInt16] = [
+        0x6800,
+        0x6802,
+        0xE800,
+        0xE802,
+        0x7BFF,
+        0x7BFF,
+        0x7C00,
+        0xFBFF,
+        0xFBFF,
+        0xFC00,
+        0xFC00,
+        0x7C00,
+        0,
+    ]
+    var mask = List[Bool](length=len(source), fill=True)
+    mask[1] = False
+    for input in [source.copy(), parts^]:
+        for masked in [False, True]:
+            var result = cast_series(
+                input, DataType.FLOAT16, True, 0, mask
+            ) if masked else input.cast(DataType.FLOAT16)
+            var half = result.float16()
+            for i in range(len(expected)):
+                var present = i != len(expected) - 1 and (not masked or mask[i])
+                assert_equal(half.is_valid(i), present)
+                if present:
+                    assert_equal(
+                        bitcast[DType.uint16](half.value(i)), expected[i]
+                    )
+
+    # UInt128 is a scalar cast input here, without a public UInt128 Series.
+    var wide = black_box(UInt128.max)
+    assert_equal(
+        bitcast[DType.uint16](
+            _numeric_cast[DType.uint128, DType.float16](wide)
+        ),
+        UInt16(0x7C00),
+    )
