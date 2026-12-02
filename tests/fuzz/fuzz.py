@@ -872,7 +872,8 @@ def expr_type(e, types):
     if op == "bin.size":
         return "uint32"
     if op == "cat.physical":
-        return "uint32"
+        # Codes of an enum of CATS: under 256 categories, so UInt8.
+        return "uint8"
     if op in ("cat.len_bytes", "cat.len_chars"):
         return "int64"
     return None
@@ -1062,7 +1063,7 @@ class Gen:
             # null), then read by code or by label.
             labels = ("cast_enum", ("col", r.choice(texts)))
             f = r.choice(["cat.physical", "cat.len_bytes", "cat.len_chars"])
-            return (f, labels), "uint32" if f == "cat.physical" else "int64"
+            return (f, labels), "uint8" if f == "cat.physical" else "int64"
         cs = self.cols(is_numeric)
         if not cs:
             return None
