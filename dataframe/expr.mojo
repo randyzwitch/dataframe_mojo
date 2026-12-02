@@ -4665,21 +4665,22 @@ def array_distance(left: Expr, right: Expr) -> Expr:
 
 
 def list_inner_product(left: Expr, right: Expr) -> Expr:
-    """array_inner_product over lists (or arrays) of any numeric elements:
-    integer and decimal elements are computed as Float64. The two lists of
-    a row must be equally long or it raises; empty lists give 0."""
+    """The inner product of array_inner_product over lists (or arrays) of
+    any numeric elements: integer and decimal elements are computed as
+    Float64. The two lists of a row must be equally long or it raises;
+    empty lists give 0."""
     return _vector_fold(left, right, VECTOR_INNER_PRODUCT, False)
 
 
 def list_cosine_similarity(left: Expr, right: Expr) -> Expr:
-    """array_cosine_similarity over lists, as list_inner_product; empty
-    lists give null."""
+    """The cosine similarity of array_cosine_similarity over lists, as
+    list_inner_product; empty lists give null."""
     return _vector_fold(left, right, VECTOR_COSINE_SIMILARITY, False)
 
 
 def list_distance(left: Expr, right: Expr) -> Expr:
-    """array_distance over lists, as list_inner_product; empty lists give
-    0."""
+    """The Euclidean distance of array_distance over lists, as
+    list_inner_product; empty lists give 0."""
     return _vector_fold(left, right, VECTOR_DISTANCE, False)
 
 
@@ -4840,7 +4841,9 @@ struct ArrNamespace(Copyable):
         A one-row other is a query vector for every row."""
         var nodes = self._as_list()._nodes.copy()
         var offset = len(nodes)
-        _append_shifted(nodes, ArrNamespace(other.copy())._as_list()._nodes, offset)
+        _append_shifted(
+            nodes, ArrNamespace(other.copy())._as_list()._nodes, offset
+        )
         nodes.append(_node(LIST_PRODUCT, offset - 1, len(nodes) - 1))
         return ListNamespace(Expr(nodes^, self._expr._name)).sum()
 
