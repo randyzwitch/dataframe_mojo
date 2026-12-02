@@ -1,7 +1,16 @@
 """Complete typed grouped results independent of unspecified output order."""
 # contract-group: reduce.grouped
 from std.testing import assert_equal, assert_true
-from dataframe import Column, DataFrame, DataType, Expr, Series, col
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    col,
+    null,
+    when,
+)
 from tests.support.reduction_types_reference import (
     fixture_key_matches,
     typed_reduction_columns,
@@ -476,3 +485,86 @@ def test_all_null_bool_sums_are_zero_and_means_are_null() raises:
     assert_true(grouped.item(0, "mean").is_null())
     assert_equal(grouped.item(1, "sum").numeric[DType.uint32](), UInt32(1))
     assert_equal(grouped.item(1, "mean").float64(), 1.0)
+
+
+def _coded(n: Int) raises -> DataFrame:
+    """Int8 keys and values with a categorical, its first `n` of six rows."""
+    var keys: List[Int8] = [1, 1, 2, 2, 2, 3]
+    var values: List[Int8] = [0, 1, 2, 5, 2, 4]
+    var small: List[UInt8] = [3, 0, 7, 1, 2, 9]
+    var labels: List[String] = ["red", "green", "blue", "black", "zzz", ""]
+    var valid: List[Bool] = [True, True, True, True, True, False]
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int8](keys^)),
+            Series("x", Column[Int8](values^)),
+            Series("u", Column[UInt8](small^)),
+            Series("c", Column[String](labels^, valid)).cast(
+                DataType.CATEGORICAL
+            ),
+        ]
+    )
+    return frame.slice(0, n)
+
+
+def test_grouped_reductions_over_promoted_operands_bind_their_own_nodes() raises:
+    # Binding casts mixed operands (an enum's UInt32 code against Int8) to
+    # a common type, which adds nodes before the reduction; the grouped
+    # plan must find the reduction in the bound expression (#1616).
+    # Expected answers are Polars 2.0's with the codes cast to UInt32 (Polars
+    # stores a small enum's codes as UInt8, #1623).
+    from tests.support.group_strategy_reference import ScopedEnvironment
+
+    var labels: List[String] = ["red", "green", "blue", "", "ünï", "black"]
+    var code = (
+        col("c")
+        .cast(DataType.STRING)
+        .cast(DataType.enum(labels), strict=False)
+        .cat()
+        .physical()
+    )
+    var chosen = when(code == col("x")).then(col("x")).otherwise(null("int8"))
+    var reductions: List[Expr] = [
+        chosen.var(0).alias("v"),
+        chosen.sum().alias("s"),
+        chosen.mean().alias("m"),
+        (code + col("x")).max().alias("mx"),
+        (col("u") + col("x")).sum().alias("ux"),
+    ]
+    for n in [0, 6]:
+        var frame = _coded(n)
+        for threads in ["1", "8"]:
+            var workers = ScopedEnvironment("DATAFRAME_THREADS", threads)
+            for lazy in [False, True]:
+                var grouped = (
+                    frame.lazy()
+                    .group_by("k")
+                    .agg(reductions)
+                    .collect() if lazy else frame.group_by("k")
+                    .agg(reductions)
+                ).sort("k")
+                assert_equal(grouped.height(), 3 if n > 0 else 0)
+                assert_true(grouped.column("k").dtype() == DataType.INT8)
+                assert_true(grouped.column("v").dtype() == DataType.FLOAT64)
+                assert_true(grouped.column("s").dtype() == DataType.INT64)
+                assert_true(grouped.column("m").dtype() == DataType.FLOAT64)
+                assert_true(grouped.column("mx").dtype() == DataType.INT64)
+                assert_true(grouped.column("ux").dtype() == DataType.INT64)
+                if n == 0:
+                    continue
+                assert_equal(grouped.item(0, "v").float64(), 0.25)
+                assert_equal(grouped.item(1, "v").float64(), 2.25)
+                assert_true(grouped.item(2, "v").is_null())
+                assert_equal(grouped.item(0, "s").numeric[DType.int64](), 1)
+                assert_equal(grouped.item(1, "s").numeric[DType.int64](), 7)
+                assert_equal(grouped.item(2, "s").numeric[DType.int64](), 0)
+                assert_equal(grouped.item(0, "m").float64(), 0.5)
+                assert_equal(grouped.item(1, "m").float64(), 3.5)
+                assert_true(grouped.item(2, "m").is_null())
+                assert_equal(grouped.item(0, "mx").numeric[DType.int64](), 2)
+                assert_equal(grouped.item(1, "mx").numeric[DType.int64](), 10)
+                assert_true(grouped.item(2, "mx").is_null())
+                assert_equal(grouped.item(0, "ux").numeric[DType.int64](), 4)
+                assert_equal(grouped.item(1, "ux").numeric[DType.int64](), 19)
+                assert_equal(grouped.item(2, "ux").numeric[DType.int64](), 13)
+            _ = workers^
