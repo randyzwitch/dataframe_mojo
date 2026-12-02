@@ -111,6 +111,7 @@ def claim_tuple(
     b3: Bytes,
     table: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
+    occupied_slots_offset: Int = 0,
 ) -> UInt32:
     var capacity = UInt32(metadata[unsafe_offset=3])
     var limit = UInt32(metadata[unsafe_offset=4])
@@ -128,9 +129,16 @@ def claim_tuple(
             if Atomic[UInt32].compare_exchange[weak=True](
                 address, expected, UInt32(row) + 1
             ):
-                if Atomic[UInt32].fetch_add(control, UInt32(1)) >= limit:
+                var ordinal = Atomic[UInt32].fetch_add(control, UInt32(1))
+                if ordinal >= limit:
                     atomic_or(control.unsafe_offset(1), GROUP_CAPACITY_FAULT)
                     return NO_GROUP
+                if occupied_slots_offset:
+                    # Only the successful claimant publishes this slot. The list
+                    # is consumed after the claiming kernel has completed.
+                    control[
+                        unsafe_offset=occupied_slots_offset + Int(ordinal)
+                    ] = slot
                 return slot
             # A spurious weak-CAS failure must not skip an empty slot.
             if expected == 0:

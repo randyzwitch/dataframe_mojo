@@ -306,3 +306,73 @@ def test_metal_ordered_payload_gather_packs_sliced_booleans_and_constant_chunks(
         ),
     )
     assert_true(result.equals(expected))
+
+
+def test_metal_compact_ordered_groups_with_sparse_qualifying_rows() raises:
+    from dataframe.execution_observation import DeviceObservation
+    from std.memory import ArcPointer
+    from dataframe_metal.group_properties import sample_group_tuples
+    from dataframe_metal.accelerator.gpu.target import METAL_TARGET
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.ordered_reduce import execute_ordered
+
+    var n = 16389
+    var keys = List[Int32]()
+    var right = List[Int64]()
+    var payload = List[Int64]()
+    var select = List[Int32]()
+    var key_valid = List[Bool]()
+    var val_valid = List[Bool]()
+    for i in range(n):
+        var k = (i * 37) % 4093
+        keys.append(Int32(k))
+        right.append(Int64(k % 5))
+        key_valid.append(k % 31 != 0)
+        payload.append((Int64(1) << 36) + Int64((i // 4093 + k) % 3))
+        val_valid.append(k % 11 != 0 and i % 13 != 0)
+        select.append(Int32(k % 97))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^, key_valid)),
+            Series("j", Column[Int64](right^)),
+            Series("v", Column[Int64](payload^, val_valid)),
+            Series("p", Column[Int32](select^)),
+        ]
+    )
+    var names: List[String] = ["k", "j"]
+    assert_true(sample_group_tuples(frame, names).capacity() >= 8192)
+    for bound in [0, 3, 97]:
+        var q = (
+            frame.lazy()
+            .filter(col("p") < bound)
+            .group_by(names, maintain_order=True)
+            .agg(
+                [
+                    col("v").first().alias("first"),
+                    col("v").drop_nulls().last().alias("last"),
+                    col("v").arg_min().alias("argmin"),
+                    col("v").drop_nulls().arg_max().alias("argmax"),
+                ]
+            )
+        )
+        assert_true(Bool(plan_ordered(q)))
+        comptime if METAL_TARGET:
+            var expected = q.collect(engine="cpu")
+            for mapped in [False, True]:
+                var observed = ArcPointer(DeviceObservation())
+                var query = q.copy()
+                query._plan._device_observation = observed
+                var actual = execute_ordered(query, mapped)
+                assert_true(actual[0].equals(expected))
+                # A global partial already contains its winners. The fused
+                # rank path consumes them directly and skips one merge.
+                assert_equal(
+                    observed[].completed_launches.load(),
+                    Int64(4 if mapped else 5),
+                )
+                assert_true(observed[].waits.load() >= 1)
+                if mapped:
+                    assert_equal(observed[].download_bytes.load(), Int64(0))
+                else:
+                    assert_true(observed[].download_bytes.load() > 0)
+            assert_true(q.collect(accelerator=MetalRuntime()).equals(expected))

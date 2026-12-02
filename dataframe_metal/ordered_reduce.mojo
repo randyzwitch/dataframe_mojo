@@ -1,4 +1,7 @@
 """Native ordered GPU scans, bounded retries and result-sized finishing."""
+from max.gpu.host import DeviceBuffer
+from std.ffi import external_call
+from std.memory import Pointer
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
 from .ordered_plan import plan_ordered
@@ -7,7 +10,7 @@ from .ordered_segments import (
     execute_segmented_ordered,
 )
 from .ordered_metadata import ordered_metadata, ordered_scratch_words
-from .ordered_finish import finish_ordered
+from .ordered_finish import finish_ordered, finish_ordered_words
 from .group_layout import GroupLayout, GROUP_CAPACITY_FAULT
 from .group_properties import sample_group_tuples
 from .accelerator.faults import data_fault
@@ -18,10 +21,12 @@ from .accelerator.gpu.erased_input import (
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.ordered_reduce import (
     initialize_ordered,
+    finish_dense_ordered,
     ordered_partials,
     merge_ordered,
     ordered_ranks,
@@ -39,7 +44,8 @@ def execute_ordered(
         var matched = plan_ordered(region)
         if not matched:
             raise Error(
-                "Metal unsupported [handoff]: ordered reductions were not accepted"
+                "Metal unsupported [handoff]: ordered reductions were not"
+                " accepted"
             )
         var plan = matched.take()
         var frame = region._plan._frames[
@@ -105,7 +111,8 @@ def execute_ordered(
                     )
                     if len(mapped) != 1:
                         raise Error(
-                            "Metal ordered tuple key did not form one native span"
+                            "Metal ordered tuple key did not form one native"
+                            " span"
                         )
                     keys.append(mapped[0].copy())
             var properties = sample_group_tuples(frame, plan.keys.value().names)
@@ -127,15 +134,39 @@ def execute_ordered(
                 plan, inputs, keys, layout, frame.height()
             )
             var scratch_words = ordered_scratch_words(layout)
+            # Small tables and global outputs stay on the fixed readback path.
+            var compact = zero_copy and Bool(plan.keys) and capacity >= 8192
+            if compact:
+                # rows[0] stores rank completion. With a single global partial,
+                # the remaining capacity - 1 words fit all capacity / 2 slots.
+                words[8] = UInt64(layout.rows_offset() + 1)
+            var merge_blocks = (
+                (capacity // 2 if compact else capacity) * layout.fields + 255
+            ) // 256
+            var page = Int(
+                external_call["getpagesize", Int32]()
+            ) if compact else 4
+            var allocated = ((scratch_words * 4 + page - 1) // page) * page
             var reservation = _NativeReservation(
-                scope, scratch_words * 4 + len(words) * 8
+                scope, allocated + len(words) * 8
             )
             var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
-            var scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
-            var first = List[UInt32](length=capacity, fill=UInt32.max)
-            var final = List[UInt32](
-                length=capacity * len(plan.fields) * 8, fill=0
-            )
+            var pages = SharedPages(allocated if compact else 0, page)
+            var scratch: DeviceBuffer[DType.uint32]
+            var first = List[UInt32]()
+            var final = List[UInt32]()
+            var width = len(plan.fields) * 8
+            if compact:
+                scratch = ctx.wrap_host_memory[DType.uint32](
+                    Pointer[UInt32, MutAnyOrigin](
+                        unsafe_from_address=pages.address
+                    ),
+                    allocated // 4,
+                )
+            else:
+                scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
+                first = List[UInt32](length=capacity, fill=UInt32.max)
+                final = List[UInt32](length=capacity * width, fill=0)
             var control = List[UInt32](length=4, fill=0)
             var rank_launches = List[UInt32](length=1, fill=0)
             # Pad only after descriptor packing, preserving its input checks.
@@ -192,140 +223,141 @@ def execute_ordered(
                     block_dim=256,
                 )
                 scope.record_launches(1)
-                ctx.enqueue_function[merge_ordered](
-                    inputs[0].values,
-                    inputs[1].values,
-                    inputs[2].values,
-                    inputs[3].values,
-                    inputs[4].values,
-                    inputs[5].values,
-                    inputs[6].values,
-                    inputs[7].values,
-                    inputs[0].bits,
-                    inputs[1].bits,
-                    inputs[2].bits,
-                    inputs[3].bits,
-                    inputs[4].bits,
-                    inputs[5].bits,
-                    inputs[6].bits,
-                    inputs[7].bits,
-                    inputs[8].values,
-                    inputs[8].bits,
-                    keys[0].values,
-                    keys[1].values,
-                    keys[2].values,
-                    keys[3].values,
-                    keys[0].bits,
-                    keys[1].bits,
-                    keys[2].bits,
-                    keys[3].bits,
-                    metadata,
-                    scratch,
-                    grid_dim=(capacity * len(plan.fields) + 255) // 256,
-                    block_dim=256,
-                )
-                scope.record_launches(1)
-                if need_rank:
-                    ctx.enqueue_function[ordered_ranks](
-                        inputs[0].values,
-                        inputs[1].values,
-                        inputs[2].values,
-                        inputs[3].values,
-                        inputs[4].values,
-                        inputs[5].values,
-                        inputs[6].values,
-                        inputs[7].values,
-                        inputs[0].bits,
-                        inputs[1].bits,
-                        inputs[2].bits,
-                        inputs[3].bits,
-                        inputs[4].bits,
-                        inputs[5].bits,
-                        inputs[6].bits,
-                        inputs[7].bits,
-                        inputs[8].values,
-                        inputs[8].bits,
-                        keys[0].values,
-                        keys[1].values,
-                        keys[2].values,
-                        keys[3].values,
-                        keys[0].bits,
-                        keys[1].bits,
-                        keys[2].bits,
-                        keys[3].bits,
-                        metadata,
-                        scratch,
-                        grid_dim=blocks,
-                        block_dim=256,
-                    )
+                # Global winners are immediately readable from partial state.
+                # Partitioned winners must first be resolved across blocks.
+                for phase in range(2 if need_rank and not compact else 1):
+                    if need_rank and (compact or phase == 1):
+                        ctx.enqueue_function[ordered_ranks](
+                            inputs[0].values,
+                            inputs[1].values,
+                            inputs[2].values,
+                            inputs[3].values,
+                            inputs[4].values,
+                            inputs[5].values,
+                            inputs[6].values,
+                            inputs[7].values,
+                            inputs[0].bits,
+                            inputs[1].bits,
+                            inputs[2].bits,
+                            inputs[3].bits,
+                            inputs[4].bits,
+                            inputs[5].bits,
+                            inputs[6].bits,
+                            inputs[7].bits,
+                            inputs[8].values,
+                            inputs[8].bits,
+                            keys[0].values,
+                            keys[1].values,
+                            keys[2].values,
+                            keys[3].values,
+                            keys[0].bits,
+                            keys[1].bits,
+                            keys[2].bits,
+                            keys[3].bits,
+                            metadata,
+                            scratch,
+                            grid_dim=blocks,
+                            block_dim=256,
+                        )
+                        scope.record_launches(1)
+                    if compact:
+                        ctx.enqueue_function[finish_dense_ordered](
+                            metadata,
+                            scratch,
+                            grid_dim=merge_blocks,
+                            block_dim=256,
+                        )
+                    else:
+                        ctx.enqueue_function[merge_ordered](
+                            inputs[0].values,
+                            inputs[1].values,
+                            inputs[2].values,
+                            inputs[3].values,
+                            inputs[4].values,
+                            inputs[5].values,
+                            inputs[6].values,
+                            inputs[7].values,
+                            inputs[0].bits,
+                            inputs[1].bits,
+                            inputs[2].bits,
+                            inputs[3].bits,
+                            inputs[4].bits,
+                            inputs[5].bits,
+                            inputs[6].bits,
+                            inputs[7].bits,
+                            inputs[8].values,
+                            inputs[8].bits,
+                            keys[0].values,
+                            keys[1].values,
+                            keys[2].values,
+                            keys[3].values,
+                            keys[0].bits,
+                            keys[1].bits,
+                            keys[2].bits,
+                            keys[3].bits,
+                            metadata,
+                            scratch,
+                            grid_dim=merge_blocks,
+                            block_dim=256,
+                        )
                     scope.record_launches(1)
-                    ctx.enqueue_function[merge_ordered](
-                        inputs[0].values,
-                        inputs[1].values,
-                        inputs[2].values,
-                        inputs[3].values,
-                        inputs[4].values,
-                        inputs[5].values,
-                        inputs[6].values,
-                        inputs[7].values,
-                        inputs[0].bits,
-                        inputs[1].bits,
-                        inputs[2].bits,
-                        inputs[3].bits,
-                        inputs[4].bits,
-                        inputs[5].bits,
-                        inputs[6].bits,
-                        inputs[7].bits,
-                        inputs[8].values,
-                        inputs[8].bits,
-                        keys[0].values,
-                        keys[1].values,
-                        keys[2].values,
-                        keys[3].values,
-                        keys[0].bits,
-                        keys[1].bits,
-                        keys[2].bits,
-                        keys[3].bits,
-                        metadata,
-                        scratch,
-                        grid_dim=(capacity * len(plan.fields) + 255) // 256,
-                        block_dim=256,
+                if not compact:
+                    ctx.enqueue_copy(
+                        control.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](0, 4),
                     )
-                    scope.record_launches(1)
-                ctx.enqueue_copy(
-                    control.unsafe_ptr(),
-                    scratch.create_sub_buffer[DType.uint32](0, 4),
-                )
-                ctx.enqueue_copy(
-                    first.unsafe_ptr(),
-                    scratch.create_sub_buffer[DType.uint32](
-                        layout.first_offset(), capacity
-                    ),
-                )
-                ctx.enqueue_copy(
-                    final.unsafe_ptr(),
-                    scratch.create_sub_buffer[DType.uint32](
-                        layout.words(), len(final)
-                    ),
-                )
-                ctx.enqueue_copy(
-                    rank_launches.unsafe_ptr(),
-                    scratch.create_sub_buffer[DType.uint32](
-                        layout.rows_offset(), 1
-                    ),
-                )
+                    ctx.enqueue_copy(
+                        first.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](
+                            layout.first_offset(), capacity
+                        ),
+                    )
+                    ctx.enqueue_copy(
+                        final.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](
+                            layout.words(), len(final)
+                        ),
+                    )
+                    ctx.enqueue_copy(
+                        rank_launches.unsafe_ptr(),
+                        scratch.create_sub_buffer[DType.uint32](
+                            layout.rows_offset(), 1
+                        ),
+                    )
+                    scope.record_download(4 * (5 + len(first) + len(final)))
                 scope.synchronize()
             except error:
                 try:
                     scope.synchronize()
                 except:
                     pass
-                # The error drain must keep the same budget as the normal wait.
-                _ = reservation^
+                _ = (
+                    scratch^,
+                    pages^,
+                    metadata^,
+                    reservation^,
+                    words^,
+                    first^,
+                    final^,
+                    control^,
+                    rank_launches^,
+                    owners^,
+                    keys^,
+                    inputs^,
+                )
                 raise error^
+            _ = (scratch^, metadata^, words^)
+            var mapped = Span[UInt32, ImmutAnyOrigin](
+                unsafe_ptr=Pointer[UInt32, ImmutAnyOrigin](
+                    unsafe_from_address=pages.address
+                ),
+                length=scratch_words if compact else 0,
+            )
+            if compact:
+                for i in range(4):
+                    control[i] = mapped[i]
+                rank_launches[0] = mapped[layout.rows_offset()]
             timings.kernel_ns += Int(perf_counter_ns()) - started
-            # Keep the reservation until the kernels using it are done.
-            _ = reservation^
             while len(inputs) > unpadded_inputs:
                 _ = inputs.pop()
             while len(keys) > unpadded_keys:
@@ -333,18 +365,36 @@ def execute_ordered(
             if control[1] & GROUP_CAPACITY_FAULT:
                 if capacity == 131072 or attempt:
                     raise data_fault("ordered reduction exceeded65536groups")
+                _ = (pages^, reservation^)
                 continue
-            var merge_blocks = UInt32(
-                (capacity * len(plan.fields) + 255) // 256
-            )
             if (
                 control[2] != UInt32(blocks)
-                or control[3] != merge_blocks * UInt32(2 if need_rank else 1)
+                or control[3]
+                != UInt32(
+                    merge_blocks * (2 if need_rank and not compact else 1)
+                )
                 or rank_launches[0] != UInt32(blocks if need_rank else 0)
             ):
                 raise Error("Metal ordered kernels did not complete")
             started = Int(perf_counter_ns())
-            var result = finish_ordered(plan, frame, first, final)
+            var result: DataFrame
+            if compact:
+                var count = Int(control[0])
+                if count > capacity // 2:
+                    raise Error(
+                        "Metal ordered group count exceeds its capacity"
+                    )
+                var start = layout.table_offset()
+                var values = layout.words()
+                result = finish_ordered_words(
+                    plan,
+                    frame,
+                    mapped[start : start + count],
+                    mapped[values : values + count * width],
+                )
+            else:
+                result = finish_ordered(plan, frame, first, final)
+            _ = (pages^, reservation^)
             timings.finish_ns += Int(perf_counter_ns()) - started
             scope.mark_success()
             return (result^, timings^)
