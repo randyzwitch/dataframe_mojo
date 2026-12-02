@@ -643,9 +643,12 @@ struct _ReductionPlan(Copyable, Movable):
                     "Aggregate output name collides with grouping key: "
                     + expression._name
                 )
-            var rewritten = expression.copy()
-            for i in range(len(expression._nodes)):
-                if not is_reduction(expression._nodes[i].op):
+            # Binding can insert casts that promote mixed operands, which
+            # shifts node indices, so reductions are found in and rewritten
+            # on the bound expression rather than the one passed in.
+            var rewritten = bound.expr.copy()
+            for i in range(len(rewritten._nodes)):
+                if not is_reduction(rewritten._nodes[i].op):
                     continue
                 var name = "__stream_reduction_" + String(len(self.names))
                 self.bounds.append(bound.copy())
