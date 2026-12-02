@@ -607,6 +607,14 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
             min_samples=ms,
             center=center,
         )
+    if op == "rolling_rank":
+        # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
+        return ea(t, i, 1).rolling_rank(
+            t.int(t.kid(i, 2)),
+            t.text(t.kid(i, 3)),
+            min_samples=t.int(t.kid(i, 4)),
+            center=t.flag(t.kid(i, 5)),
+        )
     if op == "rolling_quantile":
         return ea(t, i, 1).rolling_quantile(
             t.nodes[t.kid(i, 2)].fval,
@@ -677,6 +685,15 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         if kind == "std":
             return x.rolling_std_by(by, period, closed, ms)
         return x.rolling_var_by(by, period, closed, ms)
+    if op == "rolling_rank_by":
+        # (rolling_rank_by EXPR BY PERIOD METHOD CLOSED MIN_SAMPLES)
+        return ea(t, i, 1).rolling_rank_by(
+            ea(t, i, 2),
+            t.text(t.kid(i, 3)),
+            t.text(t.kid(i, 4)),
+            closed=t.text(t.kid(i, 5)),
+            min_samples=t.int(t.kid(i, 6)),
+        )
     if op == "rolling_quantile_by":
         # (rolling_quantile_by EXPR BY PERIOD Q METHOD CLOSED MIN_SAMPLES)
         return ea(t, i, 1).rolling_quantile_by(
