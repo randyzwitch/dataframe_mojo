@@ -758,6 +758,14 @@ def to_pl_expr(e, types):
         return getattr(E(1), "rolling_" + e[3] + "_by")(
             E(2), e[4], closed=e[5], min_samples=e[6]
         )
+    if op == "rolling_pair":
+        # (rolling_pair FN A B WINDOW MIN_SAMPLES DDOF)
+        ms = None if e[5] < 0 else e[5]
+        if e[1] == "corr":
+            return pl.rolling_corr(E(2), E(3), window_size=e[4],
+                                   min_samples=ms)
+        return pl.rolling_cov(E(2), E(3), window_size=e[4], min_samples=ms,
+                              ddof=e[6])
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
         ms = None if e[4] < 0 else e[4]
@@ -877,6 +885,8 @@ def expr_type(e, types):
         return "float64"
     if op == "udf.elem_bang":
         return "string"
+    if op == "rolling_pair":
+        return "float64"
     if op in ("rolling_rank", "rolling_rank_by"):
         method = e[3] if op == "rolling_rank" else e[4]
         return "float64" if method == "average" else "uint32"
@@ -1899,6 +1909,11 @@ class PlanGen:
                 if plain and r.random() < 0.15:
                     e = ("rolling_moment", c, r.choice(["skew", "kurtosis"]),
                          w, ms, center, r.random() < 0.5, r.random() < 0.5)
+                elif plain and r.random() < 0.1:
+                    other = ("col", r.choice(
+                        [n for n in nums if schema[n] in ("int64", "float64")]))
+                    e = ("rolling_pair", r.choice(["corr", "cov"]), c, other,
+                         w, ms, r.choice([0, 1, 2]))
                 elif r.random() < 0.1:
                     # Ties broken at random differ from Polars' generator.
                     e = ("rolling_rank", c, w, r.choice(
@@ -2773,7 +2788,7 @@ def uses_order(node):
         if node[0] in ("first", "last", "arg_min", "arg_max", "cum_sum", "cum_max",
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
                        "rolling_agg", "rolling_quantile", "rolling_median",
-                       "rolling_moment", "rolling_rank",
+                       "rolling_moment", "rolling_rank", "rolling_pair",
                        "ewm"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))

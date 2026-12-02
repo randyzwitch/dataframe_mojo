@@ -42,6 +42,8 @@ from dataframe import (
     read_csv,
     read_ipc,
     read_parquet,
+    rolling_corr,
+    rolling_cov,
     scan_csv,
     scan_ipc,
     scan_parquet,
@@ -606,6 +608,21 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
             bias=bias,
             min_samples=ms,
             center=center,
+        )
+    if op == "rolling_pair":
+        # (rolling_pair FN A B WINDOW MIN_SAMPLES DDOF)
+        var w = t.int(t.kid(i, 4))
+        var ms = t.int(t.kid(i, 5))
+        if t.text(t.kid(i, 1)) == "corr":
+            return rolling_corr(
+                ea(t, i, 2), ea(t, i, 3), window_size=w, min_samples=ms
+            )
+        return rolling_cov(
+            ea(t, i, 2),
+            ea(t, i, 3),
+            window_size=w,
+            min_samples=ms,
+            ddof=t.int(t.kid(i, 6)),
         )
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
