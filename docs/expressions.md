@@ -148,7 +148,11 @@ return precision 38 with the larger operand scale. Multiplication and division
 round the digits past that scale half to even (0.625 becomes
 0.62, 0.375 becomes 0.38, and -0.625 becomes -0.62). Casts that drop decimal
 digits, to a smaller scale or to an integer, round the same way (1.5 and 2.5
-both become 2). Decimal division by zero produces null. Decimal `sum`, `min`,
+both become 2). A float cast to a decimal is multiplied by 10^scale in Float64
+and that product is rounded the same way, so digits past the float's precision
+are the exact binary digits of the product (0.1 to `decimal[38,38]` is
+0.10000000000000000719354278919532445696, as in DuckDB and Polars); NaN,
+infinities and values past the precision fail. Decimal division by zero produces null. Decimal `sum`, `min`,
 and `max` keep the input's decimal type (`sum` is exact and raises when it
 exceeds the precision); `mean` returns Float64, computed from
 the exact sum so that only the final conversion rounds.

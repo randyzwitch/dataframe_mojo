@@ -3,7 +3,8 @@
 Values pass through an exact intermediate: Int128 for every integer type
 (UInt64 included) and Bool, Float64 for both float types. Integer targets
 are range-checked; float to integer truncates toward zero and rejects NaN,
-infinities, and out-of-range values.
+infinities, and out-of-range values. Float to decimal rounds half to even at
+the target scale (see `float_to_decimal`).
 """
 from std.math import isinf, isnan, trunc
 from std.sys import size_of
@@ -27,6 +28,7 @@ from dataframe.decimal import (
     check_limit,
     check_precision,
     divide_half_even,
+    float_to_decimal,
     format_decimal,
     parse_decimal,
     pow10,
@@ -288,6 +290,19 @@ def _integer_at(input: Series, i: Int) raises -> Int128:
                     input._data[Column[Scalar[D]]]._get(i).cast[DType.int128]()
                 )
     raise Error("expected an integer column, found " + input.dtype().name())
+
+
+def _float_at(input: Series, i: Int) raises -> Float64:
+    """Row i of a float column as Float64, which holds every Float16 and
+    Float32 value exactly."""
+    comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime D = NUMERIC_DTYPES[k]
+        comptime if D.is_floating_point():
+            if input._data.isa[Column[Scalar[D]]]():
+                return (
+                    input._data[Column[Scalar[D]]]._get(i).cast[DType.float64]()
+                )
+    raise Error("expected a float column, found " + input.dtype().name())
 
 
 @no_inline
@@ -1650,6 +1665,7 @@ def _decimal_cast_chunks_host(input: Series, source: DataType) -> Bool:
 # the final physical destination, rather than every source/destination pair.
 comptime _DecimalIntegerReader = def(Int, Int) thin -> Int128
 comptime _DecimalTextReader = def(Int, Int) thin -> String
+comptime _DecimalFloatReader = def(Int, Int) thin -> Float64
 
 
 def _decimal_read_integer[D: DType](address: Int, row: Int) -> Int128:
@@ -1664,6 +1680,12 @@ def _decimal_read_text[D: DType](address: Int, row: Int) -> String:
             unsafe_offset=row
         ]
     )
+
+
+def _decimal_read_float[D: DType](address: Int, row: Int) -> Float64:
+    return Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=address)[
+        unsafe_offset=row
+    ].cast[DType.float64]()
 
 
 def _decimal_read_bool(address: Int, row: Int) -> Int128:
@@ -1683,6 +1705,10 @@ def _decimal_unused_text(address: Int, row: Int) -> String:
     return String()
 
 
+def _decimal_unused_float(address: Int, row: Int) -> Float64:
+    return 0
+
+
 struct _DecimalCastWindow(Movable):
     """A physical owner and prepared readers; no per-row Series/owner rebuild."""
 
@@ -1695,6 +1721,7 @@ struct _DecimalCastWindow(Movable):
     var length: Int
     var integer_reader: _DecimalIntegerReader
     var text_reader: _DecimalTextReader
+    var float_reader: _DecimalFloatReader
 
     def __init__(out self, storage: Storage, source: DataType):
         self.storage = storage.copy()
@@ -1706,6 +1733,7 @@ struct _DecimalCastWindow(Movable):
         self.length = 0
         self.integer_reader = _decimal_unused_integer
         self.text_reader = _decimal_unused_text
+        self.float_reader = _decimal_unused_float
         if source == DataType.STRING:
             ref column = self.storage[StringColumn]
             self.offset = column._offset
@@ -1735,6 +1763,8 @@ struct _DecimalCastWindow(Movable):
                     self.bits = Int(column._bits[].unsafe_ptr())
                 comptime if D.is_integral():
                     self.integer_reader = _decimal_read_integer[D]
+                comptime if D.is_floating_point():
+                    self.float_reader = _decimal_read_float[D]
                 self.text_reader = _decimal_read_text[D]
                 return
 
@@ -1751,6 +1781,10 @@ struct _DecimalCastWindow(Movable):
     @always_inline
     def integer(self, row: Int) -> Int128:
         return self.integer_reader(self.address, self.row_offset + row)
+
+    @always_inline
+    def float(self, row: Int) -> Float64:
+        return self.float_reader(self.address, self.row_offset + row)
 
     def text(self, row: Int) -> String:
         if self.source.is_decimal():
@@ -1806,6 +1840,8 @@ struct _DecimalCastPlan(Copyable):
             return check_limit(
                 window.integer(row) * self.factor, self.limit, self.target
             )
+        if self.source.is_float():
+            return float_to_decimal(window.float(row), self.target)
         # Preserve original-width scalar formatting and the exact parser,
         # including exponent/excess-digit errors and Int128 accumulation wrap.
         var rendered = window.text(row)
@@ -2340,6 +2376,10 @@ def cast_series(
                 elif source.is_integer() or source == DataType.BOOL:
                     decimal_values[i] = check_precision(
                         _integer_at(input, i) * pow10(target.scale()), target
+                    )
+                elif source.is_float():
+                    decimal_values[i] = float_to_decimal(
+                        _float_at(input, i), target
                     )
                 else:
                     decimal_values[i] = parse_decimal(

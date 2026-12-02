@@ -1,4 +1,5 @@
 """Fixed-point decimal128 parsing, formatting, and arithmetic helpers."""
+from std.math import isinf, isnan, trunc
 from dataframe.checked import wide_add
 from .dtype import DataType
 
@@ -238,3 +239,36 @@ def divide_half_even(numerator: Int128, divisor: Int128) -> Int128:
         quotient, magnitude - quotient * divisor, divisor
     )
     return -rounded if negative else rounded
+
+
+def float_to_decimal(value: Float64, dtype: DataType) raises -> Int128:
+    """The unscaled decimal for a float at dtype.scale().
+
+    A float is a binary fraction, so most decimal fractions (0.1, 2/7) have
+    no exact value at any scale and must round. The value is multiplied by
+    the nearest double to 10**scale in Float64, so that product is the only
+    rounding before the last step, and the product is then rounded to an
+    integer half to even, as scale-reducing decimal casts round (#342).
+    Past the float's precision the digits are the product's exact binary
+    value: 0.1 at scale 38 is 0.10000000000000000719354278919532445696.
+    NaN and infinities have no decimal value and raise; so does a result
+    outside the precision, as for every other decimal cast.
+    """
+    if isnan(value) or isinf(value):
+        raise Error("non-finite value has no decimal value")
+    var scaled = value * Float64(pow10(dtype.scale()))
+    var whole = trunc(scaled)
+    # Both differences are exact in Float64: `scaled - whole` is the
+    # fraction, and halving an integer-valued double is exact.
+    var fraction = abs(scaled - whole)
+    var step = Float64(1) if scaled >= 0 else Float64(-1)
+    if fraction > 0.5:
+        whole += step
+    elif fraction == 0.5 and whole != 2 * trunc(whole / 2):
+        whole += step
+    # 2**127 bounds Int128; anything that large is past precision 38 anyway.
+    if abs(whole) >= 1.7014118346046923e38:
+        raise Error(
+            "value exceeds decimal precision " + String(dtype.precision())
+        )
+    return check_precision(whole.cast[DType.int128](), dtype)
