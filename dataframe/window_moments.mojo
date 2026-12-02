@@ -1,0 +1,149 @@
+"""Skewness and kurtosis of sliding frames.
+
+Central moments cannot be taken out of a running state without losing
+precision (subtracting a value's contribution cancels digits), so frames
+are kept as a queue of two stacks instead. Values entering the frame are
+added to one running state (the back). When the oldest value must leave
+and the front stack is empty, the back's values are replayed newest first,
+pushing the running state after each, so the front's top holds the
+moments of every value it covers and popping it drops the oldest. A
+frame's moments are then the back's state merged with the front's top;
+every value is added once and replayed at most once, so a frame costs a
+constant amount of work on average whatever its size.
+"""
+from std.collections import Optional
+from std.math import isfinite, sqrt
+
+from dataframe.aggregation.scalar_states import MomentState
+from dataframe.dtype import DataType
+from dataframe.series import Series
+from dataframe.storage.column import Column
+
+
+struct _MomentQueue(Movable):
+    """The two stacks over frame [start, end) of one column. NaN and
+    infinity enter as 0.0 so the other states stay finite; they are
+    counted, and a frame holding any is NaN."""
+
+    var front: List[MomentState]
+    var back: List[Float64]
+    var agg_back: MomentState
+    var non_finite: Int
+    var start: Int
+    var end: Int
+
+    def __init__(out self):
+        self.front = List[MomentState]()
+        self.back = List[Float64]()
+        self.agg_back = MomentState()
+        self.non_finite = 0
+        self.start = 0
+        self.end = 0
+
+    def reset(mut self, at: Int):
+        self.front.clear()
+        self.back.clear()
+        self.agg_back = MomentState()
+        self.non_finite = 0
+        self.start = at
+        self.end = at
+
+    def push(mut self, value: Float64):
+        var x = value
+        if not isfinite(value):
+            x = 0
+            self.non_finite += 1
+        self.back.append(x)
+        self.agg_back.add(x)
+
+    def pop(mut self, value: Float64):
+        if len(self.front) == 0:
+            var agg = MomentState()
+            while len(self.back) > 0:
+                agg.add(self.back.pop())
+                self.front.append(agg.copy())
+            self.agg_back = MomentState()
+        _ = self.front.pop()
+        if not isfinite(value):
+            self.non_finite -= 1
+
+    def moments(self) -> MomentState:
+        var state = self.agg_back.copy()
+        if len(self.front) > 0:
+            state.merge(self.front[len(self.front) - 1])
+        return state^
+
+
+def _standardized(
+    state: MomentState, kurtosis: Bool, fisher: Bool, bias: Bool
+) -> Optional[Float64]:
+    """Skewness or kurtosis of the moments, null where it is undefined
+    (no values, or too few for the sample-size correction). A variance no
+    larger than the rounding error of the mean means the values are equal
+    up to rounding, and the ratio is NaN rather than amplified noise."""
+    var n = Float64(state.count)
+    if state.count == 0:
+        return None
+    if not bias and state.count <= Int64(3 if kurtosis else 2):
+        return None
+    var m2 = state.m2 / n
+    var rounding = 2.220446049250313e-16 * state.mean
+    var flat = m2 <= rounding * rounding
+    var nan = Float64(0) / Float64(0)
+    if not kurtosis:
+        var g1 = nan if flat else (state.m3 / n) / (m2 * sqrt(m2))
+        if bias:
+            return g1
+        return g1 * sqrt(n * (n - 1)) / (n - 2)
+    var g2 = nan if flat else (state.m4 / n) / (m2 * m2)
+    if not bias:
+        g2 = (n - 1) / (n - 2) * ((n + 1) / (n - 3) * g2 - 3 * (n - 1) / (
+            n - 3
+        )) + 3
+    return g2 - 3 if fisher else g2
+
+
+def moment_frames(
+    input: Series,
+    begins: List[Int],
+    ends: List[Int],
+    needed: Int,
+    kurtosis: Bool,
+    fisher: Bool,
+    bias: Bool,
+) raises -> Series:
+    """The skewness (or kurtosis) of each row's frame [begins, ends) of
+    `input`, as Float64. Frames that move forward reuse the queue; one
+    that starts before the last frame, or past its end, starts over (a
+    new partition). Fewer than `needed` valid values give null."""
+    var floats = input.cast(DataType.FLOAT64)
+    ref column = floats._data[Column[Float64]]
+    var values = column._ptr()
+    var n = len(begins)
+    var out = List[Float64](unsafe_uninit_length=n)
+    var ok = List[Bool](unsafe_uninit_length=n)
+    var queue = _MomentQueue()
+    for j in range(n):
+        var begin = begins[j]
+        var end = max(ends[j], begin)
+        if begin < queue.start or begin >= queue.end or end < queue.end:
+            queue.reset(begin)
+        while queue.start < begin:
+            if column._valid(queue.start):
+                queue.pop(values[unsafe_offset = queue.start])
+            queue.start += 1
+        while queue.end < end:
+            if column._valid(queue.end):
+                queue.push(values[unsafe_offset = queue.end])
+            queue.end += 1
+        var state = queue.moments()
+        out[j] = 0
+        ok[j] = False
+        if Int(state.count) >= needed:
+            var value = _standardized(state, kurtosis, fisher, bias)
+            if value:
+                out[j] = value.value()
+                if queue.non_finite > 0:
+                    out[j] = Float64(0) / Float64(0)
+                ok[j] = True
+    return Series("", Column[Float64](out^, ok))

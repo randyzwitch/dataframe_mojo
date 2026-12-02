@@ -129,6 +129,8 @@ from .expr import (
     ROLLING_MIN,
     ROLLING_QUANTILE,
     ROLLING_QUANTILE_BY,
+    ROLLING_SKEW,
+    ROLLING_KURTOSIS,
     rolling_options,
     is_fixed_rolling,
     EWM,
@@ -457,6 +459,10 @@ def op_name(op: Int) -> String:
         return list_op_name(op)
     if op == IS_DUPLICATED:
         return "is_duplicated"
+    if op == ROLLING_SKEW:
+        return "rolling_skew"
+    if op == ROLLING_KURTOSIS:
+        return "rolling_kurtosis"
     if op == IS_UNIQUE:
         return "is_unique"
     if op == IS_FIRST_DISTINCT:
@@ -2168,6 +2174,15 @@ def _bind(
                 dtype = DataType.FLOAT64
             elif node.op == ROLLING_QUANTILE:
                 dtype = _rolling_quantile_type(node, input)
+            elif node.op == ROLLING_SKEW or node.op == ROLLING_KURTOSIS:
+                if not _numeric(input):
+                    raise Error(
+                        op_name(node.op)
+                        + " requires a numeric expression, found "
+                        + input.name()
+                    )
+                # Moments are taken in Float64; narrow floats round back.
+                dtype = input if _narrow_float(input) else DataType.FLOAT64
             elif node.op == EWM or node.op == EWM_BY:
                 dtype = _ewm_type(node, input, types, shapes, i)
             elif node.op == CUM_COUNT:
@@ -2193,6 +2208,8 @@ def _bind(
                 or node.op == ROLLING_STD
                 or node.op == ROLLING_VAR
                 or node.op == ROLLING_QUANTILE
+                or node.op == ROLLING_SKEW
+                or node.op == ROLLING_KURTOSIS
             ):
                 if node.integer < 1:
                     raise Error("window_size must be at least 1")

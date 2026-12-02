@@ -715,6 +715,14 @@ def to_pl_expr(e, types):
         return getattr(E(1), "rolling_" + e[2])(
             e[3], ws, min_samples=ms, center=e[5]
         )
+    if op == "rolling_moment":
+        # (rolling_moment EXPR FN WINDOW MIN_SAMPLES CENTER BIAS FISHER)
+        ms = None if e[4] < 0 else e[4]
+        if e[2] == "skew":
+            return E(1).rolling_skew(e[3], bias=e[6], min_samples=ms,
+                                     center=e[5])
+        return E(1).rolling_kurtosis(e[3], fisher=e[7], bias=e[6],
+                                     min_samples=ms, center=e[5])
     if op == "rolling_quantile":
         # (rolling_quantile EXPR Q METHOD WINDOW MIN_SAMPLES CENTER (list W))
         ms = None if e[5] < 0 else e[5]
@@ -848,7 +856,7 @@ def expr_type(e, types):
             return b if b not in ("int_lit", "float_lit") else a
         return a
     if op in ("rolling_quantile", "rolling_median", "rolling_quantile_by",
-              "ewm", "ewm_by"):
+              "ewm", "ewm_by", "rolling_moment"):
         a = expr_type(e[1], types)
         return "float32" if a == "float32" else "float64"
     if op in ("truediv", "sqrt", "mean", "median", "std", "var", "quantile"):
@@ -1877,7 +1885,10 @@ class PlanGen:
                         # weighted value.
                         ms = -1 if w >= 2 else ms
                         method = "linear" if w < 2 else method
-                if fn == "median":
+                if plain and r.random() < 0.15:
+                    e = ("rolling_moment", c, r.choice(["skew", "kurtosis"]),
+                         w, ms, center, r.random() < 0.5, r.random() < 0.5)
+                elif fn == "median":
                     e = ("rolling_median", c, w, ms, center, weights)
                 elif fn == "quantile":
                     e = ("rolling_quantile", c, q, method, w, ms, center, weights)
@@ -2743,6 +2754,7 @@ def uses_order(node):
         if node[0] in ("first", "last", "arg_min", "arg_max", "cum_sum", "cum_max",
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
                        "rolling_agg", "rolling_quantile", "rolling_median",
+                       "rolling_moment",
                        "ewm"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))
