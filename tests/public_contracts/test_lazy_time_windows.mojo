@@ -1001,3 +1001,263 @@ def test_dynamic_counts_after_a_filtered_cross_join_with_tied_times() raises:
                 expected,
             )
         _ = workers^
+
+
+def _texts(name: String, values: List[String]) raises -> Series:
+    """Strings with "~" standing for null."""
+    var valid = List[Bool](capacity=len(values))
+    for value in values:
+        valid.append(value != "~")
+    return Series(name, StringColumn(values.copy(), valid))
+
+
+def _check_rolling_ends(
+    frame: DataFrame,
+    period: String,
+    offset: String,
+    closed: String,
+    first: List[String],
+    last: List[String],
+    first_valid: List[String],
+    last_valid: List[String],
+    rows: List[Int64],
+    nulls: List[Int64],
+    shifted: List[Int64],
+) raises:
+    """Rolling windows of `frame` by g against Polars' answers, eager and
+    under every lazy setting."""
+    var aggs: List[Expr] = [
+        col("x").first().alias("f"),
+        col("x").last().alias("l"),
+        col("x").first(ignore_nulls=True).alias("fv"),
+        col("x").last(ignore_nulls=True).alias("lv"),
+        row_len().alias("n"),
+        col("x").null_count().alias("nc"),
+        col("y").shift(1).sum().alias("ss"),
+    ]
+    var expected = DataFrame(
+        [
+            frame.column("g"),
+            frame.column("t"),
+            _texts("f", first),
+            _texts("l", last),
+            _texts("fv", first_valid),
+            _texts("lv", last_valid),
+            Series("n", Column[Int64](rows.copy())),
+            Series("nc", Column[Int64](nulls.copy())),
+            Series("ss", Column[Int64](shifted.copy())),
+        ]
+    )
+    var eager = frame.rolling(
+        "t", period, offset=offset, closed=closed, group_by=["g"]
+    ).agg(aggs)
+    assert_frame(eager, expected)
+    _assert_collects(
+        frame.lazy()
+        .rolling("t", period, offset=offset, closed=closed, group_by=["g"])
+        .agg(aggs),
+        expected,
+    )
+
+
+def test_rolling_offsets_and_empty_windows_match_polars() raises:
+    """Rolling windows with negative offsets, offsets past the period and
+    empty windows, over duplicate times out of order within each group:
+    first and last values (with and without nulls skipped), counts and a
+    sum of a shift taken within each window, as Polars gives them. Windows
+    that overlap heavily read first and last values from their bounds;
+    windows that do not gather their rows; both agree with Polars."""
+    var frame = DataFrame(
+        [
+            _times(
+                "t",
+                [3 * HOUR, HOUR, 0, HOUR, 7 * HOUR, 3 * HOUR, 0],
+            ),
+            Series("g", Column[Int64]([0, 0, 0, 0, 0, 1, 1])),
+            _texts("x", ["d", "~", "a", "c", "e", "p", "~"]),
+            Series("y", Column[Int64]([4, 2, 1, 3, 5, 10, 20])),
+        ]
+    )
+    # [t - 1h, t + 1h], open: duplicates at 1h see each other.
+    _check_rolling_ends(
+        frame,
+        "2h",
+        "-1h",
+        "none",
+        ["d", "~", "a", "~", "e", "p", "~"],
+        ["d", "c", "a", "c", "e", "p", "~"],
+        ["d", "c", "a", "c", "e", "p", "~"],
+        ["d", "c", "a", "c", "e", "p", "~"],
+        [1, 2, 1, 2, 1, 1, 1],
+        [0, 1, 0, 1, 0, 0, 1],
+        [0, 2, 0, 2, 0, 0, 0],
+    )
+    _check_rolling_ends(
+        frame,
+        "2h",
+        "-1h",
+        "both",
+        ["d", "a", "a", "a", "e", "p", "~"],
+        ["d", "c", "c", "c", "e", "p", "~"],
+        ["d", "a", "a", "a", "e", "p", "~"],
+        ["d", "c", "c", "c", "e", "p", "~"],
+        [1, 3, 3, 3, 1, 1, 1],
+        [0, 1, 1, 1, 0, 0, 1],
+        [0, 3, 3, 3, 0, 0, 0],
+    )
+    # An offset past the period: windows wholly before each row's time,
+    # most of them empty.
+    _check_rolling_ends(
+        frame,
+        "1h",
+        "-3h",
+        "right",
+        ["~", "~", "~", "~", "~", "~", "~"],
+        ["c", "~", "~", "~", "~", "~", "~"],
+        ["c", "~", "~", "~", "~", "~", "~"],
+        ["c", "~", "~", "~", "~", "~", "~"],
+        [2, 0, 0, 0, 0, 0, 0],
+        [1, 0, 0, 0, 0, 0, 0],
+        [2, 0, 0, 0, 0, 0, 0],
+    )
+    _check_rolling_ends(
+        frame,
+        "2h",
+        "-5h",
+        "both",
+        ["a", "~", "~", "~", "d", "~", "~"],
+        ["a", "~", "~", "~", "d", "~", "~"],
+        ["a", "~", "~", "~", "d", "~", "~"],
+        ["a", "~", "~", "~", "d", "~", "~"],
+        [1, 0, 0, 0, 1, 1, 0],
+        [0, 0, 0, 0, 0, 1, 0],
+        [0, 0, 0, 0, 0, 0, 0],
+    )
+    # A positive offset: windows wholly after each row's time.
+    _check_rolling_ends(
+        frame,
+        "1h",
+        "1h",
+        "left",
+        ["~", "~", "~", "~", "~", "~", "~"],
+        ["~", "~", "c", "~", "~", "~", "~"],
+        ["~", "~", "c", "~", "~", "~", "~"],
+        ["~", "~", "c", "~", "~", "~", "~"],
+        [0, 0, 2, 0, 0, 0, 0],
+        [0, 0, 1, 0, 0, 0, 0],
+        [0, 0, 2, 0, 0, 0, 0],
+    )
+    # [t - 1h, t): only rows one hour earlier.
+    _check_rolling_ends(
+        frame,
+        "1h",
+        "-1h",
+        "left",
+        ["~", "a", "~", "a", "~", "~", "~"],
+        ["~", "a", "~", "a", "~", "~", "~"],
+        ["~", "a", "~", "a", "~", "~", "~"],
+        ["~", "a", "~", "a", "~", "~", "~"],
+        [0, 1, 0, 1, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0],
+    )
+    # Every window holds its whole group (#1637's shape).
+    _check_rolling_ends(
+        frame,
+        "3d",
+        "-1d",
+        "none",
+        ["a", "a", "a", "a", "a", "~", "~"],
+        ["e", "e", "e", "e", "e", "p", "p"],
+        ["a", "a", "a", "a", "a", "p", "p"],
+        ["e", "e", "e", "e", "e", "p", "p"],
+        [5, 5, 5, 5, 5, 2, 2],
+        [1, 1, 1, 1, 1, 1, 1],
+        [10, 10, 10, 10, 10, 20, 20],
+    )
+
+
+def test_rolling_ends_of_whole_group_windows_read_bounds() raises:
+    """#1637: windows that each hold every row of their group (a 3d period
+    over rows at most 17 hours apart, offset -1d, closed none) give each
+    group's first and last value in time order, with and without nulls
+    skipped, for any column type, eager and lazy. These are read from
+    each window's bounds, so n windows of n rows cost O(n), not O(n^2)
+    rows gathered."""
+    var n = 4000
+    var times = List[Int64](capacity=n)
+    var g = List[Int64](capacity=n)
+    var s = List[String](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var v = List[Int64](capacity=n)
+    for i in range(n):
+        # Out of order within each group, with repeated times: group k
+        # has its earliest time at row k and its latest at row n - 2 + k.
+        var step = (i * 7919) % (n // 2)
+        if i < 2:
+            step = 0
+        elif i >= n - 2:
+            step = n // 2
+        times.append(Int64(step) * 3000)
+        g.append(Int64(i % 2))
+        s.append(String(i))
+        valid.append(i >= 2 and i < n - 2)
+        v.append(Int64(i))
+    var frame = DataFrame(
+        [
+            _times("t", times),
+            Series("g", Column[Int64](g^)),
+            Series("s", StringColumn(s, valid)),
+            Series("v", Column[Int64](v^)),
+        ]
+    )
+    var aggs: List[Expr] = [
+        col("s").first().alias("f"),
+        col("s").last().alias("l"),
+        col("s").first(ignore_nulls=True).alias("fv"),
+        col("s").last(ignore_nulls=True).alias("lv"),
+        col("v").first().alias("vf"),
+        (col("v") * 2).last().alias("vl"),
+        col("s").null_count().alias("nc"),
+    ]
+    var eager = frame.rolling(
+        "t", "3d", offset=String("-1d"), closed="none", group_by=["g"]
+    ).agg(aggs)
+    assert_equal(eager.height(), n)
+    # The nulls are the first and last rows in time order; nulls skipped,
+    # the next earliest and latest rows that hold a value.
+    # Output rows come group by group, each in input row order.
+    for row in [0, 1, 2, n // 2 - 1, n // 2, n // 2 + 1, n - 1]:
+        var k = 0 if row < n // 2 else 1
+        assert_true(eager.item(row, "f").is_null())
+        assert_true(eager.item(row, "l").is_null())
+        assert_equal(eager.item(row, "vf").int64(), Int64(k))
+        assert_equal(eager.item(row, "vl").int64(), Int64(2 * (n - 2 + k)))
+        assert_equal(eager.item(row, "nc").int64(), Int64(2))
+    var lazy = (
+        frame.lazy()
+        .rolling("t", "3d", offset=String("-1d"), closed="none", group_by="g")
+        .agg(aggs)
+        .collect(engine="cpu")
+    )
+    assert_frame(lazy, eager)
+    # The skipped-null answers are the same row in every window of a
+    # group, and match the gathered reduction of the group's rows.
+    var whole = (
+        frame.sort(["t"], maintain_order=True)
+        .group_by(["g"], maintain_order=True)
+        .agg(
+            [
+                col("s").first(ignore_nulls=True).alias("fv"),
+                col("s").last(ignore_nulls=True).alias("lv"),
+            ]
+        )
+    )
+    for row in [0, 1, n // 2, n - 1]:
+        var k = 0 if row < n // 2 else 1
+        assert_equal(
+            eager.item(row, "fv").string(), whole.item(k, "fv").string()
+        )
+        assert_equal(
+            eager.item(row, "lv").string(), whole.item(k, "lv").string()
+        )
