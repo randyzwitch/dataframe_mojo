@@ -70,6 +70,17 @@ def _valid(series: Series, row: Int) -> Bool:
     return series._data[StringColumn]._valid(row)
 
 
+def _numeric_cast[S: DType, T: DType](value: Scalar[S]) -> Scalar[T]:
+    comptime if T == DType.float16 and (
+        S == DType.int128 or S == DType.uint128
+    ):
+        # Avoid the unavailable 128-bit integer to half runtime conversion.
+        # Float64 is exact for every integer that can round to a finite half.
+        return value.cast[DType.float64]().cast[T]()
+    else:
+        return value.cast[T]()
+
+
 def _to_integer[D: DType](value: Int128) raises -> Scalar[D]:
     if (
         value < Scalar[D].min.cast[DType.int128]()
@@ -1260,9 +1271,9 @@ def _cast_exact(input: Series, target: DataType) raises -> Optional[Series]:
                         var to = out.unsafe_ptr()
                         var source = column._ptr()
                         for i in range(n):
-                            to[unsafe_offset=i] = source[unsafe_offset=i].cast[
-                                T
-                            ]()
+                            to[unsafe_offset=i] = _numeric_cast[S, T](
+                                source[unsafe_offset=i]
+                            )
                         if nulls:
                             # Null slots to zero, 64 rows a word: a word of
                             # valid rows is skipped whole rather than read
@@ -1348,7 +1359,9 @@ def _cast_chunk_values[S: DType, T: DType](input: Series) raises -> Series:
         var n = len(column)
         var source = column._ptr()
         for row in range(n):
-            to[unsafe_offset=base + row] = source[unsafe_offset=row].cast[T]()
+            to[unsafe_offset=base + row] = _numeric_cast[S, T](
+                source[unsafe_offset=row]
+            )
         if len(column._bits[]) != 0:
             # Match the contiguous path's null payloads while copying only
             # the sliced validity window, including unaligned boundaries.
@@ -1458,7 +1471,7 @@ def _cast_checked_chunk_values[
                 # Every nonempty mask uses the existing Float64 intermediate,
                 # even when its length differs and observation ignores it.
                 to[unsafe_offset=i] = (
-                    value.cast[T]() if len(mask)
+                    _numeric_cast[S, T](value) if len(mask)
                     == 0 else value.cast[DType.float64]().cast[T]()
                 )
             validity[unsafe_offset=i // 8] |= UInt8(1) << UInt8(i & 7)
@@ -2479,11 +2492,10 @@ def cast_series(
                 if not valid[i]:
                     continue
                 comptime if D.is_floating_point():
-                    out[i] = (
-                        values.floats[i]
-                        .cast[D]() if values.is_float else values.ints[i]
-                        .cast[D]()
-                    )
+                    if values.is_float:
+                        out[i] = values.floats[i].cast[D]()
+                    else:
+                        out[i] = _numeric_cast[DType.int128, D](values.ints[i])
                 else:
                     out[i] = _float_to_integer[D](
                         values.floats[i]

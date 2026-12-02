@@ -370,6 +370,7 @@ def test_float16_casts() raises:
                 col("x").cast(DataType.STRING).alias("text"),
                 col("s").cast(DataType.FLOAT16).alias("from_text"),
                 col("s").cast(DataType.INT64).cast("f16").alias("from_int"),
+                col("s").cast(DataType.INT128).cast("f16").alias("from_i128"),
                 col("f32").cast(DataType.FLOAT16).alias("from_f32"),
                 (col("i8") > 3).cast(DataType.FLOAT16).alias("from_bool"),
             ],
@@ -392,7 +393,7 @@ def test_float16_casts() raises:
         assert_equal(out.item(1, "text").string(), "-2.6992188")
         assert_equal(out.item(8, "text").string(), "0.099975586")
         # Rounding to nearest, ties to even; 65520 and beyond overflow.
-        for name in ["from_text", "from_int"]:
+        for name in ["from_text", "from_int", "from_i128"]:
             _assert_halves(
                 out,
                 name,
