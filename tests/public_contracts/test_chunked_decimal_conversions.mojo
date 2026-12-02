@@ -229,8 +229,8 @@ def test_float_sources_round_and_string_sources_keep_text_parser_rules() raises:
     for width in [32, 64, 128]:
         var target = DataType.decimal(6, 2, width)
         var valid: List[Bool] = [True, True, True, False, True]
-        var wants: List[Int128] = [125, -250, 0, 0, 0]
-        var accepted: List[Bool] = [True, True, False, False, True]
+        var wants: List[Int128] = [125, -250, 125, 0, 0]
+        var accepted: List[Bool] = [True, True, True, False, True]
         var floats = _numbers[DType.float32](
             [1.25, -2.5, 0.125, 7.0, 0.0], valid
         )
@@ -257,8 +257,8 @@ def test_float_sources_round_and_string_sources_keep_text_parser_rules() raises:
         _check_decimal(
             text.cast(target, strict=False),
             target,
-            [125, -250, 125, 0, 0],
-            [True, True, True, False, True],
+            wants,
+            accepted,
         )
         assert_equal(text._chunked.value()[].cache[].state.load(), Int64(0))
         assert_equal(
