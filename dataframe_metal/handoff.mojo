@@ -43,6 +43,10 @@ from .extrema_plan import plan_extrema, extrema_key
 from .extrema_reduce import execute_extrema
 from .predicate_plan import plan_predicates, predicate_key
 from .dictionary_group import plan_dictionary_group, execute_dictionary_group
+from .dictionary_numeric import (
+    plan_dictionary_numeric,
+    execute_dictionary_numeric,
+)
 from .dictionary_properties import dictionary_properties, dictionary_stripe_key
 from .group_plan import plan_grouped, grouped_key
 from .fractional_mean_plan import plan_fractional_means
@@ -121,6 +125,7 @@ def supports(region: LazyFrame) -> Bool:
             or Bool(plan_grouped(selected))
             or Bool(plan_fractional_means(selected))
             or Bool(plan_dictionary_group(selected))
+            or Bool(plan_dictionary_numeric(selected))
         )
     except:
         return False
@@ -236,6 +241,9 @@ def region_key(region: LazyFrame) raises -> String:
             + ":min_count"
             + String(region._plan._nodes[1].exprs[0]._nodes[1].min_count)
         )
+    var numeric_dictionary = plan_dictionary_numeric(region)
+    if numeric_dictionary:
+        return numeric_dictionary.value().identity()
     var means = plan_fractional_means(region)
     if means and means.value().wide:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -756,6 +764,11 @@ def _execute_on_device(
     var dictionary = plan_dictionary_group(region)
     if dictionary:
         return execute_dictionary_group(region, dictionary.value(), zero_copy)
+    var numeric_dictionary = plan_dictionary_numeric(region)
+    if numeric_dictionary:
+        return execute_dictionary_numeric(
+            region, numeric_dictionary.value(), zero_copy
+        )
     var means = plan_fractional_means(region)
     if means and means.value().wide:
         return execute_fractional_means(region, means.value(), zero_copy)
