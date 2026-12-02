@@ -336,6 +336,11 @@ comptime ROLLING_SKEW = 380
 comptime ROLLING_KURTOSIS = 381
 comptime ROLLING_BIAS = 1
 comptime ROLLING_FISHER = 2
+# The rank of each row's value within its window: ROLLING_RANK a fixed
+# window, ROLLING_RANK_BY a duration window like the *_by ops. text2 holds
+# the packed options: the method and, for random ties, the seed.
+comptime ROLLING_RANK = 382
+comptime ROLLING_RANK_BY = 383
 # Exponentially weighted functions. EWM: text is the function (mean, var,
 # std, sum), floating alpha (NaN when the smoothing options were not one
 # valid choice; text2 then holds the error), integer min_samples, and
@@ -597,13 +602,16 @@ def is_fixed_rolling(op: Int) -> Bool:
         or op == ROLLING_QUANTILE
         or op == ROLLING_SKEW
         or op == ROLLING_KURTOSIS
+        or op == ROLLING_RANK
     )
 
 
 def is_rolling_by(op: Int) -> Bool:
     return (
-        op >= ROLLING_SUM_BY and op <= ROLLING_VAR_BY
-    ) or op == ROLLING_QUANTILE_BY
+        (op >= ROLLING_SUM_BY and op <= ROLLING_VAR_BY)
+        or op == ROLLING_QUANTILE_BY
+        or op == ROLLING_RANK_BY
+    )
 
 
 struct RollingOptions(Copyable, Movable):
@@ -611,14 +619,16 @@ struct RollingOptions(Copyable, Movable):
     duration window ("" for a fixed window), then `key=value` items for
     the options set (`q`: the quantile as its Float64 bits, `m`: the
     interpolation, `c`: a centered window, `w`: the weights as Float64
-    bits joined by commas). A fixed window with none of them keeps an
-    empty `text2`."""
+    bits joined by commas, `r`: a rank method, `s`: the seed of random
+    ties). A fixed window with none of them keeps an empty `text2`."""
 
     var closed: String
     var quantile: Float64
     var method: String
     var center: Bool
     var weights: List[Float64]
+    var rank_method: String
+    var seed: Optional[Int]
 
     def __init__(out self):
         self.closed = ""
@@ -626,6 +636,8 @@ struct RollingOptions(Copyable, Movable):
         self.method = ""
         self.center = False
         self.weights = List[Float64]()
+        self.rank_method = ""
+        self.seed = None
 
 
 def _float_bits(value: Float64) -> String:
@@ -651,6 +663,10 @@ def pack_rolling_options(options: RollingOptions) -> String:
             if k > 0:
                 text += ","
             text += _float_bits(options.weights[k])
+    if options.rank_method != "":
+        text += SEP + "r=" + options.rank_method
+    if options.seed:
+        text += SEP + "s=" + String(options.seed.value())
     return text^
 
 
@@ -670,6 +686,10 @@ def rolling_options(node: Node) raises -> RollingOptions:
         elif item.startswith("w="):
             for weight in String(item[byte=2:]).split(","):
                 options.weights.append(_bits_float(String(weight)))
+        elif item.startswith("r="):
+            options.rank_method = String(item[byte=2:])
+        elif item.startswith("s="):
+            options.seed = Int(String(item[byte=2:]))
     return options^
 
 
@@ -817,6 +837,8 @@ def is_window(op: Int) -> Bool:
         or op == ROLLING_QUANTILE_BY
         or op == ROLLING_SKEW
         or op == ROLLING_KURTOSIS
+        or op == ROLLING_RANK
+        or op == ROLLING_RANK_BY
         or op == EWM
         or op == EWM_BY
         or is_distinct_flag(op)
@@ -2505,6 +2527,82 @@ struct Expr(Copyable):
             center,
             List[Float64](),
             flags,
+        )
+
+    def rolling_rank(
+        self,
+        window_size: Int,
+        method: String = "average",
+        *,
+        seed: Optional[Int] = None,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) -> Self:
+        """Rank (from 1) of each row's value among the valid values of
+        its window: the current row and the window_size - 1 rows before
+        it (center as for rolling_sum).
+
+        method: average (Float64), min, max, dense or random (UInt32);
+        random breaks ties uniformly, from `seed` when given. A null row,
+        or fewer than min_samples valid values (default window_size),
+        gives null. NaN ranks above every number.
+        """
+        var result = self._rolling(
+            ROLLING_RANK, window_size, min_samples, center, List[Float64]()
+        )
+        var options = RollingOptions()
+        options.center = center
+        options.rank_method = method
+        options.seed = seed
+        result._nodes[len(result._nodes) - 1].text2 = pack_rolling_options(
+            options
+        )
+        return result^
+
+    def rolling_rank_by(
+        self,
+        by: Self,
+        window_size: String,
+        method: String = "average",
+        *,
+        seed: Optional[Int] = None,
+        min_samples: Int = 1,
+        closed: String = "right",
+    ) -> Self:
+        """Rank of each row's value within a Date/Datetime duration window
+        ending at its time (any row order); methods and types as in
+        rolling_rank. The window must hold the current row: closed is
+        right or both."""
+        var result = self._rolling_by(
+            by, ROLLING_RANK_BY, window_size, closed, min_samples, 0
+        )
+        var options = RollingOptions()
+        options.closed = closed
+        options.rank_method = method
+        options.seed = seed
+        result._nodes[len(result._nodes) - 1].text2 = pack_rolling_options(
+            options
+        )
+        return result^
+
+    def rolling_rank_by(
+        self,
+        by: String,
+        window_size: String,
+        method: String = "average",
+        *,
+        seed: Optional[Int] = None,
+        min_samples: Int = 1,
+        closed: String = "right",
+    ) -> Self:
+        """Rank within a duration window (see rolling_rank_by)."""
+        return self.rolling_rank_by(
+            col(by),
+            window_size,
+            method,
+            seed=seed,
+            min_samples=min_samples,
+            closed=closed,
         )
 
     def _rolling_by(

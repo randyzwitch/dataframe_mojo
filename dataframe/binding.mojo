@@ -131,6 +131,8 @@ from .expr import (
     ROLLING_QUANTILE_BY,
     ROLLING_SKEW,
     ROLLING_KURTOSIS,
+    ROLLING_RANK,
+    ROLLING_RANK_BY,
     rolling_options,
     is_fixed_rolling,
     EWM,
@@ -463,6 +465,10 @@ def op_name(op: Int) -> String:
         return "rolling_skew"
     if op == ROLLING_KURTOSIS:
         return "rolling_kurtosis"
+    if op == ROLLING_RANK:
+        return "rolling_rank"
+    if op == ROLLING_RANK_BY:
+        return "rolling_rank_by"
     if op == IS_UNIQUE:
         return "is_unique"
     if op == IS_FIRST_DISTINCT:
@@ -697,6 +703,36 @@ def _weighted_rolling_type(
         # Float64 and rounded once); interpolated windows give Float64.
         return DataType.FLOAT16
     return DataType.FLOAT64
+
+
+def _check_rolling_rank(node: Node, input: DataType) raises:
+    """A rolling rank orders numbers, Booleans and temporal values."""
+    var method = rolling_options(node).rank_method
+    if (
+        method != "average"
+        and method != "min"
+        and method != "max"
+        and method != "dense"
+        and method != "random"
+    ):
+        raise Error("rank method must be average, min, max, dense or random")
+    if not (
+        _numeric(input)
+        or input == DataType.BOOL
+        or input.is_temporal()
+    ):
+        raise Error(
+            op_name(node.op)
+            + " requires a numeric, Boolean or temporal expression, found "
+            + input.name()
+        )
+
+
+def _rolling_rank_type(node: Node) raises -> DataType:
+    """An average rank is Float64; the others count rows, UInt32."""
+    if rolling_options(node).rank_method == "average":
+        return DataType.FLOAT64
+    return DataType.UINT32
 
 
 def _narrow_float(dtype: DataType) -> Bool:
@@ -2134,7 +2170,15 @@ def _bind(
                 var index_type = types[node.right]
                 if not (index_type.is_date() or index_type.is_datetime()):
                     raise Error("rolling_by requires a Date or Datetime index")
-                if not _numeric(input):
+                if node.op == ROLLING_RANK_BY:
+                    _check_rolling_rank(node, input)
+                    var closed = rolling_options(node).closed
+                    if closed != "right" and closed != "both":
+                        raise Error(
+                            "rolling_rank_by needs a window closed on the"
+                            " right (closed must be right or both)"
+                        )
+                elif not _numeric(input):
                     raise Error("rolling_by requires numeric values")
                 if node.floating < 0 or node.min_count < 0:
                     raise Error("min_samples and ddof must be nonnegative")
@@ -2142,6 +2186,8 @@ def _bind(
                     dtype = input.sum_type()
                 elif node.op == ROLLING_QUANTILE_BY:
                     dtype = _rolling_quantile_type(node, input)
+                elif node.op == ROLLING_RANK_BY:
+                    dtype = _rolling_rank_type(node)
                 elif node.op != ROLLING_MIN_BY and node.op != ROLLING_MAX_BY:
                     dtype = DataType.FLOAT64
             elif node.op == CUM_SUM and input == DataType.BOOL:
@@ -2174,6 +2220,9 @@ def _bind(
                 dtype = DataType.FLOAT64
             elif node.op == ROLLING_QUANTILE:
                 dtype = _rolling_quantile_type(node, input)
+            elif node.op == ROLLING_RANK:
+                _check_rolling_rank(node, input)
+                dtype = _rolling_rank_type(node)
             elif node.op == ROLLING_SKEW or node.op == ROLLING_KURTOSIS:
                 if not _numeric(input):
                     raise Error(
@@ -2210,6 +2259,7 @@ def _bind(
                 or node.op == ROLLING_QUANTILE
                 or node.op == ROLLING_SKEW
                 or node.op == ROLLING_KURTOSIS
+                or node.op == ROLLING_RANK
             ):
                 if node.integer < 1:
                     raise Error("window_size must be at least 1")
@@ -2231,6 +2281,7 @@ def _bind(
                 node.op == ROLLING_STD
                 or node.op == ROLLING_VAR
                 or node.op == ROLLING_QUANTILE
+                or node.op == ROLLING_RANK
             ) and node.floating > Float64(node.integer):
                 raise Error("min_samples cannot exceed window_size")
             shape = ROWS

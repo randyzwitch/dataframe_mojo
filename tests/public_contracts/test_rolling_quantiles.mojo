@@ -1,6 +1,7 @@
-"""Rolling medians and quantiles over fixed and duration windows match a
-model that sorts each window's valid values."""
+"""Rolling medians, quantiles and ranks over fixed and duration windows
+match a model that sorts each window's valid values."""
 # contract-group: expr.rolling_quantiles
+from std.collections import Optional
 from std.math import abs, ceil, floor, isnan
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Expr, Series, col
@@ -505,3 +506,273 @@ def test_time_window_medians_and_quantiles_slide_over_overlapping_windows() rais
                 assert_true(
                     _same(item.float64(), _model_quantile(ints^, 0.7, "linear"))
                 )
+
+
+def _answers(text: String) raises -> List[Optional[Float64]]:
+    """Answers written as space-separated text, "N" for null."""
+    var out = List[Optional[Float64]]()
+    for part in text.split(" "):
+        var item = String(part)
+        if item == "N":
+            out.append(None)
+        else:
+            out.append(atof(item))
+    return out^
+
+
+def _assert_answers(column: Series, text: String, label: String) raises:
+    var expected = _answers(text)
+    var floats = column.cast(DataType.FLOAT64)
+    assert_equal(len(floats), len(expected), label)
+    for row in range(len(expected)):
+        var item = floats.get(row)
+        var where = label + " row " + String(row)
+        if not expected[row]:
+            assert_true(item.is_null(), where + " is null")
+            continue
+        assert_true(not item.is_null(), where + " has a value")
+        assert_true(
+            _same(item.float64(), expected[row].value()),
+            where
+            + ": "
+            + String(item.float64())
+            + " != "
+            + String(expected[row].value()),
+        )
+
+
+def _rank_frame(order: List[Int]) raises -> DataFrame:
+    """Values with ties, nulls and NaN in three groups, and hourly times
+    with repeats; rows taken in `order`."""
+    var nan = Float64(FloatLiteral.nan)
+    var x: List[Float64] = [3, 1, 0, 3, 2, nan, 3, 1, 1, 5, nan, 2, 2, 0]
+    x += [0.5, 4]
+    var hours: List[Int64] = [0, 1, 1, 4, 5, 9, 10, 11, 12, 13, 13, 14, 20]
+    hours += [21, 22, 22]
+    var valid = List[Bool]()
+    var groups = List[Int64]()
+    var stamps = List[Int64]()
+    for row in range(16):
+        valid.append(row != 2 and row != 13)
+        groups.append(Int64(0 if row < 6 else (1 if row < 11 else 2)))
+        stamps.append(hours[row] * 3_600_000_000)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64](x^, valid)),
+            Series("g", Column[Int64](groups^)),
+            Series("t", Column[Int64](stamps^)).with_dtype(
+                DataType.datetime("us")
+            ),
+        ]
+    )
+    return frame.take(order) if len(order) > 0 else frame^
+
+
+def test_rolling_rank_matches_polars() raises:
+    # Answers from Polars 2.1 on the same rows.
+    var frame = _rank_frame(List[Int]())
+    var exprs: List[Expr] = [
+        col("x").rolling_rank(3).alias("avg3"),
+        col("x").rolling_rank(3, "min").alias("min3"),
+        col("x")
+        .rolling_rank(4, "max", min_samples=2, center=True)
+        .alias("max4c"),
+        col("x").rolling_rank(5, "dense", min_samples=1).alias("dense5"),
+        col("x").rolling_rank(3, min_samples=1).over("g").alias("avg3g"),
+        col("x").rolling_rank_by("t", "3h").alias("by_avg"),
+        col("x")
+        .rolling_rank_by("t", "3h", "dense", closed="both", min_samples=2)
+        .alias("by_dense_both"),
+        col("x").rolling_rank_by("t", "2h", "max").over("g").alias("by_max_g"),
+        col("x").rolling_rank_by(col("t"), "1d", "min").alias("by_min"),
+    ]
+    var answers: List[String] = [
+        "N N N N N 3.0 2.0 1.0 1.5 3.0 3.0 1.0 1.5 N N N",
+        "N N N N N 3 2 1 1 3 3 1 1 N N N",
+        "2 1 N 3 1 4 3 2 2 3 4 2 2 N 1 2",
+        "1 1 N 2 2 4 2 1 1 3 4 2 2 N 1 3",
+        "1.0 1.0 N 2.0 1.0 3.0 1.0 1.0 1.5 3.0 3.0 1.0 1.5 N 1.0 2.0",
+        "1.0 1.0 N 1.0 1.0 1.0 1.0 1.0 1.5 3.0 4.0 2.0 1.0 N 1.0 3.0",
+        "N 1 N 2 1 N 1 1 1 3 4 2 N N 1 3",
+        "1 1 N 1 1 1 1 1 2 2 3 1 1 N 1 2",
+        "1 1 N 2 2 5 3 1 1 8 9 4 4 N 1 11",
+    ]
+    var names: List[String] = [
+        "avg3",
+        "min3",
+        "max4c",
+        "dense5",
+        "avg3g",
+        "by_avg",
+        "by_dense_both",
+        "by_max_g",
+        "by_min",
+    ]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for k in range(len(names)):
+        for result in [eager.copy(), lazy.copy()]:
+            var column = result.column(names[k])
+            var average = names[k].startswith("avg") or names[k] == "by_avg"
+            assert_true(
+                column.dtype()
+                == (DataType.FLOAT64 if average else DataType.UINT32),
+                names[k],
+            )
+            _assert_answers(column, answers[k], names[k])
+    # Rows out of time order rank as the same rows in order do.
+    var order: List[Int] = [5, 0, 12, 3, 9, 1, 14, 7, 2, 11, 6, 15, 4, 10, 8]
+    order.append(13)
+    var shuffled = _rank_frame(order)
+    var by: List[Expr] = [
+        col("x").rolling_rank_by("t", "3h").alias("avg"),
+        col("x")
+        .rolling_rank_by("t", "3h", "dense", closed="both", min_samples=2)
+        .alias("dense"),
+    ]
+    for result in [
+        shuffled.select_exprs(by),
+        shuffled.lazy().select_exprs(by).collect(),
+    ]:
+        _assert_answers(
+            result.column("avg"),
+            "1.0 1.0 1.0 1.0 3.0 1.0 1.0 1.0 N 2.0 1.0 3.0 1.0 4.0 1.5 N",
+            "shuffled avg",
+        )
+        _assert_answers(
+            result.column("dense"),
+            "N N N 2 3 1 1 1 N 2 1 3 1 4 1 N",
+            "shuffled dense",
+        )
+
+
+def test_rolling_rank_matches_a_model_of_every_window() raises:
+    # Each row's rank counted from its window's valid values: below and
+    # equal to its own (NaN equal to NaN and above every number).
+    var n = 90
+    var payload = _payload(n, 11)
+    var groups = List[Int64]()
+    var group_of = List[Int]()
+    for row in range(n):
+        groups.append(Int64(row // 31))
+        group_of.append(row // 31)
+    var source = DataFrame(
+        [
+            Series("x", Column[Float64](payload[0].copy(), payload[1])),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+    var methods: List[String] = ["average", "min", "max", "dense", "random"]
+    for window in [1, 2, 5, 16]:
+        for center in [False, True]:
+            var exprs = List[Expr]()
+            for method in methods:
+                exprs.append(
+                    col("x")
+                    .rolling_rank(
+                        window, method, seed=7, min_samples=1, center=center
+                    )
+                    .over("g")
+                    .alias(method)
+                )
+            var eager = source.select_exprs(exprs)
+            var lazy = source.lazy().select_exprs(exprs).collect()
+            for result in [eager.copy(), lazy^]:
+                var after = (window + 1) // 2 if center else 1
+                for row in range(n):
+                    var lo = row
+                    while lo > 0 and group_of[lo - 1] == group_of[row]:
+                        lo -= 1
+                    var hi = row
+                    while hi < n and group_of[hi] == group_of[row]:
+                        hi += 1
+                    var b = max(lo, row + after - window)
+                    var e = min(hi, row + after)
+                    var below = 0
+                    var equal = 0
+                    var distinct_below = List[Float64]()
+                    var x = payload[0][row]
+                    for k in range(b, e):
+                        if not payload[1][k]:
+                            continue
+                        var v = payload[0][k]
+                        var same = (isnan(v) and isnan(x)) or v == x
+                        var less = not same and (
+                            isnan(x) or (not isnan(v) and v < x)
+                        )
+                        if same:
+                            equal += 1
+                        elif less:
+                            below += 1
+                            var seen = False
+                            for d in distinct_below:
+                                if (isnan(d) and isnan(v)) or d == v:
+                                    seen = True
+                            if not seen:
+                                distinct_below.append(v)
+                    for method in methods:
+                        var item = result.column(method).get(row)
+                        var where = (
+                            method
+                            + " window "
+                            + String(window)
+                            + " row "
+                            + String(row)
+                        )
+                        if not payload[1][row]:
+                            assert_true(item.is_null(), where)
+                            continue
+                        var got = item.cast(DataType.FLOAT64).float64()
+                        if method == "average":
+                            assert_equal(
+                                got, Float64(below) + Float64(equal + 1) / 2
+                            )
+                        elif method == "min":
+                            assert_equal(got, Float64(below + 1), where)
+                        elif method == "max":
+                            assert_equal(got, Float64(below + equal), where)
+                        elif method == "dense":
+                            assert_equal(
+                                got, Float64(len(distinct_below) + 1), where
+                            )
+                        else:
+                            assert_true(
+                                got >= Float64(below + 1)
+                                and got <= Float64(below + equal),
+                                where,
+                            )
+
+
+def test_rolling_rank_types_seeds_and_errors() raises:
+    var frame = DataFrame(
+        [
+            Series("b", Column[Bool]([True, False, True, True])),
+            Series("i", Column[Int32]([4, 4, 4, 4])),
+            Series("s", Column[Int64]([1, 2, 3, 4])).cast(DataType.STRING),
+            Series("t", Column[Int64]([1, 2, 3, 4])).with_dtype(DataType.DATE),
+        ]
+    )
+    # Polars: [None, None, 3, 3].
+    var bools = frame.select_exprs([col("b").rolling_rank(3, "max")])
+    _assert_answers(bools.column("b"), "N N 3 3", "bool")
+    # Ties broken at random stay within the tied ranks, and a seed gives
+    # the same ranks every time.
+    var first = frame.select_exprs([col("i").rolling_rank(4, "random", seed=3)])
+    var again = frame.select_exprs([col("i").rolling_rank(4, "random", seed=3)])
+    var column = first.column("i")
+    assert_true(column.dtype() == DataType.UINT32)
+    var r = column.get(3).cast(DataType.FLOAT64).float64()
+    assert_true(r >= 1 and r <= 4)
+    assert_equal(r, again.column("i").get(3).cast(DataType.FLOAT64).float64())
+    with assert_raises(contains="rank method must be"):
+        _ = frame.select_exprs([col("i").rolling_rank(3, "ordinal")])
+    with assert_raises(contains="numeric, Boolean or temporal"):
+        _ = frame.select_exprs([col("s").rolling_rank(3)])
+    with assert_raises(contains="min_samples cannot exceed window_size"):
+        _ = frame.select_exprs([col("i").rolling_rank(3, min_samples=4)])
+    with assert_raises(contains="closed on the right"):
+        _ = (
+            frame.lazy()
+            .select_exprs([col("i").rolling_rank_by("t", "2d", closed="left")])
+            .collect()
+        )
