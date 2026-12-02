@@ -4,6 +4,8 @@ and the cat() namespace reads codes and labels, eager and lazy."""
 # contract-group: types.enum
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import (
+    ArrowArray,
+    ArrowSchema,
     Column,
     DataFrame,
     DataType,
@@ -11,6 +13,8 @@ from dataframe import (
     Series,
     col,
     concat,
+    export_arrow_series,
+    import_arrow_series,
     lit,
 )
 
@@ -91,7 +95,7 @@ def test_enum_sorts_in_declared_order() raises:
         var codes = _run(
             frame, [col("size").cat().physical().max().alias("hi")], lazy
         )
-        assert_equal(codes.item(0, "hi").uint32(), 3)
+        assert_equal(codes.item(0, "hi").uint8(), 3)
 
 
 def test_enum_groups_joins_and_concat() raises:
@@ -165,9 +169,9 @@ def test_cat_namespace() raises:
             ],
             lazy,
         )
-        assert_true(out.column("codes").dtype() == DataType.UINT32)
-        assert_equal(out.item(0, "codes").uint32(), 1)
-        assert_equal(out.item(2, "codes").uint32(), 3)
+        assert_true(out.column("codes").dtype() == DataType.UINT8)
+        assert_equal(out.item(0, "codes").uint8(), 1)
+        assert_equal(out.item(2, "codes").uint8(), 3)
         assert_equal(out.item(2, "bytes").int64(), 2)
         assert_equal(out.item(2, "chars").int64(), 2)
         assert_true(out.item(2, "x").bool())
@@ -214,9 +218,118 @@ def test_cat_namespace_on_computed_enums() raises:
             ],
             lazy,
         )
-        assert_equal(out.item(0, "codes").uint32(), 3)
+        assert_true(out.column("codes").dtype() == DataType.UINT8)
+        assert_equal(out.item(0, "codes").uint8(), 3)
         assert_true(out.item(1, "codes").is_null())
-        assert_equal(out.item(2, "codes").uint32(), 0)
+        assert_equal(out.item(2, "codes").uint8(), 0)
         assert_equal(out.item(0, "chars").int64(), 2)
         assert_true(out.item(1, "chars").is_null())
         assert_true(out.item(0, "x").bool())
+
+
+def _int(frame: DataFrame, row: Int, name: String) raises -> Int64:
+    """A code or sum at any integer width, read as Int64."""
+    return frame.column(name).cast(DataType.INT64).get(row).int64()
+
+
+def _numbered(count: Int) raises -> DataType:
+    var labels = List[String](capacity=count)
+    for i in range(count):
+        labels.append(String(i))
+    return DataType.enum(labels)
+
+
+def test_enum_code_width_follows_category_count() raises:
+    # Polars 2 (`to_physical()`) and DuckDB (`enum_code`) give the same
+    # widths: UInt8 below 256 categories, UInt16 below 65,536, else UInt32.
+    var counts: List[Int] = [1, 255, 256, 257, 65535, 65536]
+    var widths: List[DataType] = [
+        DataType.UINT8,
+        DataType.UINT8,
+        DataType.UINT16,
+        DataType.UINT16,
+        DataType.UINT16,
+        DataType.UINT32,
+    ]
+    for k in range(len(counts)):
+        var dtype = _numbered(counts[k])
+        assert_true(dtype.code_type() == widths[k])
+        var last = String(counts[k] - 1)
+        var labels = DataFrame([Series("s", Column[String](["0", last]))])
+        for lazy in [False, True]:
+            var out = _run(
+                labels,
+                [col("s").cast(dtype).cat().physical().alias("p")],
+                lazy,
+            )
+            assert_true(out.column("p").dtype() == widths[k])
+            assert_equal(_int(out, 0, "p"), 0)
+            assert_equal(_int(out, 1, "p"), Int64(counts[k] - 1))
+            # A column stored as the enum reads the same way.
+            var stored = labels.with_columns([col("s").cast(dtype)])
+            var read = _run(
+                stored, [col("s").cat().physical().alias("p")], lazy
+            )
+            assert_true(read.column("p").dtype() == widths[k])
+            assert_equal(_int(read, 1, "p"), Int64(counts[k] - 1))
+    # A categorical's dictionary can grow, so its codes stay UInt32.
+    assert_true(DataType.CATEGORICAL.code_type() == DataType.UINT32)
+
+
+def test_enum_codes_in_arithmetic() raises:
+    # Polars 2 answers: p + i8 = [-1, 2, 5, 4, 7] and p + u8 = [2, 3, 6, 4,
+    # 8]. Polars types p + u8 as UInt8 and p + i8 as Int16; here a mix of
+    # signs computes in Int64, as DuckDB does for UTINYINT + TINYINT.
+    var frame = _frame().hstack(
+        [
+            Series("i", Column[Int8]([-2, 2, 2, 3, 5])),
+            Series("u", Column[UInt8]([1, 3, 3, 3, 6])),
+        ]
+    )
+    var signed: List[Int64] = [-1, 2, 5, 4, 7]
+    var unsigned: List[Int64] = [2, 3, 6, 4, 8]
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                (col("size").cat().physical() + col("i")).alias("si"),
+                (col("size").cat().physical() + col("u")).alias("su"),
+            ],
+            lazy,
+        )
+        assert_true(out.column("si").dtype() == DataType.INT64)
+        assert_true(out.column("su").dtype() == DataType.UINT8)
+        for r in range(5):
+            assert_equal(_int(out, r, "si"), signed[r])
+            assert_equal(_int(out, r, "su"), unsigned[r])
+
+
+def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
+    var frame = _frame()
+    var array = ArrowArray()
+    var schema = ArrowSchema()
+    export_arrow_series(frame.column("size"), array, schema)
+    var back = import_arrow_series(array, schema)
+    # Arrow has no enum marker, so the import is a categorical with the
+    # same dictionary and codes (Polars' from_arrow also gives Categorical).
+    assert_true(back.dtype().is_categorical())
+    assert_true(not back.dtype().is_enum())
+    var imported = DataFrame([back.copy()])
+    for lazy in [False, True]:
+        var out = _run(
+            imported,
+            [
+                col("size").alias("label"),
+                col("size").cat().physical().alias("cat_codes"),
+                col("size").cast(_sizes()).cat().physical().alias("codes"),
+            ],
+            lazy,
+        )
+        assert_true(out.column("cat_codes").dtype() == DataType.UINT32)
+        assert_true(out.column("codes").dtype() == DataType.UINT8)
+        var labels: List[String] = ["M", "S", "XL", "M", "L"]
+        var codes: List[Int64] = [1, 0, 3, 1, 2]
+        for r in range(5):
+            assert_equal(out.item(r, "label").string(), labels[r])
+            assert_equal(_int(out, r, "codes"), codes[r])
+            assert_equal(_int(out, r, "cat_codes"), codes[r])
