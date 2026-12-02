@@ -46,13 +46,11 @@ struct ReferenceTable(Copyable, Movable):
     def slice(self, offset: Int, length: Int = -1) raises -> Self:
         if length < -1:
             raise Error("Invalid reference slice length")
+        # The window [offset, offset + length) is placed, then clipped.
         var start = offset if offset >= 0 else len(self.rows) + offset
-        start = min(max(start, 0), len(self.rows))
-        var count = len(self.rows) - start
-        if length >= 0:
-            count = min(count, length)
+        var end = len(self.rows) if length < 0 else start + length
         var indices = List[Int]()
-        for index in range(start, start + count):
+        for index in range(max(start, 0), min(end, len(self.rows))):
             indices.append(index)
         return self.take(indices)
 

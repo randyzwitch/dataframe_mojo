@@ -163,14 +163,15 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
     if node.op == MAP_BATCHES or node.op == MAP_ELEMENTS:
         return call_function(node, input)
     if node.op == EXPR_SLICE:
+        # The window [offset, offset + length) is placed, then clipped: one
+        # that starts before the first value keeps only its overlap.
         var start = Int(node.integer)
         if start < 0:
-            start = max(0, n + start)
-        start = min(start, n)
-        var length = n - start if node.min_count == -1 else min(
-            node.min_count, n - start
-        )
-        return input.slice(start, length)
+            start = n + start
+        var end = n if node.min_count == -1 else start + node.min_count
+        start = max(min(start, n), 0)
+        end = max(min(end, n), start)
+        return input.slice(start, end - start)
     if node.op == EXPR_REVERSE:
         return input.reverse()
     if node.op == EXPR_EXPLODE:

@@ -47,6 +47,10 @@ MODES = ["eager", "lazy", "lazy_noopt", "lazy_mem"]
 # all-null group as 0.0; its in-memory engine gives null, as we do.
 ORACLE_ENGINE = "in-memory"
 RTOL = 1e-6
+# Float32 holds 24 significant bits (an ulp is about 6e-8 relative), so two
+# correct answers that round their steps differently can be several ulps
+# apart; 1e-5 is about 80 ulps.
+F32_RTOL = 1e-5
 MAX_ROWS = 600_000
 # What a Polars run can fail with: a panic (raised for some invalid
 # requests, such as an unsorted time window index) is not an Exception.
@@ -614,10 +618,14 @@ def to_pl_expr(e, types):
     if op == "round":
         # Our round is half away from zero (documented).
         return E(1).round(e[2], mode="half_away_from_zero")
-    if op == "std":
-        return E(1).std(e[2])
-    if op == "var":
-        return E(1).var(e[2])
+    if op in ("std", "var"):
+        out = getattr(E(1), op)(e[2])
+        if has_udf(e[1]):
+            # Over a group with no non-null values Polars gives 0.0 when
+            # ddof is 0 and the values come from a map_batches call (null
+            # without the call); DuckDB and we give null.
+            out = pl.when(E(1).count() > 0).then(out)
+        return out
     if op == "quantile":
         return E(1).quantile(e[2], e[3])
     if op in ("cum_sum", "cum_max", "cum_min", "cum_count"):
@@ -990,14 +998,19 @@ def to_pl_plan(p, srcs):
 
 
 class Gen:
-    def __init__(self, rng, schema, ordered):
+    def __init__(self, rng, schema, ordered, noisy=frozenset()):
         self.rng = rng
         self.schema = schema  # name -> spec
         self.ordered = ordered
+        self.noisy = noisy  # float columns not to group by (noisy_floats)
         self.counter = 0
 
     def cols(self, pred):
         return [k for k, v in self.schema.items() if v is not None and pred(v)]
+
+    def keys(self):
+        """Columns to group or partition by."""
+        return [k for k in self.cols(is_key) if k not in self.noisy]
 
     def name(self, base="e"):
         self.counter += 1
@@ -1385,7 +1398,7 @@ class Gen:
 
     def window(self):
         r = self.rng
-        keys = self.cols(is_key)
+        keys = self.keys()
         if not keys:
             return None
         part = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
@@ -1410,6 +1423,63 @@ class Gen:
         return ("over", inner, ("list",) + tuple(part), ("list",), False, False), None
 
 
+# Float results whose last bits depend on the order of operations: sums and
+# other reductions, windows, interpolation. Two correct engines can differ
+# here by an ulp or two (a weighted rolling median, -152.00000000000003
+# against -152.0), which splits a group when the column is a group key.
+NOISY_FLOAT_OPS = {
+    "sum", "mean", "median", "std", "var", "quantile", "cum_sum",
+    "udf.batch_cum", "udf.batch_sum", "list.sum", "list.median", "list.std",
+    "list.var", "list.agg", "list.eval", "arr.sum",
+}
+NOISY_FLOAT_PREFIXES = ("rolling", "ewm", "interpolate")
+
+
+def noisy_floats(plan, schema):
+    """Float columns of `schema` made, directly or through other columns,
+    by an operation in NOISY_FLOAT_OPS. They are not used as group or
+    partition keys; a float source column, or arithmetic on one, is."""
+    defs = {}
+
+    def walk(node):
+        if not isinstance(node, tuple):
+            return
+        if len(node) == 3 and node[0] == "alias" and isinstance(node[2], str):
+            defs.setdefault(node[2], []).append(node[1])
+        for k in node[1:]:
+            walk(k)
+
+    walk(plan)
+    seen = {}
+
+    def noisy_expr(e):
+        if not isinstance(e, tuple) or not e:
+            return False
+        op = e[0]
+        if op == "col":
+            return noisy_col(e[1])
+        if op in NOISY_FLOAT_OPS or (
+            isinstance(op, str) and op.startswith(NOISY_FLOAT_PREFIXES)
+        ):
+            return True
+        return any(noisy_expr(x) for x in e[1:])
+
+    def noisy_col(name):
+        if name not in seen:
+            seen[name] = False  # a cycle through renames is not noisy
+            found = defs.get(name)
+            if found is None and name.endswith("_right"):
+                seen[name] = noisy_col(name[: -len("_right")])
+            else:
+                seen[name] = any(noisy_expr(e) for e in found or ())
+        return seen[name]
+
+    return frozenset(
+        n for n, s in schema.items() if s is not None and is_float(s)
+        and noisy_col(n)
+    )
+
+
 def plan_schema(plan, srcs):
     lf = to_pl_plan(plan, srcs)
     return {k: spec_of(v) for k, v in lf.collect_schema().items()}
@@ -1423,6 +1493,7 @@ class PlanGen:
         # per row. Joins, explode and concat repeat rows and so repeat its
         # values; the generator loop updates this from the oracle result.
         self.index_unique = True
+        self.noisy = frozenset()
 
     def source(self, i):
         return ("src", i), {k: v for k, v in self.tables[i][1].items()}, True
@@ -1430,7 +1501,8 @@ class PlanGen:
     def step(self, plan, schema, ordered, srcs, depth):
         """One random operation on top of plan; returns (plan, ordered)."""
         r = self.rng
-        g = Gen(r, schema, ordered)
+        self.noisy = noisy_floats(plan, schema)
+        g = Gen(r, schema, ordered, self.noisy)
         names = list(schema)
         kinds = ["filter", "with_columns", "select", "group_by", "join", "sort",
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
@@ -1487,12 +1559,19 @@ class PlanGen:
                 return None
             return ("select", plan, ("list",) + tuple(es)), True
         if kind == "group_by":
-            keys = g.cols(lambda s: is_key(s) or s in ("list[int64]", "struct") and r.random() < 0.3)
+            keys = g.keys() + g.cols(
+                lambda s: s in ("list[int64]", "struct") and r.random() < 0.3
+            )
             if not keys:
                 return None
             ks = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2, 3])))
             maintain = ordered and r.random() < 0.4
-            sub = Gen(r, {k: v for k, v in schema.items() if k not in ks}, ordered)
+            sub = Gen(
+                r,
+                {k: v for k, v in schema.items() if k not in ks},
+                ordered,
+                self.noisy,
+            )
             aggs = [sub.agg(allow_order=ordered) for _ in range(r.randint(1, 4))]
             aggs = [a for a in aggs if a is not None]
             if not aggs:
@@ -1613,7 +1692,7 @@ class PlanGen:
             return ("reverse", plan), ordered
         if kind == "map_frame":
             # A user's frame function, on all rows or on each group's.
-            keys = g.cols(is_key)
+            keys = g.keys()
             if keys and r.random() < 0.5:
                 k = r.sample(keys, k=min(len(keys), r.choice([1, 2])))
                 return ("map_groups", plan, ("list",) + tuple(k)), False
@@ -1641,7 +1720,7 @@ class PlanGen:
         and integers reduced modulo 3 first (a raw column could have
         thousands of values, one output column each)."""
         r = self.rng
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         cands = g.cols(lambda s: s in ("bool", "categorical") or is_int(s))
         if not cands:
             return None
@@ -1670,7 +1749,7 @@ class PlanGen:
         r = self.rng
         if not ordered:
             return None
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         specs = [s for s in set(schema.values())
                  if s in INTS + FLOATS + ["bool", "string", "date", "datetime"]]
         if not specs:
@@ -1693,7 +1772,7 @@ class PlanGen:
         if "i_ri" not in schema:
             plan = ("with_row_index", plan, "i_ri")
             schema = dict(schema, i_ri=None)
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         minutes = r.choice([1, 2, 3])
         axis = ("cast", ("col", "i_ri"), "int64", False)
         axis = ("cast", ("mul", axis, minutes * 60000000), "datetime", False)
@@ -1730,7 +1809,7 @@ class PlanGen:
             op = r.choice(["lt", "le", "gt", "ge", "lt", "ge", "eq", "ne"])
             preds.append((op, left, right_e) if r.random() < 0.8 else (op, right_e, left))
         if r.random() < 0.2:
-            g = Gen(r, schema, False)
+            g = Gen(r, schema, False, self.noisy)
             p = g.predicate()
             if p is not None:
                 preds.append(p)
@@ -1753,7 +1832,7 @@ class PlanGen:
         if fresh:
             plan = ("with_row_index", plan, "i_ri")
             schema = dict(schema, i_ri=None)
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         nums = g.cols(is_numeric)
         if not nums:
             return None
@@ -1776,7 +1855,7 @@ class PlanGen:
                      r.choice([0.1, 0.5, 0.9, 1.0, r.uniform(0.01, 1.0)]),
                      r.random() < 0.7, r.random() < 0.3,
                      r.choice([0, 1, 2, 5]), r.random() < 0.3)
-                keys = g.cols(is_key)
+                keys = g.keys()
                 if keys and r.random() < 0.3:
                     e = ("over", e, ("list", r.choice(keys)), ("list",), False, False)
                 es.append(("alias", e, g.name("r")))
@@ -1804,7 +1883,7 @@ class PlanGen:
                     e = ("rolling_quantile", c, q, method, w, ms, center, weights)
                 else:
                     e = ("rolling_agg", c, fn, w, ms, center, weights)
-                keys = g.cols(is_key)
+                keys = g.keys()
                 if keys and r.random() < 0.3:
                     e = ("over", e, ("list", r.choice(keys)), ("list",), False, False)
             else:
@@ -1848,7 +1927,7 @@ class PlanGen:
         if "i_ri" not in schema:
             plan = ("with_row_index", plan, "i_ri")
             schema = dict(schema, i_ri=None)
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         # Float32 linear interpolation is Float64 here (as for mean), and
         # decimals are not interpolated.
         nums = g.cols(lambda s: is_numeric(s) and s != "float32")
@@ -1859,7 +1938,7 @@ class PlanGen:
             c = ("col", r.choice(nums))
             if ordered and r.random() < 0.5:
                 e = ("interpolate", c, r.choice(["linear", "nearest"]))
-                keys = g.cols(is_key)
+                keys = g.keys()
                 if keys and r.random() < 0.3:
                     e = ("over", e, ("list", r.choice(keys)), ("list",), False, False)
             else:
@@ -1885,7 +1964,7 @@ class PlanGen:
         # so a plan holds at most one.
         if "'rolling'" in repr(plan) or "'dynamic'" in repr(plan):
             return None
-        g = Gen(r, schema, ordered)
+        g = Gen(r, schema, ordered, self.noisy)
         times = g.cols(lambda s: s in ("date", "datetime"))
         if not times:
             return None
@@ -1898,6 +1977,7 @@ class PlanGen:
         sub = Gen(
             r, {k: v for k, v in schema.items() if k not in ks and k != index},
             ordered,
+            self.noisy,
         )
         aggs = [sub.agg(allow_order=ordered) for _ in range(r.randint(1, 3))]
         aggs = [a for a in aggs if a is not None]
@@ -2228,7 +2308,21 @@ def sort_key(row):
     return key
 
 
-def values_equal(a, b):
+def has_udf(e):
+    """Whether expression `e` calls a user function."""
+    if not isinstance(e, tuple) or not e:
+        return False
+    if isinstance(e[0], str) and e[0].startswith("udf."):
+        return True
+    return any(has_udf(x) for x in e[1:])
+
+
+def column_rtol(dtype):
+    """The relative tolerance for a column (Float32 anywhere in it)."""
+    return F32_RTOL if "Float32" in str(dtype) else RTOL
+
+
+def values_equal(a, b, rtol=RTOL):
     if a is None or b is None:
         return a is None and b is None
     if isinstance(a, float) or isinstance(b, float):
@@ -2242,16 +2336,20 @@ def values_equal(a, b):
             return math.isnan(fa) and math.isnan(fb)
         if math.isinf(fa) or math.isinf(fb):
             return fa == fb
-        return abs(fa - fb) <= ATOL + RTOL * max(abs(fa), abs(fb))
+        return abs(fa - fb) <= ATOL + rtol * max(abs(fa), abs(fb))
     if isinstance(a, tuple) and isinstance(b, tuple):
-        return len(a) == len(b) and all(values_equal(x, y) for x, y in zip(a, b))
+        return len(a) == len(b) and all(
+            values_equal(x, y, rtol) for x, y in zip(a, b)
+        )
     if isinstance(a, bool) != isinstance(b, bool):
         return False
     return a == b
 
 
-def compare(expected, got, ordered, sort_keys=None):
-    """None when equal, else a short description of the first difference."""
+def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
+    """None when equal, else a short description of the first difference.
+    `noisy_keys`: the final sort is on a column from noisy_floats, whose
+    last bits can reorder rows; compare as a multiset."""
     if expected.columns != got.columns:
         return f"columns differ: expected {expected.columns}, got {got.columns}"
     # Arrow has no 128-bit integer: our Int128 results arrive as
@@ -2266,10 +2364,18 @@ def compare(expected, got, ordered, sort_keys=None):
         got = got.with_columns(wide)
     for name in expected.columns:
         ce, cg = dtype_class(expected.schema[name]), dtype_class(got.schema[name])
-        if ce != cg and {ce, cg} != {"float", "decimal"} and not (ce == "null" or cg == "null"):
+        # Polars types a map_batches result over zero rows as Null whatever
+        # its return_dtype; the declared type is kept here.
+        if expected.schema[name] == pl.Null and expected.height == 0:
+            continue
+        if ce != cg and {ce, cg} != {"float", "decimal"}:
             return f"dtype of {name!r}: expected {expected.schema[name]}, got {got.schema[name]}"
     if expected.height != got.height:
         return f"height: expected {expected.height}, got {got.height}"
+    rtols = [
+        max(column_rtol(expected.schema[n]), column_rtol(got.schema[n]))
+        for n in expected.columns
+    ]
     e_rows = [tuple(norm_value(v) for v in r) for r in comparable(expected).rows()]
     g_rows = [tuple(norm_value(v) for v in r) for r in comparable(got).rows()]
     if sort_keys and any(
@@ -2278,25 +2384,37 @@ def compare(expected, got, ordered, sort_keys=None):
         # Float keys from aggregates may differ in their last bits, which
         # can reorder near-ties; compare as a multiset only.
         sort_keys = None
+    if noisy_keys:
+        ordered = False
     if sort_keys:
         # A sort with ties: the key columns are in a fixed order even when
         # the tied rows are not.
         idx = [expected.columns.index(k) for k in sort_keys]
         for i, (er, gr) in enumerate(zip(e_rows, g_rows)):
             for j in idx:
-                if not values_equal(er[j], gr[j]):
+                if not values_equal(er[j], gr[j], rtols[j]):
                     return f"sort key {expected.columns[j]!r} row {i}: expected {er[j]!r}, got {gr[j]!r}"
     if not ordered:
         e_rows.sort(key=sort_key)
         g_rows.sort(key=sort_key)
     for i, (er, gr) in enumerate(zip(e_rows, g_rows)):
         for j, (a, b) in enumerate(zip(er, gr)):
-            if not values_equal(a, b):
+            if not values_equal(a, b, rtols[j]):
                 return (
                     f"row {i}{'' if ordered else ' (sorted)'} column {expected.columns[j]!r}: "
                     f"expected {a!r}, got {b!r}\n  expected row {er!r}\n  got row      {gr!r}"
                 )
     return None
+
+
+def noisy_sort(plan, expected):
+    """Whether the plan ends in a sort on a column from noisy_floats."""
+    keys = final_sort_keys(plan)
+    if not keys:
+        return False
+    schema = {k: spec_of(v) for k, v in expected.schema.items()}
+    noisy = noisy_floats(plan, schema)
+    return any(k in noisy for k in keys)
 
 
 def final_sort_keys(plan):
@@ -2339,7 +2457,13 @@ def evaluate(case, work, threads_list=(1, 8)):
                     failures.append((kind, mode, threads, payload.strip()[:500]))
                 continue
             if kind == "ok":
-                diff = compare(expected, payload, case["ordered"], final_sort_keys(case["plan"]))
+                diff = compare(
+                    expected,
+                    payload,
+                    case["ordered"],
+                    final_sort_keys(case["plan"]),
+                    noisy_sort(case["plan"], expected),
+                )
                 if diff:
                     failures.append(("mismatch", mode, threads, diff))
             elif kind == "error":

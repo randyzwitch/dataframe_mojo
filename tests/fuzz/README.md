@@ -29,7 +29,12 @@ locally as described under Running. Run it by hand with
   serves every case.
 - Polars runs the same plan as the reference, collected with
   `engine="in-memory"`. Floats compare within
-  rtol 1e-6 / atol 1e-8. Row order is compared only where the plan fixes it
+  rtol 1e-6 / atol 1e-8, and Float32 columns (Float32 anywhere in the
+  dtype) within rtol 1e-5: Float32 holds 24 significant bits, and two
+  correct answers that round their steps differently can be several ulps
+  apart (a linear `rolling_quantile` of `[176.553818, -621.527832]` is
+  -22.966552734375 in Polars and -22.966583251953125 here; exactly it is
+  -22.9665947). Row order is compared only where the plan fixes it
   (a sort on every column, `maintain_order=True`, head after an ordered
   step); a sort with ties checks its key columns in order and the rest as a
   multiset.
@@ -99,6 +104,24 @@ the oracle is adjusted, or the error is allowed:
   close together (near 5e4 with a spread under 1 it is off in the 7th
   digit; #1591). The oracle uses Polars' definition (normalized weights, no
   `ddof`) computed in two passes (`weighted_rolling_var`).
+
+- A grouped `std`/`var` with `ddof=0` of a group with no non-null values,
+  over the result of a `map_batches` call, is 0.0 in Polars' in-memory
+  engine (null without the call, and null for `ddof=1`). It is null here
+  and in DuckDB (`stddev_pop` of only nulls is NULL); the oracle wraps
+  such a `std`/`var` in `when(x.count() > 0)`.
+- Polars types a `map_batches` result over zero rows as Null whatever its
+  `return_dtype`; the declared type is kept here. An expected Null dtype is
+  allowed when the result has no rows.
+- Float columns made by a reduction, window or interpolation (`sum`,
+  `mean`, `median`, `std`, `var`, `quantile`, `cum_sum`, `rolling_*`,
+  `ewm*`, `interpolate*`, list sums and the like; `noisy_floats`) are not
+  used as group or partition keys. Their last bits depend on the order of
+  operations, and an ulp or two between correct engines (a weighted
+  rolling median of -152.00000000000003 against -152.0) splits a group.
+  Float source columns and arithmetic on them are still used as keys. A
+  plan that ends in a sort on such a column is compared as a multiset,
+  since those bits can also reorder near-ties.
 
 Known oracle noise (not engine bugs): a comparison of an aggregated float
 with a literal can flip between thread counts when the value sits on the
