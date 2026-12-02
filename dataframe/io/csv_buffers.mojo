@@ -439,14 +439,15 @@ struct _CsvColumnBuffer(Movable):
 
     def finish(mut self) raises -> Series:
         if self.storage.isa[_NumericBuffer[DType.int128]]():
-            # Decimals are parsed into 128-bit values; a field declared
-            # narrower is stored at its own width. Every value already fits
-            # the declared precision, so the narrowing cast is exact.
+            # This buffer holds Int128 fields and decimals, which are parsed
+            # into 128-bit values; a decimal declared narrower is stored at
+            # its own width. Every value already fits the declared
+            # precision, so the narrowing cast is exact.
             var dtype = self.field.dtype
             var wide = self.storage[_NumericBuffer[DType.int128]].finish(
                 self.field.name
             )
-            if dtype.decimal_width() == 128:
+            if not dtype.is_decimal() or dtype.decimal_width() == 128:
                 return wide.with_dtype(dtype)
             return wide.with_dtype(
                 DataType.decimal(dtype.precision(), dtype.scale(), 128)
