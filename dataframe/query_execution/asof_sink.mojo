@@ -8,12 +8,11 @@ serial step numbers the `by` keys of both sides and lists each group's
 right rows in key order, leaving out null keys. Rows already in key order
 keep their order, so nothing is sorted for sorted input.
 
-Backward and forward matches are then a binary search over the group's
-keys, so each left row is matched on its own: a round splits the left
-rows into ranges, a task a range, and the left side needs no order at
-all. A nearest match also depends on where the null keys sit among the
-right rows, and is found by one ordered scan of both sides per group, in
-a round of one task.
+Each match is then a binary search over the group's keys, so each left
+row is matched on its own: a round splits the left rows into ranges, a
+task a range, and the left side needs no order at all. A nearest match
+also depends on where the null keys sit among the right rows, which the
+serial step records next to the keys.
 
 A last round gathers the matched rows of each right column, a column a
 task. The left columns are kept as they are.
@@ -21,7 +20,12 @@ task. The left columns are kept as they are.
 from std.collections import Dict, Optional
 
 from dataframe.aggregation.keys import _expand_struct_keys
-from dataframe.asof import asof_buckets, asof_key_checks, asof_probe, asof_rows
+from dataframe.asof import (
+    asof_buckets,
+    asof_key_checks,
+    asof_nearest_probe,
+    asof_probe,
+)
 from dataframe.categorical import unify
 from dataframe.dtype import NUMERIC_DTYPES
 from dataframe.frame import DataFrame
@@ -115,11 +119,13 @@ struct AsofSink(Movable, Rounds):
     var left_ids: List[Int]
     var right_ids: List[Int]
     var matchable: List[Bool]
-    # Backward and forward: each group's first position in `order` (then
-    # the end), the right rows a match may pick in key order, and their
-    # keys; the left row ranges of the match round.
+    # Each group's first position in `order` (then the end), the right
+    # rows a match may pick in key order, and their keys; for nearest,
+    # where null keys sit among them (see `asof_buckets`); the left row
+    # ranges of the match round.
     var starts: List[Int]
     var order: List[Int]
+    var stops: List[Int]
     var keys: Series
     var ranges: List[Int]
     var tolerance: Tuple[Bool, Int128, Float64]
@@ -145,6 +151,7 @@ struct AsofSink(Movable, Rounds):
         self.matchable = List[Bool]([True])
         self.starts = List[Int]()
         self.order = List[Int]()
+        self.stops = List[Int]()
         self.keys = Series("", Column[Int64](List[Int64]()))
         self.ranges = List[Int]()
         self.tolerance = (False, Int128(0), Float64(0))
@@ -167,18 +174,6 @@ struct AsofSink(Movable, Rounds):
 
     def round_task(mut self, task: Int) raises:
         if self.stage == _MATCH:
-            if self._strategy() == "nearest":
-                self.matched = asof_rows(
-                    self.left_key,
-                    self.right_key,
-                    self.left_ids,
-                    self.right_ids,
-                    self.matchable,
-                    self._strategy(),
-                    self.node.asof_tolerance,
-                    self.node.asof_allow_exact_matches(),
-                )
-                return
             for r in range(task, len(self.ranges) - 1, self.width):
                 self._probe(self.ranges[r], self.ranges[r + 1])
         elif self.stage == _GATHER:
@@ -236,14 +231,15 @@ struct AsofSink(Movable, Rounds):
         self.left_key = self.left.column(left_on).rechunk()
         self.right_key = self.right.column(right_on).rechunk()
         self.stage = _MATCH
-        if self._strategy() == "nearest":
-            self.width = 1
-            return 1
         var buckets = asof_buckets(
-            self.right_key, self.right_ids, self.matchable
+            self.right_key,
+            self.right_ids,
+            self.matchable,
+            self._strategy() == "nearest",
         )
         self.starts = buckets[0].copy()
         self.order = buckets[1].copy()
+        self.stops = buckets[2].copy()
         self.keys = self.right_key.take(self.order)
         var n = self.left.height()
         self.matched = List[Int](length=n, fill=-1)
@@ -252,14 +248,29 @@ struct AsofSink(Movable, Rounds):
         return self.width
 
     def _probe(mut self, first: Int, end: Int) raises:
-        var forward = self._strategy() == "forward"
+        var strategy = self._strategy()
         var exact = self.node.asof_allow_exact_matches()
         comptime for k in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[k]
             if self.left_key._data.isa[Column[Scalar[D]]]():
                 ref left = self.left_key._data[Column[Scalar[D]]]
                 ref keys = self.keys._data[Column[Scalar[D]]]
-                if forward:
+                if strategy == "nearest":
+                    asof_nearest_probe[D](
+                        left,
+                        keys,
+                        self.left_ids,
+                        self.starts,
+                        self.order,
+                        self.stops,
+                        self.matchable,
+                        exact,
+                        self.tolerance,
+                        self.matched,
+                        first,
+                        end,
+                    )
+                elif strategy == "forward":
                     asof_probe[D, True](
                         left,
                         keys,
@@ -293,6 +304,7 @@ struct AsofSink(Movable, Rounds):
     def _gather(mut self) raises -> Int:
         """The round that gathers each right column's matched rows."""
         self.order = List[Int]()
+        self.stops = List[Int]()
         self.right_ids = List[Int]()
         self.left_ids = List[Int]()
         self.gathered = List[Series](

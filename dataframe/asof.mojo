@@ -1,7 +1,12 @@
 """As-of matching by an ordered key, retaining exact integer and temporal key
-ordering. A side whose keys are out of order within a group is scanned in a
-stable sorted order and its matches are mapped back to input rows."""
+ordering. The right rows are listed by group in key order (input order when
+already sorted, otherwise a stable sorted order), and each left row finds its
+match on its own by binary search over its group's keys, so the left side
+needs no order and any range of left rows can be matched apart from the
+rest."""
 from std.collections import Optional
+from std.memory import Pointer
+from std.sys import size_of
 from dataframe.storage.column import Column
 from .dtype import DataType, NUMERIC_DTYPES
 from .series import Series, sort_indices
@@ -14,10 +19,6 @@ def _less[D: DType](a: Scalar[D], b: Scalar[D]) -> Bool:
         return a < b or (a == a and b != b)
     else:
         return a < b
-
-
-def _equal[D: DType](a: Scalar[D], b: Scalar[D]) -> Bool:
-    return not _less(a, b) and not _less(b, a)
 
 
 def _tolerance(
@@ -88,221 +89,6 @@ def _sorted_order(key: Series, ids: List[Int]) raises -> List[Int]:
     return sort_indices([ids.copy(), key._sort_ranks(False, True)])
 
 
-def _gather_ids(ids: List[Int], order: List[Int]) -> List[Int]:
-    if len(ids) == 0:
-        return List[Int]()
-    var result = List[Int](capacity=len(order))
-    for row in order:
-        result.append(ids[row])
-    return result^
-
-
-def _scan[
-    D: DType, strategy: Int
-](
-    left: Column[Scalar[D]],
-    right: Column[Scalar[D]],
-    left_ids: List[Int],
-    right_ids: List[Int],
-    matchable: List[Bool],
-    exact: Bool,
-    tolerance: Tuple[Bool, Int128, Float64],
-) raises -> List[Int]:
-    var groups = len(matchable)
-    # Stable CSR buckets: total storage and work are linear, even for many
-    # groups or long runs of duplicate keys. Nearest retains null positions
-    # to preserve duplicate-run boundaries; nulls cannot be matches.
-    var starts = List[Int](length=groups + 1, fill=0)
-    for row in range(len(right)):
-        var g = right_ids[row] if len(right_ids) else 0
-        if (strategy == 2 or right._valid(row)) and matchable[g]:
-            starts[g + 1] += 1
-    for g in range(groups):
-        starts[g + 1] += starts[g]
-    var places = starts.copy()
-    var rows = List[Int](length=starts[groups], fill=0)
-    for row in range(len(right)):
-        var g = right_ids[row] if len(right_ids) else 0
-        if (strategy == 2 or right._valid(row)) and matchable[g]:
-            rows[places[g]] = row
-            places[g] += 1
-    var ends = List[Int]()
-    comptime if strategy == 2:
-        ends = List[Int](length=len(rows), fill=0)
-        for g in range(groups):
-            for i in range(starts[g + 1] - 1, starts[g] - 1, -1):
-                ends[i] = (
-                    ends[i + 1] if i + 1 < starts[g + 1]
-                    and right._valid(rows[i])
-                    and right._valid(rows[i + 1])
-                    and right._get(rows[i]) == right._get(rows[i + 1]) else i
-                )
-    var lower = starts.copy()
-    var upper = starts.copy()
-    var smaller = List[Int](length=groups, fill=-1)
-    var result = List[Int](length=len(left), fill=-1)
-    for row in range(len(left)):
-        if not left._valid(row):
-            continue
-        var g = left_ids[row] if len(left_ids) else 0
-        if not matchable[g]:
-            continue
-        var value = left._get(row)
-        var stop = starts[g + 1]
-        var chosen = -1
-        comptime if strategy == 0:
-            var pos = upper[g]
-            while pos < stop:
-                var candidate = right._get(rows[pos])
-                if _less(candidate, value) or (
-                    exact and _equal(candidate, value)
-                ):
-                    pos += 1
-                else:
-                    break
-            upper[g] = pos
-            if pos > starts[g]:
-                chosen = rows[pos - 1]
-        elif strategy == 1:
-            var pos = lower[g]
-            while pos < stop:
-                var candidate = right._get(rows[pos])
-                if _less(value, candidate) or (
-                    exact and _equal(candidate, value)
-                ):
-                    break
-                pos += 1
-            lower[g] = pos
-            if pos < stop:
-                chosen = rows[pos]
-        else:
-            var hi = upper[g]
-            while hi < stop:
-                if right._valid(rows[hi]) and right._get(rows[hi]) > value:
-                    break
-                hi += 1
-            if (
-                exact
-                and hi > starts[g]
-                and right._valid(rows[hi - 1])
-                and right._get(rows[hi - 1]) == value
-            ):
-                chosen = rows[hi - 1]
-            else:
-                if hi < stop:
-                    hi = ends[hi]
-                var lo = lower[g]
-                while lo < hi:
-                    if right._valid(rows[lo]):
-                        if right._get(rows[lo]) >= value:
-                            break
-                        smaller[g] = rows[lo]
-                    lo += 1
-                lower[g] = lo
-                chosen = smaller[g]
-                if hi < stop:
-                    var candidate = rows[hi]
-                    if chosen < 0:
-                        chosen = candidate
-                    else:
-                        comptime if D.is_floating_point():
-                            if abs(
-                                Float64(right._get(candidate)) - Float64(value)
-                            ) <= abs(
-                                Float64(value) - Float64(right._get(chosen))
-                            ):
-                                chosen = candidate
-                        else:
-                            if abs(
-                                Int128(right._get(candidate)) - Int128(value)
-                            ) <= abs(
-                                Int128(value) - Int128(right._get(chosen))
-                            ):
-                                chosen = candidate
-            upper[g] = hi
-        if chosen >= 0 and tolerance[0]:
-            comptime if D.is_floating_point():
-                if not (
-                    abs(Float64(value) - Float64(right._get(chosen)))
-                    <= tolerance[2]
-                ):
-                    chosen = -1
-            else:
-                if (
-                    abs(Int128(value) - Int128(right._get(chosen)))
-                    > tolerance[1]
-                ):
-                    chosen = -1
-        result[row] = chosen
-    return result^
-
-
-def _match[
-    D: DType, strategy: Int
-](
-    left: Series,
-    right: Series,
-    left_ids: List[Int],
-    right_ids: List[Int],
-    matchable: List[Bool],
-    exact: Bool,
-    tolerance: Tuple[Bool, Int128, Float64],
-) raises -> List[Int]:
-    """Scan sorted sides in place; scan an unsorted side through a stable
-    sorted copy and map its positions back to input rows."""
-    var groups = len(matchable)
-    var left_sorted = _is_sorted(
-        left._data[Column[Scalar[D]]], left_ids, groups
-    )
-    var right_sorted = _is_sorted(
-        right._data[Column[Scalar[D]]], right_ids, groups
-    )
-    if left_sorted and right_sorted:
-        return _scan[D, strategy](
-            left._data[Column[Scalar[D]]],
-            right._data[Column[Scalar[D]]],
-            left_ids,
-            right_ids,
-            matchable,
-            exact,
-            tolerance,
-        )
-    var left_order = List[Int]()
-    var right_order = List[Int]()
-    var lhs = left.copy()
-    var rhs = right.copy()
-    var lids: List[Int]
-    var rids: List[Int]
-    if left_sorted:
-        lids = left_ids.copy()
-    else:
-        left_order = _sorted_order(left, left_ids)
-        lhs = left.take(left_order).rechunk()
-        lids = _gather_ids(left_ids, left_order)
-    if right_sorted:
-        rids = right_ids.copy()
-    else:
-        right_order = _sorted_order(right, right_ids)
-        rhs = right.take(right_order).rechunk()
-        rids = _gather_ids(right_ids, right_order)
-    var found = _scan[D, strategy](
-        lhs._data[Column[Scalar[D]]],
-        rhs._data[Column[Scalar[D]]],
-        lids,
-        rids,
-        matchable,
-        exact,
-        tolerance,
-    )
-    var result = List[Int](length=len(found), fill=-1)
-    for i in range(len(found)):
-        var chosen = found[i]
-        if chosen >= 0 and not right_sorted:
-            chosen = right_order[chosen]
-        result[i if left_sorted else left_order[i]] = chosen
-    return result^
-
-
 def asof_key_checks(
     left: Series,
     right: Series,
@@ -334,53 +120,25 @@ def asof_key_checks(
     return _tolerance(tolerance, dtype)
 
 
-def asof_rows(
-    left: Series,
-    right: Series,
-    left_ids: List[Int],
-    right_ids: List[Int],
-    matchable: List[Bool],
-    strategy: String,
-    tolerance: Optional[AnyValue],
-    allow_exact_matches: Bool,
-) raises -> List[Int]:
-    """Each left row's matched right row (-1: none), by one ordered scan of
-    both sides per group."""
-    var bound = asof_key_checks(left, right, strategy, tolerance)
-    var lhs = left.rechunk()
-    var rhs = right.rechunk()
-    comptime for k in range(len(NUMERIC_DTYPES)):
-        comptime D = NUMERIC_DTYPES[k]
-        if lhs._data.isa[Column[Scalar[D]]]():
-            comptime for s in range(3):
-                if strategy == (
-                    "backward" if s == 0 else "forward" if s == 1 else "nearest"
-                ):
-                    return _match[D, s](
-                        lhs,
-                        rhs,
-                        left_ids,
-                        right_ids,
-                        matchable,
-                        allow_exact_matches,
-                        bound,
-                    )
-    raise Error("Unsupported join_asof key storage")
-
-
 def asof_buckets(
-    right: Series, right_ids: List[Int], matchable: List[Bool]
-) raises -> Tuple[List[Int], List[Int]]:
+    right: Series, right_ids: List[Int], matchable: List[Bool], nearest: Bool
+) raises -> Tuple[List[Int], List[Int], List[Int]]:
     """The right rows a match may pick, by group in key order: each
-    group's first position (then the end), and the rows. Rows already in
-    key order within their group keep their order; otherwise the group's
-    rows are taken in a stable (group, key) order. Null keys and groups
-    that cannot match are left out. `right` is one array."""
+    group's first position (then the end), the rows, and for `nearest`
+    where null keys sit among them (`asof_nearest_probe`; empty without
+    null keys). Rows already in key order within their group keep their
+    order; otherwise the group's rows are taken in a stable (group, key)
+    order with null keys last. Null keys and groups that cannot match are
+    left out. `right` is one array."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         if right._data.isa[Column[Scalar[D]]]():
             return _buckets(
-                right, right._data[Column[Scalar[D]]], right_ids, matchable
+                right,
+                right._data[Column[Scalar[D]]],
+                right_ids,
+                matchable,
+                nearest,
             )
     raise Error("Unsupported join_asof key storage")
 
@@ -392,7 +150,8 @@ def _buckets[
     column: Column[Scalar[D]],
     right_ids: List[Int],
     matchable: List[Bool],
-) raises -> Tuple[List[Int], List[Int]]:
+    nearest: Bool,
+) raises -> Tuple[List[Int], List[Int], List[Int]]:
     var groups = len(matchable)
     var sequence: List[Int]
     if _is_sorted(column, right_ids, groups):
@@ -412,12 +171,29 @@ def _buckets[
         starts[g + 1] += starts[g]
     var places = starts.copy()
     var order = List[Int](length=starts[groups], fill=0)
+    var marked = nearest and right.null_count() > 0
+    # A position is marked with itself when a null key follows its row in
+    # the group's sequence before the next non-null key.
+    var stops = List[Int]()
+    if marked:
+        stops = List[Int](length=starts[groups], fill=Int.max)
     for row in sequence:
         var g = right_ids[row] if len(right_ids) else 0
-        if column._valid(row) and matchable[g]:
+        if not matchable[g]:
+            continue
+        if column._valid(row):
             order[places[g]] = row
             places[g] += 1
-    return (starts^, order^)
+        elif marked and places[g] > starts[g]:
+            stops[places[g] - 1] = places[g] - 1
+    if marked:
+        # Each position's first marked position at or after it in its
+        # group (Int.max: none).
+        for g in range(groups):
+            for i in range(starts[g + 1] - 2, starts[g] - 1, -1):
+                if stops[i] != i:
+                    stops[i] = stops[i + 1]
+    return (starts^, order^, stops^)
 
 
 def _bound[
@@ -437,6 +213,75 @@ def _bound[
         else:
             hi = mid
     return lo
+
+
+def _before[D: DType](key: Scalar[D], value: Scalar[D], past: Bool) -> Bool:
+    """Whether `key` lies before the bound `_bound` looks for."""
+    return _less(key, value) or (past and not _less(value, key))
+
+
+def _seek[
+    D: DType
+](
+    keys: Pointer[Scalar[D], MutAnyOrigin],
+    start: Int,
+    stop: Int,
+    value: Scalar[D],
+    past: Bool,
+) -> Int:
+    """`_bound` over raw keys."""
+    var lo = start
+    var hi = stop
+    while lo < hi:
+        var mid = lo + (hi - lo) // 2
+        if _before(keys[unsafe_offset=mid], value, past):
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _gallop[
+    D: DType
+](
+    keys: Pointer[Scalar[D], MutAnyOrigin],
+    lo: Int,
+    stop: Int,
+    value: Scalar[D],
+    past: Bool,
+) -> Int:
+    """`_seek` over [lo, stop) when every key before `lo` lies before the
+    bound, searching outward from `lo` in doubling steps: the cost grows
+    with the distance to the answer, not the range."""
+    var low = lo
+    var step = 1
+    while True:
+        var probe = low + step - 1
+        if probe >= stop:
+            return _seek(keys, low, stop, value, past)
+        if not _before(keys[unsafe_offset=probe], value, past):
+            return _seek(keys, low, probe, value, past)
+        low = probe + 1
+        step *= 2
+
+
+def _resume[
+    D: DType
+](
+    keys: Pointer[Scalar[D], MutAnyOrigin],
+    hint: Int,
+    start: Int,
+    stop: Int,
+    value: Scalar[D],
+    past: Bool,
+) -> Int:
+    """`_seek` over [start, stop), resuming from the previous answer
+    `hint` of the same group: from it when the key before it still lies
+    before the bound, so ascending left keys cost little each, otherwise
+    by a search of [start, hint)."""
+    if hint > start and not _before(keys[unsafe_offset=hint - 1], value, past):
+        return _seek(keys, start, hint, value, past)
+    return _gallop(keys, hint, stop, value, past)
 
 
 def asof_probe[
@@ -477,17 +322,133 @@ def asof_probe[
             if pos > start:
                 chosen = pos - 1
         if chosen >= 0 and tolerance[0]:
-            comptime if D.is_floating_point():
-                if not (
-                    abs(Float64(value) - Float64(keys._get(chosen)))
-                    <= tolerance[2]
-                ):
-                    chosen = -1
-            else:
-                if (
-                    abs(Int128(value) - Int128(keys._get(chosen)))
-                    > tolerance[1]
-                ):
-                    chosen = -1
+            if _over_tolerance(value, keys._get(chosen), tolerance):
+                chosen = -1
+        if chosen >= 0:
+            matched[row] = order[chosen]
+
+
+def _over_tolerance[
+    D: DType
+](
+    value: Scalar[D], key: Scalar[D], tolerance: Tuple[Bool, Int128, Float64]
+) -> Bool:
+    comptime if D.is_floating_point():
+        return not (abs(Float64(value) - Float64(key)) <= tolerance[2])
+    else:
+        return abs(Int128(value) - Int128(key)) > tolerance[1]
+
+
+def _not_number[D: DType](value: Scalar[D]) -> Bool:
+    comptime if D.is_floating_point():
+        return value != value
+    else:
+        return False
+
+
+def asof_nearest_probe[
+    D: DType
+](
+    left: Column[Scalar[D]],
+    keys: Column[Scalar[D]],
+    left_ids: List[Int],
+    starts: List[Int],
+    order: List[Int],
+    stops: List[Int],
+    matchable: List[Bool],
+    exact: Bool,
+    tolerance: Tuple[Bool, Int128, Float64],
+    mut matched: List[Int],
+    first: Int,
+    end: Int,
+):
+    """The nearest match of left rows [first, end), each found on its own
+    by search over its group's keys in key order (`asof_buckets`),
+    resumed from the group's previous answer in the range.
+
+    The result is the one an ordered scan of the group's rows, null keys
+    included, would pick. With `exact`, an equal key matches when it is the
+    last non-null key before the first key above the left key and no null
+    key sits between them; it is the last row of its run of equal keys.
+    Otherwise the candidates are the last key below the left key and the
+    first run of keys above it, taking that run's last row up to the first
+    null key inside it, and the higher candidate wins at equal distance.
+    A NaN key is above every number but never compares above or equal, so
+    a NaN in the right keys only matches as the last key, and a NaN left
+    key takes the group's last key (which no tolerance keeps). `stops`
+    holds each position's first position followed by a null key in its
+    group (`Int.max`: none), or is empty without null keys."""
+    var marked = len(stops) > 0
+    var nulls = left.null_count() > 0
+    var values = left._ptr()
+    var at = keys._ptr()
+    # Each group's last answers in this range (above, then below): rows in
+    # key order move forward from them like an ordered scan of both sides.
+    # Every row writes them, so a cache line of padding on each side keeps
+    # other threads' allocations off their lines.
+    var groups = len(matchable)
+    var pad = 64 // size_of[Int]()
+    var hints = List[Int](length=2 * groups + 2 * pad, fill=-1)
+    for row in range(first, end):
+        if nulls and not left._valid(row):
+            continue
+        var g = left_ids[row] if len(left_ids) else 0
+        if not matchable[g]:
+            continue
+        var start = starts[g]
+        var stop = starts[g + 1]
+        var value = values[unsafe_offset=row]
+        var at_above = pad + g
+        var at_below = pad + groups + g
+        if hints[at_above] < 0:
+            hints[at_above] = start
+            hints[at_below] = start
+        # The first key above the left key; a NaN is never above it.
+        var above = _resume(at, hints[at_above], start, stop, value, True)
+        hints[at_above] = above
+        if above < stop and _not_number(at[unsafe_offset=above]):
+            above = stop
+        var chosen = -1
+        if (
+            exact
+            and above > start
+            and not (marked and stops[above - 1] == above - 1)
+            and at[unsafe_offset=above - 1] == value
+        ):
+            chosen = above - 1
+        else:
+            # The last key below the left key; a NaN is never at or above
+            # it, so a group without keys at or above takes its last key.
+            var below = _resume(
+                at, min(hints[at_below], above), start, above, value, False
+            )
+            hints[at_below] = below
+            if below < above and _not_number(at[unsafe_offset=below]):
+                below = above
+            chosen = below - 1 if below > start else -1
+            if above < stop:
+                var upper = above
+                var key = at[unsafe_offset=above]
+                if above + 1 < stop and at[unsafe_offset=above + 1] == key:
+                    upper = _gallop(at, above + 1, stop, key, True) - 1
+                    if marked:
+                        upper = min(upper, stops[above])
+                if chosen < 0:
+                    chosen = upper
+                else:
+                    var closer: Bool
+                    comptime if D.is_floating_point():
+                        closer = abs(Float64(key) - Float64(value)) <= abs(
+                            Float64(value) - Float64(at[unsafe_offset=chosen])
+                        )
+                    else:
+                        closer = abs(Int128(key) - Int128(value)) <= abs(
+                            Int128(value) - Int128(at[unsafe_offset=chosen])
+                        )
+                    if closer:
+                        chosen = upper
+        if chosen >= 0 and tolerance[0]:
+            if _over_tolerance(value, at[unsafe_offset=chosen], tolerance):
+                chosen = -1
         if chosen >= 0:
             matched[row] = order[chosen]

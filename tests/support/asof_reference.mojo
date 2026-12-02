@@ -1,7 +1,9 @@
 """Quadratic as-of selection by independent ordering and exact distances.
 
-Nearest reference requires nonnull finite right keys; null-position scan cases
-are independent literal fixtures verified against pinned Polars 1.44.2.
+`reference_asof`'s nearest requires nonnull finite right keys; null-position
+scan cases are literal fixtures verified against pinned Polars 1.44.2, and
+`reference_nearest_scan` replays Polars' ordered nearest scan with null keys
+in place.
 """
 from std.math import abs, isnan
 from std.testing import assert_equal, assert_true
@@ -123,3 +125,78 @@ def assert_asof_rows(
                     actual.item(row, output_name),
                     right.item(selected[row], name),
                 )
+
+
+def reference_nearest_scan(
+    left: List[Int64],
+    right: List[Int64],
+    lv: List[Bool],
+    rv: List[Bool],
+    lg: List[Int],
+    rg: List[Int],
+    exact: Bool,
+    limited: Bool = False,
+    bound: Int128 = 0,
+) -> List[Int]:
+    """Nearest as-of rows by the ordered scan of Polars' nearest kernel,
+    restarted for every left row. Each group's right rows are taken in
+    input order with null keys in place, so the right keys must ascend
+    within each group (nulls anywhere); a negative group never matches."""
+    var groups = 0
+    for g in rg:
+        groups = max(groups, g + 1)
+    var members = List[List[Int]](length=groups, fill=List[Int]())
+    for j in range(len(right)):
+        if rg[j] >= 0:
+            members[rg[j]].append(j)
+    var result = List[Int]()
+    for i in range(len(left)):
+        var best = -1
+        if lv[i] and lg[i] >= 0 and lg[i] < groups:
+            ref rows = members[lg[i]]
+            var n = len(rows)
+            var value = left[i]
+            # The first non-null key above the left key.
+            var upper = 0
+            while upper < n:
+                if rv[rows[upper]] and right[rows[upper]] > value:
+                    break
+                upper += 1
+            if (
+                exact
+                and upper > 0
+                and rv[rows[upper - 1]]
+                and right[rows[upper - 1]] == value
+            ):
+                best = rows[upper - 1]
+            else:
+                # Later rows with an equal key extend the candidate.
+                while (
+                    upper + 1 < n
+                    and rv[rows[upper]]
+                    and rv[rows[upper + 1]]
+                    and right[rows[upper + 1]] == right[rows[upper]]
+                ):
+                    upper += 1
+                var smaller = -1
+                for cursor in range(upper):
+                    if not rv[rows[cursor]]:
+                        continue
+                    if right[rows[cursor]] >= value:
+                        break
+                    smaller = rows[cursor]
+                best = smaller
+                if upper < n:
+                    var candidate = rows[upper]
+                    if best < 0 or abs(
+                        Int128(right[candidate]) - Int128(value)
+                    ) <= abs(Int128(value) - Int128(right[best])):
+                        best = candidate
+            if (
+                best >= 0
+                and limited
+                and abs(Int128(value) - Int128(right[best])) > bound
+            ):
+                best = -1
+        result.append(best)
+    return result^
