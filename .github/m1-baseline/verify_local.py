@@ -13,6 +13,11 @@ def load(path):
     return json.loads(path.read_text())
 
 
+def parquet_library_identity(configured):
+    path = Path(configured).resolve(strict=True)
+    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
 def csv_rows(path):
     with path.open(newline="") as file:
         return list(csv.reader(file))
@@ -95,8 +100,11 @@ def main():
     for name in ("DATAFRAME_EXECUTION_TRACE", "DATAFRAME_METAL_PLACEMENT_TRACE", "DATAFRAME_TRACE_PATHS",
                  "DATAFRAME_ACCEL_DEVICE", "DATAFRAME_ACCEL_MEMORY_LIMIT"):
         env.pop(name, None)
-    assert Path(env["DATAFRAME_PARQUET_LIBRARY"]).is_file()
+    configured_library = env["DATAFRAME_PARQUET_LIBRARY"]
+    native_parquet_library = parquet_library_identity(configured_library)
+    env["DATAFRAME_PARQUET_LIBRARY"] = native_parquet_library["path"]
     receipts.mkdir(parents=True, exist_ok=False)
+    (receipts / "parquet-library-before.json").write_text(json.dumps(native_parquet_library, indent=2) + "\n")
     env["DYLD_LIBRARY_PATH"] = os.pathsep.join(p for p in [str(Path(env["CONDA_PREFIX"]) / "lib"), env.get("DYLD_LIBRARY_PATH")] if p)
     def invoke(*args):
         command = [worker, *args]
@@ -118,9 +126,13 @@ def main():
                GROUP BY k ORDER BY min(file_row_number)"""
     oracle += [["" if v is None else str(v) for v in row] for row in db.execute(query, [str(fixture)]).fetchall()]
     reports = verify_modes(invoke, fixture, receipts, oracle)
+    final_library = parquet_library_identity(configured_library)
+    (receipts / "parquet-library-after.json").write_text(json.dumps(final_library, indent=2) + "\n")
+    if final_library != native_parquet_library:
+        raise ValueError("The native Parquet library path or SHA-256 changed during validation")
     (receipts / "verified.json").write_text(json.dumps(dict(product=rev, worker=completed["worker_sha256"],
         driver=completed["driver_sha256"], runtime=dist["runtime_build_id"], groups=len(oracle)-1,
-        calibration="", results=reports), indent=2) + "\n")
+        native_parquet_library=native_parquet_library, calibration="", results=reports), indent=2) + "\n")
 
 
 if __name__ == "__main__":
