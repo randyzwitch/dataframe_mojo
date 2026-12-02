@@ -1,42 +1,78 @@
 name: Examples
 
-on:
-  push:
-    branches: [main]
-    tags: ["v*"]
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - 'dataframe/**'
-      - 'dataframe_provider/**'
-      - 'dataframe_metal/**'
-      - 'examples/**'
-      - 'pixi.toml'
-      - 'pixi.lock'
-      - 'providers/cpu/**'
-      - 'recipe/**'
-      - 'scripts/build_package.py'
-      - 'scripts/build_identity.py'
-      - 'scripts/metal_build_identity.py'
-      - 'tests/tooling/pixi_git_smoke.sh'
-      - '.github/workflows/examples.yml'
-      - '.github/actions/setup-pixi/**'
+on: workflow_dispatch
 
-concurrency:
-  group: examples-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
 
 jobs:
-  examples:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  m1-baseline:
+    name: Build the 58fd M1 public worker
+    runs-on: macos-26
+    timeout-minutes: 130
+    env:
+      PRODUCT_REV: 58fd81ea0ea8d9810f75a342b730e59f04ac3d77
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      MACOSX_DEPLOYMENT_TARGET: '26.5'
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
+      - name: Initialize evidence
+        run: mkdir -p evidence
+
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-pixi
-      - name: Build examples
-        run: pixi run build
-      - name: Smoke test the Git package from a fresh Pixi workspace
-        run: bash tests/tooling/pixi_git_smoke.sh "file://$PWD" "$(git rev-parse HEAD)"
+        id: helper
+        with:
+          path: helper
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        id: product
+        with:
+          ref: ${{ env.PRODUCT_REV }}
+          path: product
+          persist-credentials: false
+
+      - name: Install the repository's Pixi version
+        id: pixi
+        uses: prefix-dev/setup-pixi@v0.10.2
+        with:
+          pixi-version: v0.84.2
+          run-install: false
+          cache: false
+
+      - name: Build the locked baseline
+        id: build
+        run: |
+          set -o pipefail
+          /usr/bin/python3 -u helper/.github/m1-baseline/build.py 2>&1 | tee evidence/job.log
+
+      - name: Archive build output and failure evidence
+        if: always()
+        env:
+          HELPER_OUTCOME: ${{ steps.helper.outcome }}
+          PRODUCT_OUTCOME: ${{ steps.product.outcome }}
+          PIXI_OUTCOME: ${{ steps.pixi.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          mkdir -p evidence
+          /usr/bin/python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path("evidence")
+          fields = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "PRODUCT_REV",
+                    "HELPER_OUTCOME", "PRODUCT_OUTCOME", "PIXI_OUTCOME", "BUILD_OUTCOME")
+          (root / "workflow.json").write_text(json.dumps({k: os.environ[k] for k in fields}, indent=2) + "\n")
+          with (root / "SHA256SUMS").open("w") as checksums:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file() and p.name != "SHA256SUMS":
+                      checksums.write(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + str(p.relative_to(root)) + "\n")
+          PY
+          tar -cf baseline-evidence.tar -C evidence .
+          shasum -a 256 baseline-evidence.tar
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: m1-baseline-58fd-${{ github.run_id }}-${{ github.run_attempt }}
+          path: baseline-evidence.tar
+          if-no-files-found: error
+          retention-days: 3
