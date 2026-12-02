@@ -39,6 +39,10 @@ mixtures become Float64; mixed Boolean/numeric/string scalars become String.
 Incompatible container/scalar mixtures raise. Entirely null fields retain
 `DataType.NULL`; empty or entirely null arrays infer List(Null).
 
+An explicit schema may use `DataType.array(inner, width)` (at the top level,
+in a struct or in a list). Its rows read as lists, and a valid row of another
+width raises, even with `ignore_errors=True`. Inference never gives an array.
+
 A field outside the sampled or explicit schema raises by default, including
 inside nested objects whose root columns were omitted by projection.
 `ignore_errors=True` drops unknown fields and turns incompatible cells into nulls. A bad list element becomes a null

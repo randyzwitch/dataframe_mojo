@@ -49,7 +49,7 @@ def validate_json_dtype(
         var zone = dtype.time_zone()
         if not io and zone.byte_length() != 0 and zone != "UTC":
             raise Error("JSON datetime requires a naive or UTC output dtype")
-    if dtype.is_list():
+    if dtype.is_list_like():
         validate_json_dtype(dtype.inner(), depth + 1, io=io)
     elif dtype.is_struct():
         var names = dtype.field_names()
@@ -200,7 +200,9 @@ struct _Builder(Movable):
         self.strings = StringBuilder(0)
         self.zone = None
         self.selected = selected
-        if dtype.is_list():
+        # An array reads as a list; its widths are checked when it is
+        # finished.
+        if dtype.is_list_like():
             self.kind = 3
             self.offsets.append(0)
         elif dtype.is_struct():
@@ -259,7 +261,7 @@ def _compile(
 ) raises -> Int:
     var index = len(nodes)
     nodes.append(_Builder(dtype, name, capacity if selected else 0, selected))
-    if dtype.is_list():
+    if dtype.is_list_like():
         var child = _compile(
             nodes, dtype.inner(), "item", capacity, columns, selected, depth + 1
         )
@@ -718,6 +720,8 @@ def _append_value(
 
 
 def _finish(mut nodes: List[_Builder], index: Int) raises -> Series:
+    from dataframe.kernels.cast import cast_list_like
+
     var kind = nodes[index].kind
     var dtype = nodes[index].dtype
     if kind == 2 or kind == 10 or kind == 12:
@@ -729,12 +733,15 @@ def _finish(mut nodes: List[_Builder], index: Int) raises -> Series:
         return result.cast(dtype) if kind == 10 else result^
     if kind == 3:
         var child = _finish(nodes, nodes[index].children[0])
-        return Series(
+        var lists = Series(
             "",
             ListColumn(
                 _take(nodes[index].offsets), child^, _take(nodes[index].bits)
             ),
         )
+        if dtype.is_array():
+            return cast_list_like(lists, dtype, True, List[Bool]())
+        return lists^
     if kind == 4:
         var fields = List[Series]()
         for k in range(len(nodes[index].children)):
