@@ -929,3 +929,200 @@ def test_metal_distinct_local_sums_preserve_carries_and_sparse_groups() raises:
         assert_true(
             execute_distinct(query)[0].equals(query.collect(engine="cpu"))
         )
+
+
+def test_segmented_distinct_group_estimate_respects_available_scratch() raises:
+    from dataframe_metal.distinct_sizing import _group_capacity_for_sample
+    from dataframe_metal.group_layout import GENERAL_TABLE_LIMIT
+
+    var floor = 2048
+    var value_words = 3 * 16384
+    var stride = 5
+    var bytes_for_4096 = 4 * (4 + value_words + (4 + stride) * 4096)
+    assert_equal(
+        _group_capacity_for_sample(floor, 3500, value_words, stride, -1), 8192
+    )
+    assert_equal(
+        _group_capacity_for_sample(
+            floor, 3500, value_words, stride, bytes_for_4096
+        ),
+        4096,
+    )
+    assert_equal(
+        _group_capacity_for_sample(
+            floor, 3500, value_words, stride, bytes_for_4096 - 1
+        ),
+        floor,
+    )
+    assert_equal(
+        _group_capacity_for_sample(floor, 100, value_words, stride, -1), floor
+    )
+    assert_equal(
+        _group_capacity_for_sample(
+            floor, GENERAL_TABLE_LIMIT, value_words, stride, -1
+        ),
+        GENERAL_TABLE_LIMIT,
+    )
+
+
+# requires: metal
+def test_metal_distinct_sized_for_rare_keys_preserves_order_and_counts() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.accelerator.gpu.reduction_inputs import HandoffTimings
+    from dataframe_metal.chunked_distinct_reduce import execute_chunked_distinct
+    from dataframe_metal.distinct_sizing import chunked_distinct_capacities
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var ks = List[Series]()
+    var vs = List[Series]()
+    var ss = List[Series]()
+    var n = 161033
+    var spans = 7
+    for part in range(spans):
+        var g = List[Int32]()
+        var v = List[Int32]()
+        var s = List[Int64]()
+        var valid_v = List[Bool]()
+        var valid_s = List[Bool]()
+        for row in range(part * n // spans, (part + 1) * n // spans):
+            var key = (row // 11) % 3073 + 1 if row % 11 == 0 else row % 3
+            g.append(Int32(key))
+            v.append(Int32(key % 7))
+            s.append(Int64(row - 50000))
+            valid_v.append(key != 2 and row % 127 != 6)
+            valid_s.append(key != 1 and row % 19 != 3)
+        ks.append(Series("k", Column[Int32](g^)))
+        vs.append(Series("v", Column[Int32](v^, valid_v)))
+        ss.append(Series("s", Column[Int64](s^, valid_s)))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(ks),
+            Series._from_chunks(vs),
+            Series._from_chunks(ss),
+        ]
+    )
+    var sizes = chunked_distinct_capacities(frame, "k", "v")
+    var offers = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").n_unique().alias("all"),
+                col("v").n_unique(ignore_nulls=True).alias("nonnull"),
+                col("s").sum(min_count=1).alias("net"),
+                col("v").len().alias("rows"),
+                col("s").sum(min_count=n + 1).alias("masked"),
+            ]
+        )
+    )
+    var expected = offers.collect(engine="cpu")
+    assert_true(sizes[2] < expected.height())
+    assert_true(sizes[0] // 2 >= expected.height())
+    var offered = plan_distinct(offers)
+    var obs = ArcPointer(DeviceObservation())
+    var scope = Scope(observation=obs)
+    var timings = HandoffTimings()
+    var actual = execute_chunked_distinct(
+        frame, offered.value(), scope, timings
+    )
+    assert_true(actual.equals(expected))
+    assert_equal(obs[].completed_launches.load(), Int64(spans))
+    assert_equal(obs[].upload_bytes.load(), Int64(0))
+    assert_equal(obs[].download_bytes.load(), Int64(4 * (4 + 8 * sizes[0])))
+    assert_equal(scope.info()[0], 0)
+
+
+def test_segmented_distinct_retry_bounds_hidden_pairs_and_probe_faults() raises:
+    from dataframe_metal.distinct_sizing import (
+        retry_chunked_distinct_capacities,
+    )
+    from dataframe_metal.distinct_layout import DISTINCT_CAPACITY_FAULT
+    from dataframe_metal.group_layout import (
+        GROUP_CAPACITY_FAULT,
+        GENERAL_TABLE_LIMIT,
+    )
+
+    var group = retry_chunked_distinct_capacities(
+        4096, 16384, GROUP_CAPACITY_FAULT, 218081, False
+    )
+    assert_equal(group[0], 8192)
+    assert_equal(group[1], 131072)
+    var pairs = retry_chunked_distinct_capacities(
+        4096, 16384, DISTINCT_CAPACITY_FAULT, 218081, False
+    )
+    assert_equal(pairs[0], 4096)
+    assert_equal(pairs[1], 524288)
+    var hidden = retry_chunked_distinct_capacities(
+        group[0], group[1], DISTINCT_CAPACITY_FAULT, 218081, True
+    )
+    assert_equal(hidden[0], group[0])
+    assert_equal(hidden[1], MAX_DISTINCT_CAPACITY)
+    var both = retry_chunked_distinct_capacities(
+        group[0],
+        group[1],
+        GROUP_CAPACITY_FAULT | DISTINCT_CAPACITY_FAULT,
+        218081,
+        True,
+    )
+    assert_equal(both[0], GENERAL_TABLE_LIMIT)
+    assert_equal(both[1], MAX_DISTINCT_CAPACITY)
+
+
+# requires: metal
+def test_metal_distinct_rare_unsampled_groups_reach_final_retry() raises:
+    from std.memory import ArcPointer
+    from std.random.philox import Random
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 10403
+    var draw_count = 4096
+    var sampled = List[Bool](length=n, fill=False)
+    var random = Random(seed=0x9E3779B97F4A7C15)
+    for i in range(draw_count):
+        var draw = random.step()
+        var word = (UInt64(draw[0]) << 32) | UInt64(draw[1])
+        var start = i * n // draw_count
+        sampled[
+            start + Int(word % UInt64((i + 1) * n // draw_count - start))
+        ] = True
+    var kg = List[Series]()
+    var vv = List[Series]()
+    var distinct = 0
+    for part in range(2):
+        var k = List[Int32]()
+        var v = List[Int32]()
+        for i in range(part * n // 2, (part + 1) * n // 2):
+            # Both initial tables miss the hidden groups. The final allocation
+            # must count rows and classes once even after re-running all spans.
+            if sampled[i]:
+                k.append(0)
+            else:
+                k.append(Int32(1 + distinct % 800))
+                distinct += 1
+            v.append(Int32(i % 5))
+        kg.append(Series("k", Column[Int32](k^)))
+        vv.append(Series("v", Column[Int32](v^)))
+    var frame = DataFrame([Series._from_chunks(kg), Series._from_chunks(vv)])
+    var query = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").n_unique().alias("classes"),
+                col("v").len().alias("rows"),
+                col("v").sum().alias("sum"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu")
+    assert_equal(expected.height(), 801)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_distinct(query)[0].equals(expected))
+    assert_equal(obs[].completed_launches.load(), Int64(6))
