@@ -2299,18 +2299,15 @@ def _bind(
                     "cat.physical requires a categorical or enum expression,"
                     " found " + types[node.left].name()
                 )
-            dtype = DataType.UINT32
-            shape = shapes[node.left]
-            has_aggregate = aggregated[node.left]
             # The categorical type, whose dictionary maps labels back to
             # codes where a route reads the column as labels.
-            nodes[i].dtypes = [
-                Optional(
-                    columns[sources[node.left]].dtype() if codes else types[
-                        node.left
-                    ]
-                )
-            ]
+            var categorical = types[node.left]
+            if codes:
+                categorical = columns[sources[node.left]].dtype()
+            dtype = categorical.code_type()
+            shape = shapes[node.left]
+            has_aggregate = aggregated[node.left]
+            nodes[i].dtypes = [Optional(categorical^)]
         elif node.op == INT_IS_IN:
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid is_in input")

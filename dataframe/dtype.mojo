@@ -955,6 +955,20 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return DataType.of(_decimal_storage(self._unit))
         return self
 
+    def code_type(self) -> DataType:
+        """The integer type a categorical's codes read as. An enum's
+        categories are fixed, so a narrow type holds every code it can ever
+        have: UInt8 for fewer than 256 categories, UInt16 for fewer than
+        65,536, else UInt32. A categorical's dictionary can still grow, so
+        its codes are UInt32. Columns store UInt32 codes either way."""
+        if self.is_enum():
+            var count = len(self._dictionary.value()[])
+            if count < 256:
+                return DataType.UINT8
+            if count < 65536:
+                return DataType.UINT16
+        return DataType.UINT32
+
     def is_numeric(self) -> Bool:
         return self.is_integer() or self.is_float() or self.is_decimal()
 
