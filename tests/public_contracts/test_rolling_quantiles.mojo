@@ -711,7 +711,11 @@ def test_rolling_rank_matches_a_model_of_every_window() raises:
                             if not seen:
                                 distinct_below.append(v)
                     for method in methods:
-                        var item = result.column(method).get(row)
+                        var item = (
+                            result.column(method)
+                            .cast(DataType.FLOAT64)
+                            .get(row)
+                        )
                         var label_row = (
                             method
                             + " window "
@@ -722,7 +726,7 @@ def test_rolling_rank_matches_a_model_of_every_window() raises:
                         if not payload[1][row]:
                             assert_true(item.is_null(), label_row)
                             continue
-                        var got = item.cast(DataType.FLOAT64).float64()
+                        var got = item.float64()
                         if method == "average":
                             assert_equal(
                                 got, Float64(below) + Float64(equal + 1) / 2
@@ -761,9 +765,9 @@ def test_rolling_rank_types_seeds_and_errors() raises:
     var again = frame.select_exprs([col("i").rolling_rank(4, "random", seed=3)])
     var column = first.column("i")
     assert_true(column.dtype() == DataType.UINT32)
-    var r = column.get(3).cast(DataType.FLOAT64).float64()
+    var r = column.cast(DataType.FLOAT64).get(3).float64()
     assert_true(r >= 1 and r <= 4)
-    assert_equal(r, again.column("i").get(3).cast(DataType.FLOAT64).float64())
+    assert_equal(r, again.column("i").cast(DataType.FLOAT64).get(3).float64())
     with assert_raises(contains="rank method must be"):
         _ = frame.select_exprs([col("i").rolling_rank(3, "ordinal")])
     with assert_raises(contains="numeric, Boolean or temporal"):
