@@ -165,3 +165,41 @@ def test_dictionary_numeric_map_rejects_before_materializing_large_code_arrays()
     assert_true(used > 0)
     assert_false(Bool(group_dictionary_domain(source, map_budget=used - 1)))
     assert_true(Bool(group_dictionary_domain(source, map_budget=used)))
+
+
+def test_dictionary_numeric_packed_descriptor_and_table_boundaries() raises:
+    from dataframe.storage.dictionary_domain import DictionaryCodeMap
+    from dataframe_metal.dictionary_numeric_metadata import (
+        map_extent_fits,
+        pack_dictionary_maps,
+    )
+
+    comptime LIMIT = 1 << 30
+    assert_true(map_extent_fits(LIMIT - 1, 1))
+    assert_false(map_extent_fits(LIMIT - 1, 2))
+    assert_false(map_extent_fits(Int.max, 1))
+    var mapping = DictionaryCodeMap()
+    mapping.ends = [1]
+    mapping.descriptors = [(UInt64(1) << 32) | 1]
+    mapping.values = [0]
+    var maps: List[ArcPointer[DictionaryCodeMap]] = [
+        ArcPointer(mapping^),
+        ArcPointer(DictionaryCodeMap()),
+    ]
+    var words = List[UInt64](length=48, fill=0)
+    var low = (UInt64(1) << 34) - 1
+    words[12] = low
+    # Even an unmapped key must be checked before allocating or changing any
+    # word of the first, mapped key.
+    words[13] = UInt64(1) << 34
+    var capacity = words.capacity()
+    with assert_raises(contains="exceeds 34 bits"):
+        pack_dictionary_maps(words, maps)
+    assert_equal(len(words), 48)
+    assert_equal(words.capacity(), capacity)
+    assert_equal(words[12], low)
+    words[13] = 0
+    pack_dictionary_maps(words, maps)
+    assert_equal(words[12] & low, low)
+    assert_equal(words[12] >> 34, UInt64(48))
+    assert_equal(words[13], UInt64(0))

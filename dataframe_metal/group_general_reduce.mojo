@@ -212,7 +212,7 @@ def scan_general_groups[
                         value_types,
                         moments,
                         WITH_EXTREMA,
-                        translated_keys,
+                        translated_keys=translated_keys,
                     ]
                     ctx.enqueue_function[kernel](
                         inputs[0].values,

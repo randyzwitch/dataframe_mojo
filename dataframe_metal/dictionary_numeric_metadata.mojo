@@ -33,6 +33,13 @@ def dictionary_map_words(maps: List[ArcPointer[DictionaryCodeMap]]) -> Int:
     return total
 
 
+def map_extent_fits(base_words: Int, map_words: Int) -> Bool:
+    # A descriptor addresses words 0 through 2**30-1. Check the exclusive
+    # end against 2**30 by subtraction, including the existing numeric program.
+    comptime LIMIT = 1 << 30
+    return 0 <= base_words <= LIMIT and 0 <= map_words <= LIMIT - base_words
+
+
 def pack_dictionary_maps(
     mut words: List[UInt64], maps: List[ArcPointer[DictionaryCodeMap]]
 ) raises:
@@ -40,6 +47,13 @@ def pack_dictionary_maps(
     if extra < 0:
         raise Error("Dictionary tuple metadata exceeds its allocation limit")
     var at = len(words)
+    if at < 12 + len(maps) or not map_extent_fits(at, extra):
+        raise Error("Dictionary tuple metadata exceeds its 30-bit word index")
+    # Check every key before touching the destination. The translated kernel
+    # treats a nonzero high field as a table index, including on unmapped keys.
+    for key in range(len(maps)):
+        if words[12 + key] >> 34:
+            raise Error("Dictionary tuple key descriptor exceeds 34 bits")
     words.resize(at + extra, 0)
     for key in range(len(maps)):
         ref mapping = maps[key][]

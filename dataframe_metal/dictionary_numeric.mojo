@@ -204,7 +204,9 @@ def _mapped_groups(
     var partial: GroupedPartials
     for attempt in range(2):
         try:
-            partial = scan_general_groups[True, False, True, 7, False, True](
+            partial = scan_general_groups[
+                True, False, True, 7, False, translated_keys=True
+            ](
                 plan.composition,
                 source,
                 scope,

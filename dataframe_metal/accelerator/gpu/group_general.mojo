@@ -121,7 +121,7 @@ def general_grouped_partials[
             b7,
             predicate_bits,
         ):
-            var slot = claim_tuple[translated_keys](
+            var slot = claim_tuple[translated=translated_keys](
                 metadata,
                 row,
                 k0,
