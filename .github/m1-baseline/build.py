@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 
 from observe import observe
 
@@ -99,11 +100,18 @@ def main():
     assert not (meta["core_dirty"] or meta["engine_dirty"])
     assert set(meta["packages"]) == {"dataframe.mojoc", "dataframe_metal.mojoc", "dataframe_provider.mojoc"}
     assert all(digest(dist / k) == v for k, v in meta["packages"].items())
+    sys.path.insert(0, str(src / "scripts"))
+    from build_identity import cpu_build_id
+    from metal_build_identity import metal_build_id
+
+    cpu_id = cpu_build_id(src, compiler)
+    metal_id = metal_build_id(src, compiler)
+    assert (meta["cpu_build_id"], meta["metal_build_id"]) == (cpu_id, metal_id)
+    assert meta["runtime_build_id"] == f"dataframe-mojo-metal-v2;cpu={cpu_id};metal={metal_id}"
     driver = here / "src"
-    # Source root is last just as in the M1 baseline's public.sh; generated package identity is checked on the M1.
     worker = workspace / "worker.pending"
-    observe([*pixi, "mojo", "build", "-O3", "-j", "1", *TARGET, "-I", dist, "-I", driver, "-I", src,
-             driver / "control.mojo", "-o", worker], out / "compile", workspace, env, 90)
+    observe([*pixi, "mojo", "build", "-O3", "-j", "1", *TARGET, "-I", dist, "-I", driver,
+             driver / "public_worker.mojo", "-o", worker], out / "compile", workspace, env, 90)
     (out / "otool-L.txt").write_text(output("otool", "-L", worker) + "\n")
     (out / "otool-l.txt").write_text(output("otool", "-l", worker) + "\n")
     load = output("xcrun", "vtool", "-show-build", worker)
@@ -115,6 +123,7 @@ def main():
     worker.rename(out / "worker")
     json_file(out / "build-complete.json", dict(worker_sha256=digest(out / "worker"),
               runtime_build_id=meta["runtime_build_id"], product=REV, target=TARGET,
+              driver_sha256=digest(driver / "public_worker.mojo"),
               local_m1_validation="pending: load, package identity, observed Metal execution and answer"))
     print("Worker built. Local M1 load and execution pending.", flush=True)
 
