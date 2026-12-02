@@ -187,9 +187,9 @@ def test_chunked_numeric_groups_reuse_nullable_keys_and_accumulate_four_fields()
         var partials = scan_chunked_numeric(plan, frame, scope, wrap, timings)
         var answer = finish_numeric_groups(plan, frame, partials^)
         assert_true(answer.equals(expected))
-        # One initialization and five independent input intersections (one
-        # intersection in copy mode). The key also participates in COUNT.
-        assert_equal(obs[].completed_launches.load(), Int64(6 if wrap else 2))
+        # One initialization, two paired scans and an unpaired tail. Copy
+        # mode has one span. The key also participates in COUNT.
+        assert_equal(obs[].completed_launches.load(), Int64(4 if wrap else 2))
         assert_equal(obs[].upload_bytes.load() == 0, wrap)
         assert_equal(scope.info()[0], 0)
         scope.mark_success()

@@ -4,7 +4,11 @@ from dataframe import DataFrame, DataType, LazyFrame
 from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import numeric_views, single_native_span
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
-from .accelerator.gpu.ordered_segments import ordered_segment
+from .accelerator.gpu.ordered_segments import (
+    ordered_segment,
+    ordered_segment_pair,
+)
+from .accelerator.gpu.fragment_descriptor import pair_words
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
@@ -133,29 +137,75 @@ def execute_segmented_ordered(
                 comptime for phase in range(3):
                     if phase == 0 or ranks:
                         var base = 0
-                        for segment in segments:
-                            ref k = segment[0]
-                            ref v = segment[value]
-                            ctx.enqueue_function[ordered_segment[phase]](
-                                k.values,
-                                k.bits,
-                                v.values,
-                                v.bits,
-                                UInt32(k.bit_offset),
-                                UInt32(v.bit_offset),
-                                UInt32(k.nullable) | (UInt32(v.nullable) << 1),
-                                UInt32(base),
-                                UInt32(k.rows),
-                                UInt32(capacity),
-                                UInt32(fields),
-                                policies,
-                                table,
-                                first_gpu,
-                                state_gpu,
-                                control_gpu,
-                                grid_dim=(k.rows + 255) // 256,
-                                block_dim=256,
-                            )
+                        for index in range(0, len(segments), 2):
+                            ref k = segments[index][0]
+                            ref v = segments[index][value]
+                            if index + 1 < len(segments):
+                                ref next_k = segments[index + 1][0]
+                                ref next_v = segments[index + 1][value]
+                                ctx.enqueue_function[
+                                    ordered_segment_pair[phase]
+                                ](
+                                    k.values,
+                                    k.bits,
+                                    v.values,
+                                    v.bits,
+                                    next_k.values,
+                                    next_k.bits,
+                                    next_v.values,
+                                    next_v.bits,
+                                    pair_words(
+                                        UInt32(k.bit_offset),
+                                        UInt32(next_k.bit_offset),
+                                    ),
+                                    pair_words(
+                                        UInt32(v.bit_offset),
+                                        UInt32(next_v.bit_offset),
+                                    ),
+                                    pair_words(
+                                        UInt32(k.nullable)
+                                        | (UInt32(v.nullable) << 1),
+                                        UInt32(next_k.nullable)
+                                        | (UInt32(next_v.nullable) << 1),
+                                    ),
+                                    UInt32(base),
+                                    pair_words(
+                                        UInt32(k.rows), UInt32(next_k.rows)
+                                    ),
+                                    UInt32(capacity),
+                                    UInt32(fields),
+                                    policies,
+                                    table,
+                                    first_gpu,
+                                    state_gpu,
+                                    control_gpu,
+                                    grid_dim=(k.rows + next_k.rows + 255)
+                                    // 256,
+                                    block_dim=256,
+                                )
+                                base += next_k.rows
+                            else:
+                                ctx.enqueue_function[ordered_segment[phase]](
+                                    k.values,
+                                    k.bits,
+                                    v.values,
+                                    v.bits,
+                                    UInt32(k.bit_offset),
+                                    UInt32(v.bit_offset),
+                                    UInt32(k.nullable)
+                                    | (UInt32(v.nullable) << 1),
+                                    UInt32(base),
+                                    UInt32(k.rows),
+                                    UInt32(capacity),
+                                    UInt32(fields),
+                                    policies,
+                                    table,
+                                    first_gpu,
+                                    state_gpu,
+                                    control_gpu,
+                                    grid_dim=(k.rows + 255) // 256,
+                                    block_dim=256,
+                                )
                             scope.record_launches(1)
                             base += k.rows
                 ctx.enqueue_copy(first.unsafe_ptr(), first_gpu)

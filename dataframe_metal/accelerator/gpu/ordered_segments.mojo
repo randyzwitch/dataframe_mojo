@@ -3,6 +3,7 @@ from max.gpu import global_idx
 from std.atomic import Atomic
 from std.memory import Pointer
 from .filter_sum import _valid
+from .fragment_descriptor import span_word
 from .group_hash import NO_GROUP
 from .multi_reduce import Bytes
 from .word_group import claim_word_group
@@ -28,7 +29,49 @@ def ordered_segment[
     states: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    var i = global_idx.x
+    _ordered_row[phase](
+        global_idx.x,
+        key_values,
+        key_bits,
+        values,
+        bits,
+        key_offset,
+        value_offset,
+        nullable,
+        base,
+        rows,
+        capacity,
+        fields,
+        policies,
+        table,
+        first,
+        states,
+        control,
+    )
+
+
+@always_inline
+def _ordered_row[
+    phase: Int
+](
+    i: Int,
+    key_values: Bytes,
+    key_bits: Bytes,
+    values: Bytes,
+    bits: Bytes,
+    key_offset: UInt32,
+    value_offset: UInt32,
+    nullable: UInt32,
+    base: UInt32,
+    rows: UInt32,
+    capacity: UInt32,
+    fields: UInt32,
+    policies: UInt32,
+    table: Pointer[UInt32, MutUntrackedOrigin],
+    first: Pointer[UInt32, MutUntrackedOrigin],
+    states: Pointer[UInt32, MutUntrackedOrigin],
+    control: Pointer[UInt32, MutUntrackedOrigin],
+):
     if i >= Int(rows):
         return
     if i == 0:
@@ -89,3 +132,71 @@ def ordered_segment[
                 and row < ~state[unsafe_offset=3]
             ):
                 _ = Atomic[UInt32].fetch_add(state.unsafe_offset(5), UInt32(1))
+
+
+def ordered_segment_pair[
+    phase: Int
+](
+    left_keys: Bytes,
+    left_key_bits: Bytes,
+    left_values: Bytes,
+    left_bits: Bytes,
+    right_keys: Bytes,
+    right_key_bits: Bytes,
+    right_values: Bytes,
+    right_bits: Bytes,
+    key_offsets: UInt64,
+    value_offsets: UInt64,
+    nullable: UInt64,
+    base: UInt32,
+    lengths: UInt64,
+    capacity: UInt32,
+    fields: UInt32,
+    policies: UInt32,
+    table: Pointer[UInt32, MutUntrackedOrigin],
+    first: Pointer[UInt32, MutUntrackedOrigin],
+    states: Pointer[UInt32, MutUntrackedOrigin],
+    control: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    var split = span_word[False](lengths)
+    if row < Int(split):
+        _ordered_row[phase](
+            row,
+            left_keys,
+            left_key_bits,
+            left_values,
+            left_bits,
+            span_word[False](key_offsets),
+            span_word[False](value_offsets),
+            span_word[False](nullable),
+            base,
+            split,
+            capacity,
+            fields,
+            policies,
+            table,
+            first,
+            states,
+            control,
+        )
+    else:
+        _ordered_row[phase](
+            row - Int(split),
+            right_keys,
+            right_key_bits,
+            right_values,
+            right_bits,
+            span_word[True](key_offsets),
+            span_word[True](value_offsets),
+            span_word[True](nullable),
+            base + split,
+            span_word[True](lengths),
+            capacity,
+            fields,
+            policies,
+            table,
+            first,
+            states,
+            control,
+        )

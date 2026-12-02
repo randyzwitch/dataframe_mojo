@@ -492,7 +492,7 @@ def test_metal_distinct_fragmented_repeated_pairs_fit_first_table() raises:
     var obs = ArcPointer(DeviceObservation())
     query._plan._device_observation = obs
     var result = execute_distinct(query)[0].copy()
-    assert_equal(obs[].completed_launches.load(), Int64(2))
+    assert_equal(obs[].completed_launches.load(), Int64(1))
     assert_equal(result.height(), 2)
     assert_equal(result.item(0, "cardinality").int64(), Int64(4500))
     assert_equal(result.item(1, "cardinality").int64(), Int64(4500))
@@ -580,9 +580,9 @@ def _late_distinct_capacity(grow_groups: Bool) raises:
     var obs = ArcPointer(DeviceObservation())
     query._plan._device_observation = obs
     assert_true(execute_distinct(query)[0].equals(expected))
-    assert_equal(obs[].completed_launches.load(), Int64(8))
+    assert_equal(obs[].completed_launches.load(), Int64(4))
     # Each attempt copies control and the three result arrays together.
-    var replay_groups = 131072 if grow_groups else 512
+    var replay_groups = 1024 if grow_groups else 512
     assert_equal(
         obs[].download_bytes.load(), Int64(32 + 3 * (512 + replay_groups) * 4)
     )
@@ -665,7 +665,7 @@ def test_metal_distinct_run_heads_preserve_nulls_canonical_pairs_and_order() rai
         q._plan._device_observation = obs
         assert_true(execute_distinct(q)[0].equals(expected))
         assert_equal(obs[].upload_bytes.load(), Int64(0))
-        assert_equal(obs[].completed_launches.load(), Int64(7))
+        assert_equal(obs[].completed_launches.load(), Int64(4))
 
 
 def test_grouped_distinct_mixed_plan_shares_bindings_and_separates_placement() raises:
@@ -777,7 +777,7 @@ def test_metal_distinct_mixed_segmented_rows_sums_and_nulls() raises:
     var obs = ArcPointer(DeviceObservation())
     query._plan._device_observation = obs
     assert_true(execute_distinct(query)[0].equals(expected))
-    assert_equal(obs[].completed_launches.load(), Int64(4))
+    assert_equal(obs[].completed_launches.load(), Int64(3))
     assert_equal(obs[].upload_bytes.load(), Int64(0))
     assert_true(execute_distinct(query, False)[0].equals(expected))
     assert_true(query.collect(accelerator=runtime).equals(expected))
@@ -1029,7 +1029,7 @@ def test_metal_distinct_sized_for_rare_keys_preserves_order_and_counts() raises:
         frame, offered.value(), scope, timings
     )
     assert_true(actual.equals(expected))
-    assert_equal(obs[].completed_launches.load(), Int64(spans))
+    assert_equal(obs[].completed_launches.load(), Int64((spans + 1) // 2))
     assert_equal(obs[].upload_bytes.load(), Int64(0))
     assert_equal(obs[].download_bytes.load(), Int64(4 * (4 + 8 * sizes[0])))
     assert_equal(scope.info()[0], 0)
@@ -1125,4 +1125,57 @@ def test_metal_distinct_rare_unsampled_groups_reach_final_retry() raises:
     var obs = ArcPointer(DeviceObservation())
     query._plan._device_observation = obs
     assert_true(execute_distinct(query)[0].equals(expected))
-    assert_equal(obs[].completed_launches.load(), Int64(6))
+    assert_equal(obs[].completed_launches.load(), Int64(3))
+
+
+# requires: metal
+def test_metal_distinct_paired_tickets_resolve_their_physical_winner() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var keys = List[Series]()
+    var values = List[Series]()
+    # Unequal, non-block-aligned owners. Readers from either side can
+    # encounter the other's ticket first, with different bitmap offsets.
+    for i in range(3):
+        var n = [259, 1031, 273][i]
+        var skip = [3, 271, 67][i]
+        var k = List[Int32]()
+        var v = List[Int64]()
+        var present = List[Bool]()
+        for r in range(skip + n):
+            var row = r - skip
+            k.append(Int32(row & 1))
+            var which = (row // 2 + i) & 3
+            v.append((Int64(which) << 40) | 3)
+            present.append(row % 11 != 0)
+        keys.append(Series("k", Column[Int32](k^)).slice(skip, n))
+        values.append(Series("v", Column[Int64](v^, present)).slice(skip, n))
+    var frame = DataFrame(
+        [Series._from_chunks(keys), Series._from_chunks(values)]
+    )
+    var query = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").n_unique().alias("all"),
+                col("v").n_unique(ignore_nulls=True).alias("valid"),
+                col("v").sum().alias("net"),
+                col("k").len().alias("rows"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu")
+    for group in range(2):
+        assert_equal(expected.item(group, "all").int64(), Int64(5))
+        assert_equal(expected.item(group, "valid").int64(), Int64(4))
+    for _ in range(3):
+        var observation = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observation
+        assert_true(execute_distinct(query)[0].equals(expected))
+        assert_equal(observation[].completed_launches.load(), Int64(2))
+        assert_equal(observation[].upload_bytes.load(), Int64(0))

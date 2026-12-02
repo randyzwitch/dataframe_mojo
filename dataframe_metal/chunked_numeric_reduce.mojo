@@ -19,8 +19,10 @@ from .accelerator.gpu.chunked_numeric import (
     FIELD_NULLABLE,
     FIELD_SUM,
     chunked_numeric_partials,
+    chunked_numeric_pair,
 )
 from .accelerator.gpu.erased_input import numeric_views, single_native_span
+from .accelerator.gpu.fragment_descriptor import pair_words
 from .accelerator.gpu.group_hash import HASH_CAPACITY
 from .accelerator.gpu.group_state import initialize_group_states
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
@@ -275,36 +277,104 @@ def _scan(
             )
             scope.record_launches(1)
             var base = 0
-            for segment in segments:
+            for index in range(0, len(segments), 2):
+                ref segment = segments[index]
                 ref key = segment[0]
                 ref a = segment[bindings[0]]
                 ref b = segment[bindings[1]]
                 ref c = segment[bindings[2]]
                 ref d = segment[bindings[3]]
-                ctx.enqueue_function[chunked_numeric_partials](
-                    key.values,
-                    key.bits,
-                    a.values,
-                    b.values,
-                    c.values,
-                    d.values,
-                    a.bits,
-                    b.bits,
-                    c.bits,
-                    d.bits,
-                    _descriptor(key, 0),
-                    _descriptor(a, flags[0]),
-                    _descriptor(b, flags[1]),
-                    _descriptor(c, flags[2]),
-                    _descriptor(d, flags[3]),
-                    UInt32(base),
-                    UInt32(key.rows),
-                    UInt32(layout.capacity),
-                    UInt32(layout.fields),
-                    scratch,
-                    grid_dim=(key.rows + 255) // 256,
-                    block_dim=256,
-                )
+                if index + 1 < len(segments):
+                    ref next_segment = segments[index + 1]
+                    ref next_key = next_segment[0]
+                    ref next_a = next_segment[bindings[0]]
+                    ref next_b = next_segment[bindings[1]]
+                    ref next_c = next_segment[bindings[2]]
+                    ref next_d = next_segment[bindings[3]]
+                    # Each view retains a full 32-bit validity offset. Only
+                    # dtype, optionality and aggregate flags use five bits.
+                    var view_flags = UInt64(0)
+                    for j in range(5):
+                        var binding = 0 if j == 0 else bindings[j - 1]
+                        var ops = UInt64(0) if j == 0 else flags[j - 1]
+                        view_flags |= (
+                            _descriptor(segment[binding], ops) & 31
+                        ) << UInt64(j * 5)
+                        view_flags |= (
+                            _descriptor(next_segment[binding], ops) & 31
+                        ) << UInt64((j + 5) * 5)
+                    ctx.enqueue_function[chunked_numeric_pair](
+                        key.values,
+                        key.bits,
+                        a.values,
+                        b.values,
+                        c.values,
+                        d.values,
+                        a.bits,
+                        b.bits,
+                        c.bits,
+                        d.bits,
+                        next_key.values,
+                        next_key.bits,
+                        next_a.values,
+                        next_b.values,
+                        next_c.values,
+                        next_d.values,
+                        next_a.bits,
+                        next_b.bits,
+                        next_c.bits,
+                        next_d.bits,
+                        pair_words(
+                            UInt32(key.bit_offset), UInt32(next_key.bit_offset)
+                        ),
+                        pair_words(
+                            UInt32(a.bit_offset), UInt32(next_a.bit_offset)
+                        ),
+                        pair_words(
+                            UInt32(b.bit_offset), UInt32(next_b.bit_offset)
+                        ),
+                        pair_words(
+                            UInt32(c.bit_offset), UInt32(next_c.bit_offset)
+                        ),
+                        pair_words(
+                            UInt32(d.bit_offset), UInt32(next_d.bit_offset)
+                        ),
+                        view_flags,
+                        UInt32(base),
+                        pair_words(UInt32(key.rows), UInt32(next_key.rows)),
+                        pair_words(
+                            UInt32(layout.capacity), UInt32(layout.fields)
+                        ),
+                        scratch,
+                        grid_dim=(key.rows + next_key.rows + 255) // 256,
+                        block_dim=256,
+                    )
+                    base += next_key.rows
+                else:
+                    ctx.enqueue_function[chunked_numeric_partials](
+                        key.values,
+                        key.bits,
+                        a.values,
+                        b.values,
+                        c.values,
+                        d.values,
+                        a.bits,
+                        b.bits,
+                        c.bits,
+                        d.bits,
+                        _descriptor(key, 0),
+                        _descriptor(a, flags[0]),
+                        _descriptor(b, flags[1]),
+                        _descriptor(c, flags[2]),
+                        _descriptor(d, flags[3]),
+                        UInt32(base),
+                        UInt32(key.rows),
+                        UInt32(layout.capacity),
+                        UInt32(layout.fields),
+                        scratch,
+                        grid_dim=(key.rows + 255) // 256,
+                        block_dim=256,
+                    )
                 scope.record_launches(1)
                 base += key.rows
             if not shared_output:
