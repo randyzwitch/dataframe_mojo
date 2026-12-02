@@ -320,6 +320,8 @@ def execute_ordered(
                     scope.synchronize()
                 except:
                     pass
+                # The error drain must keep the same budget as the normal wait.
+                _ = reservation^
                 raise error^
             timings.kernel_ns += Int(perf_counter_ns()) - started
             # Keep the reservation until the kernels using it are done.
