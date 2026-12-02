@@ -133,6 +133,9 @@ from .expr import (
     ROLLING_KURTOSIS,
     ROLLING_RANK,
     ROLLING_RANK_BY,
+    ROLLING_CORR,
+    ROLLING_COV,
+    rolling_pair_float32,
     rolling_options,
     is_fixed_rolling,
     EWM,
@@ -467,6 +470,10 @@ def op_name(op: Int) -> String:
         return "rolling_kurtosis"
     if op == ROLLING_RANK:
         return "rolling_rank"
+    if op == ROLLING_CORR:
+        return "rolling_corr"
+    if op == ROLLING_COV:
+        return "rolling_cov"
     if op == ROLLING_RANK_BY:
         return "rolling_rank_by"
     if op == IS_UNIQUE:
@@ -702,6 +709,19 @@ def _weighted_rolling_type(
         # A rolling sum, min or max of Float16 stays Float16 (computed in
         # Float64 and rounded once); interpolated windows give Float64.
         return DataType.FLOAT16
+    return DataType.FLOAT64
+
+
+def _rolling_pair_type(node: Node, input: DataType) raises -> DataType:
+    """The type of a rolling correlation or covariance of the struct of
+    its two inputs (see `rolling_pair_float32`)."""
+    var fields = input.field_dtypes()
+    if len(fields) != 2 or not _numeric(fields[0]) or not _numeric(fields[1]):
+        raise Error(op_name(node.op) + " requires two numeric expressions")
+    if node.min_count < 0:
+        raise Error("ddof must be nonnegative")
+    if rolling_pair_float32(fields[0], fields[1]):
+        return DataType.FLOAT32
     return DataType.FLOAT64
 
 
@@ -2220,6 +2240,8 @@ def _bind(
                 dtype = DataType.FLOAT64
             elif node.op == ROLLING_QUANTILE:
                 dtype = _rolling_quantile_type(node, input)
+            elif node.op == ROLLING_CORR or node.op == ROLLING_COV:
+                dtype = _rolling_pair_type(node, input)
             elif node.op == ROLLING_RANK:
                 _check_rolling_rank(node, input)
                 dtype = _rolling_rank_type(node)
@@ -2260,6 +2282,8 @@ def _bind(
                 or node.op == ROLLING_SKEW
                 or node.op == ROLLING_KURTOSIS
                 or node.op == ROLLING_RANK
+                or node.op == ROLLING_CORR
+                or node.op == ROLLING_COV
             ):
                 if node.integer < 1:
                     raise Error("window_size must be at least 1")
