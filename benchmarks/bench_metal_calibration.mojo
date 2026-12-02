@@ -6,9 +6,11 @@ at 50M, 75M and 100M rows. Progress/errors go to stderr via the runtime;
 stdout contains only capture records for scripts/metal_calibration.py.
 """
 from std.sys import argv
+from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col
-from dataframe_metal.calibration_capture import capture
-from dataframe_metal.calibration import calibration_status
+from dataframe_metal.calibration_capture import _check, capture
+from dataframe_metal.calibration import calibration_status, identity_json
+from dataframe_metal.metal import MetalRuntime
 from dataframe.json.value import json_quote
 
 
@@ -321,8 +323,130 @@ def audit(sizes: List[Int]) raises:
                     )
 
 
+def _measure(
+    plan: LazyFrame, expected: DataFrame, engine: String, repetitions: Int
+) raises:
+    if engine not in ["cpu", "materialized", "metal", "auto"]:
+        raise Error("Unknown timing engine")
+    for rep in range(repetitions):
+        var start = Int(perf_counter_ns())
+        var result: DataFrame
+        if engine == "metal":
+            result = plan.collect(accelerator=MetalRuntime())
+        elif engine == "auto":
+            result = plan.collect(engine="auto")
+        else:
+            result = plan.collect(engine="cpu", streaming=engine == "cpu")
+        var elapsed = Int(perf_counter_ns()) - start
+        _check(result, expected)
+        print(
+            '{"rep":'
+            + String(rep)
+            + ',"verified":true,"ns":'
+            + String(elapsed)
+            + "}"
+        )
+
+
+def _profile(
+    plan: LazyFrame, expected: DataFrame, engine: String, repetitions: Int
+) raises:
+    if engine not in ["auto", "metal"]:
+        raise Error("Unknown profiling engine")
+    for rep in range(repetitions):
+        var result = plan.profile(engine="auto") if engine == "auto" else (
+            plan.profile(accelerator=MetalRuntime())
+        )
+        _check(result[0], expected)
+        ref profile = result[1]
+        var operators = List[String]()
+        for row in range(profile.height()):
+            var launches = profile.item(row, "gpu_launches").int64()
+            var completed = profile.item(row, "gpu_completed_launches").int64()
+            var device = profile.item(row, "result_device").string()
+            var status = profile.item(row, "device_status").string()
+            if launches != completed or (
+                device == "metal" and (completed == 0 or status != "completed")
+            ):
+                raise Error(
+                    "Incomplete GPU execution in Metal calibration audit"
+                )
+            operators.append(
+                '{"operator":'
+                + json_quote(profile.item(row, "operator").string())
+                + ',"executor":'
+                + json_quote(profile.item(row, "executor").string())
+                + ',"device":'
+                + json_quote(device)
+                + ',"status":'
+                + json_quote(status)
+                + ',"reason":'
+                + json_quote(profile.item(row, "fallback_reason").string())
+                + ',"launches":'
+                + String(launches)
+                + ',"completed":'
+                + String(completed)
+                + "}"
+            )
+        print(
+            '{"rep":'
+            + String(rep)
+            + ',"verified":true,"operators":['
+            + String(",").join(operators)
+            + "]}"
+        )
+
+
 def main() raises:
     var args = argv()
+    if len(args) > 1 and String(args[1]) in ["capture", "measure", "profile"]:
+        var command = String(args[1])
+        if len(args) != (7 if command == "capture" else 8):
+            raise Error(
+                "Expected capture ROWS NULLS CHUNKS MODE REPS or "
+                "measure|profile ROWS NULLS CHUNKS MODE REPS ENGINE"
+            )
+        var rows = Int(String(args[2]))
+        var nulls = Int(String(args[3]))
+        var chunks = Int(String(args[4]))
+        var mode = Int(String(args[5]))
+        var repetitions = Int(String(args[6]))
+        if (
+            rows < 32
+            or rows > 100_000_000
+            or nulls < 0
+            or nulls > 1
+            or chunks not in [1, 8]
+            or mode < 0
+            or mode >= 11
+            or repetitions < (3 if command == "capture" else 1)
+        ):
+            raise Error("Invalid single-case Metal calibration arguments")
+        var frame = _chunks(_table(rows, Bool(nulls)), chunks)
+        var plan = _query(frame, mode)
+        var expected = _reference(rows, Bool(nulls), mode)
+        if command == "capture":
+            print(
+                capture(plan, expected, repetitions, Bool((mode + chunks) % 2))
+            )
+        else:
+            var engine = String(args[7])
+            if command == "measure":
+                try:
+                    _measure(plan, expected, engine, repetitions)
+                except error:
+                    if engine != "materialized":
+                        raise error^
+                    print(
+                        '{"materialized_error":'
+                        + json_quote(String(error))
+                        + "}"
+                    )
+            else:
+                _profile(plan, expected, engine, repetitions)
+            # Hardware and power introspection runs after all timed collects.
+            print('{"identity":' + identity_json() + "}")
+        return
     if len(args) > 1 and String(args[1]) == "audit":
         var sizes = List[Int]()
         for i in range(2, len(args)):
