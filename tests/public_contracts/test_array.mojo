@@ -17,6 +17,7 @@ from dataframe import (
     ListColumn,
     Series,
     col,
+    concat_list,
     concat,
     export_arrow,
     import_arrow,
@@ -357,3 +358,172 @@ def test_array_round_trips_through_arrow_ipc_and_parquet() raises:
         assert_true(back.column("a").dtype() == dtype)
         assert_true(back.column("a").equals(frame.column("a")))
         _assert_ints(back.column("a").get(1).list(), [4, NA, 6])
+
+
+def _sorted_frame() raises -> DataFrame:
+    """[3, 1, 2], [null, 5, 4], null, [null, null, null] as array[i64, 3]."""
+    var child = Series(
+        "item",
+        Column[Int64](
+            [3, 1, 2, 0, 5, 4, 9, 9, 9, 0, 0, 0],
+            [
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                False,
+                False,
+            ],
+        ),
+    )
+    var lists = Series(
+        "a", ListColumn([0, 3, 6, 9, 12], child^, [UInt8(0b1011)])
+    )
+    return DataFrame([lists.cast(DataType.array(DataType.INT64, 3))])
+
+
+def test_arr_sort_reverse_shift_keep_the_array_type() raises:
+    # Expected rows from polars 2.1.0 on the same column.
+    var frame = _sorted_frame()
+    var dtype = DataType.array(DataType.INT64, 3)
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                col("a").arr().sort().alias("sort"),
+                col("a")
+                .arr()
+                .sort(descending=True, nulls_last=True)
+                .alias("desc"),
+                col("a").arr().reverse().alias("rev"),
+                col("a").arr().shift(1).alias("sh"),
+                col("a").arr().shift(-2).alias("sh2"),
+                col("a").arr().shift(5).alias("sh5"),
+                col("a").arr().sort().arr().sum().alias("sum"),
+            ],
+            lazy,
+        )
+        for name in ["sort", "desc", "rev", "sh", "sh2", "sh5"]:
+            assert_true(out.column(name).dtype() == dtype, name)
+            assert_true(out.column(name).get(2).is_null(), name)
+            _assert_ints(out.column(name).get(3).list(), [NA, NA, NA])
+        _assert_ints(out.column("sort").get(0).list(), [1, 2, 3])
+        _assert_ints(out.column("sort").get(1).list(), [NA, 4, 5])
+        _assert_ints(out.column("desc").get(0).list(), [3, 2, 1])
+        _assert_ints(out.column("desc").get(1).list(), [5, 4, NA])
+        _assert_ints(out.column("rev").get(0).list(), [2, 1, 3])
+        _assert_ints(out.column("rev").get(1).list(), [4, 5, NA])
+        _assert_ints(out.column("sh").get(0).list(), [NA, 3, 1])
+        _assert_ints(out.column("sh").get(1).list(), [NA, NA, 5])
+        _assert_ints(out.column("sh2").get(0).list(), [2, NA, NA])
+        _assert_ints(out.column("sh2").get(1).list(), [4, NA, NA])
+        _assert_ints(out.column("sh5").get(0).list(), [NA, NA, NA])
+        _assert_ints(out.column("sum"), [6, 9, NA, 0])
+
+
+def test_arr_join_ignore_nulls() raises:
+    # ["b", "a"], ["c", null], null, [null, null] as array[str, 2].
+    var child = Series(
+        "item",
+        Column[String](
+            ["b", "a", "c", "", "x", "y", "", ""],
+            [True, True, True, False, True, True, False, False],
+        ),
+    )
+    var strings = Series(
+        "s", ListColumn([0, 2, 4, 6, 8], child^, [UInt8(0b1011)])
+    )
+    var frame = DataFrame(
+        [
+            strings.cast(DataType.array(DataType.STRING, 2)),
+            strings.renamed("l"),
+        ]
+    )
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                col("s").arr().join("-").alias("skip"),
+                col("s").arr().join("-", ignore_nulls=False).alias("keep"),
+                col("l").list().join("-", ignore_nulls=False).alias("list"),
+            ],
+            lazy,
+        )
+        # polars 2.1.0: ['b-a', 'c', None, ''] and ['b-a', None, None,
+        # None], the same for list.join.
+        assert_equal(out.item(0, "skip").string(), "b-a")
+        assert_equal(out.item(1, "skip").string(), "c")
+        assert_true(out.item(2, "skip").is_null())
+        assert_equal(out.item(3, "skip").string(), "")
+        for name in ["keep", "list"]:
+            assert_equal(out.item(0, name).string(), "b-a")
+            assert_true(out.item(1, name).is_null())
+            assert_true(out.item(2, name).is_null())
+            assert_true(out.item(3, name).is_null())
+
+
+def test_concat_list_takes_arrays_as_elements() raises:
+    # Polars 2.1.0: an array operand is one element per row, so the result
+    # is a list of arrays; a null array is a null element, while a null
+    # list operand still makes the row null.
+    var dtype = DataType.array(DataType.INT64, 2)
+    var a = Series(
+        "a",
+        ListColumn(
+            [0, 2, 4, 6],
+            Series(
+                "item",
+                Column[Int64](
+                    [1, 2, 3, 0, 0, 0], [True, True, True, False, False, False]
+                ),
+            ),
+            [UInt8(0b011)],
+        ),
+    ).cast(dtype)
+    var b = Series(
+        "b",
+        ListColumn(
+            [0, 2, 4, 6],
+            Series("item", Column[Int64]([5, 6, 0, 0, 7, 8])),
+            [UInt8(0b101)],
+        ),
+    ).cast(dtype)
+    var frame = DataFrame([a^, b^, Series("x", Column[Int64]([1, 2, 3]))])
+    var nested = DataType.list(dtype)
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                concat_list([col("a"), col("b")]).alias("ab"),
+                concat_list([col("a")]).alias("one"),
+                concat_list([concat_list([col("b")]), col("a")]).alias("la"),
+            ],
+            lazy,
+        )
+        for name in ["ab", "one", "la"]:
+            assert_true(out.column(name).dtype() == nested, name)
+        var ab = out.column("ab")
+        assert_equal(len(ab.get(0).list()), 2)
+        _assert_ints(ab.get(0).list().get(0).list(), [1, 2])
+        _assert_ints(ab.get(0).list().get(1).list(), [5, 6])
+        _assert_ints(ab.get(1).list().get(0).list(), [3, NA])
+        assert_true(ab.get(1).list().get(1).is_null())
+        assert_true(ab.get(2).list().get(0).is_null())
+        _assert_ints(ab.get(2).list().get(1).list(), [7, 8])
+        var one = out.column("one")
+        _assert_ints(one.get(0).list().get(0).list(), [1, 2])
+        assert_equal(len(one.get(2).list()), 1)
+        assert_true(one.get(2).list().get(0).is_null())
+        var la = out.column("la")
+        _assert_ints(la.get(0).list().get(0).list(), [5, 6])
+        _assert_ints(la.get(0).list().get(1).list(), [1, 2])
+        assert_true(la.get(1).list().get(0).is_null())
+        _assert_ints(la.get(1).list().get(1).list(), [3, NA])
+    with assert_raises(contains="common type"):
+        _ = frame.select_exprs([concat_list([col("a"), col("x")])])

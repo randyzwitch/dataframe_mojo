@@ -110,8 +110,14 @@ Expressions on array (fixed-size list) columns: every valid row holds the same n
 - `def count_matches(self, item: Expr) -> Expr`
   How many elements equal the row's value of item, as UInt32.
 - `def count_matches(self, value: String) -> Expr`
-- `def join(self, separator: String) -> Expr`
-  Join a string array's elements, skipping null elements.
+- `def join(self, separator: String, ignore_nulls: Bool = True) -> Expr`
+  Join a string array's elements, skipping null elements; with ignore_nulls=False a null element makes the row null.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr`
+  Sort each array's elements, keeping the array type. NaN is the largest value; nulls go first unless nulls_last.
+- `def reverse(self) -> Expr`
+  Each array's elements in reverse order, keeping the array type.
+- `def shift(self, n: Int = Int(1)) -> Expr`
+  Move each array's elements n positions later (earlier when n is negative), keeping the array type; vacated positions are null.
 - `def sum(self) -> Expr`
   The sum of each array's valid elements (0 when none is valid), widened as Expr.sum widens.
 - `def min(self) -> Expr`
@@ -1851,8 +1857,8 @@ Expressions on list columns. A null list gives a null result.
   Whether an integer list holds the value.
 - `def contains(self, value: String) -> Expr`
   Whether a string list holds the value.
-- `def join(self, separator: String) -> Expr`
-  Join a string list's elements, skipping null elements.
+- `def join(self, separator: String, ignore_nulls: Bool = True) -> Expr`
+  Join a string list's elements, skipping null elements; with ignore_nulls=False a null element makes the row null.
 - `def sum(self) -> Expr`
 - `def min(self) -> Expr`
 - `def max(self) -> Expr`

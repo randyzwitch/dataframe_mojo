@@ -533,6 +533,11 @@ comptime ARR_TO_LIST = 336
 # A list's rows as an array of width `integer`; a valid row of another
 # length is an error.
 comptime LIST_TO_ARRAY = 337
+# The list in `left`, the result of an operation on the rows of the array in
+# `right`, as an array of that array's width again. Only operations that keep
+# every row's length use it, so it is a retag; `right` is read for its type
+# and never evaluated.
+comptime ARR_FROM_LIST = 338
 
 # Row-wise reductions across expressions (#221): sum_horizontal and the
 # rest. HORIZONTAL's left is its one input, or a tree of HORIZONTAL_ARGS
@@ -822,6 +827,7 @@ def is_nested_op(op: Int) -> Bool:
         or op == STR_EXTRACT_GROUPS
         or op == ARR_TO_LIST
         or op == LIST_TO_ARRAY
+        or op == ARR_FROM_LIST
     )
 
 
@@ -4256,9 +4262,12 @@ struct ListNamespace(Copyable):
         """Whether a float list holds the value."""
         return self._op(LIST_CONTAINS, floating=value, min_count=2)
 
-    def join(self, separator: String) -> Expr:
-        """Join a string list's elements, skipping null elements."""
-        return self._op(LIST_JOIN, text=separator)
+    def join(self, separator: String, ignore_nulls: Bool = True) -> Expr:
+        """Join a string list's elements, skipping null elements; with
+        ignore_nulls=False a null element makes the row null."""
+        return self._op(
+            LIST_JOIN, text=separator, integer=Int64(not ignore_nulls)
+        )
 
     def sum(self) -> Expr:
         return self._op(LIST_SUM)
@@ -4736,9 +4745,34 @@ struct ArrNamespace(Copyable):
     def count_matches(self, value: String) -> Expr:
         return self._list().count_matches(value)
 
-    def join(self, separator: String) -> Expr:
-        """Join a string array's elements, skipping null elements."""
-        return self._list().join(separator)
+    def join(self, separator: String, ignore_nulls: Bool = True) -> Expr:
+        """Join a string array's elements, skipping null elements; with
+        ignore_nulls=False a null element makes the row null."""
+        return self._list().join(separator, ignore_nulls)
+
+    def _as_array(self, lists: Expr) -> Expr:
+        # lists keeps every row's length, so it is still an array of the
+        # source's width.
+        var nodes = lists._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, self._expr._nodes, offset)
+        nodes.append(_node(ARR_FROM_LIST, offset - 1, len(nodes) - 1))
+        return Expr(nodes^, lists._name)
+
+    def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr:
+        """Sort each array's elements, keeping the array type. NaN is the
+        largest value; nulls go first unless nulls_last."""
+        return self._as_array(self._list().sort(descending, nulls_last))
+
+    def reverse(self) -> Expr:
+        """Each array's elements in reverse order, keeping the array
+        type."""
+        return self._as_array(self._list().reverse())
+
+    def shift(self, n: Int = 1) -> Expr:
+        """Move each array's elements n positions later (earlier when n is
+        negative), keeping the array type; vacated positions are null."""
+        return self._as_array(self._list().shift(n))
 
     def sum(self) -> Expr:
         """The sum of each array's valid elements (0 when none is valid),
