@@ -259,6 +259,8 @@ from .expr import (
     ARR_TO_LIST,
     LIST_TO_ARRAY,
     ARR_FROM_LIST,
+    LIST_PRODUCT,
+    VECTOR_FOLD,
     EXPR_EXPLODE,
     LIST_EVAL_AGG,
     LIST_EVAL_FILTER,
@@ -311,6 +313,7 @@ from .decimal import (
 )
 from .promotion import promoted_operands
 from dataframe.kernels.list_reductions import list_match_check
+from dataframe.kernels.list_vector import vector_fold_dtype
 from dataframe.kernels.list_transforms import (
     list_concat_inner,
     list_diff_inner,
@@ -2651,6 +2654,45 @@ def _bind(
                             + String(width)
                         )
                 dtype = input.physical()
+            elif node.op == LIST_PRODUCT:
+                if node.right < 0 or node.right >= i:
+                    raise Error("Invalid arr.dot input")
+                var other = types[node.right]
+                if not input.is_list() or not other.is_list():
+                    raise Error("arr.dot needs two array expressions")
+                # Each side reaches the product through ARR_TO_LIST, whose
+                # input carries the width.
+                var widths = List[Int]()
+                for side in [node.left, node.right]:
+                    if nodes[side].op == ARR_TO_LIST:
+                        widths.append(types[nodes[side].left].width())
+                if len(widths) == 2 and widths[0] != widths[1]:
+                    raise Error(
+                        "arr.dot needs arrays of the same width, found "
+                        + String(widths[0])
+                        + " and "
+                        + String(widths[1])
+                    )
+                var inner = list_concat_inner(input.inner(), other.inner())
+                if inner.is_categorical() or not (
+                    inner.is_integer() or inner.is_float()
+                ):
+                    raise Error(
+                        "arr.dot needs integer or float arrays, found "
+                        + types[nodes[node.left].left].name()
+                        + " and "
+                        + types[nodes[node.right].left].name()
+                    )
+                dtype = DataType.list(inner)
+            elif node.op == VECTOR_FOLD:
+                if node.right < 0 or node.right >= i:
+                    raise Error("Invalid vector function input")
+                dtype = vector_fold_dtype(
+                    input,
+                    types[node.right],
+                    Int(node.integer),
+                    node.min_count == 1,
+                )
             elif node.op == ARR_FROM_LIST:
                 if node.right < 0 or node.right >= i:
                     raise Error("Invalid array expression input")

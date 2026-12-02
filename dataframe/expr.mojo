@@ -538,6 +538,16 @@ comptime LIST_TO_ARRAY = 337
 # every row's length use it, so it is a retag; `right` is read for its type
 # and never evaluated.
 comptime ARR_FROM_LIST = 338
+# The pairwise product of the elements of the lists in `left` and `right`,
+# in their common element type; both lists of a row must be equally long.
+comptime LIST_PRODUCT = 339
+# A float value from two equally long vectors (lists or arrays) per row:
+# integer is the kind below, min_count 1 the array_* family (both operands
+# arrays of one width, a float element type).
+comptime VECTOR_FOLD = 390
+comptime VECTOR_INNER_PRODUCT = 0
+comptime VECTOR_COSINE_SIMILARITY = 1
+comptime VECTOR_DISTANCE = 2
 
 # Row-wise reductions across expressions (#221): sum_horizontal and the
 # rest. HORIZONTAL's left is its one input, or a tree of HORIZONTAL_ARGS
@@ -828,6 +838,8 @@ def is_nested_op(op: Int) -> Bool:
         or op == ARR_TO_LIST
         or op == LIST_TO_ARRAY
         or op == ARR_FROM_LIST
+        or op == LIST_PRODUCT
+        or op == VECTOR_FOLD
     )
 
 
@@ -4611,6 +4623,64 @@ def decode_nodes(text: String) raises -> List[Node]:
     return nodes^
 
 
+def _vector_fold(left: Expr, right: Expr, kind: Int, arrays: Bool) -> Expr:
+    var nodes = left._nodes.copy()
+    var offset = len(nodes)
+    _append_shifted(nodes, right._nodes, offset)
+    nodes.append(
+        _node(
+            VECTOR_FOLD,
+            offset - 1,
+            len(nodes) - 1,
+            integer=Int64(kind),
+            min_count=1 if arrays else 0,
+        )
+    )
+    return Expr(nodes^, left._name)
+
+
+def array_inner_product(left: Expr, right: Expr) -> Expr:
+    """The sum of the pairwise products of two arrays of the same width,
+    per row. The elements are computed as Float64 when either side holds
+    Float64, else as Float32 (one side must hold floats; cast integer
+    arrays first). Different widths raise when the expression is bound,
+    and a null element in a row raises; a null array gives null."""
+    return _vector_fold(left, right, VECTOR_INNER_PRODUCT, True)
+
+
+def array_cosine_similarity(left: Expr, right: Expr) -> Expr:
+    """The cosine of the angle between two arrays of the same width, per
+    row: their inner product over the product of their lengths, clamped
+    to [-1, 1]. A zero, infinite or NaN vector has no direction and gives
+    NaN. Types, nulls and errors as array_inner_product."""
+    return _vector_fold(left, right, VECTOR_COSINE_SIMILARITY, True)
+
+
+def array_distance(left: Expr, right: Expr) -> Expr:
+    """The Euclidean distance between two arrays of the same width, per
+    row. Types, nulls and errors as array_inner_product."""
+    return _vector_fold(left, right, VECTOR_DISTANCE, True)
+
+
+def list_inner_product(left: Expr, right: Expr) -> Expr:
+    """array_inner_product over lists (or arrays) of any numeric elements:
+    integer and decimal elements are computed as Float64. The two lists of
+    a row must be equally long or it raises; empty lists give 0."""
+    return _vector_fold(left, right, VECTOR_INNER_PRODUCT, False)
+
+
+def list_cosine_similarity(left: Expr, right: Expr) -> Expr:
+    """array_cosine_similarity over lists, as list_inner_product; empty
+    lists give null."""
+    return _vector_fold(left, right, VECTOR_COSINE_SIMILARITY, False)
+
+
+def list_distance(left: Expr, right: Expr) -> Expr:
+    """array_distance over lists, as list_inner_product; empty lists give
+    0."""
+    return _vector_fold(left, right, VECTOR_DISTANCE, False)
+
+
 def concat_list(exprs: List[Expr]) raises -> Expr:
     """One list per row: the elements of every expression's list, in order.
     A non-list expression adds its value as one element, and any null list
@@ -4758,6 +4828,19 @@ struct ArrNamespace(Copyable):
         _append_shifted(nodes, self._expr._nodes, offset)
         nodes.append(_node(ARR_FROM_LIST, offset - 1, len(nodes) - 1))
         return Expr(nodes^, lists._name)
+
+    def dot(self, other: Expr) -> Expr:
+        """The dot product of each row's array with other's array of the
+        same width: the sum of the pairwise products, computed in the
+        arrays' common element type and summed as `sum` sums (Int64 for
+        smaller integers). A pair with a null element adds nothing; a null
+        array on either side gives null. Integer or float elements only.
+        A one-row other is a query vector for every row."""
+        var nodes = self._as_list()._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, ArrNamespace(other.copy())._as_list()._nodes, offset)
+        nodes.append(_node(LIST_PRODUCT, offset - 1, len(nodes) - 1))
+        return ListNamespace(Expr(nodes^, self._expr._name)).sum()
 
     def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr:
         """Sort each array's elements, keeping the array type. NaN is the

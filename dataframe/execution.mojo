@@ -141,6 +141,8 @@ from .expr import (
     is_list_set,
     LIST_EVAL,
     ARR_FROM_LIST,
+    LIST_PRODUCT,
+    VECTOR_FOLD,
     STRUCT_PACK,
     STRUCT_FIELD,
     node_children,
@@ -158,6 +160,7 @@ from dataframe.kernels.list import nested_op
 from dataframe.kernels.list_transforms import list_concat
 from dataframe.kernels.list_reductions import list_match
 from dataframe.kernels.list_sets import list_set
+from dataframe.kernels.list_vector import list_product, vector_fold
 from dataframe.list_eval import list_eval
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.kernels.cast import cast_series
@@ -724,6 +727,28 @@ def _eval[
         return list_match(left, item, node.op)
     if node.op == ARR_FROM_LIST:
         return left.with_dtype(bound.dtypes[index])
+    if node.op == LIST_PRODUCT or node.op == VECTOR_FOLD:
+        var right = _eval[width](
+            bound,
+            columns,
+            aggregates,
+            node.right,
+            offset,
+            length,
+            grouped,
+            mask,
+        )
+        if node.op == LIST_PRODUCT:
+            return list_product(
+                left, right, bound.dtypes[index].inner(), "arr.dot"
+            )
+        return vector_fold(
+            left,
+            right,
+            Int(node.integer),
+            node.min_count == 1,
+            bound.dtypes[index],
+        )
     if is_nested_op(node.op):
         var value = nested_op(
             node, left, bound.dtypes[node.left], bound._regex(index)
