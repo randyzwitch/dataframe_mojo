@@ -7,6 +7,7 @@ from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Expr, Series, col, lit
 from tests.support.coverage_generators import offset_layout, chunk_layout
 from tests.support.coverage_compare import assert_float, assert_value
+from tests.support.group_strategy_reference import ScopedEnvironment
 from tests.support.window_reference import (
     WindowCells,
     cumulative,
@@ -525,6 +526,96 @@ def test_coordinate_interpolation_follows_axis_order() raises:
         ]
     )
     assert_true(isnan(tied.select(expr).item(1, "y").float64()))
+
+
+def test_coordinate_interpolation_takes_tied_coordinates_in_row_order() raises:
+    # Rows sharing a coordinate keep their row order (a stable sort): a null
+    # between two valid rows at one coordinate is NaN, a null before the
+    # first or after the last valid row stays null, and a null after the
+    # last valid row of a coordinate takes that row's value (distance 0 to
+    # the next coordinate). Answers are Polars 2.0's (#1603).
+    var all_tied = DataFrame(
+        [
+            Series(
+                "y",
+                Column[Int64](
+                    [0, 1, 0, 3, 0], [False, True, False, True, False]
+                ),
+            ),
+            Series("x", Column[Int64]([0, 0, 0, 0, 0])),
+        ]
+    )
+    var descending = DataFrame(
+        [
+            Series(
+                "y",
+                Column[Int64](
+                    [1, 0, 3, 0, 5], [True, False, True, False, True]
+                ),
+            ),
+            Series("x", Column[Int64]([2, 2, 2, 1, 1])),
+        ]
+    )
+    var expr = col("y").interpolate_by(col("x"))
+    # Several morsels: coordinates fall by one every three rows, so the
+    # sort reverses the triples and keeps each triple's rows in order.
+    var n = 120_000
+    var axis = List[Int64](capacity=n)
+    var a = List[Int64](capacity=n)
+    var a_valid = List[Bool](capacity=n)
+    var b_valid = List[Bool](capacity=n)
+    for i in range(n):
+        axis.append(Int64((n - 1 - i) // 3))
+        a.append(Int64(i))
+        a_valid.append(i % 3 != 1)
+        b_valid.append(i % 3 == 0)
+    var large = DataFrame(
+        [
+            Series("axis", Column[Int64](axis^)),
+            Series("a", Column[Int64](a.copy(), a_valid^)),
+            Series("b", Column[Int64](a^, b_valid^)),
+        ]
+    )
+    var large_exprs: List[Expr] = [
+        col("a").interpolate_by(col("axis")),
+        col("b").interpolate_by(col("axis")),
+    ]
+    for threads in ["1", "8"]:
+        var workers = ScopedEnvironment("DATAFRAME_THREADS", threads)
+        for actual in [
+            all_tied.select(expr),
+            all_tied.lazy().select(expr).collect(),
+        ]:
+            assert_true(actual.item(0, "y").is_null())
+            assert_equal(actual.item(1, "y").float64(), 1.0)
+            assert_true(isnan(actual.item(2, "y").float64()))
+            assert_equal(actual.item(3, "y").float64(), 3.0)
+            assert_true(actual.item(4, "y").is_null())
+        for actual in [
+            descending.select(expr),
+            descending.lazy().select(expr).collect(),
+        ]:
+            assert_equal(actual.item(0, "y").float64(), 1.0)
+            assert_true(isnan(actual.item(1, "y").float64()))
+            assert_equal(actual.item(2, "y").float64(), 3.0)
+            assert_true(actual.item(3, "y").is_null())
+            assert_equal(actual.item(4, "y").float64(), 5.0)
+        for actual in [
+            large.select_exprs(large_exprs),
+            large.lazy().select_exprs(large_exprs).collect(),
+        ]:
+            var a_out = actual.column("a")
+            var b_out = actual.column("b")
+            for i in range(n):
+                if i % 3 == 1:
+                    assert_true(isnan(a_out.get(i).float64()))
+                else:
+                    assert_equal(a_out.get(i).float64(), Float64(i))
+                if i == 1 or i == 2:
+                    assert_true(b_out.get(i).is_null())
+                else:
+                    assert_equal(b_out.get(i).float64(), Float64(3 * (i // 3)))
+        _ = workers^
 
 
 def test_interpolation_rounds_distance_times_slope_then_adds() raises:

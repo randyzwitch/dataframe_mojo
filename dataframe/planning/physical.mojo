@@ -546,7 +546,11 @@ def plan_cost_order_joins(
                     ((1 << g.end) - 1) & ~((1 << g.right_from) - 1),
                 )
             )
-        # Every relation of a shared name joins another of it on that name.
+        # Every relation of a shared name joins another of it on that name,
+        # at the first join that sees it on both sides. Any other join of
+        # two holders keeps both columns (the right one suffixed) or drops
+        # one holder's column for a key of another name, and the name no
+        # longer means one value.
         var unique = True
         for c in twins.keys():
             var holders = 1 << provider[c]
@@ -555,14 +559,17 @@ def plan_cost_order_joins(
             var linked = 0
             for j in range(len(joins)):
                 ref join = self._nodes[joins[j].node]
-                if join.how != JOIN_INNER:
-                    continue
+                var paired = False
                 for i in range(len(join.names)):
                     if join.names[i] == c and join.right_keys[i] == c:
-                        var l = join_masks[j][0] & holders
-                        var r = join_masks[j][1] & holders
-                        if l != 0 and r != 0:
-                            linked |= l | r
+                        paired = True
+                var l = join_masks[j][0] & holders
+                var r = join_masks[j][1] & holders
+                if l != 0 and r != 0:
+                    if paired and join.how == JOIN_INNER:
+                        linked |= l | r
+                    else:
+                        unique = False
             unique = unique and linked == holders
         if not unique:
             continue
@@ -779,8 +786,11 @@ def plan_cost_order_joins(
         if same:
             continue
         # Build the chosen tree. `node_of` is each tree entry's plan
-        # node; `renamed` maps each key a join dropped to the key it
-        # matched.
+        # node; `renamed` maps each relation's column a join dropped as
+        # its right key to the name of the key it matched
+        # (`_renamed_to`). A shared name can mean a dropped column in one
+        # relation and a kept one in another, so it is never renamed
+        # by name alone.
         var entries = len(tree.mask)
         var node_of = List[Int](length=entries, fill=-1)
         for r in range(n):
@@ -804,12 +814,20 @@ def plan_cost_order_joins(
                 join.left = node_of[left]
                 join.right = node_of[right]
                 for i in range(len(join.names)):
-                    while join.names[i] in renamed:
-                        join.names[i] = renamed[join.names[i]]
+                    var holder = _holder(
+                        provider, twins, join.names[i], tree.mask[left]
+                    )
+                    join.names[i] = _renamed_to(renamed, holder, join.names[i])
                 if ops[via].kind == OPERATOR_LEFT:
                     for i in range(len(join.names)):
                         if join.right_keys[i] != join.names[i]:
-                            renamed[join.right_keys[i]] = join.names[i]
+                            _rename_dropped(
+                                renamed,
+                                columns,
+                                tree.mask[right],
+                                join.right_keys[i],
+                                join.names[i],
+                            )
                 added.append(join^)
                 var operator_node = base + len(added) - 1
                 operator_node = _place_graph_filters(
@@ -818,6 +836,7 @@ def plan_cost_order_joins(
                     filter_masks,
                     placed,
                     renamed,
+                    provider,
                     tree.mask[e],
                     added,
                     base,
@@ -844,18 +863,18 @@ def plan_cost_order_joins(
                 )
                 if not (forward or backward):
                     continue
+                var la = edge.a if forward else edge.b
+                var rb = edge.b if forward else edge.a
                 for i in range(len(edge.a_keys)):
                     var lk = edge.a_keys[i] if forward else edge.b_keys[i]
                     var rk = edge.b_keys[i] if forward else edge.a_keys[i]
-                    while lk in renamed:
-                        lk = renamed[lk]
-                    while rk in renamed:
-                        rk = renamed[rk]
-                    left_keys.append(lk)
-                    right_keys.append(rk)
+                    left_keys.append(_renamed_to(renamed, la, lk))
+                    right_keys.append(_renamed_to(renamed, rb, rk))
             for i in range(len(right_keys)):
                 if right_keys[i] != left_keys[i]:
-                    renamed[right_keys[i]] = left_keys[i]
+                    _rename_dropped(
+                        renamed, columns, rmask, right_keys[i], left_keys[i]
+                    )
             var join = _join_node(
                 left=node_of[left],
                 right=node_of[right],
@@ -874,6 +893,7 @@ def plan_cost_order_joins(
                 filter_masks,
                 placed,
                 renamed,
+                provider,
                 tree.mask[e],
                 added,
                 base,
@@ -882,9 +902,7 @@ def plan_cost_order_joins(
             node_of[e] = current
         var keep = List[Expr]()
         for name in output:
-            var source = name
-            while source in renamed:
-                source = renamed[source]
+            var source = _renamed_to(renamed, provider.get(name, -1), name)
             keep.append(
                 col(source) if source == name else col(source).alias(name)
             )
@@ -925,12 +943,41 @@ def _holder(
     return r
 
 
+def _renamed_to(
+    renamed: Dict[String, String], relation: Int, name: String
+) -> String:
+    """The name relation `relation`'s column `name` goes by in the tree
+    built so far: the key it was matched to when a join dropped it as a
+    right key, else its own."""
+    return renamed.get(String(relation) + "/" + name, name)
+
+
+def _rename_dropped(
+    mut renamed: Dict[String, String],
+    columns: List[List[String]],
+    mask: Int,
+    dropped: String,
+    kept: String,
+):
+    """A join dropped right key `dropped`, matched to `kept`: every column
+    of the relations in `mask` (the join's right input) going by
+    `dropped`, its own or one an earlier join coalesced into it, now goes
+    by `kept`."""
+    for r in range(len(columns)):
+        if mask & (1 << r) == 0:
+            continue
+        for name in columns[r]:
+            if _renamed_to(renamed, r, name) == dropped:
+                renamed[String(r) + "/" + name] = kept
+
+
 def _place_graph_filters(
     self: QueryContext,
     filters: List[Int],
     filter_masks: List[Int],
     mut placed: List[Bool],
     renamed: Dict[String, String],
+    provider: Dict[String, Int],
     mask: Int,
     mut added: List[PlanNode],
     base: Int,
@@ -946,7 +993,9 @@ def _place_graph_filters(
         var reads = _references(self._nodes[filters[f]].exprs[0]).value().copy()
         var held = True
         for name in reads:
-            held = held and name not in renamed
+            held = held and (
+                _renamed_to(renamed, provider.get(name, -1), name) == name
+            )
         if not held:
             continue
         var filter = self._nodes[filters[f]].copy()
