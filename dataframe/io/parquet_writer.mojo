@@ -14,38 +14,6 @@ from .arrow import (
 from .native_library import _Library, _load_library, _raise_backend_error
 
 
-def _parquet_lists(frame: DataFrame) raises -> DataFrame:
-    """The frame as the Parquet backend can write it. Its Arrow 24 writer
-    rejects a null list row that spans elements (each such row leaves a gap
-    in the elements it visits), and a null fixed-size list row always spans
-    its width. So array columns go to Parquet as lists of the same elements
-    (they read back as lists), and a null list row that stores elements is
-    written as an empty one."""
-    var out = frame.copy()
-    for k in range(out.width()):
-        var column = out._columns[k].copy()
-        var dtype = column.dtype()
-        if not dtype.is_list_like():
-            continue
-        if dtype.is_array():
-            column = column.with_dtype(dtype.physical())
-        if column.null_count() > 0:
-            var whole = (
-                column.rechunk() if column.is_chunked() else column.copy()
-            )
-            var lists = whole.list_column()
-            var rows = List[Int](capacity=len(lists))
-            var spans = False
-            for i in range(len(lists)):
-                var valid = lists._valid(i)
-                spans = spans or (not valid and lists._physical_count(i) > 0)
-                rows.append(i if valid else -1)
-            if spans:
-                column = whole.take_or_null(rows)
-        out._columns[k] = column^
-    return out^
-
-
 def _validate_path(path: String) raises:
     if path == "" or "\x00" in path:
         raise Error("output path must be nonempty and contain no NUL bytes")
@@ -208,7 +176,7 @@ struct _ParquetWriter(Movable):
         self.output = _AtomicOutput(path)
         var array = ArrowArray()
         var schema = ArrowSchema()
-        export_arrow(_parquet_lists(self.schema), array, schema)
+        export_arrow(self.schema, array, schema)
         try:
             var error = 0
             var status = _open_writer(
@@ -238,7 +206,7 @@ struct _ParquetWriter(Movable):
         _check_schema(self.schema, frame)
         var array = ArrowArray()
         var schema = ArrowSchema()
-        export_arrow(_parquet_lists(frame), array, schema)
+        export_arrow(frame, array, schema)
         try:
             var error = 0
             var entry = self.write

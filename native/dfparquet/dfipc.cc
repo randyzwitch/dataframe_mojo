@@ -105,7 +105,7 @@ struct Source {
   arrow::Result<std::shared_ptr<arrow::RecordBatch>> Next() {
     if (indexed) {
       if (next == indexed->num_record_batches()) return nullptr;
-      // Arrow 24's synchronous selective reader assembles a copied body.
+      // Arrow's synchronous selective reader assembles a copied body.
       // Prebuffering just this batch's metadata selects its cached range
       // reader instead: mapped ranges stay shared, and excluded fields are
       // still skipped during decoding. Do not prefetch later batch bodies.
