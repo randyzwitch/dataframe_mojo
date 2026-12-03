@@ -14,7 +14,7 @@ from dataframe.series import Series
 from dataframe.text.parse import parse_integer, parse_float64
 from dataframe.time.temporal import parse_in, zone_of, has_offset
 from dataframe.time.timezone import TimeZone
-from dataframe.decimal import check_precision, pow10
+from dataframe.decimal import check_precision, parse_decimal, pow10
 from dataframe.text.byte_encoding import decode_bytes as _decode_row
 from dataframe.json.wire import parse_duration
 
@@ -351,84 +351,13 @@ def _number[
         return (Scalar[D](0), False)
 
 
-def _decimal_text(text: StringSpan, dtype: DataType) raises -> Int128:
-    var bytes = text.as_bytes()
-    var n = len(bytes)
-    var at = 0
-    var negative = False
-    if n > 0 and (bytes[0] == 45 or bytes[0] == 43):
-        negative = bytes[0] == 45
-        at += 1
-    var first = at
-    var digits = 0
-    var fraction = 0
-    var dot = False
-    while at < n and bytes[at] != 101 and bytes[at] != 69:
-        var byte = bytes[at]
-        if byte == 46 and not dot:
-            dot = True
-        elif byte >= 48 and byte <= 57:
-            digits += 1
-            if dot:
-                fraction += 1
-        else:
-            raise Error("Invalid JSON decimal text")
-        at += 1
-    if digits == 0:
-        raise Error("Invalid JSON decimal text")
-    var end = at
-    var exponent = 0
-    if at < n:
-        at += 1
-        var sign = 1
-        if at < n and (bytes[at] == 43 or bytes[at] == 45):
-            sign = -1 if bytes[at] == 45 else 1
-            at += 1
-        var start = at
-        while at < n:
-            if bytes[at] < 48 or bytes[at] > 57 or exponent > 10000:
-                raise Error("Invalid JSON decimal exponent")
-            exponent = exponent * 10 + Int(bytes[at]) - 48
-            at += 1
-        if at == start:
-            raise Error("Invalid JSON decimal exponent")
-        exponent *= sign
-    var keep = digits + exponent + dtype.scale() - fraction
-    var value = Int128(0)
-    var position = 0
-    var round = 0
-    var following = False
-    for i in range(first, end):
-        if bytes[i] == 46:
-            continue
-        var digit = Int(bytes[i]) - 48
-        if position < keep:
-            if value > (pow10(dtype.precision()) - 1 - Int128(digit)) // 10:
-                raise Error("JSON decimal precision overflow")
-            value = value * 10 + Int128(digit)
-        elif position == keep:
-            round = digit
-        elif digit != 0:
-            following = True
-        position += 1
-    if keep > digits and value != 0:
-        if keep - digits > dtype.precision():
-            raise Error("JSON decimal precision overflow")
-        value *= pow10(keep - digits)
-    if keep >= 0 and (
-        round > 5 or (round == 5 and (following or value % 2 != 0))
-    ):
-        value += 1
-    return check_precision(-value if negative else value, dtype)
-
-
 def _decimal_value(
     reader: JsonReader, index: Int, dtype: DataType
 ) raises -> Int128:
     var kind = reader.nodes[index].kind
     if kind == 34:
         var text = reader.string_at(reader.nodes[index].start)
-        return _decimal_text(text, dtype)
+        return parse_decimal(text, dtype)
     if not _numeric(kind):
         raise Error("JSON value is not decimal")
     var raw = reader.raw(index)
