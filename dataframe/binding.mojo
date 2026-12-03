@@ -258,6 +258,7 @@ from .expr import (
     LIST_TO_STRUCT,
     ARR_TO_LIST,
     LIST_TO_ARRAY,
+    ARR_FROM_LIST,
     EXPR_EXPLODE,
     LIST_EVAL_AGG,
     LIST_EVAL_FILTER,
@@ -2651,6 +2652,13 @@ def _bind(
                             + String(width)
                         )
                 dtype = input.physical()
+            elif node.op == ARR_FROM_LIST:
+                if node.right < 0 or node.right >= i:
+                    raise Error("Invalid array expression input")
+                var array = types[node.right]
+                if not input.is_list() or not array.is_array():
+                    raise Error("Invalid array expression input")
+                dtype = DataType.array(input.inner(), array.width())
             elif node.op == LIST_TO_ARRAY:
                 if not input.is_list():
                     raise Error(

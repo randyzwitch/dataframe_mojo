@@ -140,6 +140,7 @@ from .expr import (
     LIST_HAS,
     is_list_set,
     LIST_EVAL,
+    ARR_FROM_LIST,
     STRUCT_PACK,
     STRUCT_FIELD,
     node_children,
@@ -729,6 +730,8 @@ def _eval[
             mask,
         )
         return list_match(left, item, node.op)
+    if node.op == ARR_FROM_LIST:
+        return left.with_dtype(bound.dtypes[index])
     if is_nested_op(node.op):
         var value = nested_op(
             node, left, bound.dtypes[node.left], bound._regex(index)

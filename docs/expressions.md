@@ -1121,8 +1121,11 @@ the `.list()` methods over the array's rows, with the same result types:
 `min`, `max`, `mean`, `median`, `std`, `var`, `any`, `all`, `arg_min`,
 `arg_max`, `unique` and `n_unique` (as lists or counts), `to_struct`,
 `explode` and `to_list`. `arr().get(i)` raises when `i` is outside the width
-unless `null_on_oob=True`. The `.list()` methods raise on an array column;
-take `arr().to_list()` first.
+unless `null_on_oob=True`. `arr().sort`, `reverse` and `shift` keep the
+array type and width. `join(separator, ignore_nulls=False)` (on `.list()` too)
+gives null for a row holding a null element. In `concat_list`, an array
+operand is one element per row, so the result is a list of arrays. The
+`.list()` methods raise on an array column; take `arr().to_list()` first.
 
 `col(s).field(name)` reads one field of a struct column; rows where the
 struct itself is null are null. `DataFrame.pack_struct(name, columns)` builds

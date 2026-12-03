@@ -111,7 +111,7 @@ def nested_op(
     if node.op == LIST_CONTAINS:
         return _contains(lists, node)
     if node.op == LIST_JOIN:
-        return _join(lists, node.text)
+        return _join(lists, node.text, node.integer == 1)
     return _reduce(lists, node.op)
 
 
@@ -273,8 +273,11 @@ def _contains(lists: ListColumn, node: Node) raises -> Series:
     raise Error("list.contains needs a string or numeric list")
 
 
-def _join(lists: ListColumn, separator: String) raises -> Series:
-    """Join string elements with a separator, skipping null elements."""
+def _join(
+    lists: ListColumn, separator: String, null_poisons: Bool
+) raises -> Series:
+    """Join string elements with a separator, skipping null elements, or,
+    when null_poisons, giving a null row for a list holding one."""
     var column = lists.child().string()
     var rows = _Bytes(column)
     var delimiter = separator.as_bytes()
@@ -283,6 +286,15 @@ def _join(lists: ListColumn, separator: String) raises -> Series:
         if not lists._valid(i):
             out.append_null()
             continue
+        if null_poisons:
+            var poisoned = False
+            for r in range(lists._start(i), lists._end(i)):
+                if not column._valid(r):
+                    poisoned = True
+                    break
+            if poisoned:
+                out.append_null()
+                continue
         var first = True
         for r in range(lists._start(i), lists._end(i)):
             if not column._valid(r):
