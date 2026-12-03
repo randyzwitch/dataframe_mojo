@@ -8,7 +8,7 @@ from std.atomic import Atomic
 from max.gpu import block_idx, thread_idx
 from .multi_reduce import Bytes
 from .compound_predicate import predicate_matches
-from .group_tuple_hash import claim_tuple
+from .group_tuple_hash import claim_general_tuple
 from .group_hash import NO_GROUP
 from .group_reduce import _update_group_field, group_value
 from std.memory import bitcast
@@ -95,7 +95,9 @@ def general_grouped_partials[
     var states = scratch.unsafe_offset(layout.states_offset())
     var flags = UInt32(metadata[unsafe_offset=9])
     var row = global_idx.x
-    while row < Int(metadata[unsafe_offset=0]):
+    var window_tag = UInt32(metadata[unsafe_offset=0] >> 32)
+    var base = window_tag - 1 if window_tag else UInt32(0)
+    while row < Int(UInt32(metadata[unsafe_offset=0])):
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
             return
         if predicate_matches(
@@ -121,7 +123,7 @@ def general_grouped_partials[
             b7,
             predicate_bits,
         ):
-            var slot = claim_tuple[translated=translated_keys](
+            var slot = claim_general_tuple[translated=translated_keys](
                 metadata,
                 row,
                 k0,
@@ -134,6 +136,7 @@ def general_grouped_partials[
                 kb3,
                 table,
                 scratch,
+                layout.words(),
             )
             if slot == NO_GROUP:
                 return
@@ -143,7 +146,9 @@ def general_grouped_partials[
             _ = Atomic[UInt32].fetch_add(
                 counts.unsafe_offset(row_index), UInt32(1)
             )
-            _ = Atomic[UInt32].min(first.unsafe_offset(Int(slot)), UInt32(row))
+            _ = Atomic[UInt32].min(
+                first.unsafe_offset(Int(slot)), base + UInt32(row)
+            )
             comptime for kind in range(3):
                 comptime if (value_types & (1 << kind)) != 0:
                     var begin = 0

@@ -1,4 +1,5 @@
 """Mapped-input ownership and packed scratch for general grouped scans."""
+from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
 from std.memory import ArcPointer
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
@@ -27,7 +28,8 @@ from .accelerator.gpu.erased_input import (
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
-from .accelerator.gpu.query_scope import Scope
+from .accelerator.gpu.numeric_view import intersect_numeric_views
+from .accelerator.gpu.query_scope import Scope, checked_add, checked_mul
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.group_state import GROUP_STATE_WORDS
@@ -38,6 +40,50 @@ from .accelerator.gpu.group_general import (
     general_grouped_partials,
     resolve_general_int64,
 )
+
+
+@fieldwise_init
+struct _ScanWindow(Movable):
+    var inputs: List[NumericView]
+    var keys: List[NumericView]
+    var grid: Int
+    var metadata_start: Int
+    var metadata_words: Int
+
+
+def _group_scan_segments(
+    frame: DataFrame,
+    names: List[String],
+    scope: Scope,
+    zero_copy: Bool,
+    allow_windows: Bool,
+    empty: DeviceBuffer[DType.uint8],
+    mut owners: List[NativeColumnAny],
+) raises -> List[List[NumericView]]:
+    var columns = List[List[NumericView]]()
+    var first = List[NumericView]()
+    var segmented = False
+    for name in names:
+        var mapped = numeric_views(
+            frame,
+            name,
+            scope,
+            zero_copy
+            and (allow_windows or single_native_span(frame.column(name))),
+            empty,
+            owners,
+            coalesce=True,
+        )
+        if not mapped or (len(mapped) != 1 and not allow_windows):
+            raise Error("Metal grouped input has invalid native spans")
+        first.append(mapped[0].copy())
+        segmented |= len(mapped) > 1
+        columns.append(mapped^)
+    if segmented:
+        return intersect_numeric_views(columns, frame.height())
+    var single = List[List[NumericView]]()
+    single.append(first^)
+    return single^
 
 
 def scan_general_groups[
@@ -78,52 +124,35 @@ def scan_general_groups[
         var ctx = scope.context()
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
-        var inputs = List[NumericView]()
         ref bundle = plan.selected.bundle
         var names = bundle.inputs.copy()
         if bundle.predicate.filter_column not in names:
             names.append(bundle.predicate.filter_column.copy())
-        var predicate_input = -1
-        for name in names:
-            # Row-ticket extrema require random access to one logical buffer.
-            # Adjacent shared-owner chunks map in place; independent chunks
-            # use the existing explicit upload path with pinned ownership.
-            var mapped = numeric_views(
-                frame,
-                name,
-                scope,
-                zero_copy and single_native_span(frame.column(name)),
-                empty,
-                owners,
-                coalesce=True,
-            )
-            if len(mapped) != 1:
-                raise Error("Metal grouped input did not form one native span")
-            inputs.append(mapped[0].copy())
-            if name == bundle.predicate.filter_column:
-                predicate_input = len(inputs) - 1
-        var keys = List[NumericView]()
+        var predicate_input = names.index(bundle.predicate.filter_column)
+        var input_count = len(names)
+        var key_inputs = List[Int]()
         for name in plan.keys.names:
-            var key_input = -1
-            for i in range(len(names)):
-                if names[i] == name:
-                    key_input = i
-            if key_input >= 0:
-                keys.append(inputs[key_input].copy())
-            else:
-                var mapped = numeric_views(
-                    frame,
-                    name,
-                    scope,
-                    zero_copy and single_native_span(frame.column(name)),
-                    empty,
-                    owners,
-                    coalesce=True,
+            if name not in names:
+                names.append(name.copy())
+            key_inputs.append(names.index(name))
+        # Int64 extrema reevaluate a winning expression by its row ticket.
+        # That resolver still needs one logical input. Other aggregate states
+        # contain values or exact limbs, independent of the input lifetime.
+        var needs_resolver = False
+        for output in bundle.outputs:
+            if output.op == MIN or output.op == MAX:
+                needs_resolver |= (
+                    bundle.fields[output.field].dtype == DataType.INT64
                 )
-                if len(mapped) != 1:
-                    raise Error("Metal tuple key did not form one native span")
-                keys.append(mapped[0].copy())
-        var predicate = inputs[predicate_input].copy()
+        var segments = _group_scan_segments(
+            frame,
+            names,
+            scope,
+            zero_copy,
+            not translated_keys and not needs_resolver,
+            empty,
+            owners,
+        )
         var blocks = min(128, max(1, (frame.height() + 255) // 256))
         var layout = GroupLayout(
             capacity,
@@ -133,43 +162,70 @@ def scan_general_groups[
             GROUP_MOMENT_WORDS if moments else GROUP_STATE_WORDS,
         )
         layout.check()
-        var words = general_group_metadata(plan, inputs, keys, layout)
+        var record_words = 0
+        if len(segments) > 1:
+            record_words = checked_mul(capacity, 2 + 2 * len(key_inputs))
+        var scratch_words = checked_add(layout.words(), record_words)
+        var words = List[UInt64]()
+        var windows = List[_ScanWindow]()
+        var completed_blocks = 0
+        var base = 0
         var additional = 0
-        comptime if translated_keys:
-            additional = dictionary_map_words(mappings)
-            if additional < 0:
-                raise Error(
-                    "Dictionary tuple metadata exceeds its allocation limit"
-                )
-        comptime if moments:
-            words[9] |= UInt64(moment_mask) << 24
-        var needs_resolver = False
-        for output in bundle.outputs:
-            if output.op == MIN or output.op == MAX:
-                needs_resolver = (
-                    needs_resolver
-                    or bundle.fields[output.field].dtype == DataType.INT64
-                )
-        while len(keys) < 4:
-            keys.append(NumericView(empty.copy(), empty.copy(), 0, 0, 0, False))
-        while len(inputs) < 8:
-            inputs.append(
-                NumericView(empty.copy(), empty.copy(), 0, 0, 0, False)
-            )
+        for seg in segments:
+            var inputs = List[NumericView]()
+            var keys = List[NumericView]()
+            for i in range(input_count):
+                inputs.append(seg[i].copy())
+            for i in key_inputs:
+                keys.append(seg[i].copy())
+            var meta = general_group_metadata(plan, inputs, keys, layout)
+            var rows = seg[0].rows
+            var grid = min(blocks, (rows + 255) // 256)
+            if len(segments) > 1:
+                # A nonzero tag distinguishes the first window (base zero)
+                # from a contiguous scan that can dereference every ticket.
+                meta[0] |= UInt64(base + 1) << 32
+                meta[1] = UInt64(grid * 256)
+                if not base:
+                    _ = scope.check(
+                        checked_mul(checked_mul(len(meta), 8), len(segments))
+                    )
+            comptime if moments:
+                meta[9] |= UInt64(moment_mask) << 24
+            comptime if translated_keys:
+                additional = dictionary_map_words(mappings)
+                if additional < 0:
+                    raise Error(
+                        "Dictionary tuple metadata exceeds its allocation limit"
+                    )
+            var at = len(words)
+            var width = len(meta)
+            words.extend(meta^)
+            var dummy = NumericView(empty.copy(), empty.copy(), 0, 0, 0, False)
+            while len(keys) < 4:
+                keys.append(dummy.copy())
+            while len(inputs) < 8:
+                inputs.append(dummy.copy())
+            windows.append(_ScanWindow(inputs^, keys^, grid, at, width))
+            completed_blocks += grid
+            base += rows
+        if base != frame.height():
+            raise Error("Metal grouped windows do not cover the input")
         var entries = layout.entries()
         var state_words = entries * layout.value_words
         var count_words = capacity * layout.state_blocks()
         var resolved_values = entries * 2 if needs_resolver else 0
         var reservation = _NativeReservation(
             scope,
-            layout.words() * 4
+            checked_mul(scratch_words, 4)
             + max(1, resolved_values) * 8
             + len(words) * 8
             + additional * 16,
         )
         comptime if translated_keys:
             pack_dictionary_maps(words, mappings)
-        var scratch = ctx.enqueue_create_buffer[DType.uint32](layout.words())
+            windows[0].metadata_words = len(words)
+        var scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
         var extrema = ctx.enqueue_create_buffer[DType.int64](
             max(1, resolved_values)
         )
@@ -183,6 +239,13 @@ def scan_general_groups[
         started = Int(perf_counter_ns())
         try:
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
+            if record_words:
+                ctx.enqueue_memset(
+                    scratch.create_sub_buffer[DType.uint32](
+                        layout.words(), record_words
+                    ),
+                    UInt32(0),
+                )
             if needs_resolver:
                 ctx.enqueue_memset(extrema, Int64(0))
             ctx.enqueue_function[
@@ -214,40 +277,48 @@ def scan_general_groups[
                         WITH_EXTREMA,
                         translated_keys=translated_keys,
                     ]
-                    ctx.enqueue_function[kernel](
-                        inputs[0].values,
-                        inputs[1].values,
-                        inputs[2].values,
-                        inputs[3].values,
-                        inputs[4].values,
-                        inputs[5].values,
-                        inputs[6].values,
-                        inputs[7].values,
-                        inputs[0].bits,
-                        inputs[1].bits,
-                        inputs[2].bits,
-                        inputs[3].bits,
-                        inputs[4].bits,
-                        inputs[5].bits,
-                        inputs[6].bits,
-                        inputs[7].bits,
-                        predicate.values,
-                        predicate.bits,
-                        keys[0].values,
-                        keys[1].values,
-                        keys[2].values,
-                        keys[3].values,
-                        keys[0].bits,
-                        keys[1].bits,
-                        keys[2].bits,
-                        keys[3].bits,
-                        metadata,
-                        scratch,
-                        grid_dim=blocks,
-                        block_dim=256,
-                    )
-                    scope.record_launches(1)
+                    for window in windows:
+                        ref inputs = window.inputs
+                        ref keys = window.keys
+                        ref predicate = inputs[predicate_input]
+                        ctx.enqueue_function[kernel](
+                            inputs[0].values,
+                            inputs[1].values,
+                            inputs[2].values,
+                            inputs[3].values,
+                            inputs[4].values,
+                            inputs[5].values,
+                            inputs[6].values,
+                            inputs[7].values,
+                            inputs[0].bits,
+                            inputs[1].bits,
+                            inputs[2].bits,
+                            inputs[3].bits,
+                            inputs[4].bits,
+                            inputs[5].bits,
+                            inputs[6].bits,
+                            inputs[7].bits,
+                            predicate.values,
+                            predicate.bits,
+                            keys[0].values,
+                            keys[1].values,
+                            keys[2].values,
+                            keys[3].values,
+                            keys[0].bits,
+                            keys[1].bits,
+                            keys[2].bits,
+                            keys[3].bits,
+                            metadata.create_sub_buffer[DType.uint64](
+                                window.metadata_start, window.metadata_words
+                            ),
+                            scratch,
+                            grid_dim=window.grid,
+                            block_dim=256,
+                        )
+                        scope.record_launches(1)
             if needs_resolver:
+                ref inputs = windows[0].inputs
+                ref predicate = inputs[predicate_input]
                 ctx.enqueue_function[
                     resolve_general_int64[
                         cases, simple_cases, global_state, moments
@@ -315,9 +386,7 @@ def scan_general_groups[
                 sp^,
                 xp^,
                 cp^,
-                inputs^,
-                keys^,
-                predicate^,
+                windows^,
                 owners^,
                 reservation^,
             )
@@ -336,9 +405,7 @@ def scan_general_groups[
         )
         _ = (
             words^,
-            inputs^,
-            keys^,
-            predicate^,
+            windows^,
             owners^,
             reservation^,
         )
@@ -349,7 +416,7 @@ def scan_general_groups[
             )
         if cp[1] & GROUP_CAPACITY_FAULT:
             raise Error(GROUP_CAPACITY_RETRY)
-        if cp[0] > UInt32(capacity // 2) or cp[2] != UInt32(blocks):
+        if cp[0] > UInt32(capacity // 2) or cp[2] != UInt32(completed_blocks):
             raise Error("Metal general grouped kernel did not complete")
         if needs_resolver and cp[3] != UInt32((entries + 255) // 256):
             raise Error(
