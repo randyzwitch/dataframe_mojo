@@ -2377,6 +2377,14 @@ def cast_series(
     input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
 ) raises -> Series:
     """Convert every valid, observed row; others become null."""
+    if (
+        input.dtype() == DataType.NULL
+        and target != DataType.NULL
+        and not target.is_categorical()
+    ):
+        # A column of the null type holds no values: it is all null in
+        # any other type, nested and temporal ones included.
+        return Series.full_null(input.name(), target, len(input))
     if input.dtype().is_list_like() and target.is_list_like():
         return cast_list_like(input, target, strict, mask)
     if input.dtype().is_nested() or target.is_nested():
