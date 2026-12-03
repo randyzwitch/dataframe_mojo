@@ -144,10 +144,10 @@ def add_total(
 
 
 def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
-    """The unscaled decimal for plain decimal text at dtype.scale().
+    """The unscaled decimal for decimal text at dtype.scale().
 
-    The text is an optional sign, digits, and an optional point with more
-    digits. Digits past the scale round half to even, as every other cast
+    The text is an optional sign, digits, an optional point with more digits,
+    and an optional exponent ("1.5e-3"), which shifts the point first. Digits past the scale round half to even, as every other cast
     that drops decimal digits does (#342), so "1.250" at scale 2 is 1.25
     and "0.125" is 0.12. The digits past the scale only decide the rounding:
     the first one is compared with 5 and the rest only matter when they are
@@ -181,6 +181,8 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
             fraction = 0
             i += 1
             continue
+        if byte == 101 or byte == 69:
+            return _parse_exponent_decimal(text, dtype)
         if byte < 48 or byte > 57:
             raise Error("invalid decimal value '" + String(text) + "'")
         var digit = Int(byte - 48)
@@ -190,10 +192,8 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
             if value != 0 or digit != 0:
                 integral += 1
                 if integral > integral_room:
-                    raise Error(
-                        "value exceeds decimal precision "
-                        + String(dtype.precision())
-                    )
+                    # Too long as written, but a negative exponent may follow.
+                    return _parse_exponent_decimal(text, dtype)
         elif fraction < scale:
             fraction += 1
         else:
@@ -206,6 +206,20 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
     if digits == 0:
         raise Error("invalid decimal value '" + String(text) + "'")
     value *= pow10(scale - max(fraction, 0))
+    return _round_parsed(value, negative, first_dropped, later_nonzero, dtype)
+
+
+@always_inline
+def _round_parsed(
+    magnitude: Int128,
+    negative: Bool,
+    first_dropped: Int,
+    later_nonzero: Bool,
+    dtype: DataType,
+) raises -> Int128:
+    """Round parsed digits half to even by the digits past the scale: the
+    first of them, and whether any later one is nonzero."""
+    var value = magnitude
     if first_dropped > 5 or (
         first_dropped == 5 and (later_nonzero or value % 2 == 1)
     ):
@@ -213,6 +227,78 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
     if negative:
         value = -value
     return check_precision(value, dtype)
+
+
+@no_inline
+def _parse_exponent_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
+    """`parse_decimal` for text that may have an exponent. The exponent comes
+    last but decides which digits are kept, so it is read first."""
+    var bytes = text.as_bytes()
+    var start = 1 if bytes[0] == 45 or bytes[0] == 43 else 0
+    var point = -1
+    var end = start
+    while end < len(bytes) and bytes[end] != 101 and bytes[end] != 69:
+        if bytes[end] == 46 and point < 0:
+            point = end
+        end += 1
+    if point < 0:
+        point = end
+    var exponent = 0
+    if end < len(bytes):
+        var i = end + 1
+        var shrinks = i < len(bytes) and bytes[i] == 45
+        if i < len(bytes) and (bytes[i] == 45 or bytes[i] == 43):
+            i += 1
+        if i == len(bytes):
+            raise Error("invalid decimal value '" + String(text) + "'")
+        while i < len(bytes):
+            if bytes[i] < 48 or bytes[i] > 57:
+                raise Error("invalid decimal value '" + String(text) + "'")
+            # Larger exponents already move every digit out of range.
+            if exponent < 1_000_000_000_000:
+                exponent = exponent * 10 + Int(bytes[i] - 48)
+            i += 1
+        if shrinks:
+            exponent = -exponent
+    # The next digit's power of ten in the unscaled value; negative once past
+    # the scale.
+    var place = point - start - 1 + exponent + dtype.scale()
+    var value = Int128(0)
+    var digits = 0
+    var first_dropped = 0
+    var later_nonzero = False
+    for i in range(start, end):
+        if i == point:
+            continue
+        if bytes[i] < 48 or bytes[i] > 57:
+            raise Error("invalid decimal value '" + String(text) + "'")
+        var digit = Int(bytes[i] - 48)
+        digits += 1
+        if place >= 0:
+            # A leading digit at or above the precision is out of range, so
+            # the value stays below 10^precision, inside Int128.
+            if value == 0 and digit != 0 and place >= dtype.precision():
+                raise Error(
+                    "value exceeds decimal precision "
+                    + String(dtype.precision())
+                )
+            value = value * 10 + Int128(digit)
+        elif place == -1:
+            first_dropped = digit
+        elif digit != 0:
+            later_nonzero = True
+        place -= 1
+    if digits == 0:
+        raise Error("invalid decimal value '" + String(text) + "'")
+    if value != 0:
+        value *= pow10(place + 1)
+    return _round_parsed(
+        value,
+        negative=bytes[0] == 45,
+        first_dropped=first_dropped,
+        later_nonzero=later_nonzero,
+        dtype=dtype,
+    )
 
 
 def format_decimal(value: Int128, scale: Int) -> String:
