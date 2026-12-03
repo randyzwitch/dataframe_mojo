@@ -14,7 +14,13 @@ from .distinct_properties import cardinality_key
 from .distinct_reduce import execute_planned_distinct
 from .distinct_segments import segmented_classes
 from .group_properties import sample_group_tuples
-from .ordered_plan import OrderedPlan, ordered_key, plan_ordered
+from .mixed_ordered_plan import (
+    MixedNumeric,
+    MixedOrderedPlan,
+    mixed_ordered_key,
+    plan_mixed_ordered,
+)
+from .ordered_plan import ordered_key, plan_ordered
 from .ordered_reduce import execute_planned_ordered
 from .selection_segments import segmented_selection
 
@@ -22,7 +28,7 @@ from .selection_segments import segmented_selection
 @fieldwise_init
 struct DictionarySelection(Copyable, Movable):
     var input: DictionaryKeyInput
-    var ordered: Optional[OrderedPlan]
+    var ordered: Optional[MixedOrderedPlan]
     var distinct: Optional[DistinctPlan]
 
     def identity(self) raises -> String:
@@ -38,9 +44,12 @@ struct DictionarySelection(Copyable, Movable):
             )
             names = plan.keys.value().names.copy()
         else:
-            ref plan = self.ordered.value()
+            ref combined = self.ordered.value()
+            ref plan = combined.ordered
             retained = segmented_selection[True](plan, frame)
-            key = ordered_key(plan)
+            key = mixed_ordered_key(
+                combined
+            ) if combined.numeric.fields else ordered_key(plan)
             names = plan.keys.value().names.copy()
         key += ":dictionary_labels:v1"
         if retained:
@@ -106,7 +115,14 @@ def plan_dictionary_selection(
     else:
         var plan = plan_ordered(input.lowered)
         if plan:
-            return DictionarySelection(input^, plan^, None)
+            return DictionarySelection(
+                input^,
+                Optional(MixedOrderedPlan(plan.take(), MixedNumeric())),
+                None,
+            )
+        var mixed = plan_mixed_ordered(input.lowered)
+        if mixed:
+            return DictionarySelection(input^, mixed^, None)
     return None
 
 
@@ -124,11 +140,13 @@ def execute_dictionary_selection(
             zero_copy,
             plan.input.mappings,
         )
+    ref combined = plan.ordered.value()
     return execute_planned_ordered[translated_keys=True](
         region,
-        plan.ordered.value(),
+        combined.ordered,
         frame,
         original,
         zero_copy,
         plan.input.mappings,
+        numeric=combined.numeric,
     )

@@ -338,7 +338,55 @@ def test_metal_dictionary_retained_windows_public_group_terminal() raises:
             col("wide").n_unique().alias("dw"),
         ]
     )
-    for query in [ordered, distinct]:
+    var mixed = grouped.agg(
+        [
+            col("v").sum(min_count=2).alias("net"),
+            col("v").first().alias("first"),
+            col("v").count().alias("valid"),
+            col("v").arg_min().alias("rank"),
+        ]
+    )
+    var mixed_plan = plan_dictionary_selection(mixed)
+    assert_true(
+        mixed_plan.value().identity().startswith("mixed_ordered_numeric:v1:")
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "k",
+                Column[String](
+                    ["γ", "β", "", "", "β"], [True, True, False, True, True]
+                ),
+            ),
+            Series(
+                "j",
+                Column[String](
+                    ["y", "x", "x", "", "y"], [True, True, True, False, True]
+                ),
+            ),
+            Series(
+                "net",
+                Column[Int32](
+                    [3, 0, 0, 0, 0], [True, False, False, False, False]
+                ),
+            ),
+            Series(
+                "first",
+                Column[Int32](
+                    [4, 0, 7, 0, 3], [True, False, True, False, True]
+                ),
+            ),
+            Series("valid", Column[Int64]([3, 1, 1, 0, 1])),
+            Series(
+                "rank",
+                Column[UInt32](
+                    [2, 1, 0, 0, 0], [True, True, True, False, True]
+                ),
+            ),
+        ]
+    )
+    _verify(mixed, expected)
+    for query in [ordered, distinct, mixed]:
         var match = plan_dictionary_selection(query)
         assert_true(
             ":retained_dictionary_windows:v1" in match.value().identity()
