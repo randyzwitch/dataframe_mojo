@@ -40,8 +40,12 @@ def execute_chunked_distinct(
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         var columns = List[List[NumericView]]()
-        ref key = plan.keys.value().names[0]
         ref field = plan.fields[0]
+        var key = (
+            plan.keys.value()
+            .names[0]
+            .copy() if plan.keys else field.column.copy()
+        )
         columns.append(
             numeric_views(frame, key, scope, True, empty, owners, coalesce=True)
         )
@@ -81,10 +85,13 @@ def execute_chunked_distinct(
             field.column,
             aggregate_stride=aggregate_stride,
             available=available,
+            keyed=Bool(plan.keys),
         )
         var groups = sizes[0]
         var values = sizes[1]
-        var record_words = 3 + Int(field.dtype == DataType.INT64)
+        var record_words = 3 + Int(
+            field.dtype == DataType.INT64 or field.dtype == DataType.FLOAT64
+        )
         timings.upload_ns += Int(perf_counter_ns()) - started
 
         for attempt in range(3):
@@ -140,7 +147,8 @@ def execute_chunked_distinct(
                             k.bits,
                             v.values,
                             v.bits,
-                            distinct_descriptor(k),
+                            distinct_descriptor(k) if plan.keys else UInt64(1)
+                            << 63,
                             distinct_descriptor(v),
                             UInt32(base),
                             UInt32(k.rows),

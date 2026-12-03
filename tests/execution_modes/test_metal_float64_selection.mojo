@@ -1,0 +1,184 @@
+"""Binary64 selection and equality across independently owned, sliced inputs."""
+# contract-group: execution.backends
+from std.memory import bitcast
+from std.testing import assert_equal, assert_true
+from dataframe import Column, DataFrame, DataType, Expr, Series, col
+from dataframe_metal.accelerator.gpu.distinct_value import distinct_canonical
+from dataframe_metal.accelerator.gpu.ordered_value import ordered_better
+from tests.support.metal_outcomes import require_metal
+
+
+def test_float64_selection_codes_keep_nan_zero_subnormal_and_both_words() raises:
+    var raw: List[UInt64] = [
+        0xFFF0_0000_0000_0000,
+        0x8000_0000_0000_0001,
+        0x8000_0000_0000_0000,
+        0,
+        1,
+        0x3FF0_0000_0000_0000,
+        0x3FF0_0000_0000_0001,
+        0x4000_0000_0000_0000,
+        0x7FF0_0000_0000_0000,
+        0x7FF0_0000_0000_0011,
+        0xFFF8_0000_0000_0077,
+    ]
+    for i in range(len(raw)):
+        for j in range(len(raw)):
+            var equal = (
+                i == j or (2 <= i <= 3 and 2 <= j <= 3) or (i >= 9 and j >= 9)
+            )
+            assert_equal(
+                distinct_canonical(raw[i], 4) == distinct_canonical(raw[j], 4),
+                equal,
+            )
+            for early in [False, True]:
+                for minimum in [False, True]:
+                    var expected = early if equal else (
+                        False if i
+                        >= 9 else (
+                            True if j >= 9 else (i < j if minimum else i > j)
+                        )
+                    )
+                    assert_equal(
+                        ordered_better(
+                            raw[i],
+                            UInt32(0 if early else 2),
+                            raw[j],
+                            1,
+                            4,
+                            minimum,
+                        ),
+                        expected,
+                    )
+
+
+def _chunks[
+    D: DType
+](
+    name: String, data: List[Scalar[D]], valid: List[Bool], cut: Int
+) raises -> Series:
+    var chunks = List[Series]()
+    for part in range(2):
+        var start = 0 if part == 0 else cut
+        var end = cut if part == 0 else len(data)
+        var padding = 3 + part
+        var values = List[Scalar[D]](length=padding, fill=0)
+        var bits = List[Bool](length=padding, fill=False)
+        for i in range(start, end):
+            values.append(data[i])
+            bits.append(valid[i])
+        var column = Column[Scalar[D]](values^, bits)
+        chunks.append(Series(name.copy(), column.slice(padding, end - start)))
+    return Series._from_chunks(chunks)
+
+
+def _same(actual: DataFrame, expected: DataFrame) raises:
+    assert_equal(actual.columns(), expected.columns())
+    assert_equal(actual.height(), expected.height())
+    for name in actual.columns():
+        var a = actual.column(name)
+        var b = expected.column(name)
+        assert_equal(a.dtype(), b.dtype())
+        if a.dtype() != DataType.FLOAT64:
+            assert_true(a.equals(b))
+            continue
+        for row in range(actual.height()):
+            var x = actual.item(row, name)
+            var y = expected.item(row, name)
+            assert_equal(x.is_null(), y.is_null())
+            if not x.is_null():
+                assert_equal(
+                    bitcast[DType.uint64](x.float64()),
+                    bitcast[DType.uint64](y.float64()),
+                )
+
+
+# requires: metal
+def test_metal_float64_selection_preserves_winners_and_classes() raises:
+    var runtime = require_metal()
+    var words: List[UInt64] = [
+        0x7FF0_0000_0000_0011,
+        0x8000_0000_0000_0000,
+        0x3FF0_0000_0000_0001,
+        0,
+        0,
+        0xFFF8_0000_0000_0077,
+        0x3FF0_0000_0000_0000,
+        0x7FF0_0000_0000_0000,
+        0x8000_0000_0000_0001,
+        0,
+        0xFFF0_0000_0000_0000,
+        1,
+        1,
+        0x8000_0000_0000_0000,
+        0x3FF0_0000_0000_0000,
+    ]
+    var values = List[Float64]()
+    for v in words:
+        values.append(bitcast[DType.float64](v))
+    var keys: List[Int32] = [3, 1, 4, 2, 1, 3, 4, 5, 5, 1, 5, 5, 5, 1, 4]
+    var valid = List[Bool](length=len(keys), fill=True)
+    valid[3] = False
+    valid[9] = False
+    var kvalid = List[Bool](length=len(keys), fill=True)
+    kvalid[7] = False
+    kvalid[10] = False
+    var frame = DataFrame(
+        [
+            _chunks[DType.int32]("k", keys, kvalid, 8),
+            _chunks[DType.float64]("f", values, valid, 5),
+        ]
+    )
+    for f in [frame.copy(), frame.rechunk()]:
+        for grouped in [False, True]:
+            for shape in range(3):
+                var outs = List[Expr]()
+                if shape == 0:
+                    outs.extend(
+                        [
+                            col("f").min().alias("lo"),
+                            col("f").max().alias("hi"),
+                            col("f").arg_min().alias("imin"),
+                            col("f").arg_max().alias("imax"),
+                        ]
+                    )
+                elif shape == 1:
+                    outs.extend(
+                        [
+                            col("f").first().alias("start"),
+                            col("f").last().alias("end"),
+                            col("f").drop_nulls().first().alias("nonnull"),
+                            col("f").drop_nulls().arg_min().alias("imin"),
+                        ]
+                    )
+                else:
+                    outs.extend(
+                        [
+                            col("f").n_unique().alias("count"),
+                            col("f").drop_nulls().n_unique().alias("valid"),
+                        ]
+                    )
+                var q = (
+                    f.lazy()
+                    .group_by("k", maintain_order=True)
+                    .agg(outs) if grouped else f.lazy()
+                    .select_exprs(outs)
+                )
+                var cpu = q.collect(engine="cpu")
+                _same(q.collect(accelerator=runtime), cpu)
+                var prof = q.profile(accelerator=runtime)
+                _same(prof[0], cpu)
+                var completed = Int64(0)
+                for i in range(prof[1].height()):
+                    var launched = prof[1].item(i, "gpu_launches").int64()
+                    assert_equal(
+                        launched,
+                        prof[1].item(i, "gpu_completed_launches").int64(),
+                    )
+                    if launched:
+                        assert_equal(
+                            prof[1].item(i, "result_device").string(),
+                            String("metal"),
+                        )
+                    completed += launched
+                assert_true(completed > 0)

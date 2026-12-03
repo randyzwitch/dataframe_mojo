@@ -1,0 +1,174 @@
+"""Native segmented row selection across ordered fields, including binary64."""
+from std.time import perf_counter_ns
+from dataframe import DataFrame, DataType
+from dataframe.expr import ARG_MIN, ARG_MAX
+from .accelerator.faults import data_fault
+from .accelerator.gpu.erased_input import numeric_views, single_native_span
+from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
+from .accelerator.gpu.selection_segments import selection_segment
+from .accelerator.gpu.query_scope import Scope
+from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
+from .distinct_metadata import distinct_descriptor
+from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
+from .group_properties import sample_group_tuples
+from .ordered_finish import finish_ordered
+from .ordered_plan import OrderedPlan
+from .ordered_segments import _finish_tickets
+
+
+def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
+    if plan.predicate.clauses or frame.height() == 0:
+        return False
+    if plan.keys and (
+        len(plan.keys.value().names) != 1
+        or plan.keys.value().dtypes[0] != DataType.INT32
+    ):
+        return False
+    var has_float64 = False
+    for field in plan.fields:
+        has_float64 = has_float64 or field.dtype == DataType.FLOAT64
+    if not has_float64:
+        return False
+    var names = plan.inputs.copy()
+    if plan.keys:
+        names.append(plan.keys.value().names[0].copy())
+    for name in names:
+        var source = frame.column(name)
+        if source.is_chunked() and not single_native_span(source):
+            return True
+    return False
+
+
+def execute_selection_segments(
+    plan: OrderedPlan,
+    frame: DataFrame,
+    scope: Scope,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+) raises -> DataFrame:
+    var started = Int(perf_counter_ns())
+    var ctx = scope.context()
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var owners = List[NativeColumnAny]()
+    var columns = List[List[NumericView]]()
+    var names = plan.inputs.copy()
+    var key = 0
+    var capacity = 1
+    if plan.keys:
+        ref name = plan.keys.value().names[0]
+        if name not in names:
+            names.append(name.copy())
+        key = names.index(name)
+        capacity = sample_group_tuples(
+            frame, plan.keys.value().names
+        ).capacity()
+    for name in names:
+        columns.append(
+            numeric_views(
+                frame, name, scope, zero_copy, empty, owners, coalesce=True
+            )
+        )
+    var segments = intersect_numeric_views(columns, frame.height())
+    var fields = len(plan.fields)
+    var slots = List[Int]()
+    for field in plan.fields:
+        slots.append(names.index(field.column))
+    var ranks = List[Bool](length=fields, fill=False)
+    for output in plan.outputs:
+        if output.op == ARG_MIN or output.op == ARG_MAX:
+            ranks[output.field] = True
+    timings.upload_ns += Int(perf_counter_ns()) - started
+    for attempt in range(2):
+        if attempt:
+            capacity = GENERAL_TABLE_LIMIT
+        started = Int(perf_counter_ns())
+        var output_words = capacity * fields * 8
+        var state_words = output_words + capacity * fields * 2
+        var reservation = _NativeReservation(
+            scope, 4 * (capacity * 2 + state_words + 6)
+        )
+        var table = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var first_gpu = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var states = ctx.enqueue_create_buffer[DType.uint32](state_words)
+        var control_gpu = ctx.enqueue_create_buffer[DType.uint32](6)
+        var first = List[UInt32](length=capacity, fill=0)
+        var state = List[UInt32](length=output_words, fill=0)
+        var control = List[UInt32](length=6, fill=0)
+        var expected = List[UInt32](length=4, fill=0)
+        try:
+            ctx.enqueue_memset(table, UInt32(0))
+            ctx.enqueue_memset(first_gpu, UInt32(0))
+            ctx.enqueue_memset(states, UInt32(0))
+            ctx.enqueue_memset(control_gpu, UInt32(0))
+            comptime for phase in range(4):
+                for field in range(fields):
+                    ref definition = plan.fields[field]
+                    if (
+                        phase == 0
+                        or (phase < 3 and Bool(definition.operations & 12))
+                        or (phase == 3 and ranks[field])
+                    ):
+                        var base = 0
+                        for seg in segments:
+                            ref k = seg[key]
+                            ref v = seg[slots[field]]
+                            ctx.enqueue_function[selection_segment[phase]](
+                                k.values,
+                                k.bits,
+                                v.values,
+                                v.bits,
+                                UInt32(k.bit_offset),
+                                distinct_descriptor(v),
+                                UInt32(base),
+                                UInt32(v.rows),
+                                UInt32(
+                                    1 + Int(k.nullable)
+                                ) if plan.keys else UInt32(0),
+                                UInt32(capacity),
+                                UInt32(fields),
+                                UInt32(field),
+                                definition.operations
+                                | UInt32(definition.drop_nulls) << 4,
+                                table,
+                                first_gpu,
+                                states,
+                                control_gpu,
+                                grid_dim=(v.rows + 255) // 256,
+                                block_dim=256,
+                            )
+                            expected[phase] += 1
+                            scope.record_launches(1)
+                            base += v.rows
+            ctx.enqueue_copy(first.unsafe_ptr(), first_gpu)
+            ctx.enqueue_copy(
+                state.unsafe_ptr(),
+                states.create_sub_buffer[DType.uint32](0, output_words),
+            )
+            ctx.enqueue_copy(control.unsafe_ptr(), control_gpu)
+            scope.synchronize()
+            scope.record_download(4 * (capacity + output_words + 6))
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (first^, state^, control^, owners^, segments^, reservation^)
+            raise error^
+        _ = reservation^
+        timings.kernel_ns += Int(perf_counter_ns()) - started
+        if control[1] & GROUP_CAPACITY_FAULT:
+            if capacity == GENERAL_TABLE_LIMIT:
+                raise data_fault("ordered reduction exceeded65536groups")
+            continue
+        for phase in range(4):
+            if control[2 + phase] != expected[phase]:
+                raise Error("Metal segmented selection did not complete")
+        _ = (owners^, segments^)
+        started = Int(perf_counter_ns())
+        _finish_tickets(first, state, fields)
+        var result = finish_ordered(plan, frame, first, state)
+        timings.finish_ns += Int(perf_counter_ns()) - started
+        scope.mark_success()
+        return result^
+    raise Error("Metal segmented selection retry was not completed")

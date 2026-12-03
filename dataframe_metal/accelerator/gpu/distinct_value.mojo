@@ -5,6 +5,13 @@ from .group_hash import _key_hash
 
 @always_inline
 def distinct_canonical(raw: UInt64, tag: UInt32) -> UInt64:
+    if tag == 4:
+        var magnitude = raw & UInt64(0x7FFF_FFFF_FFFF_FFFF)
+        if magnitude == 0:
+            return UInt64(0)
+        if magnitude > UInt64(0x7FF0_0000_0000_0000):
+            return UInt64(0x7FF8_0000_0000_0000)
+        return raw
     var kind = tag & 3
     if kind == 2:
         var bits = UInt32(raw)

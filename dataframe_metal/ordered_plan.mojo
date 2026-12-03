@@ -2,7 +2,16 @@
 from std.memory import bitcast
 from dataframe import DataFrame, DataType, LazyFrame
 from dataframe.binding import bind
-from dataframe.expr import COL, FIRST, LAST, ARG_MIN, ARG_MAX, DROP_NULLS
+from dataframe.expr import (
+    COL,
+    FIRST,
+    LAST,
+    ARG_MIN,
+    ARG_MAX,
+    DROP_NULLS,
+    MIN,
+    MAX,
+)
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT, AGG
 from .group_keys import GroupKeys, compile_group_keys
 from .predicate_program import (
@@ -43,12 +52,16 @@ def ordered_tag(dtype: DataType) -> Int:
         == DataType.INT32 else 1 if dtype
         == DataType.INT64 else 2 if dtype
         == DataType.FLOAT32 else 3 if dtype
-        == DataType.BOOL else -1
+        == DataType.BOOL else 4 if dtype
+        == DataType.FLOAT64 else -1
     )
 
 
 def ordered_side(op: Int) -> Int:
-    return 0 if op == FIRST else 1 if op == LAST else 2 if op == ARG_MIN else 3
+    return (
+        0 if op == FIRST else 1 if op == LAST else 2 if op == ARG_MIN
+        or op == MIN else 3
+    )
 
 
 def plan_ordered(region: LazyFrame) raises -> Optional[OrderedPlan]:
@@ -70,6 +83,8 @@ def plan_ordered(region: LazyFrame) raises -> Optional[OrderedPlan]:
     var fields = List[OrderedField]()
     var outputs = List[OrderedOutput]()
     var names = List[String]()
+    var has_extrema = False
+    var has_float64 = False
     for expression in root.exprs:
         var size = len(expression._nodes)
         if size != 2 and size != 3:
@@ -79,7 +94,7 @@ def plan_ordered(region: LazyFrame) raises -> Optional[OrderedPlan]:
         if (
             value.op != COL
             or value.text not in frame.columns()
-            or aggregate.op not in [FIRST, LAST, ARG_MIN, ARG_MAX]
+            or aggregate.op not in [FIRST, LAST, ARG_MIN, ARG_MAX, MIN, MAX]
             or aggregate.left != size - 2
             or aggregate.right >= 0
             or aggregate.extra >= 0
@@ -101,6 +116,8 @@ def plan_ordered(region: LazyFrame) raises -> Optional[OrderedPlan]:
             ):
                 return None
         var dtype = frame.column(value.text).dtype()
+        has_extrema = has_extrema or aggregate.op == MIN or aggregate.op == MAX
+        has_float64 = has_float64 or dtype == DataType.FLOAT64
         if ordered_tag(dtype) < 0:
             return None
         try:
@@ -124,7 +141,8 @@ def plan_ordered(region: LazyFrame) raises -> Optional[OrderedPlan]:
         outputs.append(
             OrderedOutput(expression._name.copy(), field, aggregate.op)
         )
-    if not outputs:
+    # Existing standalone narrow MIN/MAX retain their specialized reducers.
+    if not outputs or (has_extrema and not has_float64):
         return None
     from .predicate_program import PredicateClause
 

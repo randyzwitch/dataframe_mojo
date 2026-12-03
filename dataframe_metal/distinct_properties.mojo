@@ -45,6 +45,8 @@ def cardinality_key(plan: DistinctPlan, frame: DataFrame) raises -> String:
             if present:
                 if definition.dtype == DataType.INT64:
                     bits = bitcast[DType.uint64](value.int64())
+                elif definition.dtype == DataType.FLOAT64:
+                    bits = bitcast[DType.uint64](value.float64())
                 elif definition.dtype == DataType.INT32:
                     bits = UInt64(bitcast[DType.uint32](value.int32()))
                 elif definition.dtype == DataType.FLOAT32:

@@ -4,6 +4,7 @@ from std.ffi import external_call
 from std.memory import Pointer
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
+from .selection_segments import segmented_selection, execute_selection_segments
 from .ordered_plan import plan_ordered
 from .ordered_segments import (
     segmented_ordered_supported,
@@ -66,6 +67,13 @@ def execute_ordered(
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
+        if segmented_selection(plan, frame):
+            return (
+                execute_selection_segments(
+                    plan, frame, scope, zero_copy, timings
+                ),
+                timings^,
+            )
         if segmented_ordered_supported(region, plan):
             var segmented = execute_segmented_ordered(
                 plan, frame, scope, zero_copy, timings
