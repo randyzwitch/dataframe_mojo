@@ -110,6 +110,28 @@ def execute_planned_ordered[
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
         if (
+            numeric.fields
+            and zero_copy
+            and segmented_selection[
+                translated_keys=translated_keys, mixed_numeric=True
+            ](plan, frame)
+        ):
+            return (
+                execute_selection_segments[
+                    translated_keys=translated_keys, mixed_numeric=True
+                ](
+                    plan,
+                    frame,
+                    scope,
+                    zero_copy,
+                    timings,
+                    output_frame,
+                    mappings,
+                    numeric,
+                ),
+                timings^,
+            )
+        if (
             not numeric.fields
             and (not translated_keys or zero_copy)
             and segmented_selection[translated_keys](plan, frame)

@@ -15,20 +15,21 @@ from .distinct_metadata import distinct_descriptor
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
 from .selection_labels import label_segments
 from .group_properties import sample_group_tuples
-from .ordered_finish import finish_ordered
+from .mixed_ordered_plan import MixedNumeric
+from .mixed_ordered_finish import finish_mixed_ordered
 from .ordered_plan import OrderedPlan
 from .ordered_segments import _finish_tickets
 
 
 def segmented_selection[
-    translated_keys: Bool = False
+    translated_keys: Bool = False, mixed_numeric: Bool = False
 ](plan: OrderedPlan, frame: DataFrame) raises -> Bool:
     if frame.height() == 0:
         return False
     var has_float64 = False
     for field in plan.fields:
         has_float64 = has_float64 or field.dtype == DataType.FLOAT64
-    if not translated_keys and not has_float64:
+    if not translated_keys and not mixed_numeric and not has_float64:
         return False
     var names = plan.inputs.copy()
     if plan.keys:
@@ -41,7 +42,7 @@ def segmented_selection[
 
 
 def execute_selection_segments[
-    translated_keys: Bool = False
+    translated_keys: Bool = False, mixed_numeric: Bool = False
 ](
     plan: OrderedPlan,
     frame: DataFrame,
@@ -52,6 +53,7 @@ def execute_selection_segments[
     mappings: List[ArcPointer[DictionaryCodeMap]] = List[
         ArcPointer[DictionaryCodeMap]
     ](),
+    numeric: MixedNumeric = MixedNumeric(),
 ) raises -> DataFrame:
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
@@ -61,7 +63,7 @@ def execute_selection_segments[
     var names = plan.inputs.copy()
     var key = 0
     var capacity = 1
-    var labelled = Bool(plan.predicate.clauses)
+    var labelled = mixed_numeric or Bool(plan.predicate.clauses)
     if plan.keys:
         ref keys = plan.keys.value()
         labelled = (
@@ -111,9 +113,12 @@ def execute_selection_segments[
         )
         var table = ctx.enqueue_create_buffer[DType.uint32](capacity)
         var labels = table.copy()
+        var numeric_result = List[UInt32]()
         if labelled:
             labels = ctx.enqueue_create_buffer[DType.uint32](frame.height())
-            if not label_segments[translated_keys](
+            if not label_segments[
+                translated_keys=translated_keys, mixed_numeric=mixed_numeric
+            ](
                 ctx,
                 scope,
                 plan.predicate,
@@ -123,7 +128,9 @@ def execute_selection_segments[
                 capacity,
                 labels,
                 empty,
+                numeric_result,
                 mappings,
+                numeric,
             ):
                 timings.kernel_ns += Int(perf_counter_ns()) - started
                 if capacity == GENERAL_TABLE_LIMIT:
@@ -213,7 +220,16 @@ def execute_selection_segments[
         _ = (owners^, segments^)
         started = Int(perf_counter_ns())
         _finish_tickets(first, state, fields)
-        var result = finish_ordered(plan, output_frame, first, state)
+        var no_map = List[UInt32]()
+        var result = finish_mixed_ordered(
+            numeric,
+            plan,
+            output_frame,
+            Span(first),
+            Span(state),
+            Span(numeric_result),
+            Span(no_map),
+        )
         timings.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return result^

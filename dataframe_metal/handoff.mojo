@@ -198,13 +198,15 @@ def region_key(region: LazyFrame) raises -> String:
     var mixed = plan_mixed_ordered(region)
     if mixed:
         var key = mixed_ordered_key(mixed.value())
+        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
         if mixed.value().ordered.keys:
-            ref frame = region._plan._frames[
-                region._plan._nodes[0].source_slot()
-            ]
             key += sample_group_tuples(
                 frame, mixed.value().ordered.keys.value().names
             ).key()
+        if segmented_selection[mixed_numeric=True](
+            mixed.value().ordered, frame
+        ):
+            key += ":segmented_mixed:v1"
         return key^
     var selected_dictionary = plan_dictionary_selection(region)
     if selected_dictionary:

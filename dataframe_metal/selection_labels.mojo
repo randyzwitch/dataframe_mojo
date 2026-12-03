@@ -11,6 +11,9 @@ from .accelerator.gpu.numeric_view import NumericView
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.selection_labels import select_slots
+from .accelerator.gpu.mixed_ordered import initialize_mixed_numeric
+from .mixed_ordered_plan import MixedNumeric
+from .mixed_ordered_metadata import pack_mixed_numeric
 from .group_keys import GroupKeys, tuple_descriptor
 from .group_layout import GROUP_CAPACITY_FAULT
 from .predicate_program import PredicateProgram
@@ -18,7 +21,7 @@ from .value_program_metadata import predicate_words, write_predicate
 
 
 def label_segments[
-    translated_keys: Bool = False
+    translated_keys: Bool = False, mixed_numeric: Bool = False
 ](
     ctx: DeviceContext,
     scope: Scope,
@@ -29,15 +32,22 @@ def label_segments[
     capacity: Int,
     labels: DeviceBuffer[DType.uint32],
     empty: DeviceBuffer[DType.uint8],
+    mut numeric_result: List[UInt32],
     mappings: List[ArcPointer[DictionaryCodeMap]] = List[
         ArcPointer[DictionaryCodeMap]
     ](),
+    numeric: MixedNumeric = MixedNumeric(),
 ) raises -> Bool:
     var key_slots = List[Int]()
     if keys:
         for name in keys.value().names:
             key_slots.append(names.index(name))
-    var base_width = 16 + predicate_words(predicate)
+    var predicate_end = 16 + predicate_words(predicate)
+    var base_width = predicate_end
+    var numeric_words = 0
+    comptime if mixed_numeric:
+        base_width += 4 + 2 * len(numeric.fields)
+        numeric_words = capacity * numeric.stride
     var width = base_width
     var total_words = width * len(segments)
     comptime if translated_keys:
@@ -48,13 +58,13 @@ def label_segments[
         total_words = layout[1]
     var record_words = 3 + capacity * (2 + 2 * len(key_slots))
     var reservation = _NativeReservation(
-        scope, 4 * record_words + 8 * total_words
+        scope, 4 * (record_words + numeric_words) + 8 * total_words
     )
     var words = List[UInt64](capacity=total_words)
     var base = 0
     for segment in segments:
         var rows = segment[0].rows
-        var meta = List[UInt64](length=width, fill=0)
+        var meta = List[UInt64](length=predicate_end, fill=0)
         meta[0] = UInt64(rows)
         meta[1] = UInt64(base)
         meta[3] = UInt64(capacity)
@@ -71,6 +81,15 @@ def label_segments[
                 k.rows,
             )
         write_predicate(meta, 16, predicate, segment)
+        comptime if mixed_numeric:
+            _ = pack_mixed_numeric(
+                meta, numeric, segment, capacity, record_words
+            )
+        if len(meta) != base_width:
+            raise Error(
+                "Metal segmented label metadata width does not match its descriptors"
+            )
+        meta.resize(width, 0)
         comptime if translated_keys:
             write_window_maps(
                 meta,
@@ -84,12 +103,28 @@ def label_segments[
         base += rows
     comptime if translated_keys:
         append_window_values(words, mappings)
-    var records = ctx.enqueue_create_buffer[DType.uint32](record_words)
+    var records = ctx.enqueue_create_buffer[DType.uint32](
+        record_words + numeric_words
+    )
     var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
     var status = List[UInt32](length=3, fill=0)
+    var accumulated = List[UInt32](length=numeric_words, fill=0)
     try:
         ctx.enqueue_copy(metadata, words.unsafe_ptr())
         ctx.enqueue_memset(records, UInt32(0))
+        comptime if mixed_numeric:
+            if numeric.float_words:
+                ctx.enqueue_function[initialize_mixed_numeric](
+                    records.create_sub_buffer[DType.uint32](
+                        record_words, numeric_words
+                    ),
+                    UInt32(numeric_words),
+                    UInt32(numeric.stride),
+                    UInt32(numeric.float_words),
+                    grid_dim=(numeric_words + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches(1)
         for i in range(len(segments)):
             ref seg = segments[i]
             var inputs = seg.copy()
@@ -101,7 +136,11 @@ def label_segments[
                 inputs.append(dummy.copy())
             while len(bound_keys) < 4:
                 bound_keys.append(dummy.copy())
-            ctx.enqueue_function[select_slots[translated_keys]](
+            ctx.enqueue_function[
+                select_slots[
+                    translated_keys=translated_keys, mixed_numeric=mixed_numeric
+                ]
+            ](
                 inputs[0].values,
                 inputs[1].values,
                 inputs[2].values,
@@ -141,16 +180,27 @@ def label_segments[
         ctx.enqueue_copy(
             status.unsafe_ptr(), records.create_sub_buffer[DType.uint32](0, 3)
         )
+        comptime if mixed_numeric:
+            ctx.enqueue_copy(
+                accumulated.unsafe_ptr(),
+                records.create_sub_buffer[DType.uint32](
+                    record_words, numeric_words
+                ),
+            )
         scope.synchronize()
-        scope.record_download(12)
+        scope.record_download(12 + 4 * numeric_words)
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (status^, words^, records^, metadata^, reservation^)
+        _ = (status^, accumulated^, words^, records^, metadata^, reservation^)
         raise error^
     _ = (words^, records^, metadata^, reservation^)
     if status[2] != UInt32(len(segments)):
         raise Error("Metal segmented selection labels did not complete")
-    return not Bool(status[1] & GROUP_CAPACITY_FAULT)
+    if status[1] & GROUP_CAPACITY_FAULT:
+        return False
+    comptime if mixed_numeric:
+        numeric_result = accumulated^
+    return True

@@ -119,6 +119,7 @@ def execute_distinct_segments[
         var label_count = frame.height() if labelled else 1
         var label_hold = _NativeReservation(scope, 4 * label_count)
         var labels = ctx.enqueue_create_buffer[DType.uint32](label_count)
+        var no_numeric = List[UInt32]()
         if labelled and not label_segments[translated_keys](
             ctx,
             scope,
@@ -129,6 +130,7 @@ def execute_distinct_segments[
             groups,
             labels,
             empty,
+            no_numeric,
             mappings,
         ):
             timings.kernel_ns += Int(perf_counter_ns()) - started

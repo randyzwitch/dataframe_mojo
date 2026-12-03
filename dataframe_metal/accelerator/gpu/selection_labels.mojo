@@ -3,6 +3,7 @@ from max.gpu import global_idx
 from std.atomic import Atomic
 from std.memory import Pointer, bitcast
 from .multi_reduce import Bytes
+from .mixed_ordered import update_mixed_numeric
 from .compound_predicate import predicate_matches
 from .group_hash import NO_GROUP
 from .group_state import atomic_or
@@ -117,7 +118,7 @@ def _segment_slot[
 
 
 def select_slots[
-    translated_keys: Bool = False
+    translated_keys: Bool = False, mixed_numeric: Bool = False
 ](
     v0: Bytes,
     v1: Bytes,
@@ -192,4 +193,30 @@ def select_slots[
             kb2,
             kb3,
         )
+        comptime if mixed_numeric:
+            if slot != NO_GROUP:
+                update_mixed_numeric(
+                    meta,
+                    records,
+                    row,
+                    slot,
+                    v0,
+                    v1,
+                    v2,
+                    v3,
+                    v4,
+                    v5,
+                    v6,
+                    v7,
+                    v8,
+                    b0,
+                    b1,
+                    b2,
+                    b3,
+                    b4,
+                    b5,
+                    b6,
+                    b7,
+                    b8,
+                )
     labels[unsafe_offset=Int(meta[unsafe_offset=1]) + row] = slot

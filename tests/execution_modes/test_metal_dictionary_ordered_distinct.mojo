@@ -387,7 +387,7 @@ def test_metal_dictionary_retained_windows_public_group_terminal() raises:
     )
     _verify(mixed, expected)
     for query in [ordered, distinct, mixed]:
-        var match = plan_dictionary_selection(query)
+        var selected_plan = plan_dictionary_selection(query)
         assert_true(
             ":retained_dictionary_windows:v1" in match.value().identity()
         )

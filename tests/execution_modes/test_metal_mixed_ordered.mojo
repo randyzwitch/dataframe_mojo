@@ -212,3 +212,176 @@ def test_metal_mixed_ordered_compact_slots_and_wide_integer_cancellation() raise
         assert_equal(result.column("net").int64().value(g), Int64(1))
         assert_equal(result.column("rank").uint32().value(g), UInt32(2))
         assert_equal(result.column("first").int64().value(g), Int64.max)
+
+
+# requires: metal
+def test_segmented_mixed_wide_tuple_float64_rank_and_shared_numeric_state() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.ordered_reduce import execute_ordered
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 2029
+    var k = List[UInt64]()
+    var j = List[UInt16]()
+    var f = List[Float64]()
+    var price = List[Float32]()
+    var keep = List[Int32]()
+    var valid_k = List[Bool]()
+    var valid_f = List[Bool]()
+    var valid_p = List[Bool]()
+    var valid = List[Bool](length=n, fill=True)
+    for i in range(n):
+        k.append((UInt64(1) << 63) + UInt64(i % 7))
+        j.append(UInt16(i % 3))
+        f.append(Float64(i % 17) / 8.0)
+        price.append(Float32((i % 11) - 5))
+        keep.append(Int32(i % 4))
+        valid_k.append(i % 19 != 3)
+        valid_f.append(i % 5 != 0)
+        valid_p.append(i % 13 != 4)
+    var frame = DataFrame(
+        [
+            _chunks[DType.uint64]("k", k, valid_k, 193),
+            _chunks[DType.uint16]("j", j, valid, 874),
+            _chunks[DType.float64]("f", f, valid_f, 457),
+            _chunks[DType.float32]("p", price, valid_p, 511),
+            _chunks[DType.int32]("keep", keep, valid, 1171),
+        ]
+    )
+    var outputs: List[Expr] = [
+        col("f").first().alias("first"),
+        col("p").sum(min_count=2).alias("net"),
+        col("f").drop_nulls().arg_min().alias("rank"),
+        col("p").count().alias("valid"),
+        col("f").arg_max().alias("max_rank"),
+        col("p").mean().alias("avg"),
+        col("f").last().alias("last"),
+    ]
+    for grouped in [False, True]:
+        var selected = frame.lazy().filter(col("keep") > 1)
+        var query = selected.group_by(["k", "j"]).agg(
+            outputs
+        ) if grouped else selected.select_exprs(outputs)
+        var cpu = query.collect(engine="cpu")
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        var gpu = execute_ordered(query)[0]
+        assert_true(gpu.equals(cpu))
+        assert_equal(gpu.height(), 24 if grouped else 1)
+        assert_equal(
+            gpu.item(0, "net").float32(), Float32(-10 if grouped else -18)
+        )
+        assert_equal(
+            gpu.item(0, "valid").int64(), Int64(44 if grouped else 936)
+        )
+        assert_equal(
+            gpu.item(0, "rank").uint32(), UInt32(11 if grouped else 13)
+        )
+        assert_equal(
+            gpu.item(0, "max_rank").uint32(), UInt32(6 if grouped else 33)
+        )
+        assert_true(obs[].completed_launches.load() > 0)
+        assert_equal(obs[].upload_bytes.load(), Int64(0))
+
+
+# requires: metal
+def test_segmented_mixed_fault_discards_ordered_tickets_before_public_replay() raises:
+    from dataframe_metal.ordered_reduce import execute_ordered
+    from dataframe_metal.accelerator.faults import is_data_fault
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var valid = List[Bool](length=5, fill=True)
+    var values: List[Float32] = [0, Float32(1 << 60), 1, -Float32(1 << 60), 0]
+    var frame = DataFrame(
+        [
+            _chunks[DType.float32]("x", values, valid, 2),
+            _chunks[DType.int32]("key", [1, 1, 1, 1, 1], valid, 4),
+        ]
+    )
+    var outs: List[Expr] = [
+        col("x").first().alias("first"),
+        col("x").mean().alias("avg"),
+    ]
+    var q = frame.lazy().group_by("key").agg(outs)
+    var fault = False
+    try:
+        _ = execute_ordered(q)
+    except error:
+        assert_true(is_data_fault(error))
+        fault = True
+    assert_true(fault)
+    var cpu = q.collect(engine="cpu")
+    assert_true(q.collect(accelerator=runtime).equals(cpu))
+    var profiled = q.profile(accelerator=runtime)
+    assert_true(profiled[0].equals(cpu))
+    var discarded = False
+    var used_group = False
+    for row in range(profiled[1].height()):
+        ref report = profiled[1]
+        if not report.item(row, "result_used").bool():
+            assert_equal(
+                report.item(row, "execution_attempt").int64(), Int64(0)
+            )
+            discarded = True
+        elif report.item(row, "operator").string().startswith("GROUP_BY "):
+            assert_equal(
+                report.item(row, "execution_attempt").int64(), Int64(1)
+            )
+            assert_equal(report.item(row, "result_device").string(), "cpu")
+            assert_equal(
+                report.item(row, "device_status").string(), "cpu_fallback"
+            )
+            assert_equal(
+                report.item(row, "fallback_reason").string(),
+                "data_fault_adjudication",
+            )
+            used_group = True
+    assert_true(discarded and used_group)
+
+
+# requires: metal
+def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
+    from std.random.philox import Random
+    from dataframe_metal.group_properties import sample_group_tuples
+    from dataframe_metal.ordered_reduce import execute_ordered
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 6144
+    var sampled = List[Bool](length=n, fill=False)
+    var rng = Random(seed=0x9E3779B97F4A7C15)
+    for i in range(4096):
+        var random = rng.step()
+        var draw = (UInt64(random[0]) << 32) | UInt64(random[1])
+        var lo = i * n // 4096
+        var hi = (i + 1) * n // 4096
+        sampled[lo + Int(draw % UInt64(hi - lo))] = True
+    var key = List[Int32]()
+    var value = List[Int32]()
+    for i in range(n):
+        key.append(0 if sampled[i] else Int32(i + 1))
+        value.append(2)
+    var valid = List[Bool](length=n, fill=True)
+    var frame = DataFrame(
+        [
+            _chunks[DType.int32]("k", key, valid, 788),
+            _chunks[DType.int32]("v", value, valid, 1333),
+        ]
+    )
+    var names: List[String] = ["k"]
+    assert_equal(sample_group_tuples(frame, names).capacity(), 512)
+    var outputs: List[Expr] = [
+        col("v").sum().alias("total"),
+        col("v").first().alias("first"),
+    ]
+    var q = frame.lazy().group_by("k").agg(outputs)
+    var result = execute_ordered(q)[0]
+    assert_true(result.equals(q.collect(engine="cpu")))
+    assert_equal(result.height(), n - 4096 + 1)
+    assert_equal(result.item(0, "total").int32(), Int32(8192))
