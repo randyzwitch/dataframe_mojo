@@ -1857,3 +1857,75 @@ def test_composed_typed_native_float_sums_adjudicate_underflow_without_affecting
         ]
     )
     assert_true(execute_timed(mean)[0].equals(mean.collect(engine="cpu")))
+
+
+# requires: metal
+def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state() raises:
+    from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from tests.execution_modes.test_metal_group_keys import _rare_tuple_fixture
+
+    _ = require_metal()
+    if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
+        return
+    # The deterministic sample sees one tuple. The first dispatch discovers
+    # 301 and requests the larger global table after its commands complete.
+    var fixture = _rare_tuple_fixture()
+    var query = (
+        fixture[0]
+        .lazy()
+        .group_by(["a", "b"], maintain_order=True)
+        .agg(
+            [
+                col("v").sum().alias("s"),
+                col("v").count().alias("n"),
+                col("v").mean().alias("avg"),
+                col("v").min().alias("lo"),
+                col("v").max().alias("hi"),
+                col("v").len().alias("rows"),
+            ]
+        )
+    )
+    var path = String("build/test-handoff-budget-group-retry.json")
+    _calibrate(path, 50_000_000, 0.1, query)
+    var calibrated = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+    assert_true("; on metal:0" in query.explain(engine="auto"))
+    # 4 MiB admits the first 512-slot per-block state and rejects the
+    # 131072-slot global retry. The one-byte limit rejects the input owner.
+    for budget in [1, 4 * 1024 * 1024, -1]:
+        var limited = ScopedEnvironment(
+            "DATAFRAME_ACCEL_MEMORY_LIMIT",
+            String(budget) if budget >= 0 else String(),
+        )
+        assert_true(query.collect(engine="auto").equals(fixture[1]))
+        var measured = query.profile(engine="auto")
+        assert_true(measured[0].equals(fixture[1]))
+        var reports = 0
+        for r in range(measured[1].height()):
+            if not measured[1].item(r, "result_used").bool():
+                continue
+            var reason = measured[1].item(r, "fallback_reason").string()
+            var device = measured[1].item(r, "result_device").string()
+            if reason != "device_memory_budget" and device != "metal":
+                continue
+            reports += 1
+            var launches = measured[1].item(r, "gpu_launches").int64()
+            assert_equal(
+                measured[1].item(r, "gpu_completed_launches").int64(), launches
+            )
+            if budget < 0:
+                assert_equal(device, "metal")
+                assert_equal(
+                    measured[1].item(r, "device_status").string(), "completed"
+                )
+                assert_equal(launches, 4)
+            else:
+                assert_equal(reason, "device_memory_budget")
+                assert_equal(device, "cpu")
+                assert_equal(
+                    measured[1].item(r, "device_status").string(),
+                    "cpu_fallback",
+                )
+                assert_equal(launches, 0 if budget == 1 else 2)
+        assert_equal(reports, 1)
+        _ = limited^
+    _ = calibrated^

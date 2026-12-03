@@ -14,6 +14,10 @@ from dataframe.devices import (
     PipelineFeatures,
     TransferModel,
 )
+from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
+    is_device_memory_budget_error,
+)
 from dataframe.frame import DataFrame
 from dataframe.planning.graph import plan_resident_probe
 from dataframe.placement import calibration_path
@@ -112,13 +116,13 @@ def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
     var start = Int(perf_counter_ns()) if automatic else 0
     var path = calibration_path()
     if not path:
-        return handoff.execute(region)
+        return handoff.execute(region, allow_budget_fallback=automatic)
     var measured = region.copy()
     if not measured._plan._device_observation:
         measured._plan._device_observation = ArcPointer(DeviceObservation())
     ref observation = measured._plan._device_observation.value()[]
     var previous = observation.completed_launches.load()
-    var result = handoff.execute(measured)
+    var result = handoff.execute(measured, allow_budget_fallback=automatic)
     var generation = observation.context_generation.load()
     if (
         generation > 0
@@ -266,17 +270,30 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
         var result = _execute_region(observed_pipeline, automatic=True)
         if observed:
             observed.value()[].complete()
-        _trace_placement(observed_pipeline, "metal")
+        var used_cpu = (
+            observed
+            and observed.value()[].reason == DEVICE_MEMORY_BUDGET_REASON
+        )
+        _trace_placement(
+            observed_pipeline, "cpu-budget" if used_cpu else "metal"
+        )
         return result^
     except error:
-        if not is_data_fault(error) or pipeline._plan._retained_reduction:
+        var budget = is_device_memory_budget_error(error)
+        if (
+            not budget and not is_data_fault(error)
+        ) or pipeline._plan._retained_reduction:
             if observed:
                 observed.value()[].failed(String(error))
             raise error^
         if observed:
-            observed.value()[].cpu("data_fault_adjudication")
+            observed.value()[].cpu(
+                DEVICE_MEMORY_BUDGET_REASON if budget else "data_fault_adjudication"
+            )
         var result = observed_pipeline.collect(engine="cpu")
-        _trace_placement(observed_pipeline, "cpu-adjudication")
+        _trace_placement(
+            observed_pipeline, "cpu-budget" if budget else "cpu-adjudication"
+        )
         return result^
 
 

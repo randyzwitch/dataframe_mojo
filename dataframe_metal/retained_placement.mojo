@@ -30,6 +30,10 @@ from dataframe.query_execution.placement import (
     plan_handoff_plan,
 )
 from dataframe.vector.selection_batches import SelectionBatches
+from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
+    is_device_memory_budget_error,
+)
 from .accelerator.faults import is_data_fault
 from .calibration import retained_output_prefix, shape_keys
 from dataframe.storage.string import StringColumn
@@ -175,27 +179,40 @@ def retained_key(plan: LazyFrame) raises -> String:
     return key^
 
 
-def _try_retained(
-    region: QueryContext, batches: SelectionBatches
-) raises -> Optional[DataFrame]:
+def _try_retained[
+    allow_budget_fallback: Bool
+](region: QueryContext, batches: SelectionBatches) raises -> Optional[
+    DataFrame
+]:
     try:
         return selection_execute(region, batches)
     except error:
-        if not is_data_fault(error):
+        var budget = allow_budget_fallback and is_device_memory_budget_error(
+            error
+        )
+        if not budget and not is_data_fault(error):
             raise error^
         if region._device_observation:
-            region._device_observation.value()[].cpu("data_fault_adjudication")
+            region._device_observation.value()[].cpu(
+                DEVICE_MEMORY_BUDGET_REASON if budget else "data_fault_adjudication"
+            )
         return None
 
 
 def execute_retained(
-    plan: LazyFrame, require_native: Bool = False
+    plan: LazyFrame,
+    require_native: Bool = False,
+    *,
+    allow_budget_fallback: Bool = False,
 ) raises -> DataFrame:
     var ctx = plan._plan.copy()
     if not ctx._retained_reduction:
         ctx._retained_reduction = ArcPointer(RetainedReduction(String(), -1))
     ctx._selection_supports = selection_supports
-    ctx._selection_execute = _try_retained
+    if allow_budget_fallback:
+        ctx._selection_execute = _try_retained[True]
+    else:
+        ctx._selection_execute = _try_retained[False]
     if require_native and not ctx._device_observation:
         ctx._device_observation = ArcPointer(DeviceObservation())
     var crew = Crew.start()

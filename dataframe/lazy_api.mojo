@@ -83,7 +83,9 @@ from dataframe.execution_report import (
     trace_execution,
 )
 from std.time import perf_counter_ns
+from dataframe.execution_observation import DeviceObservation
 from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
     ExecutionSettings,
 )
 from dataframe.udf import UDF_SCHEMA_ONLY
@@ -3533,9 +3535,15 @@ def _collect_placed[
                         region._frames[1].copy(),
                     )
                 continue
-            for d in range(1, problem.devices()):
-                if d == device:
-                    problem.startup_ns[d] = 0
+            # An attempted region that declines its resource reservation may
+            # discard its context. Keep the startup price for the next unit.
+            if (
+                not observed
+                and registered_provider
+                and solved.problem.startup_ns[device] > 0
+            ):
+                observed = ArcPointer(DeviceObservation())
+                region._device_observation = observed
             if observed:
                 observed.value()[].begin()
             var algorithm = String(
@@ -3561,12 +3569,20 @@ def _collect_placed[
                     wall_ns=Int(perf_counter_ns()) - began,
                 )
                 raise error^
+            var executor = String("accel")
+            problem.startup_ns[device] = 0
             if observed:
                 observed.value()[].complete()
+                if observed.value()[].reason == DEVICE_MEMORY_BUDGET_REASON:
+                    executor = "eager"
+                    algorithm = "placed cpu (device memory budget)"
+                    problem.startup_ns[device] = solved.problem.startup_ns[
+                        device
+                    ]
             plan_record(
                 context,
                 units[p].top,
-                "accel",
+                executor,
                 input_rows,
                 result.height(),
                 algorithm=algorithm,

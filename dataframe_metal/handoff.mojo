@@ -898,12 +898,16 @@ def _execute_on_device(
     return (DataFrame([output^]), timings^)
 
 
-def execute(region: LazyFrame) raises -> DataFrame:
+def execute(
+    region: LazyFrame, *, allow_budget_fallback: Bool = False
+) raises -> DataFrame:
     """Run an accepted region on Metal; its columns."""
     from .retained_placement import execute_retained
 
     if region._plan._retained_reduction:
-        return execute_retained(region)
+        return execute_retained(
+            region, allow_budget_fallback=allow_budget_fallback
+        )
     if region._plan._device_observation:
         region._plan._device_observation.value()[].provider = "metal"
     var result = execute_timed(region)

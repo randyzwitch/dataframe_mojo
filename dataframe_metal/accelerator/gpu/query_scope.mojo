@@ -10,6 +10,7 @@ from .target import METAL_TARGET
 from .target import MetalContext as DeviceContext
 from .scratch_pool import ScratchPool
 from dataframe.execution_observation import DeviceObservation
+from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
 
 comptime ContextCell = Optional[DeviceContext]
 
@@ -423,10 +424,7 @@ struct Scope(Copyable):
     def check(self, additional: Int) raises -> Int:
         var total = checked_add(Int(self._state[].live.load()), additional)
         if self._state[].budget >= 0 and total > self._state[].budget:
-            raise Error(
-                "Mojo GPU resident query exceeds memory budget before"
-                " submission"
-            )
+            raise Error(DEVICE_MEMORY_BUDGET_ERROR)
         self._record_peak(total)
         return total
 
@@ -435,10 +433,7 @@ struct Scope(Copyable):
         while True:
             var total = checked_add(Int(previous), bytes)
             if self._state[].budget >= 0 and total > self._state[].budget:
-                raise Error(
-                    "Mojo GPU resident query exceeds memory budget before"
-                    " submission"
-                )
+                raise Error(DEVICE_MEMORY_BUDGET_ERROR)
             if self._state[].live.compare_exchange(previous, Int64(total)):
                 self._record_peak(total)
                 return
