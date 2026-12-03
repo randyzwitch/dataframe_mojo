@@ -1862,6 +1862,8 @@ def test_composed_typed_native_float_sums_adjudicate_underflow_without_affecting
 # requires: metal
 def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state() raises:
     from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from dataframe_metal.calibration import _snapshot
+    from dataframe_metal.handoff import layout_key
     from tests.execution_modes.test_metal_group_keys import _rare_tuple_fixture
 
     _ = require_metal()
@@ -1889,6 +1891,13 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
     _calibrate(path, 50_000_000, 0.1, query)
     var calibrated = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
     assert_true("; on metal:0" in query.explain(engine="auto"))
+    var key = layout_key(query)
+    var profile = String()
+    with open(path, "r") as source:
+        profile = source.read()
+    var before = _snapshot(path, profile, key, "", fixture[0].height())
+    assert_true(Bool(before[1]))
+    var previous_generation = before[1].value().warm_generation
     # 4 MiB admits the first 512-slot per-block state and rejects the
     # 131072-slot global retry. The one-byte limit rejects the input owner.
     for budget in [1, 4 * 1024 * 1024, -1]:
@@ -1927,5 +1936,13 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
                 )
                 assert_equal(launches, 0 if budget == 1 else 2)
         assert_equal(reports, 1)
+        # Completed work discarded by a limit must not prime the calibration.
+        var saved = _snapshot(path, profile, key, "", fixture[0].height())
+        assert_true(Bool(saved[1]))
+        if budget >= 0:
+            assert_equal(saved[1].value().warm_generation, previous_generation)
+            assert_equal(saved[1].value().sustained.last_ns, 0)
+        else:
+            assert_true(saved[1].value().warm_generation > 0)
         _ = limited^
     _ = calibrated^
