@@ -17,7 +17,7 @@ Metal supports fused global reductions and bounded native-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
 counts and Int32, Int64 or Float32 sums, means, minima and maxima.
 These string keys also support FIRST/LAST, ARG_MIN/ARG_MAX and exact
-N_UNIQUE on native Int32, Int64, Float32 and Bool values.
+N_UNIQUE on native Int32, Int64, Float32, Float64 and Bool values.
 Numeric value expressions can feed the same grouped reductions.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
@@ -859,9 +859,16 @@ winning high word. This reconstructs a value present in the group even when
 the maximum high and low words occur in different rows. Counts, sums and
 Int32 extrema in the same projection finish in the first pass.
 
-Metal can group by one or two Parquet string columns that retain dictionary
-codes. Each chunk must carry
-direct codes into a fixed dictionary with unique labels. When independent
+For ordered and distinct reductions, independently allocated dictionary keys
+and native values keep their own code, value and validity buffers. A GPU pass
+assigns each row a predicate-qualified group slot in four bytes of device
+scratch. Each local code table is packed once for that pass. Sliced windows
+refer to it with their own validity offsets, and duplicate labels in fixed
+dictionaries share a group. Finishing gathers the original string labels at
+the winning groups’ first rows.
+
+Metal can also group numeric sums and counts by one or two Parquet string
+columns that retain direct codes into a fixed dictionary with unique labels. When independent
 Parquet files assign different codes to the same label, Metal groups their
 chunks in a common domain of fewer than 65,536 labels per key. The scan
 reads the original code and validity buffers and translates valid codes

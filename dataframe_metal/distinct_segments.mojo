@@ -1,5 +1,7 @@
 """Count independent value spans against shared, predicate-qualified tuple slots."""
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from max.gpu.host import DeviceContext, DeviceBuffer
 from dataframe import DataFrame, DataType
 from .accelerator.faults import data_fault
@@ -18,11 +20,13 @@ from .group_properties import sample_group_tuples
 from .selection_labels import label_segments
 
 
-def segmented_classes(plan: DistinctPlan, frame: DataFrame) raises -> Bool:
+def segmented_classes[
+    translated_keys: Bool = False
+](plan: DistinctPlan, frame: DataFrame) raises -> Bool:
     var has_float64 = False
     for field in plan.fields:
         has_float64 = has_float64 or field.dtype == DataType.FLOAT64
-    if not has_float64 or not frame.height():
+    if (not translated_keys and not has_float64) or not frame.height():
         return False
     var names = plan.inputs.copy()
     if plan.keys:
@@ -69,11 +73,17 @@ def _scan_classes[
     )
 
 
-def execute_distinct_segments(
+def execute_distinct_segments[
+    translated_keys: Bool = False
+](
     plan: DistinctPlan,
     frame: DataFrame,
     scope: Scope,
     mut timings: HandoffTimings,
+    output_frame: DataFrame,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> DataFrame:
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
@@ -87,7 +97,9 @@ def execute_distinct_segments(
         for name in keys.names:
             if name not in names:
                 names.append(name.copy())
-        groups = sample_group_tuples(frame, keys.names).capacity()
+        groups = sample_group_tuples(
+            frame, keys.names, mappings=mappings
+        ).capacity()
     var columns = List[List[NumericView]]()
     for name in names:
         columns.append(
@@ -95,7 +107,7 @@ def execute_distinct_segments(
                 frame, name, scope, True, empty, owners, coalesce=True
             )
         )
-    var segments = intersect_numeric_views(columns, frame.height())
+    var segments = intersect_numeric_views(columns, frame.height(), mappings)
     var field_count = len(plan.fields)
     var aggregate_width = plan.aggregate_stride()
     timings.upload_ns += Int(perf_counter_ns()) - started
@@ -107,7 +119,7 @@ def execute_distinct_segments(
         var label_count = frame.height() if labelled else 1
         var label_hold = _NativeReservation(scope, 4 * label_count)
         var labels = ctx.enqueue_create_buffer[DType.uint32](label_count)
-        if labelled and not label_segments(
+        if labelled and not label_segments[translated_keys](
             ctx,
             scope,
             plan.predicate,
@@ -117,6 +129,7 @@ def execute_distinct_segments(
             groups,
             labels,
             empty,
+            mappings,
         ):
             timings.kernel_ns += Int(perf_counter_ns()) - started
             if attempt:
@@ -247,7 +260,9 @@ def execute_distinct_segments(
             continue
         _ = (labels^, label_hold^, owners^, segments^)
         started = Int(perf_counter_ns())
-        var out = finish_distinct(plan, frame, first, counts, nulls, aggregates)
+        var out = finish_distinct(
+            plan, output_frame, first, counts, nulls, aggregates
+        )
         timings.finish_ns += Int(perf_counter_ns()) - started
         return out^
     raise Error("Metal segmented distinct retry was not completed")

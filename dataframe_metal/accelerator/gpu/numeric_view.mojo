@@ -1,5 +1,7 @@
 """Native byte/packed-bit input windows and their independent validity offsets."""
 from max.gpu.host import DeviceBuffer
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
 
 
 struct NumericView(Copyable, Movable):
@@ -70,7 +72,11 @@ struct NumericView(Copyable, Movable):
 
 
 def intersect_numeric_views(
-    inputs: List[List[NumericView]], rows: Int
+    inputs: List[List[NumericView]],
+    rows: Int,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> List[List[NumericView]]:
     """Split input views at the union of their column chunk boundaries."""
     var positions = List[Int](length=len(inputs), fill=0)
@@ -83,6 +89,14 @@ def intersect_numeric_views(
             if positions[i] >= len(inputs[i]):
                 raise Error("Metal reduction columns have different lengths")
             length = min(length, inputs[i][positions[i]].rows - offsets[i])
+        # Adjacent native windows may share code buffers even when their
+        # dictionary owners differ. Keep a single local dictionary per launch.
+        for mapping in mappings:
+            if mapping[].values:
+                var span = mapping[].span(consumed)
+                if span >= len(mapping[].ends):
+                    raise Error("Metal dictionary map does not cover its rows")
+                length = min(length, mapping[].ends[span] - consumed)
         var segment = List[NumericView]()
         for i in range(len(inputs)):
             segment.append(inputs[i][positions[i]].view(offsets[i], length))

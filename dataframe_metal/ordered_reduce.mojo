@@ -109,14 +109,28 @@ def execute_planned_ordered[
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
-        if not translated_keys and not numeric.fields and segmented_selection(plan, frame):
+        if (
+            not numeric.fields
+            and (not translated_keys or zero_copy)
+            and segmented_selection[translated_keys](plan, frame)
+        ):
             return (
-                execute_selection_segments(
-                    plan, frame, scope, zero_copy, timings
+                execute_selection_segments[translated_keys](
+                    plan,
+                    frame,
+                    scope,
+                    zero_copy,
+                    timings,
+                    output_frame,
+                    mappings,
                 ),
                 timings^,
             )
-        if not translated_keys and not numeric.fields and segmented_ordered_supported(region, plan):
+        if (
+            not translated_keys
+            and not numeric.fields
+            and segmented_ordered_supported(region, plan)
+        ):
             var segmented = execute_segmented_ordered(
                 plan, frame, scope, zero_copy, timings
             )

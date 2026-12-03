@@ -12,9 +12,11 @@ from .dictionary_key_input import (
 from .distinct_plan import DistinctPlan, distinct_key, plan_distinct
 from .distinct_properties import cardinality_key
 from .distinct_reduce import execute_planned_distinct
+from .distinct_segments import segmented_classes
 from .group_properties import sample_group_tuples
 from .ordered_plan import OrderedPlan, ordered_key, plan_ordered
 from .ordered_reduce import execute_planned_ordered
+from .selection_segments import segmented_selection
 
 
 @fieldwise_init
@@ -27,17 +29,22 @@ struct DictionarySelection(Copyable, Movable):
         ref frame = self.input.lowered._plan._frames[0]
         var key: String
         var names: List[String]
+        var retained: Bool
         if self.distinct:
             ref plan = self.distinct.value()
+            retained = segmented_classes[True](plan, frame)
             key = distinct_key(plan) + cardinality_key(
                 plan, frame, self.input.mappings
             )
             names = plan.keys.value().names.copy()
         else:
             ref plan = self.ordered.value()
+            retained = segmented_selection[True](plan, frame)
             key = ordered_key(plan)
             names = plan.keys.value().names.copy()
         key += ":dictionary_labels:v1"
+        if retained:
+            key += ":retained_dictionary_windows:v1"
         var sizes = List[Int]()
         for i in range(len(names)):
             var size = len(self.input.labels[i].dictionary()[])

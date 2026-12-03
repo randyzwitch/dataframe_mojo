@@ -89,8 +89,10 @@ def execute_planned_distinct[
             var result = execute_chunked_distinct(frame, plan, scope, timings)
             scope.mark_success()
             return (result^, timings^)
-        if not translated_keys and zero_copy and segmented_classes(plan, frame):
-            var result = execute_distinct_segments(plan, frame, scope, timings)
+        if zero_copy and segmented_classes[translated_keys](plan, frame):
+            var result = execute_distinct_segments[translated_keys](
+                plan, frame, scope, timings, output_frame, mappings
+            )
             scope.mark_success()
             return (result^, timings^)
         started = Int(perf_counter_ns())

@@ -1,7 +1,7 @@
 """Stable row tickets and exact value sets across local string dictionaries."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
-from std.testing import assert_equal, assert_false, assert_true
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.accelerator.gpu.target import METAL_TARGET
@@ -44,23 +44,21 @@ def _frame() raises -> DataFrame:
         [
             Series._from_chunks([a.slice(1, 5), b.slice(1, 5)]),
             Series._from_chunks([c.slice(1, 4), d.slice(1, 6)]),
-            Series(
-                "v",
-                Column[Int32](
-                    [99, 4, 0, 7, 4, 3, 0, -5, 0, 3],
-                    [
-                        True,
-                        True,
-                        False,
-                        True,
-                        True,
-                        True,
-                        False,
-                        True,
-                        False,
-                        True,
-                    ],
-                ),
+            Series._from_chunks(
+                [
+                    Series("v", Column[Int32]([8, 99, 4])).slice(1, 2),
+                    Series(
+                        "v",
+                        Column[Int32](
+                            [8, 0, 7, 4, 3, 0],
+                            [True, False, True, True, True, False],
+                        ),
+                    ).slice(1, 5),
+                    Series(
+                        "v",
+                        Column[Int32]([8, -5, 0, 3], [True, True, False, True]),
+                    ).slice(1, 3),
+                ]
             ),
             Series("p", Column[Int32]([0, 1, 1, 1, 1, 1, 1, 1, 1, 1])),
         ]
@@ -83,6 +81,14 @@ def _verify(query: LazyFrame, expected: DataFrame) raises:
             )
             assert_true(result[0].equals(expected))
             assert_true(stats[].completed_launches.load() > 0)
+            if (
+                wrapped
+                and ":retained_dictionary_windows:v1"
+                in matched.value().identity()
+            ):
+                assert_equal(stats[].upload_bytes.load(), Int64(0))
+            elif not wrapped:
+                assert_true(stats[].upload_bytes.load() > 0)
             assert_equal(
                 stats[].completed_launches.load(), stats[].launches.load()
             )
@@ -247,3 +253,117 @@ def test_metal_dictionary_aliases_can_share_one_code_owner() raises:
         grouped.agg(col("v").arg_max().alias("hi")),
         DataFrame([key.copy(), Series("hi", Column[UInt32]([2, 0]))]),
     )
+
+
+def test_dictionary_local_window_map_bounds_and_shared_values() raises:
+    from dataframe_metal.dictionary_window_metadata import (
+        append_window_values,
+        window_map_layout,
+        write_window_maps,
+    )
+    from dataframe_metal.dictionary_numeric_metadata import DICTIONARY_MAP_WORDS
+
+    var frame = _frame()
+    var matched = plan_dictionary_selection(
+        frame.lazy().group_by(["k", "j"]).agg(col("v").n_unique().alias("d"))
+    )
+    ref maps = matched.value().input.mappings
+    var layout = window_map_layout(20, 4, maps)
+    assert_equal(layout[0], 28)
+    var starts: List[Int] = [0, 4, 5, 7]
+    var lengths: List[Int] = [4, 1, 2, 3]
+    var packed = List[UInt64]()
+    for i in range(4):
+        var meta = List[UInt64](length=layout[0], fill=0)
+        write_window_maps(
+            meta, maps, starts[i], lengths[i], 20, (4 - i) * layout[0]
+        )
+        for k in range(2):
+            var table = Int(meta[12 + k] >> 34)
+            assert_equal(meta[table], UInt64(1))
+            assert_equal(meta[table + 2], UInt64(lengths[i]))
+            assert_equal(
+                meta[table + 3],
+                maps[k][].descriptors[maps[k][].span(starts[i])],
+            )
+        packed.extend(meta)
+    append_window_values(packed, maps)
+    assert_equal(len(packed), layout[1])
+    for i in range(4):
+        for k in range(2):
+            var record = i * layout[0]
+            var table = record + Int(packed[record + 12 + k] >> 34)
+            var values = record + Int(packed[table + 1])
+            for j in range(len(maps[k][].values)):
+                assert_equal(
+                    UInt32(packed[values + j // 2] >> UInt64(32 * (j % 2))),
+                    maps[k][].values[j],
+                )
+    with assert_raises():
+        _ = window_map_layout(20, DICTIONARY_MAP_WORDS, maps)
+    with assert_raises():
+        var crossing = List[UInt64](length=28, fill=0)
+        write_window_maps(crossing, maps, 3, 3, 20, 28)
+
+
+# requires: metal
+def test_metal_dictionary_retained_windows_public_group_terminal() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var f = _frame().with_column(
+        Series._from_chunks(
+            [
+                Series("wide", Column[Float64]([9, 1, 2, 3])).slice(1, 3),
+                Series(
+                    "wide", Column[Float64]([0, -0.0, 1, 1, 2, 2, 3, 4])
+                ).slice(1, 7),
+            ]
+        )
+    )
+    var grouped = (
+        f.lazy().filter(col("p") > 0).group_by(["k", "j"], maintain_order=True)
+    )
+    var ordered = grouped.agg(
+        [
+            col("v").first().alias("a"),
+            col("wide").arg_min().alias("i"),
+            col("v").last().alias("b"),
+            col("v").arg_max().alias("jmax"),
+        ]
+    )
+    var distinct = grouped.agg(
+        [
+            col("v").n_unique().alias("d"),
+            col("wide").n_unique().alias("dw"),
+        ]
+    )
+    for query in [ordered, distinct]:
+        var match = plan_dictionary_selection(query)
+        assert_true(
+            ":retained_dictionary_windows:v1" in match.value().identity()
+        )
+        var cpu = query.collect(engine="cpu")
+        assert_true(query.collect(accelerator=runtime).equals(cpu))
+        var prof = query.profile(accelerator=runtime)
+        assert_true(prof[0].equals(cpu))
+        var terminals = 0
+        for row in range(prof[1].height()):
+            ref report = prof[1]
+            if report.item(row, "operator").string().startswith("GROUP_BY "):
+                assert_true(report.item(row, "result_used").bool())
+                assert_equal(
+                    report.item(row, "result_device").string(), "metal"
+                )
+                assert_equal(
+                    report.item(row, "device_status").string(), "completed"
+                )
+                assert_equal(report.item(row, "fallback_reason").string(), "")
+                var launches = report.item(row, "gpu_launches").int64()
+                assert_true(launches > 0)
+                assert_equal(
+                    report.item(row, "gpu_completed_launches").int64(), launches
+                )
+                assert_equal(report.item(row, "upload_bytes").int64(), Int64(0))
+                terminals += 1
+        assert_equal(terminals, 1)

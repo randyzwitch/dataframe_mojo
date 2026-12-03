@@ -1,6 +1,12 @@
 """Native group/predicate labels for arbitrary fragmented selection payloads."""
 from max.gpu.host import DeviceBuffer, DeviceContext
-from dataframe import DataType
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
+from .dictionary_window_metadata import (
+    append_window_values,
+    window_map_layout,
+    write_window_maps,
+)
 from .accelerator.gpu.numeric_view import NumericView
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import _NativeReservation
@@ -11,7 +17,9 @@ from .predicate_program import PredicateProgram
 from .value_program_metadata import predicate_words, write_predicate
 
 
-def label_segments(
+def label_segments[
+    translated_keys: Bool = False
+](
     ctx: DeviceContext,
     scope: Scope,
     predicate: PredicateProgram,
@@ -21,13 +29,28 @@ def label_segments(
     capacity: Int,
     labels: DeviceBuffer[DType.uint32],
     empty: DeviceBuffer[DType.uint8],
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> Bool:
     var key_slots = List[Int]()
     if keys:
         for name in keys.value().names:
             key_slots.append(names.index(name))
-    var width = 16 + predicate_words(predicate)
-    var words = List[UInt64]()
+    var base_width = 16 + predicate_words(predicate)
+    var width = base_width
+    var total_words = width * len(segments)
+    comptime if translated_keys:
+        if len(mappings) != len(key_slots):
+            raise Error("Metal segmented dictionary keys lack their maps")
+        var layout = window_map_layout(base_width, len(segments), mappings)
+        width = layout[0]
+        total_words = layout[1]
+    var record_words = 3 + capacity * (2 + 2 * len(key_slots))
+    var reservation = _NativeReservation(
+        scope, 4 * record_words + 8 * total_words
+    )
+    var words = List[UInt64](capacity=total_words)
     var base = 0
     for segment in segments:
         var rows = segment[0].rows
@@ -48,12 +71,19 @@ def label_segments(
                 k.rows,
             )
         write_predicate(meta, 16, predicate, segment)
+        comptime if translated_keys:
+            write_window_maps(
+                meta,
+                mappings,
+                base,
+                rows,
+                base_width,
+                width * len(segments) - len(words),
+            )
         words.extend(meta^)
         base += rows
-    var record_words = 3 + capacity * (2 + 2 * len(key_slots))
-    var reservation = _NativeReservation(
-        scope, 4 * record_words + 8 * len(words)
-    )
+    comptime if translated_keys:
+        append_window_values(words, mappings)
     var records = ctx.enqueue_create_buffer[DType.uint32](record_words)
     var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
     var status = List[UInt32](length=3, fill=0)
@@ -71,7 +101,7 @@ def label_segments(
                 inputs.append(dummy.copy())
             while len(bound_keys) < 4:
                 bound_keys.append(dummy.copy())
-            ctx.enqueue_function[select_slots](
+            ctx.enqueue_function[select_slots[translated_keys]](
                 inputs[0].values,
                 inputs[1].values,
                 inputs[2].values,
@@ -98,7 +128,10 @@ def label_segments(
                 bound_keys[1].bits,
                 bound_keys[2].bits,
                 bound_keys[3].bits,
-                metadata.create_sub_buffer[DType.uint64](i * width, width),
+                metadata.create_sub_buffer[DType.uint64](
+                    i * width,
+                    len(words) - i * width if translated_keys else width,
+                ),
                 records,
                 labels,
                 grid_dim=(seg[0].rows + 255) // 256,

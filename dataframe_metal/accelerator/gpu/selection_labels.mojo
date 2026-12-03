@@ -20,7 +20,9 @@ comptime Metadata = Pointer[UInt64, UntrackedOrigin[mut=False]]
 
 
 @always_inline
-def _segment_slot(
+def _segment_slot[
+    translated_keys: Bool
+](
     meta: Metadata,
     records: Words,
     control: Words,
@@ -39,9 +41,9 @@ def _segment_slot(
         return 0
     var base = UInt32(meta[unsafe_offset=1])
     var capacity = UInt32(meta[unsafe_offset=3])
-    var slot = tuple_hash(meta, row, k0, k1, k2, k3, b0, b1, b2, b3) & (
-        capacity - 1
-    )
+    var slot = tuple_hash[translated_keys](
+        meta, row, k0, k1, k2, k3, b0, b1, b2, b3
+    ) & (capacity - 1)
     for _ in range(Int(capacity)):
         if Atomic[UInt32].load(control.unsafe_offset(1)):
             return NO_GROUP
@@ -64,7 +66,7 @@ def _segment_slot(
                     ):
                         valid |= UInt32(1) << UInt32(field)
                         var raw = bitcast[DType.uint64](
-                            _tuple_value[False](
+                            _tuple_value[translated_keys](
                                 _key_buffer(field, k0, k1, k2, k3),
                                 desc,
                                 row,
@@ -78,7 +80,7 @@ def _segment_slot(
         # Current-dispatch publishers may still be filling the record.
         # Compare immutable native rows until the next ordered dispatch.
         if owner - 1 >= base:
-            if tuple_equal(
+            if tuple_equal[translated_keys](
                 meta, row, Int(owner - 1 - base), k0, k1, k2, k3, b0, b1, b2, b3
             ):
                 return slot
@@ -96,7 +98,7 @@ def _segment_slot(
                     break
                 if valid:
                     var raw = bitcast[DType.uint64](
-                        _tuple_value[False](
+                        _tuple_value[translated_keys](
                             _key_buffer(field, k0, k1, k2, k3), desc, row, meta
                         )
                     )
@@ -114,7 +116,9 @@ def _segment_slot(
     return NO_GROUP
 
 
-def select_slots(
+def select_slots[
+    translated_keys: Bool = False
+](
     v0: Bytes,
     v1: Bytes,
     v2: Bytes,
@@ -174,7 +178,7 @@ def select_slots(
         b7,
         b8,
     ):
-        slot = _segment_slot(
+        slot = _segment_slot[translated_keys](
             meta,
             records.unsafe_offset(3),
             records,

@@ -1,5 +1,7 @@
 """Native segmented row selection across ordered fields, including binary64."""
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from dataframe import DataFrame, DataType
 from dataframe.expr import ARG_MIN, ARG_MAX
 from .accelerator.faults import data_fault
@@ -18,13 +20,15 @@ from .ordered_plan import OrderedPlan
 from .ordered_segments import _finish_tickets
 
 
-def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
+def segmented_selection[
+    translated_keys: Bool = False
+](plan: OrderedPlan, frame: DataFrame) raises -> Bool:
     if frame.height() == 0:
         return False
     var has_float64 = False
     for field in plan.fields:
         has_float64 = has_float64 or field.dtype == DataType.FLOAT64
-    if not has_float64:
+    if not translated_keys and not has_float64:
         return False
     var names = plan.inputs.copy()
     if plan.keys:
@@ -36,12 +40,18 @@ def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
     return False
 
 
-def execute_selection_segments(
+def execute_selection_segments[
+    translated_keys: Bool = False
+](
     plan: OrderedPlan,
     frame: DataFrame,
     scope: Scope,
     zero_copy: Bool,
     mut timings: HandoffTimings,
+    output_frame: DataFrame,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
 ) raises -> DataFrame:
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
@@ -55,14 +65,17 @@ def execute_selection_segments(
     if plan.keys:
         ref keys = plan.keys.value()
         labelled = (
-            labelled or len(keys.names) != 1 or keys.dtypes[0] != DataType.INT32
+            translated_keys
+            or labelled
+            or len(keys.names) != 1
+            or keys.dtypes[0] != DataType.INT32
         )
         for name in keys.names:
             if name not in names:
                 names.append(name.copy())
         key = names.index(keys.names[0])
         capacity = sample_group_tuples(
-            frame, plan.keys.value().names
+            frame, plan.keys.value().names, mappings=mappings
         ).capacity()
     for name in names:
         columns.append(
@@ -70,7 +83,7 @@ def execute_selection_segments(
                 frame, name, scope, zero_copy, empty, owners, coalesce=True
             )
         )
-    var segments = intersect_numeric_views(columns, frame.height())
+    var segments = intersect_numeric_views(columns, frame.height(), mappings)
     var fields = len(plan.fields)
     var slots = List[Int]()
     for field in plan.fields:
@@ -100,7 +113,7 @@ def execute_selection_segments(
         var labels = table.copy()
         if labelled:
             labels = ctx.enqueue_create_buffer[DType.uint32](frame.height())
-            if not label_segments(
+            if not label_segments[translated_keys](
                 ctx,
                 scope,
                 plan.predicate,
@@ -110,6 +123,7 @@ def execute_selection_segments(
                 capacity,
                 labels,
                 empty,
+                mappings,
             ):
                 timings.kernel_ns += Int(perf_counter_ns()) - started
                 if capacity == GENERAL_TABLE_LIMIT:
@@ -199,7 +213,7 @@ def execute_selection_segments(
         _ = (owners^, segments^)
         started = Int(perf_counter_ns())
         _finish_tickets(first, state, fields)
-        var result = finish_ordered(plan, frame, first, state)
+        var result = finish_ordered(plan, output_frame, first, state)
         timings.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return result^
