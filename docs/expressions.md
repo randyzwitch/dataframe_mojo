@@ -835,6 +835,11 @@ schemas by running on empty inputs, so an empty input gives an empty result of
 the declared type (one null with `returns_scalar=True`), where Polars would
 call the function on the empty Series.
 
+A grouped reduction of an elementwise call, such as
+`col("x").map_elements(f).sum()` in `agg()`, makes the function's results as a
+column of the group_by's input first, then reduces that column as it would any
+other.
+
 Functions are stored in the expression as thin function pointers: a plain
 `def` with no captured state. A function with state it needs to read can keep
 it in a global or in its arguments. `map_elements` compiles its loop for the
