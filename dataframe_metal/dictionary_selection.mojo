@@ -1,6 +1,6 @@
 """Ordered winners and exact distinct values grouped by dictionary string keys."""
 from dataframe import DataFrame, LazyFrame
-from dataframe.expr import FIRST, LAST, ARG_MIN, ARG_MAX, N_UNIQUE
+from dataframe.expr import FIRST, LAST, ARG_MIN, ARG_MAX, MIN, MAX, N_UNIQUE
 from dataframe.lazy import AGG
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .dictionary_key_input import (
@@ -95,7 +95,7 @@ def plan_dictionary_selection(
         if not expr._nodes or _uses_string_key(expr, keys):
             return None
         var op = expr._nodes[len(expr._nodes) - 1].op
-        ordered = ordered or op in [FIRST, LAST, ARG_MIN, ARG_MAX]
+        ordered = ordered or op in [FIRST, LAST, ARG_MIN, ARG_MAX, MIN, MAX]
         distinct = distinct or op == N_UNIQUE
     if ordered == distinct:
         return None
