@@ -51,8 +51,14 @@ comptime NUMERIC_SINGLE_SPAN = 2
 def native_numeric_layout(
     region: LazyFrame, plan: GroupedComposition, frame: DataFrame
 ) raises -> Int:
+    return _bound_numeric_layout(len(region._plan._nodes) == 2, plan, frame)
+
+
+def _bound_numeric_layout(
+    direct_group: Bool, plan: GroupedComposition, frame: DataFrame
+) raises -> Int:
     if (
-        len(region._plan._nodes) != 2
+        not direct_group
         or len(plan.keys.names) != 1
         or plan.key_dtype != DataType.INT32
         or frame.height() == 0

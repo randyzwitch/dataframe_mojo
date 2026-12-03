@@ -337,9 +337,47 @@ def execute_planned_grouped(
     var started = Int(perf_counter_ns())
     _ = scope.context()
     timings.context_ns = Int(perf_counter_ns()) - started
+    var partials = _scan_grouped_numeric_partials(
+        plan,
+        frame,
+        scope,
+        zero_copy,
+        timings,
+        Bool(native_numeric_layout(region, plan, frame)),
+    )
+    started = Int(perf_counter_ns())
+    var result: DataFrame
+    try:
+        result = finish_numeric_groups(plan, frame, partials^)
+        timings.finish_ns = Int(perf_counter_ns()) - started
+    except error:
+        if not ordered_mean_retry or String(error) not in [
+            String(data_fault(GROUP_ROUNDED_FLOAT)),
+            String(data_fault(GROUP_NONFINITE_FLOAT)),
+        ]:
+            raise error^
+        var means = plan_fractional_means(region)
+        if not means:
+            raise error^
+        timings.finish_ns = Int(perf_counter_ns()) - started
+        result = scan_fractional_means(
+            frame, means.value(), scope, zero_copy, timings
+        )
+    scope.mark_success()
+    return (result^, timings^)
+
+
+def _scan_grouped_numeric_partials(
+    plan: GroupedComposition,
+    frame: DataFrame,
+    scope: Scope,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+    native_layout: Bool,
+) raises -> NumericGroupPartials:
     var partials: NumericGroupPartials
     var blocks = min(128, max(1, (frame.height() + 255) // 256))
-    if native_numeric_layout(region, plan, frame):
+    if native_layout:
         partials = scan_chunked_numeric(plan, frame, scope, zero_copy, timings)
     else:
         var host: GroupedPartials
@@ -361,26 +399,7 @@ def execute_planned_grouped(
         else:
             host = general_partials(plan, frame, scope, zero_copy, timings)
         partials = NumericGroupPartials(host^)
-    started = Int(perf_counter_ns())
-    var result: DataFrame
-    try:
-        result = finish_numeric_groups(plan, frame, partials^)
-        timings.finish_ns = Int(perf_counter_ns()) - started
-    except error:
-        if not ordered_mean_retry or String(error) not in [
-            String(data_fault(GROUP_ROUNDED_FLOAT)),
-            String(data_fault(GROUP_NONFINITE_FLOAT)),
-        ]:
-            raise error^
-        var means = plan_fractional_means(region)
-        if not means:
-            raise error^
-        timings.finish_ns = Int(perf_counter_ns()) - started
-        result = scan_fractional_means(
-            frame, means.value(), scope, zero_copy, timings
-        )
-    scope.mark_success()
-    return (result^, timings^)
+    return partials^
 
 
 def _dispatch_grouped(

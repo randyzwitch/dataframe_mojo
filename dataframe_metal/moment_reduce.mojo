@@ -7,7 +7,13 @@ from std.time import perf_counter_ns
 from std.math import sqrt
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import VAR, STD, SUM, MEAN
-from .moment_plan import MomentPlan, plan_moments, moment_output_sources
+from .predicate_plan import PredicateComposition
+from .moment_plan import (
+    MomentOutput,
+    MomentPlan,
+    plan_moments,
+    moment_output_sources,
+)
 from .moment_finish import finish_variance
 from .moment_inputs import coalesced_moment_frame
 from .moment_compatibility import (
@@ -27,13 +33,21 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 
 
 def moment_masks(plan: MomentPlan) raises -> Tuple[UInt32, UInt32]:
+    return moment_masks(plan.selected, plan.needs_moments, plan.outputs)
+
+
+def moment_masks(
+    binding: PredicateComposition,
+    needs_moments: List[Bool],
+    outputs: List[MomentOutput],
+) raises -> Tuple[UInt32, UInt32]:
     var selected = UInt32(0)
     var cpu_sum_order = UInt32(0)
-    if len(plan.needs_moments) != len(plan.selected.bundle.fields):
+    if len(needs_moments) != len(binding.bundle.fields):
         raise Error("Metal moment field mask does not match its schema")
-    for field in range(len(plan.needs_moments)):
-        selected |= UInt32(plan.needs_moments[field]) << UInt32(field)
-    for output in plan.outputs:
+    for field in range(len(needs_moments)):
+        selected |= UInt32(needs_moments[field]) << UInt32(field)
+    for output in outputs:
         if output.op == SUM or output.op == MEAN:
             cpu_sum_order |= UInt32(1) << UInt32(output.field)
     return (selected, cpu_sum_order)

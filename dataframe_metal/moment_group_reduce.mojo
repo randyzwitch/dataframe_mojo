@@ -9,7 +9,14 @@ from std.time import perf_counter_ns
 from std.math import sqrt
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import VAR, STD, SUM, MEAN
-from .moment_plan import MomentPlan, plan_moments, moment_output_sources
+from .group_plan import GroupedComposition
+from .predicate_plan import PredicateComposition
+from .moment_plan import (
+    MomentOutput,
+    MomentPlan,
+    plan_moments,
+    moment_output_sources,
+)
 from .moment_reduce import moment_masks
 from .moment_finish import finish_variance
 from .moment_inputs import coalesced_moment_frame
@@ -47,7 +54,25 @@ def finish_grouped_moments_math(
 ) raises -> DataFrame:
     if not plan.grouped:
         raise Error("Grouped moment finishing requires grouped states")
-    var grouped = plan.grouped.value().copy()
+    return _finish_bound_grouped_moments(
+        plan.selected,
+        plan.grouped.value(),
+        plan.outputs,
+        frame,
+        partials,
+        cpu_compatible,
+    )
+
+
+def _finish_bound_grouped_moments(
+    selected: PredicateComposition,
+    group_binding: GroupedComposition,
+    outputs: List[MomentOutput],
+    frame: DataFrame,
+    partials: GroupedPartials,
+    cpu_compatible: Bool,
+) raises -> DataFrame:
+    var grouped = group_binding.copy()
     var nf = len(grouped.selected.bundle.fields)
     var capacity = len(partials.first)
     var blocks = partials.blocks
@@ -63,7 +88,7 @@ def finish_grouped_moments_math(
     var ordinary_fields = False
     for field in range(nf):
         grouped.selected.bundle.fields[field].needs_sum = False
-    for output in plan.outputs:
+    for output in outputs:
         if output.op != VAR and output.op != STD:
             ordinary_fields = ordinary_fields or output.field >= 0
             grouped.outputs.append(
@@ -103,18 +128,18 @@ def finish_grouped_moments_math(
     for name in grouped.keys.names:
         columns.append(ordinary.column(name).copy())
     var order = group_order(partials.first)
-    var sources = moment_output_sources(plan.outputs)
-    var shared = List[Bool](length=len(plan.outputs), fill=False)
+    var sources = moment_output_sources(outputs)
+    var shared = List[Bool](length=len(outputs), fill=False)
     for i in range(len(sources)):
         if sources[i] != i:
             shared[sources[i]] = True
     var cached_values = List[List[Float64]]()
     var cached_validity = List[List[Bool]]()
-    for _ in plan.outputs:
+    for _ in outputs:
         cached_values.append(List[Float64]())
         cached_validity.append(List[Bool]())
-    for i in range(len(plan.outputs)):
-        ref output = plan.outputs[i]
+    for i in range(len(outputs)):
+        ref output = outputs[i]
         if output.op != VAR and output.op != STD:
             columns.append(ordinary.column(output.name).copy())
             continue
@@ -125,7 +150,7 @@ def finish_grouped_moments_math(
             if field < 0 or field >= nf:
                 raise Error("Metal grouped moment output has an invalid field")
             var floating = (
-                plan.selected.bundle.fields[field].dtype == DataType.FLOAT32
+                selected.bundle.fields[field].dtype == DataType.FLOAT32
             )
             for slot in order:
                 var sums = List[Int128](length=9 if floating else 2, fill=0)
