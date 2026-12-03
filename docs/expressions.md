@@ -155,7 +155,8 @@ are the exact binary digits of the product (0.1 to `decimal[38,38]` is
 infinities and values past the precision fail. Text cast to a decimal, and
 decimal fields read from CSV, round digits past the scale the same way, so
 "0.125" becomes 0.12 and "1.250" becomes 1.25 at scale 2; the text is an
-optional sign, digits and an optional point, without exponents or spaces. Decimal division by zero produces null. Decimal `sum`, `min`,
+optional sign, digits, an optional point and an optional exponent ("1.5e-3"),
+without spaces. Decimal division by zero produces null. Decimal `sum`, `min`,
 and `max` keep the input's decimal type (`sum` is exact and raises when it
 exceeds the precision); `mean` returns Float64, computed from
 the exact sum so that only the final conversion rounds.

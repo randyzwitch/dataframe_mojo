@@ -240,6 +240,21 @@ def test_json_decode_strings_bool_temporal_and_decimal() raises:
     )
 
 
+def test_json_decode_decimal_text_past_int128_raises() raises:
+    var dtype = DataType.decimal(38, 0)
+    var frame = DataFrame(
+        [Series("s", Column[String](['"1e2"', '"1e-20000"']))]
+    )
+    assert_frame(
+        frame.select(col("s").str().json_decode(dtype).alias("v")),
+        DataFrame([Series("v", Column[Int128]([100, 0])).with_dtype(dtype)]),
+    )
+    # 35e37 wraps past 2^128 to a value below 10^38.
+    var wide = DataFrame([Series("s", Column[String](['"35e37"']))])
+    with assert_raises(contains="value exceeds decimal precision 38"):
+        _ = wide.select(col("s").str().json_decode(dtype).alias("v"))
+
+
 def test_json_path_layouts_first_null_duplicate_order_and_invalid_rows() raises:
     var values: List[String] = [
         '{"a":"é a long external string 😀","list":[null,2]}',
