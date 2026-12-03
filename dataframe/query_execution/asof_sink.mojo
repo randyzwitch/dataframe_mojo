@@ -27,7 +27,7 @@ from dataframe.asof import (
     asof_probe,
 )
 from dataframe.categorical import unify
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.frame import DataFrame
 from dataframe.kernels.hashing import encode_rows
 from dataframe.parallel import (
@@ -250,7 +250,7 @@ struct AsofSink(Movable, Rounds):
     def _probe(mut self, first: Int, end: Int) raises:
         var strategy = self._strategy()
         var exact = self.node.asof_allow_exact_matches()
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[k]
             if self.left_key._data.isa[Column[Scalar[D]]]():
                 ref left = self.left_key._data[Column[Scalar[D]]]

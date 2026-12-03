@@ -8,7 +8,7 @@ from std.collections import Optional
 from std.memory import Pointer
 from std.sys import size_of
 from dataframe.storage.column import Column
-from .dtype import DataType, NUMERIC_DTYPES
+from .dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from .series import Series, sort_indices
 from .value import AnyValue
 
@@ -105,6 +105,9 @@ def asof_key_checks(
             + " and "
             + right.dtype().name()
         )
+    if dtype == DataType.UINT128:
+        # Distances between keys are Int128.
+        raise Error("join_asof does not support uint128 keys")
     if not (
         dtype.is_integer()
         or dtype.is_float()
@@ -130,7 +133,7 @@ def asof_buckets(
     order; otherwise the group's rows are taken in a stable (group, key)
     order with null keys last. Null keys and groups that cannot match are
     left out. `right` is one array."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if right._data.isa[Column[Scalar[D]]]():
             return _buckets(

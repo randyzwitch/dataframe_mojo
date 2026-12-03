@@ -127,7 +127,12 @@ from dataframe.aggregation.perfect_hash import (
 )
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
-from dataframe.dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES
+from dataframe.dtype import (
+    CategoricalDictionary,
+    DataType,
+    NUMERIC_DTYPES,
+    is_wide,
+)
 from dataframe.expr import (
     CORR,
     COV,
@@ -167,6 +172,7 @@ from dataframe.vector.data_chunk import storage_physical
 from dataframe.vector.types import (
     PHYSICAL_BOOL,
     PHYSICAL_INT128,
+    PHYSICAL_UINT128,
     PHYSICAL_VARCHAR,
     STRING_INLINE_BYTES,
     StringT,
@@ -251,14 +257,18 @@ def layout_widths(layout: AggregateLayout) -> List[Int]:
 
 
 def _width(column: Series) -> Int:
-    """Key words a column takes: two for a string, a 128-bit decimal or a
+    """Key words a column takes: two for a string, a 128-bit value or a
     list or struct (its bytes, as a string's)."""
     if column.dtype().is_nested():
         return 2
     var part = column.chunks()[
         0
     ].copy() if column.is_chunked() else column.copy()
-    if part._data.isa[StringColumn]() or part._data.isa[Column[Int128]]():
+    if (
+        part._data.isa[StringColumn]()
+        or part._data.isa[Column[Int128]]()
+        or part._data.isa[Column[UInt128]]()
+    ):
         return 2
     return 1
 
@@ -901,10 +911,11 @@ struct KeyVector(Copyable, ImplicitlyCopyable, Movable):
         return KeyVector(format, 0, 0, 0, 0, UInt64.max)
 
     def width(self) -> Int:
-        """Key words a row takes: two for a string or a 128-bit decimal."""
+        """Key words a row takes: two for a string or a 128-bit value."""
         if (
             self.format.physical == PHYSICAL_VARCHAR
             or self.format.physical == PHYSICAL_INT128
+            or self.format.physical == PHYSICAL_UINT128
         ):
             return 2
         return 1
@@ -976,7 +987,8 @@ def _vector_key(
                 hash_key
             ) if leading else _hash_combine(hashes[unsafe_offset=k], hash_key)
         return
-    if physical == PHYSICAL_INT128:
+    if physical == PHYSICAL_INT128 or physical == PHYSICAL_UINT128:
+        # Both by their bits.
         var data = format.values[DType.int128]()
         for k in range(count):
             var i = sel.get_index(k)
@@ -997,7 +1009,7 @@ def _vector_key(
         return
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
-        comptime if D != DType.int128:
+        comptime if not is_wide(D):
             if physical == physical_of[D]():
                 if sel.is_set():
                     if has_nulls:

@@ -90,7 +90,11 @@ sees the same types):
   `decimal[22,2]`. A decimal with a float computes in the float type.
 - UInt64 beside a signed integer computes in Int128, the type that holds
   both (`Int64 + UInt64` is Int128), for arithmetic and comparisons alike.
-  Int128 beside any other integer is Int128.
+  Int128 beside any other integer but UInt128 is Int128.
+- UInt128 beside an unsigned integer is UInt128. Beside a signed integer no
+  integer type holds both, so it computes in Float64, for arithmetic and
+  comparisons alike; that is inexact above 2^53, so cast one operand to keep
+  every digit. A bare literal takes UInt128 (`col("u128") > 5` is exact).
 - Strings, booleans, temporal types and categoricals never promote: mixing
   them with another type raises.
 

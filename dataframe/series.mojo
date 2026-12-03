@@ -60,6 +60,7 @@ comptime FixedElements = Variant[
     Float32,
     Int128,
     Float16,
+    UInt128,
 ]
 comptime Storage = Variant[
     Column[Int64],
@@ -76,6 +77,7 @@ comptime Storage = Variant[
     Column[Float32],
     Column[Int128],
     Column[Float16],
+    Column[UInt128],
     ListColumn,
     StructColumn,
 ]
@@ -1648,6 +1650,12 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
 
     def float16(self) raises -> Column[Float16]:
         return self.numeric[DType.float16]()
+
+    def int128(self) raises -> Column[Int128]:
+        return self.numeric[DType.int128]()
+
+    def uint128(self) raises -> Column[UInt128]:
+        return self.numeric[DType.uint128]()
 
     def bool(self) raises -> BoolColumn:
         """Return an owned typed copy, raising on a dtype mismatch."""

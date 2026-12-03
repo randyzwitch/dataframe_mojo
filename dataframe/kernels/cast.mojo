@@ -1,7 +1,7 @@
 """Explicit dtype conversion. String parsing uses the shared strict cast grammar.
 
 Values pass through an exact intermediate: Int128 for every integer type
-(UInt64 included) and Bool, Float64 for both float types. Integer targets
+but UInt128, whose casts are their own (`_cast_uint128`), and Bool, Float64 for both float types. Integer targets
 are range-checked; float to integer truncates toward zero and rejects NaN,
 infinities, and out-of-range values. Float to decimal rounds half to even at
 the target scale (see `float_to_decimal`).
@@ -21,7 +21,7 @@ from dataframe.storage.column import (
 )
 from dataframe.storage.nested import ListColumn
 from dataframe.storage.string import StringColumn, StringBuilder
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.text.parse import parse_bool, parse_float64, parse_integer
 from dataframe.text.bytes import _Bytes
 from dataframe.decimal import (
@@ -159,7 +159,7 @@ def _read_source(
         else:
             values.ints[i] = Int128(bit)
         return
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if input._data.isa[Column[Scalar[D]]]():
             var x = input._data[Column[Scalar[D]]]._get(i)
@@ -183,7 +183,7 @@ def _integers_to_decimal(
     precision limit once, then write at the target width with the source's
     validity. A value beyond the precision raises when `strict` and is
     null otherwise. Return None for storage this path does not read."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         comptime if D.is_integral():
             if input._data.isa[Column[Scalar[D]]]():
@@ -247,15 +247,17 @@ def _scaled_integers[
             input.name(), Column[Scalar[W]](values=values^, bits=valid^)
         ).with_dtype(target)
     var overflowed = List[Int]()
+    # Tested before scaling, which could wrap past 128 bits.
+    var most = (limit - 1) // factor
     for i in range(n):
         if nulls and not column._valid(i):
             out[unsafe_offset=i] = 0
             continue
-        var value = source[unsafe_offset=i].cast[DType.int128]() * factor
-        if value <= -limit or value >= limit:
+        var value = source[unsafe_offset=i].cast[DType.int128]()
+        if value < -most or value > most:
             if strict:
                 try:
-                    _ = check_limit(value, limit, target)
+                    _ = check_limit(limit, limit, target)
                 except e:
                     raise Error(
                         "cast from "
@@ -272,7 +274,7 @@ def _scaled_integers[
             overflowed.append(i)
             out[unsafe_offset=i] = 0
             continue
-        out[unsafe_offset=i] = value.cast[W]()
+        out[unsafe_offset=i] = (value * factor).cast[W]()
     if not nulls and len(overflowed) == 0:
         return Series(input.name(), Column[Scalar[W]](values^)).with_dtype(
             target
@@ -287,13 +289,25 @@ def _scaled_integers[
     ).with_dtype(target)
 
 
+def _scale_up(value: Int128, digits: Int, target: DataType) raises -> Int128:
+    """`value` times 10^`digits` as a value of decimal `target`, raising
+    when its precision does not hold it. Tested before scaling, which could
+    wrap past 128 bits."""
+    var limit = precision_limit(target.precision())
+    var factor = pow10(digits)
+    var most = (limit - 1) // factor
+    if value < -most or value > most:
+        return check_limit(limit, limit, target)
+    return value * factor
+
+
 def _integer_at(input: Series, i: Int) raises -> Int128:
     """Row i of an integer or Bool column as Int128. The integer-to-decimal
     cast used to read it through a one-row buffer indexed by i, which went
     out of bounds from the second row on."""
     if input._data.isa[BoolColumn]():
         return Int128(1) if input._data[BoolColumn]._get(i) else Int128(0)
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         comptime if D.is_integral():
             if input._data.isa[Column[Scalar[D]]]():
@@ -306,7 +320,7 @@ def _integer_at(input: Series, i: Int) raises -> Int128:
 def _float_at(input: Series, i: Int) raises -> Float64:
     """Row i of a float column as Float64, which holds every Float16 and
     Float32 value exactly."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         comptime if D.is_floating_point():
             if input._data.isa[Column[Scalar[D]]]():
@@ -641,7 +655,7 @@ def _cast_string_chunks(
             if _string_cast_host(input):
                 return _chunk_parse_bools(input, strict, offset, mask)
             return None
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[k]
             if target == DataType.of(D):
                 if _string_cast_host(input):
@@ -655,7 +669,7 @@ def _cast_string_chunks(
             if _string_format_host[DType.bool](input):
                 return _chunk_format_strings[DType.bool](input, mask)
             return None
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[k]
             if source == DataType.of(D):
                 if _string_format_host[D](input):
@@ -1167,7 +1181,7 @@ def _cast_primitive_chunks(
 ) raises -> Optional[Series]:
     var source = input.dtype()
     if source == DataType.BOOL:
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime T = NUMERIC_DTYPES[k]
             if target == DataType.of(T):
                 if _primitive_cast_host[DType.bool](input):
@@ -1175,7 +1189,7 @@ def _cast_primitive_chunks(
                 return None
         return None
     if target == DataType.BOOL:
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime S = NUMERIC_DTYPES[k]
             if source == DataType.of(S):
                 if _primitive_cast_host[S](input):
@@ -1191,11 +1205,11 @@ def _cast_primitive_chunks(
         and len(mask) == 0
     ):
         return None
-    comptime for j in range(len(NUMERIC_DTYPES)):
+    comptime for j in range(BELOW_UINT128):
         comptime S = NUMERIC_DTYPES[j]
         comptime if S.is_floating_point():
             if source == DataType.of(S):
-                comptime for k in range(len(NUMERIC_DTYPES)):
+                comptime for k in range(BELOW_UINT128):
                     comptime T = NUMERIC_DTYPES[k]
                     comptime if S != T:
                         if target == DataType.of(T):
@@ -1222,7 +1236,7 @@ def _cast_exact(input: Series, target: DataType) raises -> Optional[Series]:
     if input._data.isa[BoolColumn]():
         ref bools = input._data[BoolColumn]
         var nulls = bools.null_count() > 0
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime T = NUMERIC_DTYPES[k]
             if target == DataType.of(T):
                 var out = List[Scalar[T]](unsafe_uninit_length=n)
@@ -1240,12 +1254,12 @@ def _cast_exact(input: Series, target: DataType) raises -> Optional[Series]:
                     ),
                 )
         return None
-    comptime for j in range(len(NUMERIC_DTYPES)):
+    comptime for j in range(BELOW_UINT128):
         comptime S = NUMERIC_DTYPES[j]
         if input._data.isa[Column[Scalar[S]]]():
             ref column = input._data[Column[Scalar[S]]]
             var nulls = column.null_count() > 0
-            comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime for k in range(BELOW_UINT128):
                 comptime T = NUMERIC_DTYPES[k]
                 comptime wider = size_of[Scalar[T]]() >= size_of[Scalar[S]]()
                 comptime if S != T and (
@@ -1310,7 +1324,7 @@ def _cast_exact(input: Series, target: DataType) raises -> Optional[Series]:
             # An integer to a type that may not hold it: the same loop,
             # which also checks every valid value fits. If one does not,
             # the general path below reports it or nulls it.
-            comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime for k in range(BELOW_UINT128):
                 comptime T = NUMERIC_DTYPES[k]
                 comptime if (
                     S != T
@@ -1393,10 +1407,10 @@ def _cast_chunk_exact(
     # temporal values) retain their existing converters and metadata rules.
     if input.dtype() != input.dtype().physical():
         return None
-    comptime for j in range(len(NUMERIC_DTYPES)):
+    comptime for j in range(BELOW_UINT128):
         comptime S = NUMERIC_DTYPES[j]
         if input._data.isa[Column[Scalar[S]]]():
-            comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime for k in range(BELOW_UINT128):
                 comptime T = NUMERIC_DTYPES[k]
                 comptime wider = size_of[Scalar[T]]() >= size_of[Scalar[S]]()
                 comptime if S != T and (
@@ -1487,7 +1501,7 @@ def _cast_checked_chunks(
     ref chunks = input._chunked.value()[]
     if chunks.cache[].state.load() == 2:
         return None
-    comptime for j in range(len(NUMERIC_DTYPES)):
+    comptime for j in range(BELOW_UINT128):
         comptime S = NUMERIC_DTYPES[j]
         comptime if S.is_integral():
             if input.dtype() == DataType.of(S):
@@ -1497,7 +1511,7 @@ def _cast_checked_chunks(
                     ref column = storage[Column[Scalar[S]]]
                     if not column._data.on_host() or not column._bits.on_host():
                         return None
-                comptime for k in range(len(NUMERIC_DTYPES)):
+                comptime for k in range(BELOW_UINT128):
                     comptime T = NUMERIC_DTYPES[k]
                     if target == DataType.of(T):
                         return _cast_checked_chunk_values[S, T](
@@ -1520,7 +1534,7 @@ def _decimal_cast_canonical(dtype: DataType) raises -> Bool:
 
 
 def _decimal_cast_plain_numeric(dtype: DataType) -> Bool:
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if dtype == DataType.of(D):
             return True
@@ -2009,6 +2023,8 @@ def _decimal_scaled_chunks[
     var n = len(input)
     var factor = plan.factor
     var limit = plan.limit
+    # Tested before scaling, which could wrap past 128 bits.
+    var most = (limit - 1) // factor
     var values = List[Scalar[W]](unsafe_uninit_length=n)
     var out = values.unsafe_ptr()
     var bits = List[UInt8]()
@@ -2032,18 +2048,16 @@ def _decimal_scaled_chunks[
                 if valid & bit == 0:
                     out[unsafe_offset=global_row] = 0
                     continue
-                var value = (
-                    source[unsafe_offset=row].cast[DType.int128]() * factor
-                )
-                if value <= -limit or value >= limit:
+                var value = source[unsafe_offset=row].cast[DType.int128]()
+                if value < -most or value > most:
                     if strict:
                         _decimal_scaled_failure(
-                            plan, storage, row, global_row, offset, value
+                            plan, storage, row, global_row, offset, limit
                         )
                     valid &= ~bit
                     out[unsafe_offset=global_row] = 0
                 else:
-                    out[unsafe_offset=global_row] = value.cast[W]()
+                    out[unsafe_offset=global_row] = (value * factor).cast[W]()
             _decimal_scaled_validity(bits, base + first, valid, count, n)
             first += count
         base += length
@@ -2149,7 +2163,7 @@ def _cast_decimal_chunks(
         return None
     var plan = _DecimalCastPlan(source, target)
     if target.is_decimal() and len(mask) == 0:
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime S = NUMERIC_DTYPES[k]
             comptime if S.is_integral():
                 if source == DataType.of(S):
@@ -2180,7 +2194,7 @@ def _cast_decimal_chunks(
         return _decimal_cast_numeric[DType.int128](
             input, plan, strict, offset, mask
         )
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if target == DataType.of(D):
             comptime if D != DType.float64:
@@ -2256,6 +2270,108 @@ def cast_list_like(
     return result.with_dtype(target) if target.is_array() else result^
 
 
+def _uint128_at(input: Series, i: Int) raises -> UInt128:
+    """Row i of a column that is not UInt128 as one."""
+    var source = input.dtype()
+    if source == DataType.STRING:
+        return parse_integer[DType.uint128](input._data[StringColumn]._get(i))
+    if source.is_float():
+        return _float_to_integer[DType.uint128](_float_at(input, i))
+    var value: Int128
+    if source.is_decimal():
+        value = divide_half_even(input._decimal_raw(i), pow10(source.scale()))
+    else:
+        value = _integer_at(input, i)
+    if value < 0:
+        raise Error("out of uint128 range")
+    return value.cast[DType.uint128]()
+
+
+def _cast_uint128(
+    input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
+) raises -> Series:
+    """`cast_series` from or to UInt128, whose values above Int128's range
+    the other conversions' intermediate does not hold. No other integer or
+    decimal type holds those either, so from UInt128 they are reported here
+    and the rest convert as Int128."""
+    var whole = input.rechunk() if input.is_chunked() else input.copy()
+    var source = whole.dtype()
+    if source.is_temporal() or target.is_temporal():
+        # Through the integers temporal values count in.
+        var counts = cast_series(whole, DataType.INT64, strict, offset, mask)
+        return cast_series(counts, target, strict, offset, mask)
+    var n = len(whole)
+    var masked = len(mask) == n
+    if source == DataType.UINT128 and (target == DataType.STRING):
+        var out = StringBuilder(n)
+        for i in range(n):
+            if _valid(whole, i) and (not masked or mask[i]):
+                out.append(_text(whole, i))
+            else:
+                out.append_null()
+        return Series(whole.name(), out^.finish())
+    var from_unsigned = source == DataType.UINT128
+    var values = List[UInt128](length=0 if from_unsigned else n, fill=0)
+    var valid = List[Bool](length=n, fill=False)
+    var flags = List[Bool](
+        length=n if target == DataType.BOOL else 0, fill=False
+    )
+    for i in range(n):
+        if not _valid(whole, i) or (masked and not mask[i]):
+            continue
+        try:
+            if from_unsigned:
+                var value = whole._data[Column[UInt128]]._get(i)
+                if target == DataType.BOOL:
+                    flags[i] = value != 0
+                elif not target.is_float():
+                    if value > Int128.max.cast[DType.uint128]():
+                        raise Error("out of " + target.name() + " range")
+            else:
+                values[i] = _uint128_at(whole, i)
+            valid[i] = True
+        except e:
+            if strict:
+                raise Error(
+                    "cast from "
+                    + source.name()
+                    + " to "
+                    + target.name()
+                    + " failed at row "
+                    + String(offset + i)
+                    + " for value '"
+                    + _text(whole, i)
+                    + "': "
+                    + String(e)
+                )
+    if not from_unsigned:
+        return Series(whole.name(), Column[UInt128](values^, valid))
+    if target == DataType.BOOL:
+        return Series(whole.name(), BoolColumn(flags, valid))
+    ref column = whole._data[Column[UInt128]]
+    if target.is_float():
+        comptime for k in range(BELOW_UINT128):
+            comptime D = NUMERIC_DTYPES[k]
+            comptime if D.is_floating_point():
+                if target == DataType.of(D):
+                    var out = List[Scalar[D]](length=n, fill=0)
+                    for i in range(n):
+                        if valid[i]:
+                            out[i] = _numeric_cast[DType.uint128, D](
+                                column._get(i)
+                            )
+                    return Series(whole.name(), Column[Scalar[D]](out^, valid))
+    var signed = List[Int128](length=n, fill=0)
+    for i in range(n):
+        if valid[i]:
+            signed[i] = column._get(i).cast[DType.int128]()
+    var narrow = Series(whole.name(), Column[Int128](signed^, valid))
+    try:
+        return cast_series(narrow, target, strict, offset, List[Bool]())
+    except e:
+        raise Error(String(e).replace("from int128 to", "from uint128 to"))
+
+
 def cast_series(
     input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
 ) raises -> Series:
@@ -2297,6 +2413,13 @@ def cast_series(
         return input.copy()
     if source == DataType.STRING and target == DataType.BINARY:
         return input.with_dtype(DataType.BINARY)
+    if (source == DataType.UINT128 or target == DataType.UINT128) and not (
+        source.is_categorical()
+        or target.is_categorical()
+        or source._is_bytes()
+        or target._is_bytes()
+    ):
+        return _cast_uint128(input, target, strict, offset, mask)
     if input.is_chunked():
         var text_result = _cast_string_chunks(
             input, target, strict, offset, mask
@@ -2350,7 +2473,7 @@ def cast_series(
         var observed = input.copy()
         return cast_temporal(observed, source, target, strict, mask)
     if source == DataType.STRING and (target.is_integer() or target.is_float()):
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[k]
             if target == DataType.of(D):
                 return _parse_strings[D](
@@ -2381,15 +2504,17 @@ def cast_series(
                 elif source.is_decimal():
                     var raw = input._decimal_raw(i)
                     if source.scale() <= target.scale():
-                        raw *= pow10(target.scale() - source.scale())
+                        raw = _scale_up(
+                            raw, target.scale() - source.scale(), target
+                        )
                     else:
                         raw = divide_half_even(
                             raw, pow10(source.scale() - target.scale())
                         )
                     decimal_values[i] = check_precision(raw, target)
                 elif source.is_integer() or source == DataType.BOOL:
-                    decimal_values[i] = check_precision(
-                        _integer_at(input, i) * pow10(target.scale()), target
+                    decimal_values[i] = _scale_up(
+                        _integer_at(input, i), target.scale(), target
                     )
                 elif source.is_float():
                     decimal_values[i] = float_to_decimal(
@@ -2460,7 +2585,7 @@ def cast_series(
                 else:
                     targets[i] = values.ints[i] != 0
             elif target.is_integer():
-                comptime for k in range(len(NUMERIC_DTYPES)):
+                comptime for k in range(BELOW_UINT128):
                     comptime D = NUMERIC_DTYPES[k]
                     comptime if D.is_integral():
                         if target == DataType.of(D):
@@ -2485,7 +2610,7 @@ def cast_series(
                 )
     if target == DataType.BOOL:
         return Series(input.name(), BoolColumn(targets, valid))
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if target == DataType.of(D):
             var out = List[Scalar[D]](length=n, fill=0)

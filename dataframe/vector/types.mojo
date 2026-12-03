@@ -46,6 +46,7 @@ comptime PHYSICAL_STRUCT = 100
 comptime PHYSICAL_LIST = 101
 comptime PHYSICAL_VARCHAR = 200
 comptime PHYSICAL_INT128 = 204
+comptime PHYSICAL_UINT128 = 205
 comptime PHYSICAL_OPAQUE = 254
 
 
@@ -75,7 +76,11 @@ def physical_size(physical: Int) -> Int:
         or physical == PHYSICAL_DOUBLE
     ):
         return 8
-    if physical == PHYSICAL_VARCHAR or physical == PHYSICAL_INT128:
+    if (
+        physical == PHYSICAL_VARCHAR
+        or physical == PHYSICAL_INT128
+        or physical == PHYSICAL_UINT128
+    ):
         return 16
     return 0
 
@@ -108,6 +113,8 @@ def physical_of[D: DType]() -> Int:
         return PHYSICAL_HALF
     elif D == DType.int128:
         return PHYSICAL_INT128
+    elif D == DType.uint128:
+        return PHYSICAL_UINT128
     else:
         return PHYSICAL_OPAQUE
 

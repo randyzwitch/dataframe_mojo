@@ -19,7 +19,7 @@ from std.collections import Optional
 from std.memory import ArcPointer, Pointer
 
 from dataframe.binding import bind
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.execution import evaluate
 from dataframe.kernels.runtime_filter import KeyBitmap
 from dataframe.expr import (
@@ -69,6 +69,7 @@ from dataframe.storage.statistics import (
     flip_comparison,
 )
 from dataframe.storage.string import StringColumn
+from dataframe.text.parse import parse_integer
 
 # Single-column filter kinds: constant comparison, membership, null checks,
 # conjunctions and runtime-updated boundaries.
@@ -126,6 +127,9 @@ def column_domain(dtype: DataType) -> Int:
         return STRING_STATS
     if dtype.is_float():
         return FLOAT_STATS
+    if dtype == DataType.UINT128:
+        # Bounds and constants are Int128, which does not hold its values.
+        return -1
     if (
         dtype.is_integer()
         or dtype.is_decimal()
@@ -142,7 +146,7 @@ def _physical_integer(value: Series) raises -> Optional[Int128]:
     """Row 0 of a one-row integer-stored series, or None when it is null or
     not stored as an integer."""
     var one = value.rechunk() if value.is_chunked() else value.copy()
-    comptime for d in range(len(NUMERIC_DTYPES)):
+    comptime for d in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral():
             if one._data.isa[Column[Scalar[D]]]():
@@ -620,7 +624,7 @@ def _leaf(
 def _parse_ints(text: String) raises -> List[Int128]:
     var out = List[Int128]()
     for piece in text.split(","):
-        out.append(Int128(Int(String(piece))))
+        out.append(parse_integer[DType.int128](piece))
     return out^
 
 

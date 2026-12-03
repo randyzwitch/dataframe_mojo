@@ -944,7 +944,7 @@ struct VectorExpression(Copyable, Movable):
             if node.left < 0 or node.right >= 0:
                 return False
             var input = self.bound.dtypes[node.left]
-            return input.is_integer() and input != DataType.UINT64
+            return input.is_integer() and _lane(input) == _LANE_INT
         return False
 
     def _constant(mut self, index: Int) raises -> Bool:

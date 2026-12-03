@@ -64,6 +64,7 @@ comptime _FIXED = [
     DType.float64,
     DType.int128,
     DType.float16,
+    DType.uint128,
 ]
 
 # A string's slot within a list's heap data: its 4-byte length, the bytes

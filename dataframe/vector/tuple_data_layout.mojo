@@ -35,6 +35,7 @@ comptime _FIXED_STORAGE = [
     DType.float64,
     DType.int128,
     DType.float16,
+    DType.uint128,
 ]
 
 

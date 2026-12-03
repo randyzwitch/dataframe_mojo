@@ -53,7 +53,8 @@ from dataframe.storage.field_metadata import (
     _has_extension_name,
 )
 from dataframe.geo.metadata import apply_geoparquet_metadata
-from ..dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES
+from ..dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES, is_wide
+from ..decimal import pow10
 from dataframe.kernels.hashing import encode_string_rows_parallel
 from ..frame import DataFrame
 from ..parallel import Job, Pool, worker_count
@@ -412,7 +413,7 @@ def _format(dtype: DataType) raises -> String:
         # decimal128 has no width suffix; decimal32 and decimal64 do.
         var width = dtype.decimal_width()
         return format if width == 128 else format + "," + String(width)
-    if dtype == DataType.INT128:
+    if dtype == DataType.INT128 or dtype == DataType.UINT128:
         # Arrow has no 128-bit integer; a decimal of scale 0 has the same
         # 16-byte layout and holds the values readers can represent.
         return "d:38,0"
@@ -636,6 +637,8 @@ def _fill_array(
         )
         state.buffers.append(Int(state.owned[1].unsafe_ptr()))
     else:
+        if dtype == DataType.UINT128:
+            _check_uint128(kept)
         # Every numeric (and remaining temporal) type is zero-copy.
         comptime for k in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[k]
@@ -663,6 +666,21 @@ def _fill_array(
     array.buffers = Int(state.buffers.unsafe_ptr()) if len(state.buffers) else 0
     array.private_data = _leak(state^)
     array.release = _array_release_address()
+
+
+def _check_uint128(series: Series) raises:
+    """Raise on a UInt128 value that the decimal(38, 0) it is exported as
+    does not hold."""
+    ref column = series._data[Column[UInt128]]
+    var limit = pow10(38).cast[DType.uint128]()
+    for i in range(len(column)):
+        if column._valid(i) and column._get(i) >= limit:
+            raise Error(
+                "uint128 value "
+                + String(column._get(i))
+                + " has more than the 38 digits Arrow's decimal holds; cast"
+                + " the column to string"
+            )
 
 
 def _array_child(column: ListColumn, width: Int) raises -> Series:
@@ -1059,7 +1077,7 @@ def _import_storage(
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         # Arrow has no 128-bit integer format to match.
-        if D != DType.int128 and format == _numeric_format(D):
+        if not is_wide(D) and format == _numeric_format(D):
             var column = _fixed_column[Scalar[D]](
                 array, length, offset, bits^, owner
             )
@@ -1571,7 +1589,7 @@ def _borrow_buffer_format(format: String) -> Bool:
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         # Arrow has no 128-bit integer format to match.
-        if D != DType.int128 and format == _numeric_format(D):
+        if not is_wide(D) and format == _numeric_format(D):
             return True
     return False
 

@@ -605,7 +605,7 @@ def _append_validity(
 
 # The fixed-width payload types a gather copies: every numeric storage type
 # plus Int128 (decimal).
-comptime SCALAR_DTYPES: Array[DType, 12] = [
+comptime SCALAR_DTYPES: Array[DType, 13] = [
     DType.int64,
     DType.float64,
     DType.int8,
@@ -618,6 +618,7 @@ comptime SCALAR_DTYPES: Array[DType, 12] = [
     DType.float32,
     DType.int128,
     DType.float16,
+    DType.uint128,
 ]
 
 

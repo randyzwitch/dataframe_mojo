@@ -15,7 +15,7 @@ from std.bit import bit_width
 from std.memory import Pointer, bitcast
 from std.sys import size_of
 
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.kernels.segment_statistics import (
     ensure_statistics,
     series_statistics,
@@ -53,7 +53,7 @@ struct PerfectHash(Copyable, Movable):
 
 def _integer_storage(part: Series) -> Int:
     """The bit width of an integer column's storage, or 0 for any other."""
-    comptime for d in range(len(NUMERIC_DTYPES)):
+    comptime for d in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral():
             if part._data.isa[Column[Scalar[D]]]():
@@ -63,7 +63,7 @@ def _integer_storage(part: Series) -> Int:
 
 def _type_bounds(part: Series) -> Tuple[Int128, Int128]:
     """An 8- or 16-bit integer storage's least and greatest value."""
-    comptime for d in range(len(NUMERIC_DTYPES)):
+    comptime for d in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral() and size_of[Scalar[D]]() <= 2:
             if part._data.isa[Column[Scalar[D]]]():
@@ -155,7 +155,7 @@ def group_locations(
     its location, a null adding nothing. `map` (with `map_length` entries)
     replaces a categorical's codes by their canonical codes first, as the
     table's key words do."""
-    comptime for d in range(len(NUMERIC_DTYPES)):
+    comptime for d in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[d]
         comptime if D.is_integral():
             if format.physical == physical_of[D]():
