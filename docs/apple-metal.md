@@ -568,11 +568,12 @@ at commit `d51540d4` (`dataframe_metal/`) for reference.
 Building is unchanged. Metal is the default provider (`-I .`); on Linux
 `installed()` is False. `-I providers/cpu -I .` compiles no GPU code.
 `DATAFRAME_ACCEL_DEVICE` and `DATAFRAME_ACCEL_MEMORY_LIMIT` still configure
-the default runtime. The limit is measured in bytes and applies to the Metal
-work that a collect executes, including automatically placed regions. An
-explicit `MetalRuntime(memory_limit_bytes=n)` supplies the limit for that
-execution. The default is unlimited. Metal checks the current reservations against this
-limit before reserving the memory for more work.
+the default runtime. The byte limit bounds tracked Metal reservations during
+a collect, including automatically placed regions. An explicit
+`MetalRuntime(memory_limit_bytes=n)` supplies the limit for that execution.
+The default is unlimited. Some device allocations fall outside reservation
+accounting, including partial-result buffers for arithmetic sums and
+multi-column reductions.
 
 ## Design
 
@@ -1062,39 +1063,49 @@ own build- and layout-matched calibration keys; unmeasured shapes remain on CPU.
 ### Native ordered reductions
 
 `first`, `last`, `arg_min` and `arg_max` accept native Int32, Int64,
-Float32 and Bool columns, globally or with native tuple keys
-and fused filters. FIRST/LAST preserve the source dtype and payload;
+Float32, Float64 and Bool columns, globally or within groups, with fused
+filters. A projection with a Float64 ordered input can also select MIN and
+MAX values. FIRST/LAST preserve the source dtype and payload.
 `ignore_nulls=True` skips null values. ARG_MIN/MAX ignore null values,
 return nullable UInt32 positions and select the first tie. Numbers precede
-NaNs for extrema; an all-NaN input selects the first NaN. Signed zeros tie.
+NaNs for extrema. On all-NaN input, ARG_MIN/MAX select the first NaN.
+Signed zeros tie.
 
 Positions refer to the selected rows within each group, after filtering.
 An explicit `drop_nulls().arg_min()` or `drop_nulls().arg_max()` also removes
 null positions. Empty global FIRST/LAST and ARG_MIN/MAX results are null.
 FIRST/LAST return the chosen value without numeric conversion, preserving
-Float32 NaN payloads, signed zeros and subnormals, and full-width Int64 values.
+Float32 and Float64 NaN payloads, signed zeros and subnormals, and full-width
+Int64 values.
 
 One scan shares up to four distinct `(column, drop_nulls)` states across the
-ordered outputs. Inputs can have nullable, sliced or chunked native storage;
-Bool values remain bit-packed. Grouping uses up to four Int32/Int64 keys and
-at most 65,536 groups. Expressions other than a native column with optional
-DROP_NULLS, and projections mixing these with other aggregate families, use
-CPU execution. Automatic placement requires matching measurements for
-`ordered_reductions:v1:` keys.
+ordered outputs. Inputs can have nullable, sliced or chunked native storage.
+Bool values remain bit-packed. Grouping accepts up to four Bool, Int32,
+Int64, UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
+string keys, with at most 65,536 groups.
+
+FIRST/LAST and ARG_MIN/MAX on native columns with optional DROP_NULLS can
+share a filtered scan with SUM, COUNT and MEAN on up to four direct Int32,
+Int64 or Float32 columns. COUNT also accepts Bool within that four-column
+limit. The mixed scan binds at most nine distinct input columns across the
+ordered values, numeric values and predicates. Automatic placement requires
+matching measurements for the projection's `ordered_reductions:v1:` or
+`mixed_ordered_numeric:v1:` key.
 
 ### Exact distinct counts
 
-`n_unique()` accepts native Int32, Int64, Float32 and Bool columns, globally
-or with native tuple keys and fused filters. Results are
-non-null Int64 counts. The default counts null as one distinct value;
-`ignore_nulls=True` and `drop_nulls().n_unique()` exclude it. All Float32 NaNs
-share one class and both signed zeros share one class. Int64 keys retain
-all their bits. An empty global input returns zero.
+`n_unique()` accepts native Int32, Int64, Float32, Float64 and Bool columns,
+globally or with the same native tuple or dictionary-backed string keys as
+ordered reductions. It supports fused filters. Results are
+non-null Int64 counts. The default counts null as one distinct value.
+`ignore_nulls=True` and `drop_nulls().n_unique()` exclude it. Float32 and
+Float64 each count all NaNs as one class and both signed zeros as one class.
+Int64 keys retain all their bits. An empty global input returns zero.
 
 Up to four distinct-count input columns share one scan. Different null modes on the same
 column share the exact hash state. The GPU stores original-row tickets and
-compares native values and tuple keys on collisions. It does not convert
-input payloads, construct a per-row group-ID array or estimate the result.
+compares native values on collisions. Segmented scans can use per-row group
+labels to combine distinct values across chunk boundaries.
 The host finishes only result rows.
 
 GPU resources are bounded to 65,536 groups and 1,048,576 distinct
