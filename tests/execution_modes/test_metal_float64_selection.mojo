@@ -182,3 +182,93 @@ def test_metal_float64_selection_preserves_winners_and_classes() raises:
                         )
                     completed += launched
                 assert_true(completed > 0)
+
+
+# requires: metal
+def test_metal_float64_selection_filtered_tuple_spans_preserve_group_ranks() raises:
+    var runtime = require_metal()
+    var n = 1031
+    var k = List[Int32]()
+    var j = List[Int64]()
+    var flag = List[Int32]()
+    var v = List[Float64]()
+    var s = List[Int64]()
+    var valid = List[Bool]()
+    var kvalid = List[Bool]()
+    var all_valid = List[Bool](length=n, fill=True)
+    var words: List[UInt64] = [
+        0x3FF0_0000_0000_0001,
+        0x7FF0_0000_0000_0031,
+        0x8000_0000_0000_0000,
+        0,
+        0x3FF0_0000_0000_0000,
+        1,
+        0x4000_0000_0000_0000,
+    ]
+    for i in range(n):
+        k.append(Int32(i % 7))
+        j.append((Int64(i % 3) << 37) + 11)
+        flag.append(Int32(i % 4))
+        v.append(bitcast[DType.float64](words[(i // 3) % len(words)]))
+        s.append(Int64(i % 9) - 4)
+        valid.append(i % 5 != 1)
+        kvalid.append(i % 11 != 0)
+    var f = DataFrame(
+        [
+            _chunks[DType.int32]("k", k, kvalid, 193),
+            _chunks[DType.int64]("j", j, all_valid, 517),
+            _chunks[DType.int32]("keep", flag, all_valid, 481),
+            _chunks[DType.float64]("v", v, valid, 715),
+            _chunks[DType.int64]("s", s, valid, 249),
+        ]
+    )
+    for grouped in [False, True]:
+        for classes in [False, True]:
+            var outs = List[Expr]()
+            if classes:
+                outs.extend(
+                    [
+                        col("v").n_unique().alias("classes"),
+                        col("v").n_unique(ignore_nulls=True).alias("non_null"),
+                        col("s").n_unique().alias("s_classes"),
+                    ]
+                )
+                if grouped:
+                    outs.extend(
+                        [
+                            col("s").sum().alias("net"),
+                            col("s").len().alias("rows"),
+                        ]
+                    )
+            else:
+                outs.extend(
+                    [
+                        col("v").min().alias("min"),
+                        col("v").last().alias("last"),
+                        col("v").arg_max().alias("idx"),
+                        col("v").drop_nulls().arg_min().alias("idx_nonnull"),
+                        col("s").max().alias("max_s"),
+                    ]
+                )
+            var selected = f.lazy().filter(col("keep") > 1)
+            var query = selected.group_by(["k", "j"], maintain_order=True).agg(
+                outs
+            ) if grouped else selected.select_exprs(outs)
+            var cpu = query.collect(engine="cpu")
+            var measured = query.profile(accelerator=runtime)
+            _same(measured[0], cpu)
+            var completed = Int64(0)
+            for row in range(measured[1].height()):
+                var launches = (
+                    measured[1].item(row, "gpu_completed_launches").int64()
+                )
+                if launches:
+                    assert_equal(
+                        measured[1].item(row, "result_device").string(),
+                        String("metal"),
+                    )
+                    assert_equal(
+                        measured[1].item(row, "upload_bytes").int64(), Int64(0)
+                    )
+                completed += launches
+            assert_true(completed > 0)

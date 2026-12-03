@@ -11,6 +11,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .distinct_metadata import distinct_descriptor
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
+from .selection_labels import label_segments
 from .group_properties import sample_group_tuples
 from .ordered_finish import finish_ordered
 from .ordered_plan import OrderedPlan
@@ -18,12 +19,7 @@ from .ordered_segments import _finish_tickets
 
 
 def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
-    if plan.predicate.clauses or frame.height() == 0:
-        return False
-    if plan.keys and (
-        len(plan.keys.value().names) != 1
-        or plan.keys.value().dtypes[0] != DataType.INT32
-    ):
+    if frame.height() == 0:
         return False
     var has_float64 = False
     for field in plan.fields:
@@ -32,7 +28,7 @@ def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
         return False
     var names = plan.inputs.copy()
     if plan.keys:
-        names.append(plan.keys.value().names[0].copy())
+        names.extend(plan.keys.value().names)
     for name in names:
         var source = frame.column(name)
         if source.is_chunked() and not single_native_span(source):
@@ -55,11 +51,16 @@ def execute_selection_segments(
     var names = plan.inputs.copy()
     var key = 0
     var capacity = 1
+    var labelled = Bool(plan.predicate.clauses)
     if plan.keys:
-        ref name = plan.keys.value().names[0]
-        if name not in names:
-            names.append(name.copy())
-        key = names.index(name)
+        ref keys = plan.keys.value()
+        labelled = (
+            labelled or len(keys.names) != 1 or keys.dtypes[0] != DataType.INT32
+        )
+        for name in keys.names:
+            if name not in names:
+                names.append(name.copy())
+        key = names.index(keys.names[0])
         capacity = sample_group_tuples(
             frame, plan.keys.value().names
         ).capacity()
@@ -86,9 +87,34 @@ def execute_selection_segments(
         var output_words = capacity * fields * 8
         var state_words = output_words + capacity * fields * 2
         var reservation = _NativeReservation(
-            scope, 4 * (capacity * 2 + state_words + 6)
+            scope,
+            4
+            * (
+                capacity * 2
+                + state_words
+                + 6
+                + (frame.height() if labelled else 0)
+            ),
         )
         var table = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var labels = table.copy()
+        if labelled:
+            labels = ctx.enqueue_create_buffer[DType.uint32](frame.height())
+            if not label_segments(
+                ctx,
+                scope,
+                plan.predicate,
+                plan.keys,
+                names,
+                segments,
+                capacity,
+                labels,
+                empty,
+            ):
+                timings.kernel_ns += Int(perf_counter_ns()) - started
+                if capacity == GENERAL_TABLE_LIMIT:
+                    raise data_fault("ordered reduction exceeded65536groups")
+                continue
         var first_gpu = ctx.enqueue_create_buffer[DType.uint32](capacity)
         var states = ctx.enqueue_create_buffer[DType.uint32](state_words)
         var control_gpu = ctx.enqueue_create_buffer[DType.uint32](6)
@@ -113,8 +139,16 @@ def execute_selection_segments(
                         for seg in segments:
                             ref k = seg[key]
                             ref v = seg[slots[field]]
+                            var group_input = labels.create_sub_buffer[
+                                DType.uint8
+                            ](
+                                base * 4, 4 * v.rows
+                            ) if labelled else k.values.copy()
+                            var key_mode = UInt32(3) if labelled else UInt32(
+                                1 + Int(k.nullable)
+                            ) if plan.keys else UInt32(0)
                             ctx.enqueue_function[selection_segment[phase]](
-                                k.values,
+                                group_input,
                                 k.bits,
                                 v.values,
                                 v.bits,
@@ -122,9 +156,7 @@ def execute_selection_segments(
                                 distinct_descriptor(v),
                                 UInt32(base),
                                 UInt32(v.rows),
-                                UInt32(
-                                    1 + Int(k.nullable)
-                                ) if plan.keys else UInt32(0),
+                                key_mode,
                                 UInt32(capacity),
                                 UInt32(fields),
                                 UInt32(field),

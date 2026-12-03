@@ -30,6 +30,7 @@ from .selection_segments import segmented_selection
 from .ordered_plan import plan_ordered, ordered_key
 from .ordered_segments import segmented_ordered_supported
 from .ordered_reduce import execute_ordered
+from .distinct_segments import segmented_classes
 from .distinct_plan import plan_distinct, distinct_key, chunked_distinct
 from .distinct_properties import cardinality_key
 from .distinct_reduce import execute_distinct
@@ -162,6 +163,8 @@ def region_key(region: LazyFrame) raises -> String:
             ).key()
         if chunked_distinct(distinct.value(), frame):
             key += ":chunk-native:v1"
+        elif segmented_classes(distinct.value(), frame):
+            key += ":segmented_classes:v1"
         return key^
     var ordered = plan_ordered(region)
     if ordered:

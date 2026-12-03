@@ -241,6 +241,9 @@ def _scan_distinct_row[
     var key = keys.unsafe_bitcast[UInt32]()[
         unsafe_offset=row
     ] if key_valid else UInt32(0)
+    var labelled = Bool((key_descriptor >> 62) & 1)
+    if labelled and key == NO_GROUP:
+        return NO_GROUP
     var value_valid = distinct_valid(value_bits, value_descriptor, row)
     var tag = UInt32(value_descriptor >> 33)
     var value = distinct_canonical(
@@ -277,7 +280,9 @@ def _scan_distinct_row[
     # Finish discovering groups even if the value table filled earlier.
     # The host can then retain the original group table on a value-only retry.
     var group = UInt32(0)
-    if not global_group:
+    if labelled:
+        group = key
+    elif not global_group:
         group = claim_word_group[GROUP_CAPACITY_FAULT](
             key, key_valid, group_table, groups, scratch
         )

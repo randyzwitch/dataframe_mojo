@@ -60,7 +60,11 @@ def selection_segment[
             control.unsafe_offset(2 + phase), UInt32(1)
         )
     var slot = UInt32(0)
-    if keyed:
+    if keyed == 3:
+        slot = key.unsafe_bitcast[UInt32]()[unsafe_offset=i]
+        if slot == NO_GROUP:
+            return
+    elif keyed:
         var present = keyed == 1 or _valid(key_bits, key_offset, i)
         var raw = key.unsafe_bitcast[UInt32]()[
             unsafe_offset=i
