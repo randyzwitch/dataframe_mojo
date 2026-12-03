@@ -19,7 +19,16 @@ counts and Int32, Int64 or Float32 sums, means, minima and maxima.
 Numeric value expressions can feed the same grouped reductions.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
-reductions read packed Bool columns.
+reductions read packed Bool columns. Float64 value columns support native
+MIN, MAX, FIRST, LAST, ARG_MIN, ARG_MAX and N_UNIQUE globally and within
+supported groups. These operators read binary64 payloads as integer words.
+FIRST and LAST preserve the selected bits. MIN and MAX prefer numeric
+values to NaNs, keep the first signed zero on a tie, and return a valid
+NaN for an all-NaN group. ARG_MIN and ARG_MAX use the first matching
+group-relative position. N_UNIQUE counts all NaNs as one class and both
+signed zeros as one class. A null participates according to the expression's
+null policy. Independently allocated chunks retain their native values
+and validity offsets during these scans.
 Accepted expressions and predicates run within the reduction scan.
 
 | Area | Accepted regions |

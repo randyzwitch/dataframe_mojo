@@ -272,3 +272,40 @@ def test_metal_float64_selection_filtered_tuple_spans_preserve_group_ranks() rai
                     )
                 completed += launches
             assert_true(completed > 0)
+
+
+# requires: metal
+def test_metal_float64_distinct_retries_without_losing_high_word_classes() raises:
+    from std.random.philox import Random
+
+    var runtime = require_metal()
+    var n = 30_019
+    var sampled = List[Bool](length=n, fill=False)
+    var rng = Random(seed=0x9E3779B97F4A7C15)
+    for i in range(4096):
+        var pair = rng.step()
+        var draw = (UInt64(pair[0]) << 32) | UInt64(pair[1])
+        var lo = i * n // 4096
+        var hi = (i + 1) * n // 4096
+        sampled[lo + Int(draw % UInt64(hi - lo))] = True
+    var values = List[Float64]()
+    for i in range(n):
+        var word = UInt64(0x3FF0_0000_0000_0055)
+        if not sampled[i]:
+            word += UInt64(i + 1) << 32
+        values.append(bitcast[DType.float64](word))
+    var valid = List[Bool](length=n, fill=True)
+    var frame = DataFrame([_chunks[DType.float64]("v", values, valid, 15503)])
+    var query = frame.lazy().select(col("v").n_unique().alias("classes"))
+    var prof = query.profile(accelerator=runtime)
+    assert_equal(prof[0].item(0, "classes").int64(), Int64(1 + n - 4096))
+    var completed = Int64(0)
+    for row in range(prof[1].height()):
+        var launches = prof[1].item(row, "gpu_completed_launches").int64()
+        if launches:
+            assert_equal(
+                prof[1].item(row, "result_device").string(), String("metal")
+            )
+            assert_equal(prof[1].item(row, "upload_bytes").int64(), Int64(0))
+        completed += launches
+    assert_equal(completed, Int64(4))
