@@ -14,6 +14,8 @@ from .compound_predicate import _pointer, predicate_matches
 from .filter_sum import _valid
 from .group_tuple_hash import claim_tuple
 from .group_hash import NO_GROUP
+from .mixed_ordered import update_mixed_numeric
+from .group_state import GROUP_STATE_WORDS, initial_group_word
 from .ordered_value import ordered_bits, ordered_better, update_ordered_arg
 
 
@@ -51,6 +53,14 @@ def initialize_ordered(
     var layout = ordered_layout(metadata)
     var row = global_idx.x
     var total = layout.words() + layout.capacity * layout.fields * 8
+    var extra = Int(metadata[unsafe_offset=9])
+    if extra and row >= total:
+        if row - total < Int(metadata[unsafe_offset=extra + 1]):
+            var offset = (row - total) % Int(metadata[unsafe_offset=extra + 2])
+            scratch[unsafe_offset=row] = initial_group_word(
+                offset % GROUP_STATE_WORDS
+            ) if offset < Int(metadata[unsafe_offset=extra + 3]) else UInt32(0)
+        return
     if row >= total:
         return
     var value = UInt32(0)
@@ -144,6 +154,31 @@ def ordered_partials(
                             layout.first_offset() + Int(slot)
                         ),
                         UInt32(row),
+                    )
+                if metadata[unsafe_offset=9]:
+                    update_mixed_numeric(
+                        metadata,
+                        scratch,
+                        row,
+                        slot,
+                        v0,
+                        v1,
+                        v2,
+                        v3,
+                        v4,
+                        v5,
+                        v6,
+                        v7,
+                        predicate,
+                        b0,
+                        b1,
+                        b2,
+                        b3,
+                        b4,
+                        b5,
+                        b6,
+                        b7,
+                        predicate_bits,
                     )
                 for field in range(layout.fields):
                     var at = 16 + field * 4

@@ -114,11 +114,21 @@ def finish_ordered_words(
     final: Span[UInt32, _],
 ) raises -> DataFrame:
     var slots = group_order_words(first) if plan.keys else List[Int]()
+    if not plan.keys:
+        slots.append(0)
+    return finish_ordered_slots(plan, frame, first, final, slots)
+
+
+def finish_ordered_slots(
+    plan: OrderedPlan,
+    frame: DataFrame,
+    first: Span[UInt32, _],
+    final: Span[UInt32, _],
+    slots: List[Int],
+) raises -> DataFrame:
     var columns = List[Series]()
     if plan.keys:
         columns = gather_group_keys(frame, plan.keys.value(), first, slots)
-    else:
-        slots.append(0)
     for output in plan.outputs:
         ref field = plan.fields[output.field]
         var indexed = output.op == ARG_MIN or output.op == ARG_MAX

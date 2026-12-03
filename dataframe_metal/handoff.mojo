@@ -28,6 +28,7 @@ from .region_plan import normalize_region
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_segments import segmented_selection
 from .ordered_plan import plan_ordered, ordered_key
+from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
 from .ordered_reduce import execute_ordered
 from .distinct_segments import segmented_classes
@@ -97,7 +98,11 @@ def supports(region: LazyFrame) -> Bool:
     comptime if not METAL_TARGET:
         return False
     try:
-        if Bool(plan_distinct(region)) or Bool(plan_ordered(region)):
+        if (
+            Bool(plan_distinct(region))
+            or Bool(plan_ordered(region))
+            or Bool(plan_mixed_ordered(region))
+        ):
             return True
         var logical = plan_logical(region)
         if logical:
@@ -183,6 +188,17 @@ def region_key(region: LazyFrame) raises -> String:
             key += ":segmented_selection:v1"
         elif segmented_ordered_supported(region, ordered.value()):
             key += ":segmented_i32:v1"
+        return key^
+    var mixed = plan_mixed_ordered(region)
+    if mixed:
+        var key = mixed_ordered_key(mixed.value())
+        if mixed.value().ordered.keys:
+            ref frame = region._plan._frames[
+                region._plan._nodes[0].source_slot()
+            ]
+            key += sample_group_tuples(
+                frame, mixed.value().ordered.keys.value().names
+            ).key()
         return key^
     var logical = plan_logical(region)
     if logical:
@@ -714,7 +730,7 @@ def execute_timed(
     else:
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
-        if plan_ordered(region):
+        if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
         var logical = plan_logical(region)
         if logical:

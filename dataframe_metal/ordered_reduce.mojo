@@ -6,12 +6,14 @@ from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
 from .selection_segments import segmented_selection, execute_selection_segments
 from .ordered_plan import plan_ordered
+from .mixed_ordered_plan import MixedNumeric, plan_mixed_ordered
+from .mixed_ordered_metadata import pack_mixed_numeric
+from .mixed_ordered_finish import finish_mixed_ordered
 from .ordered_segments import (
     segmented_ordered_supported,
     execute_segmented_ordered,
 )
 from .ordered_metadata import ordered_metadata, ordered_scratch_words
-from .ordered_finish import finish_ordered, finish_ordered_words
 from .group_layout import GroupLayout, GROUP_CAPACITY_FAULT
 from .group_properties import sample_group_tuples
 from .accelerator.faults import data_fault
@@ -43,11 +45,16 @@ def execute_ordered(
         )
     else:
         var matched = plan_ordered(region)
+        var numeric = MixedNumeric()
         if not matched:
-            raise Error(
-                "Metal unsupported [handoff]: ordered reductions were not"
-                " accepted"
-            )
+            var mixed = plan_mixed_ordered(region)
+            if not mixed:
+                raise Error(
+                    "Metal unsupported [handoff]: ordered reductions were not accepted"
+                )
+            var combined = mixed.take()
+            matched = combined.ordered.copy()
+            numeric = combined.numeric^
         var plan = matched.take()
         var frame = region._plan._frames[
             region._plan._nodes[0].source_slot()
@@ -55,8 +62,15 @@ def execute_ordered(
         var timings = HandoffTimings()
         if frame.height() == 0:
             var started = Int(perf_counter_ns())
-            var result = finish_ordered(
-                plan, frame, List[UInt32](), List[UInt32]()
+            var empty = List[UInt32]()
+            var result = finish_mixed_ordered(
+                numeric,
+                plan,
+                frame,
+                Span(empty),
+                Span(empty),
+                Span(empty),
+                Span(empty),
             )
             timings.finish_ns = Int(perf_counter_ns()) - started
             return (result^, timings^)
@@ -67,14 +81,14 @@ def execute_ordered(
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
-        if segmented_selection(plan, frame):
+        if not numeric.fields and segmented_selection(plan, frame):
             return (
                 execute_selection_segments(
                     plan, frame, scope, zero_copy, timings
                 ),
                 timings^,
             )
-        if segmented_ordered_supported(region, plan):
+        if not numeric.fields and segmented_ordered_supported(region, plan):
             var segmented = execute_segmented_ordered(
                 plan, frame, scope, zero_copy, timings
             )
@@ -141,7 +155,15 @@ def execute_ordered(
             var words = ordered_metadata(
                 plan, inputs, keys, layout, frame.height()
             )
-            var scratch_words = ordered_scratch_words(layout)
+            var numeric_start = ordered_scratch_words(layout)
+            var numeric_size = pack_mixed_numeric(
+                words,
+                numeric,
+                inputs,
+                capacity if plan.keys else 1,
+                numeric_start,
+            )
+            var scratch_words = numeric_start + numeric_size
             # Small tables and global outputs stay on the fixed readback path.
             var compact = zero_copy and Bool(plan.keys) and capacity >= 8192
             if compact:
@@ -163,6 +185,7 @@ def execute_ordered(
             var scratch: DeviceBuffer[DType.uint32]
             var first = List[UInt32]()
             var final = List[UInt32]()
+            var numeric_state = List[UInt32]()
             var width = len(plan.fields) * 8
             if compact:
                 scratch = ctx.wrap_host_memory[DType.uint32](
@@ -173,6 +196,7 @@ def execute_ordered(
                 )
             else:
                 scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
+                numeric_state = List[UInt32](length=numeric_size, fill=0)
                 first = List[UInt32](length=capacity, fill=UInt32.max)
                 final = List[UInt32](length=capacity * width, fill=0)
             var control = List[UInt32](length=4, fill=0)
@@ -332,7 +356,16 @@ def execute_ordered(
                             layout.rows_offset(), 1
                         ),
                     )
-                    scope.record_download(4 * (5 + len(first) + len(final)))
+                    if numeric_size:
+                        ctx.enqueue_copy(
+                            numeric_state.unsafe_ptr(),
+                            scratch.create_sub_buffer[DType.uint32](
+                                numeric_start, numeric_size
+                            ),
+                        )
+                    scope.record_download(
+                        4 * (5 + len(first) + len(final) + numeric_size)
+                    )
                 scope.synchronize()
             except error:
                 try:
@@ -349,6 +382,7 @@ def execute_ordered(
                     final^,
                     control^,
                     rank_launches^,
+                    numeric_state^,
                     owners^,
                     keys^,
                     inputs^,
@@ -394,14 +428,27 @@ def execute_ordered(
                     )
                 var start = layout.table_offset()
                 var values = layout.words()
-                result = finish_ordered_words(
+                var slots = layout.rows_offset() + 1
+                result = finish_mixed_ordered(
+                    numeric,
                     plan,
                     frame,
                     mapped[start : start + count],
                     mapped[values : values + count * width],
+                    mapped[numeric_start : numeric_start + numeric_size],
+                    mapped[slots : slots + count],
                 )
             else:
-                result = finish_ordered(plan, frame, first, final)
+                var no_map = List[UInt32]()
+                result = finish_mixed_ordered(
+                    numeric,
+                    plan,
+                    frame,
+                    Span(first),
+                    Span(final),
+                    Span(numeric_state),
+                    Span(no_map),
+                )
             _ = (pages^, reservation^)
             timings.finish_ns += Int(perf_counter_ns()) - started
             scope.mark_success()
