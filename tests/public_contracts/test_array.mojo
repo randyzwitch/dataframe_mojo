@@ -5,6 +5,7 @@ operations, and round-trips through Arrow, IPC and Parquet as Arrow's
 fixed_size_list. The `.arr()` namespace runs the list operations, the same
 eager and lazy."""
 # contract-group: types.array
+from std.math import isnan
 from std.os import getenv
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
 from dataframe import (
@@ -18,6 +19,12 @@ from dataframe import (
     Series,
     col,
     concat_list,
+    array_cosine_similarity,
+    array_distance,
+    array_inner_product,
+    list_cosine_similarity,
+    list_distance,
+    list_inner_product,
     concat,
     export_arrow,
     import_arrow,
@@ -527,3 +534,269 @@ def test_concat_list_takes_arrays_as_elements() raises:
         _assert_ints(la.get(1).list().get(1).list(), [3, NA])
     with assert_raises(contains="common type"):
         _ = frame.select_exprs([concat_list([col("a"), col("x")])])
+
+
+def _float_arrays(
+    name: String, values: List[Float64], valid: List[Bool], dtype: DataType
+) raises -> Series:
+    """Rows of three values from `values`, row i null where not valid[i]."""
+    var rows = len(valid)
+    var offsets = List[Int64]()
+    var bits = UInt8(0)
+    for i in range(rows + 1):
+        offsets.append(Int64(3 * i))
+    for i in range(rows):
+        if valid[i]:
+            bits |= UInt8(1) << UInt8(i)
+    var child = Series("item", Column[Float64](values.copy()))
+    return Series(name, ListColumn(offsets^, child^, [bits])).cast(
+        DataType.array(dtype, 3)
+    )
+
+
+def _close(
+    value: Float64, expected: Float64, tolerance: Float64 = 1e-12
+) raises:
+    var gap = value - expected
+    if gap < 0:
+        gap = -gap
+    assert_true(gap <= tolerance, String(value, " vs ", expected))
+
+
+def test_arr_dot_matches_polars() raises:
+    # polars 2.1.0: [6, 20, None, 0] as Int64; a null element adds nothing.
+    var ones = Series(
+        "b",
+        ListColumn(
+            [0, 3, 6, 9, 12],
+            Series("item", Column[Int64]([1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1])),
+        ),
+    ).cast(DataType.array(DataType.INT64, 3))
+    var frame = DataFrame([_frame().column("a"), ones^])
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                col("a").arr().dot(col("b")).alias("dot"),
+                col("a")
+                .arr()
+                .dot(col("b").cast(DataType.array(DataType.FLOAT32, 3)))
+                .alias("mixed"),
+                col("a").arr().dot(col("a")).alias("self"),
+            ],
+            lazy,
+        )
+        assert_true(out.column("dot").dtype() == DataType.INT64)
+        _assert_ints(out.column("dot"), [6, 20, NA, 0])
+        # Int64 with Float32 elements computes in Float64, as in Polars.
+        assert_true(out.column("mixed").dtype() == DataType.FLOAT64)
+        assert_equal(out.item(1, "mixed").numeric[DType.float64](), 20.0)
+        assert_true(out.item(2, "mixed").is_null())
+        _assert_ints(out.column("self"), [14, 52, NA, 0])
+        with assert_raises(contains="arr.dot needs arrays of the same width"):
+            _ = _run(
+                frame,
+                [
+                    col("a")
+                    .arr()
+                    .dot(
+                        col("b")
+                        .arr()
+                        .to_list()
+                        .list()
+                        .head(2)
+                        .list()
+                        .to_array(2)
+                    )
+                ],
+                lazy,
+            )
+        with assert_raises(contains="arr operations require an array"):
+            _ = _run(
+                frame, [col("a").arr().dot(col("b").arr().to_list())], lazy
+            )
+
+
+def test_array_vector_functions_match_duckdb() raises:
+    # duckdb 2.0.0 array_inner_product / array_cosine_similarity /
+    # array_distance on DOUBLE[3] rows.
+    var a = _float_arrays(
+        "a",
+        [1, 2, 3, 0, 0, 0, 9, 9, 9, 3, 4, 0, -1, 0, 0],
+        [True, True, False, True, True],
+        DataType.FLOAT64,
+    )
+    var b = _float_arrays(
+        "b",
+        [4, 5, 6, 1, 2, 3, 1, 1, 1, 3, 4, 0, 2, 0, 0],
+        [True, True, True, True, True],
+        DataType.FLOAT64,
+    )
+    var frame = DataFrame([a^, b^])
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                array_inner_product(col("a"), col("b")).alias("dot"),
+                array_cosine_similarity(col("a"), col("b")).alias("cos"),
+                array_distance(col("a"), col("b")).alias("dist"),
+                list_inner_product(col("a"), col("b")).alias("ldot"),
+            ],
+            lazy,
+        )
+        for name in ["dot", "cos", "dist", "ldot"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+            assert_true(out.item(2, name).is_null(), name)
+        var dots: List[Float64] = [32.0, 0.0, 0.0, 25.0, -2.0]
+        var coss: List[Float64] = [0.9746318461970762, 0, 0, 1.0, -1.0]
+        var dists: List[Float64] = [
+            5.196152422706632,
+            3.7416573867739413,
+            0,
+            0.0,
+            3.0,
+        ]
+        for i in [0, 1, 3, 4]:
+            _close(out.item(i, "dot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "ldot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "dist").numeric[DType.float64](), dists[i])
+            if i != 1:
+                _close(out.item(i, "cos").numeric[DType.float64](), coss[i])
+        # A zero vector has no direction.
+        assert_true(isnan(out.item(1, "cos").numeric[DType.float64]()))
+        # Float32 on both sides stays Float32; the scaled path keeps the
+        # similarity of huge vectors (duckdb: inf, 1.0, 0.0).
+        var big = DataFrame(
+            [
+                _float_arrays(
+                    "x",
+                    [1, 2, 3, 1e30, 1e30, 0],
+                    [True, True],
+                    DataType.FLOAT32,
+                ),
+                _float_arrays(
+                    "y",
+                    [4, 5, 6, 1e30, 1e30, 0],
+                    [True, True],
+                    DataType.FLOAT32,
+                ),
+            ]
+        )
+        var small = _run(
+            big,
+            [
+                array_inner_product(col("x"), col("y")).alias("dot"),
+                array_cosine_similarity(col("x"), col("y")).alias("cos"),
+                array_distance(col("x"), col("y")).alias("dist"),
+            ],
+            lazy,
+        )
+        for name in ["dot", "cos", "dist"]:
+            assert_true(small.column(name).dtype() == DataType.FLOAT32, name)
+        _close(Float64(small.item(0, "dot").numeric[DType.float32]()), 32.0)
+        _close(
+            Float64(small.item(0, "cos").numeric[DType.float32]()),
+            0.9746319055557251,
+            1e-6,
+        )
+        _close(
+            Float64(small.item(0, "dist").numeric[DType.float32]()),
+            5.196152210235596,
+            1e-6,
+        )
+        assert_true(
+            Float64(small.item(1, "dot").numeric[DType.float32]()) > 1e300
+        )
+        _close(
+            Float64(small.item(1, "cos").numeric[DType.float32]()), 1.0, 1e-6
+        )
+        _close(Float64(small.item(1, "dist").numeric[DType.float32]()), 0.0)
+
+
+def test_array_vector_function_errors() raises:
+    var frame = _frame()
+    var floats = frame.with_columns(
+        [
+            col("a").cast(DataType.array(DataType.FLOAT64, 3)).alias("f"),
+            col("a")
+            .arr()
+            .to_list()
+            .list()
+            .head(2)
+            .list()
+            .to_array(2)
+            .alias("w2"),
+        ]
+    )
+    for lazy in [False, True]:
+        # Integer arrays need a cast to a float type first.
+        with assert_raises(
+            contains="array_inner_product: arguments must be arrays of float"
+        ):
+            _ = _run(frame, [array_inner_product(col("a"), col("a"))], lazy)
+        with assert_raises(contains="must have the same width, found 3 and 2"):
+            _ = _run(floats, [array_distance(col("f"), col("w2"))], lazy)
+        with assert_raises(contains="arguments must be arrays"):
+            _ = _run(
+                floats,
+                [array_distance(col("f"), col("f").arr().to_list())],
+                lazy,
+            )
+        # A null element in a valid row raises (rows 1 and 3 hold one).
+        with assert_raises(
+            contains="array_distance: left argument can not contain nulls"
+        ):
+            _ = _run(floats, [array_distance(col("f"), col("f"))], lazy)
+
+
+def test_list_vector_functions_match_duckdb() raises:
+    # duckdb 2.0.0 list_inner_product / list_cosine_similarity /
+    # list_distance on INTEGER[] rows: [1,2]·[4,6], []·[], null·[1,1],
+    # [3,4]·[0,1].
+    var a = Series(
+        "a",
+        ListColumn(
+            [0, 2, 2, 3, 5],
+            Series("item", Column[Int64]([1, 2, 7, 3, 4])),
+            [UInt8(0b1011)],
+        ),
+    )
+    var b = Series(
+        "b",
+        ListColumn(
+            [0, 2, 2, 4, 6],
+            Series("item", Column[Int32]([4, 6, 1, 1, 0, 1])),
+        ),
+    )
+    var frame = DataFrame([a^, b^])
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                list_inner_product(col("a"), col("b")).alias("dot"),
+                list_cosine_similarity(col("a"), col("b")).alias("cos"),
+                list_distance(col("a"), col("b")).alias("dist"),
+            ],
+            lazy,
+        )
+        for name in ["dot", "cos", "dist"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+            assert_true(out.item(2, name).is_null(), name)
+        _close(out.item(0, "dot").numeric[DType.float64](), 16.0)
+        _close(out.item(0, "cos").numeric[DType.float64](), 0.9922778767136677)
+        _close(out.item(0, "dist").numeric[DType.float64](), 5.0)
+        # Empty lists: 0 for the inner product and distance, null cosine.
+        _close(out.item(1, "dot").numeric[DType.float64](), 0.0)
+        assert_true(out.item(1, "cos").is_null())
+        _close(out.item(1, "dist").numeric[DType.float64](), 0.0)
+        _close(out.item(3, "dot").numeric[DType.float64](), 4.0)
+        _close(out.item(3, "cos").numeric[DType.float64](), 0.8)
+        _close(out.item(3, "dist").numeric[DType.float64](), 4.242640687119285)
+        with assert_raises(
+            contains="list lengths must be equal, found 2 and 1"
+        ):
+            _ = _run(
+                frame,
+                [list_distance(col("a"), col("b").list().head(1))],
+                lazy,
+            )

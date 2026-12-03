@@ -86,6 +86,30 @@ The angle of the point (x, y) in radians, in [-pi, pi], as Float64, or Float32 w
 def arctan2(y: Expr, x: Expr) -> Expr
 ```
 
+## `array_cosine_similarity`
+
+The cosine of the angle between two arrays of the same width, per row: their inner product over the product of their lengths, clamped to [-1, 1]. A zero, infinite or NaN vector has no direction and gives NaN. Types, nulls and errors as array_inner_product.
+
+```mojo
+def array_cosine_similarity(left: Expr, right: Expr) -> Expr
+```
+
+## `array_distance`
+
+The Euclidean distance between two arrays of the same width, per row. Types, nulls and errors as array_inner_product.
+
+```mojo
+def array_distance(left: Expr, right: Expr) -> Expr
+```
+
+## `array_inner_product`
+
+The sum of the pairwise products of two arrays of the same width, per row. The elements are computed as Float64 when either side holds Float64, else as Float32 (one side must hold floats; cast integer arrays first). Different widths raise when the expression is bound, and a null element in a row raises; a null array gives null.
+
+```mojo
+def array_inner_product(left: Expr, right: Expr) -> Expr
+```
+
 ## `ArrNamespace`
 
 Expressions on array (fixed-size list) columns: every valid row holds the same number of elements, the type's width. Each operation is the list operation of the same name over the array's rows, so results (types, null handling) match `.list()`. A null array gives a null result.
@@ -112,6 +136,8 @@ Expressions on array (fixed-size list) columns: every valid row holds the same n
 - `def count_matches(self, value: String) -> Expr`
 - `def join(self, separator: String, ignore_nulls: Bool = True) -> Expr`
   Join a string array's elements, skipping null elements; with ignore_nulls=False a null element makes the row null.
+- `def dot(self, other: Expr) -> Expr`
+  The dot product of each row's array with other's array of the same width: the sum of the pairwise products, computed in the arrays' common element type and summed as `sum` sums (Int64 for smaller integers). A pair with a null element adds nothing; a null array on either side gives null. Integer or float elements only. A one-row other is a query vector for every row.
 - `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Expr`
   Sort each array's elements, keeping the array type. NaN is the largest value; nulls go first unless nulls_last.
 - `def reverse(self) -> Expr`
@@ -1805,6 +1831,30 @@ Number of input rows, including nulls, as an Int64 aggregate.
 
 ```mojo
 def len() -> Expr
+```
+
+## `list_cosine_similarity`
+
+The cosine similarity of array_cosine_similarity over lists, as list_inner_product; empty lists give null.
+
+```mojo
+def list_cosine_similarity(left: Expr, right: Expr) -> Expr
+```
+
+## `list_distance`
+
+The Euclidean distance of array_distance over lists, as list_inner_product; empty lists give 0.
+
+```mojo
+def list_distance(left: Expr, right: Expr) -> Expr
+```
+
+## `list_inner_product`
+
+The inner product of array_inner_product over lists (or arrays) of any numeric elements: integer and decimal elements are computed as Float64. The two lists of a row must be equally long or it raises; empty lists give 0.
+
+```mojo
+def list_inner_product(left: Expr, right: Expr) -> Expr
 ```
 
 ## `ListColumn`

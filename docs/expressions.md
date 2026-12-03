@@ -1127,6 +1127,17 @@ gives null for a row holding a null element. In `concat_list`, an array
 operand is one element per row, so the result is a list of arrays. The
 `.list()` methods raise on an array column; take `arr().to_list()` first.
 
+Vectors: `arr().dot(other)` is the sum of the pairwise products of two arrays
+of one width, in their common element type (integer or float), summed as
+`sum` sums; a pair with a null element adds nothing and a null array gives
+null. `array_inner_product`, `array_cosine_similarity` and `array_distance`
+take two arrays of one width with float elements on at least one side and
+return Float64 when either side holds Float64, else Float32. A null element in a row raises; a
+zero vector has cosine similarity NaN. `list_inner_product`,
+`list_cosine_similarity` and `list_distance` take lists (or arrays) of any
+numeric elements, computed as Float64 unless a side is Float32; the two lists
+of a row must be equally long, and empty lists give 0 (null for the cosine).
+
 `col(s).field(name)` reads one field of a struct column; rows where the
 struct itself is null are null. `DataFrame.pack_struct(name, columns)` builds
 a struct column from existing columns and `unnest(name)` puts its fields back
