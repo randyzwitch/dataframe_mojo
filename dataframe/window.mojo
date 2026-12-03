@@ -55,6 +55,9 @@ from .expr import (
     ROLLING_FISHER,
     ROLLING_RANK,
     ROLLING_RANK_BY,
+    ROLLING_CORR,
+    ROLLING_COV,
+    rolling_pair_float32,
     rolling_options,
     is_fixed_rolling,
     RollingOptions,
@@ -85,7 +88,7 @@ from .window_quantile import (
     frame_ranks,
     rank_method_code,
 )
-from .window_moments import moment_frames
+from .window_moments import moment_frames, comoment_frames
 from .window_ewm import ewm_frames, ewm_by_frames, ewm_kind
 from .window_weights import (
     weighted_frames,
@@ -459,6 +462,8 @@ def _window_ranges(
         or op == ROLLING_SKEW
         or op == ROLLING_KURTOSIS
         or op == ROLLING_RANK
+        or op == ROLLING_CORR
+        or op == ROLLING_COV
     ):
         return _rolling_frames(input, starts, node)
     # The remaining operations gather a source row per output row.
@@ -1510,6 +1515,22 @@ def _rolling_frames(
             ends[j] = bounds[1]
     if node.op == ROLLING_RANK:
         return _frames(node, input, begins, ends, starts, needed)
+    if node.op == ROLLING_CORR or node.op == ROLLING_COV:
+        ref pair = input._data[StructColumn]
+        var x = pair.field(0)
+        var y = pair.field(1)
+        var result = comoment_frames(
+            x,
+            y,
+            begins,
+            ends,
+            needed,
+            node.op == ROLLING_CORR,
+            node.min_count,
+        )
+        if rolling_pair_float32(x.dtype(), y.dtype()):
+            return result.cast(DataType.FLOAT32)
+        return result^
     if node.op == ROLLING_SKEW or node.op == ROLLING_KURTOSIS:
         var result = moment_frames(
             input,

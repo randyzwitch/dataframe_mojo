@@ -47,6 +47,8 @@ from .expr import (
     columns,
     corr,
     cov,
+    rolling_corr,
+    rolling_cov,
     concat_list,
     array_inner_product,
     array_cosine_similarity,

@@ -2263,6 +2263,30 @@ Read SHP/DBF with optional validated SHX and verbatim WKT PRJ.
 def read_shapefile(path: String, *, geometry_name: String = "geometry", encoding: String = "utf-8") -> DataFrame
 ```
 
+## `rolling_corr`
+
+Pearson correlation of the (a, b) pairs in the current row's window and the window_size - 1 rows before it, named after a.
+
+```mojo
+def rolling_corr(a: Expr, b: Expr, *, window_size: Int, min_samples: Int = Int(-1)) -> Expr
+```
+
+```mojo
+def rolling_corr(a: String, b: String, *, window_size: Int, min_samples: Int = Int(-1)) -> Expr
+```
+
+## `rolling_cov`
+
+Covariance of the (a, b) pairs in each row's window (see rolling_corr): the sum of the pairs' products of deviations over pairs - ddof. Fewer than min_samples pairs, or none, give null.
+
+```mojo
+def rolling_cov(a: Expr, b: Expr, *, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1)) -> Expr
+```
+
+```mojo
+def rolling_cov(a: String, b: String, *, window_size: Int, min_samples: Int = Int(-1), ddof: Int = Int(1)) -> Expr
+```
+
 ## `RowIterator`
 
 Yield owned row views without converting unvisited cells.

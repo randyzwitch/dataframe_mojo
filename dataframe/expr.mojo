@@ -341,6 +341,12 @@ comptime ROLLING_FISHER = 2
 # the packed options: the method and, for random ties, the seed.
 comptime ROLLING_RANK = 382
 comptime ROLLING_RANK_BY = 383
+# Correlation and covariance of fixed windows over pairs: the input is a
+# struct of the two columns (`rolling_corr`, `rolling_cov`); integer is
+# the window size, floating min_samples and min_count the covariance's
+# ddof.
+comptime ROLLING_CORR = 384
+comptime ROLLING_COV = 385
 # Exponentially weighted functions. EWM: text is the function (mean, var,
 # std, sum), floating alpha (NaN when the smoothing options were not one
 # valid choice; text2 then holds the error), integer min_samples, and
@@ -618,6 +624,8 @@ def is_fixed_rolling(op: Int) -> Bool:
         or op == ROLLING_SKEW
         or op == ROLLING_KURTOSIS
         or op == ROLLING_RANK
+        or op == ROLLING_CORR
+        or op == ROLLING_COV
     )
 
 
@@ -854,6 +862,8 @@ def is_window(op: Int) -> Bool:
         or op == ROLLING_KURTOSIS
         or op == ROLLING_RANK
         or op == ROLLING_RANK_BY
+        or op == ROLLING_CORR
+        or op == ROLLING_COV
         or op == EWM
         or op == EWM_BY
         or is_distinct_flag(op)
@@ -3745,6 +3755,105 @@ def cov(a: Expr, b: Expr, ddof: Int = 1) -> Expr:
     var result = a._binary(b, COV)
     result._nodes[len(result._nodes) - 1].integer = Int64(ddof)
     return result^
+
+
+def _float32_exact(t: DataType) -> Bool:
+    """Whether every value of type `t` is a Float32 value."""
+    return (
+        t == DataType.FLOAT32
+        or t == DataType.FLOAT16
+        or t == DataType.INT8
+        or t == DataType.INT16
+        or t == DataType.UINT8
+        or t == DataType.UINT16
+    )
+
+
+def rolling_pair_float32(a: DataType, b: DataType) -> Bool:
+    """Whether a rolling correlation of `a` and `b` is Float32: one side
+    is Float32 and the other a type Float32 holds exactly. Otherwise it is
+    Float64."""
+    return (a == DataType.FLOAT32 or b == DataType.FLOAT32) and (
+        _float32_exact(a) and _float32_exact(b)
+    )
+
+
+def _pair(a: Expr, b: Expr) -> Expr:
+    """A struct of fields x and y from `a` and `b`, named after `a`: the
+    two inputs of a rolling correlation as one window input."""
+    var nodes = List[Node]()
+    _append_shifted(nodes, a._nodes, 0)
+    var first = len(nodes) - 1
+    _append_shifted(nodes, b._nodes, len(nodes))
+    var second = len(nodes) - 1
+    nodes.append(
+        _node(
+            STRUCT_PACK,
+            first,
+            text=encode_name("x") + SEP + encode_name("y"),
+            text2=String(first) + SEP + String(second),
+        )
+    )
+    return Expr(nodes^, a._name)
+
+
+def rolling_corr(
+    a: Expr, b: Expr, *, window_size: Int, min_samples: Int = -1
+) -> Expr:
+    """Pearson correlation of the (a, b) pairs in the current row's
+    window and the window_size - 1 rows before it, named after a.
+
+    Pairs with a null side are skipped; fewer than min_samples pairs
+    (default window_size), or fewer than two, give null. A window holding
+    NaN or infinity is NaN, and so is one where a side is constant.
+    Float64, or the inputs' float type when both are Float32 or Float16.
+    """
+    return _pair(a, b)._rolling(
+        ROLLING_CORR, window_size, min_samples, False, List[Float64]()
+    )
+
+
+def rolling_corr(
+    a: String, b: String, *, window_size: Int, min_samples: Int = -1
+) -> Expr:
+    """Rolling correlation of two columns (see rolling_corr)."""
+    return rolling_corr(
+        col(a), col(b), window_size=window_size, min_samples=min_samples
+    )
+
+
+def rolling_cov(
+    a: Expr,
+    b: Expr,
+    *,
+    window_size: Int,
+    min_samples: Int = -1,
+    ddof: Int = 1,
+) -> Expr:
+    """Covariance of the (a, b) pairs in each row's window (see
+    rolling_corr): the sum of the pairs' products of deviations over
+    pairs - ddof. Fewer than min_samples pairs, or none, give null."""
+    return _pair(a, b)._rolling(
+        ROLLING_COV, window_size, min_samples, False, List[Float64](), ddof
+    )
+
+
+def rolling_cov(
+    a: String,
+    b: String,
+    *,
+    window_size: Int,
+    min_samples: Int = -1,
+    ddof: Int = 1,
+) -> Expr:
+    """Rolling covariance of two columns (see rolling_cov)."""
+    return rolling_cov(
+        col(a),
+        col(b),
+        window_size=window_size,
+        min_samples=min_samples,
+        ddof=ddof,
+    )
 
 
 def _horizontal(

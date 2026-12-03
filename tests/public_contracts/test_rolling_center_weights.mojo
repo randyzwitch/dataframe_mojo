@@ -1,5 +1,5 @@
-"""Centered and weighted fixed-size rolling windows, and rolling skewness
-and kurtosis."""
+"""Centered and weighted fixed-size rolling windows, rolling skewness and
+kurtosis, and rolling correlation and covariance."""
 # contract-group: expr.rolling_quantiles
 from std.math import abs, isnan, sqrt
 from std.testing import assert_equal, assert_true, assert_raises
@@ -11,6 +11,8 @@ from dataframe import (
     Series,
     StringColumn,
     col,
+    rolling_corr,
+    rolling_cov,
 )
 from tests.support.coverage_generators import chunk_layout
 
@@ -654,3 +656,113 @@ def test_rolling_skew_of_an_infinite_value_is_nan() raises:
     _assert_values(result.column("skew"), skew[0], skew[1], "skew")
     var kurt = _expected("N N nan nan -1.5 -1.5")
     _assert_values(result.column("kurt"), kurt[0], kurt[1], "kurt")
+
+
+def _pair_frame() raises -> DataFrame:
+    var nan = Float64(FloatLiteral.nan)
+    var a: List[Float64] = [1, 2, 0, 4, 9, nan, 3, 3, 3, 3, 7, 1]
+    var b: List[Float64] = [2, 1, 5, 0, 3, 2, 1, 4, 4, 6, 1, 0]
+    var a_valid = List[Bool]()
+    var b_valid = List[Bool]()
+    var groups = List[Int64]()
+    for row in range(12):
+        a_valid.append(row != 2)
+        b_valid.append(row != 3)
+        groups.append(Int64(row // 6))
+    return DataFrame(
+        [
+            Series("a", Column[Float64](a^, a_valid)),
+            Series("b", Column[Float64](b^, b_valid)),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+
+
+def test_rolling_corr_and_cov_match_polars() raises:
+    # Answers from Polars 2.1: a null in a at row 2 and in b at row 3, a
+    # NaN at row 5, and a constant run of a (rows 6-9).
+    var frame = _pair_frame()
+    var exprs: List[Expr] = [
+        rolling_corr("a", "b", window_size=3).alias("corr3"),
+        rolling_corr("a", "b", window_size=4, min_samples=2).alias("corr4"),
+        rolling_cov(col("a"), col("b"), window_size=3).alias("cov3"),
+        rolling_cov("a", "b", window_size=3, ddof=0, min_samples=1).alias(
+            "cov3d0"
+        ),
+        rolling_cov("a", "b", window_size=3, min_samples=1).alias("cov3d1"),
+        rolling_cov("a", "b", window_size=4, min_samples=2, ddof=3).alias(
+            "cov4d3"
+        ),
+        rolling_corr("a", "b", window_size=3, min_samples=2)
+        .over("g")
+        .alias("corr_g"),
+    ]
+    var answers: List[String] = [
+        "N N N N N N nan nan nan nan -0.9176629354822464"
+        + " -0.033942211665106414",
+        "N -1.0 -1.0 -1.0 1.0 nan nan nan nan nan -0.8892972917998875"
+        + " -0.07214791053658227",
+        "N N N N N N nan nan 0.0 0.0 -5.33333333333333"
+        + " -0.33333333333333215",
+        "0.0 -0.25 -0.25 0.0 0.0 nan nan nan 0.0 0.0 -3.5555555555555536"
+        + " -0.22222222222222143",
+        "nan -0.5 -0.5 nan nan nan nan nan 0.0 0.0 -5.33333333333333"
+        + " -0.33333333333333215",
+        "N 0.5 0.5 0.5 -7.0 nan nan nan nan 0.0 -11.0 -1.5",
+        "N -1.0 -1.0 N N nan N nan nan nan -0.9176629354822466"
+        + " -0.033942211665106414",
+    ]
+    var names: List[String] = [
+        "corr3",
+        "corr4",
+        "cov3",
+        "cov3d0",
+        "cov3d1",
+        "cov4d3",
+        "corr_g",
+    ]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for k in range(len(names)):
+        var expected = _expected(answers[k])
+        for result in [eager.copy(), lazy.copy()]:
+            var column = result.column(names[k])
+            assert_true(column.dtype() == DataType.FLOAT64)
+            _assert_values(column, expected[0], expected[1], names[k])
+
+
+def test_rolling_corr_types_and_errors() raises:
+    var frame = DataFrame(
+        [
+            Series("a", Column[Float32]([1, 2, 3, 5])),
+            Series("i", Column[Int8]([1, 3, 2, 2])),
+            Series("j", Column[Int32]([1, 3, 2, 2])),
+            Series("s", Column[Int64]([1, 2, 3, 4])).cast(DataType.STRING),
+        ]
+    )
+    var result = frame.select_exprs(
+        [
+            rolling_cov("a", "i", window_size=2).alias("f32"),
+            rolling_cov("a", "j", window_size=2).alias("f64"),
+            rolling_corr("a", "a", window_size=3).alias("self"),
+        ]
+    )
+    # Polars: Float32 when Float32 holds both inputs, else Float64.
+    assert_true(result.column("f32").dtype() == DataType.FLOAT32)
+    assert_true(result.column("f64").dtype() == DataType.FLOAT64)
+    # Polars: [None, None, 0.9999997615814209, 1.0000004768371582]; it
+    # rounds intermediate means to Float32, these moments are Float64.
+    var self_corr = result.column("self").cast(DataType.FLOAT64)
+    assert_true(self_corr.get(1).is_null())
+    for row in range(2, 4):
+        assert_true(abs(self_corr.get(row).float64() - 1) < 1e-5)
+    var cov = _expected("N 1.0 -0.5 0.0")
+    _assert_values(result.column("f64"), cov[0], cov[1], "cov")
+    with assert_raises(contains="two numeric expressions"):
+        _ = frame.select_exprs([rolling_corr("a", "s", window_size=2)])
+    with assert_raises(contains="window_size must be at least 1"):
+        _ = (
+            frame.lazy()
+            .select_exprs([rolling_cov("a", "i", window_size=0)])
+            .collect()
+        )

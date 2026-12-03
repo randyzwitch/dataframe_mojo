@@ -1,4 +1,4 @@
-"""Skewness and kurtosis of sliding frames.
+"""Skewness, kurtosis, correlation and covariance of sliding frames.
 
 Central moments cannot be taken out of a running state without losing
 precision (subtracting a value's contribution cancels digits), so frames
@@ -14,7 +14,7 @@ constant amount of work on average whatever its size.
 from std.collections import Optional
 from std.math import isfinite, sqrt
 
-from dataframe.aggregation.scalar_states import MomentState
+from dataframe.aggregation.scalar_states import CoMomentState, MomentState
 from dataframe.dtype import DataType
 from dataframe.series import Series
 from dataframe.storage.column import Column
@@ -146,4 +146,121 @@ def moment_frames(
                 if queue.non_finite > 0:
                     out[j] = Float64(0) / Float64(0)
                 ok[j] = True
+    return Series("", Column[Float64](out^, ok))
+
+
+struct _CoMomentQueue(Movable):
+    """The two stacks of `_MomentQueue` over (x, y) pairs: co-moments
+    cannot drop a pair without cancellation either."""
+
+    var front: List[CoMomentState]
+    var back_x: List[Float64]
+    var back_y: List[Float64]
+    var agg_back: CoMomentState
+    var non_finite: Int
+    var start: Int
+    var end: Int
+
+    def __init__(out self):
+        self.front = List[CoMomentState]()
+        self.back_x = List[Float64]()
+        self.back_y = List[Float64]()
+        self.agg_back = CoMomentState()
+        self.non_finite = 0
+        self.start = 0
+        self.end = 0
+
+    def reset(mut self, at: Int):
+        self.front.clear()
+        self.back_x.clear()
+        self.back_y.clear()
+        self.agg_back = CoMomentState()
+        self.non_finite = 0
+        self.start = at
+        self.end = at
+
+    def push(mut self, x: Float64, y: Float64):
+        var a = x
+        var b = y
+        if not isfinite(x) or not isfinite(y):
+            a = 0
+            b = 0
+            self.non_finite += 1
+        self.back_x.append(a)
+        self.back_y.append(b)
+        self.agg_back.add(a, b)
+
+    def pop(mut self, x: Float64, y: Float64):
+        if len(self.front) == 0:
+            var agg = CoMomentState()
+            while len(self.back_x) > 0:
+                var b = self.back_y.pop()
+                agg.add(self.back_x.pop(), b)
+                self.front.append(agg.copy())
+            self.agg_back = CoMomentState()
+        _ = self.front.pop()
+        if not isfinite(x) or not isfinite(y):
+            self.non_finite -= 1
+
+    def moments(self) -> CoMomentState:
+        var state = self.agg_back.copy()
+        if len(self.front) > 0:
+            state.merge(self.front[len(self.front) - 1])
+        return state^
+
+
+def comoment_frames(
+    x: Series,
+    y: Series,
+    begins: List[Int],
+    ends: List[Int],
+    needed: Int,
+    correlation: Bool,
+    ddof: Int,
+) raises -> Series:
+    """The correlation (or covariance) of the (x, y) pairs in each row's
+    frame [begins, ends), as Float64, skipping pairs with a null side.
+    Fewer than `needed` pairs, or none, give null; a correlation also
+    needs two pairs. A covariance divides the co-moment by pairs - ddof
+    whatever its sign (zero over zero is NaN). A frame holding NaN or
+    infinity is NaN."""
+    var xf = x.cast(DataType.FLOAT64)
+    var yf = y.cast(DataType.FLOAT64)
+    ref xc = xf._data[Column[Float64]]
+    ref yc = yf._data[Column[Float64]]
+    var xs = xc._ptr()
+    var ys = yc._ptr()
+    var n = len(begins)
+    var out = List[Float64](unsafe_uninit_length=n)
+    var ok = List[Bool](unsafe_uninit_length=n)
+    var queue = _CoMomentQueue()
+    for j in range(n):
+        var begin = begins[j]
+        var end = max(ends[j], begin)
+        if begin < queue.start or begin >= queue.end or end < queue.end:
+            queue.reset(begin)
+        while queue.start < begin:
+            var k = queue.start
+            if xc._valid(k) and yc._valid(k):
+                queue.pop(xs[unsafe_offset=k], ys[unsafe_offset=k])
+            queue.start += 1
+        while queue.end < end:
+            var k = queue.end
+            if xc._valid(k) and yc._valid(k):
+                queue.push(xs[unsafe_offset=k], ys[unsafe_offset=k])
+            queue.end += 1
+        var state = queue.moments()
+        var count = Int(state.count)
+        out[j] = 0
+        ok[j] = (
+            count >= needed and count > 0 and (not correlation or count >= 2)
+        )
+        if not ok[j]:
+            continue
+        if queue.non_finite > 0:
+            out[j] = Float64(0) / Float64(0)
+        elif correlation:
+            out[j] = state.cxy / sqrt(state.m2x * state.m2y)
+        else:
+            out[j] = state.cxy / Float64(count - ddof)
     return Series("", Column[Float64](out^, ok))
