@@ -389,7 +389,7 @@ def test_metal_dictionary_retained_windows_public_group_terminal() raises:
     for query in [ordered, distinct, mixed]:
         var selected_plan = plan_dictionary_selection(query)
         assert_true(
-            ":retained_dictionary_windows:v1" in match.value().identity()
+            ":retained_dictionary_windows:v1" in selected_plan.value().identity()
         )
         var cpu = query.collect(engine="cpu")
         assert_true(query.collect(accelerator=runtime).equals(cpu))

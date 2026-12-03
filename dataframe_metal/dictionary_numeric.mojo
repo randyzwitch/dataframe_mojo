@@ -114,9 +114,9 @@ def plan_dictionary_numeric(
         return None
     return DictionaryNumeric(
         keys.copy(),
-        input.labels^,
-        input.mappings^,
-        input.lowered^,
+        input.labels.copy(),
+        input.mappings.copy(),
+        input.lowered.copy(),
         composed.take(),
     )
 

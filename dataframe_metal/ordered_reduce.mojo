@@ -56,7 +56,7 @@ def execute_ordered(
                 )
             var combined = mixed.take()
             matched = combined.ordered.copy()
-            numeric = combined.numeric^
+            numeric = combined.numeric.copy()
         var plan = matched.take()
         var frame = region._plan._frames[
             region._plan._nodes[0].source_slot()
