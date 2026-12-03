@@ -286,12 +286,14 @@ def asof_probe[
     above) match of left rows [first, end), each found on its own by
     search over its group's keys in key order (`asof_buckets`; `keys` holds
     the key of each of `order`'s rows), resumed from the group's previous
-    answer in the range."""
+    answer in the range while its left keys move forward."""
     var nulls = left.null_count() > 0
     var values = left._ptr()
     var at = keys._ptr()
-    # Each group's last answer in this range, padded as in
-    # `asof_nearest_probe`.
+    # Each group's last answer in this range, inverted when it lay before
+    # the one before it (padded as in `asof_nearest_probe`). Keys moving
+    # forward resume from it; otherwise the whole group is searched, whose
+    # first probes are the same for every row and so stay in cache.
     var pad = 64 // size_of[Int]()
     var hints = List[Int](length=len(matchable) + 2 * pad, fill=-1)
     # Forward without exact matches and backward with them look past keys
@@ -307,10 +309,14 @@ def asof_probe[
         var stop = starts[g + 1]
         var value = values[unsafe_offset=row]
         var hint = hints[pad + g]
-        var pos = _resume(
-            at, start if hint < 0 else hint, start, stop, value, past
-        )
-        hints[pad + g] = pos
+        var pos: Int
+        if hint >= 0 and (
+            hint == start or _before(at[unsafe_offset=hint - 1], value, past)
+        ):
+            pos = _gallop(at, hint, stop, value, past)
+        else:
+            pos = _seek(at, start, stop, value, past)
+        hints[pad + g] = pos if pos >= max(hint, ~hint) else ~pos
         var chosen = -1
         comptime if forward:
             if pos < stop:
