@@ -25,7 +25,11 @@ parts:
   numeric column, are read from the bounds too: from running counts and
   integer sums in time order (one step) or a segment tree of float sums,
   extremes or running moments (O(log n) steps),
-  each built in one pass over the input. A median or quantile slides one
+  each built in one pass over the input. The first or last value of any
+  column is one row at an end of the window (when nulls are skipped,
+  the nearest row with a value, from a pass that records for each
+  position where the next and previous values are). A median or
+  quantile slides one
   frame over each of a task's windows in turn (`frame_quantiles`),
   adding and removing the rows that enter and leave it, over the rows
   those windows span. Other aggregations, and all of
@@ -43,7 +47,10 @@ from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.expr import (
     COL,
     COUNT,
+    DROP_NULLS,
     Expr,
+    FIRST,
+    LAST,
     LEN,
     MAX,
     MEAN,
@@ -60,7 +67,7 @@ from dataframe.expr import (
 )
 from dataframe.aggregation.scalar_states import VarState
 from dataframe.kernels.binary import validity
-from dataframe.execution import evaluate
+from dataframe.execution import _row_local_nodes, evaluate
 from dataframe.frame import DataFrame
 from dataframe.kernels.hashing import encode_rows
 from dataframe.parallel import (
@@ -96,8 +103,9 @@ comptime _DONE = 3
 
 # How an aggregation is computed: from each window's rows gathered and
 # reduced, or from the window's bounds (a count of rows, values or nulls,
-# or a sum, mean, minimum, maximum, standard deviation or variance of a
-# numeric column).
+# a sum, mean, minimum, maximum, standard deviation or variance of a
+# numeric column, or the first or last value of any column, optionally
+# skipping nulls).
 comptime _GATHER = 0
 comptime _ROWS = 1
 comptime _VALUES = 2
@@ -109,6 +117,15 @@ comptime _MAX = 7
 comptime _STD = 8
 comptime _VAR = 9
 comptime _QUANTILE = 10
+comptime _FIRST = 11
+comptime _LAST = 12
+comptime _FIRST_VALID = 13
+comptime _LAST_VALID = 14
+
+
+def _takes_an_end(kind: Int) -> Bool:
+    """Whether `kind` takes one row at an end of the window."""
+    return kind >= _FIRST and kind <= _LAST_VALID
 
 
 def _numeric_column(column: Series) -> Bool:
@@ -151,6 +168,8 @@ def _reads_a_value_per_row(op: Int) -> Bool:
         or op == VAR
         or op == MEDIAN
         or op == QUANTILE
+        or op == FIRST
+        or op == LAST
     )
 
 
@@ -164,12 +183,31 @@ def _window_reduction(
     var dtype = expression.dtypes[len(nodes) - 1]
     if len(nodes) == 1 and nodes[0].op == ROW_LEN:
         return (_ROWS, -1) if dtype == DataType.INT64 else (_GATHER, -1)
+    if (
+        len(nodes) == 3
+        and nodes[0].op == COL
+        and nodes[1].op == DROP_NULLS
+        and nodes[1].left == 0
+        and nodes[2].left == 1
+        and (nodes[2].op == FIRST or nodes[2].op == LAST)
+        and expression.sources[0] >= 0
+        and columns[expression.sources[0]].dtype() == dtype
+    ):
+        # The first or last value that is not null: one row of the
+        # window, found from where the next and previous values are.
+        return (
+            _FIRST_VALID if nodes[2].op == FIRST else _LAST_VALID,
+            expression.sources[0],
+        )
     if len(nodes) != 2 or nodes[0].op != COL or nodes[1].left != 0:
         return (_GATHER, -1)
     var source = expression.sources[0]
     if source < 0:
         return (_GATHER, -1)
     var op = nodes[1].op
+    if (op == FIRST or op == LAST) and columns[source].dtype() == dtype:
+        # One row of the window, whatever the column holds.
+        return (_FIRST if op == FIRST else _LAST, source)
     if op == LEN or op == COUNT or op == NULL_COUNT:
         if dtype != DataType.INT64:
             return (_GATHER, -1)
@@ -390,6 +428,12 @@ struct TimeWindowSink(Movable, Rounds):
     var int_trees: List[List[Int128]]
     var moment_trees: List[List[VarState]]
     var nans: List[List[Int]]
+    # For first and last values: the rows laid end to end in that order,
+    # and by expression that skips nulls, for each position the nearest
+    # position at or after it (first) or before it (last) holding a
+    # value.
+    var order: List[Int]
+    var valid_steps: List[List[Int]]
     # The windows before each piece, and the first window of each
     # aggregate task (then the window count); by task its output columns.
     var before: List[Int]
@@ -422,6 +466,8 @@ struct TimeWindowSink(Movable, Rounds):
         self.int_trees = List[List[Int128]]()
         self.moment_trees = List[List[VarState]]()
         self.nans = List[List[Int]]()
+        self.order = List[Int]()
+        self.valid_steps = List[List[Int]]()
         self.before = List[Int]()
         self.cuts = List[Int]()
         self.parts = List[List[Series]]()
@@ -515,8 +561,13 @@ struct TimeWindowSink(Movable, Rounds):
             if n < 3:
                 continue
             ref top = nodes[n - 1]
+            # Only an argument whose value at a row reads that row alone
+            # is the same computed over the input as over a window's rows:
+            # a shift, a cumulative sum or a filter of the window's rows
+            # is not.
             if (
-                not _reads_a_value_per_row(top.op)
+                not _row_local_nodes(expression.expr)[n - 2]
+                or not _reads_a_value_per_row(top.op)
                 or top.left != n - 2
                 or top.right >= 0
                 or top.extra >= 0
@@ -577,9 +628,10 @@ struct TimeWindowSink(Movable, Rounds):
             length=expressions, fill=List[VarState]()
         )
         self.nans = List[List[Int]](length=expressions, fill=List[Int]())
+        self.valid_steps = List[List[Int]](length=expressions, fill=List[Int]())
         for count in self.counts:
             var c = count[1]
-            if c < 0 or len(self.nulls[c]) > 0:
+            if c < 0 or len(self.nulls[c]) > 0 or _takes_an_end(count[0]):
                 continue
             if self.input._columns[c].null_count() == 0:
                 continue
@@ -594,8 +646,40 @@ struct TimeWindowSink(Movable, Rounds):
             self.nulls[c] = running^
         for e in range(expressions):
             var kind = self.counts[e][0]
-            if kind >= _SUM:
+            if _takes_an_end(kind):
+                self._prepare_ends(e)
+            elif kind >= _SUM:
                 self._prepare_reduction(e)
+
+    def _prepare_ends(mut self, e: Int) raises:
+        """For expression `e`, a first or last value: the rows laid end to
+        end in the groups' time order (once for all such expressions),
+        and when it skips nulls, the nearest position holding a value.
+        A window then reads one position, however many rows it holds."""
+        if len(self.order) == 0:
+            self.order = List[Int](capacity=self.height)
+            for rows in self.groups:
+                for row in rows:
+                    self.order.append(row)
+        var kind = self.counts[e][0]
+        if kind != _FIRST_VALID and kind != _LAST_VALID:
+            return
+        var valid = validity(self.input._columns[self.counts[e][1]])
+        var n = len(self.order)
+        var steps = List[Int](length=n + 1, fill=0)
+        if kind == _FIRST_VALID:
+            # steps[k]: the first position at or after k holding a value
+            # (n for none).
+            steps[n] = n
+            for k in range(n - 1, -1, -1):
+                steps[k] = k if valid[self.order[k]] else steps[k + 1]
+        else:
+            # steps[k]: the last position before k holding a value (-1
+            # for none).
+            steps[0] = -1
+            for k in range(n):
+                steps[k + 1] = k if valid[self.order[k]] else steps[k]
+        self.valid_steps[e] = steps^
 
     def _prepare_reduction(mut self, e: Int) raises:
         """Expression `e`'s sums or extremes over its column, in the
@@ -1109,6 +1193,24 @@ struct TimeWindowSink(Movable, Rounds):
         var name = expression.expr._name
         var dtype = expression.dtypes[len(expression.dtypes) - 1]
         var n = len(lows)
+        if _takes_an_end(kind):
+            # The row at the window's chosen end, or null when the window
+            # holds no row (or no value, when nulls are skipped).
+            var rows = List[Int](capacity=n)
+            for w in range(n):
+                var at: Int
+                if kind == _FIRST:
+                    at = lows[w] if lows[w] < highs[w] else -1
+                elif kind == _LAST:
+                    at = highs[w] - 1 if lows[w] < highs[w] else -1
+                elif kind == _FIRST_VALID:
+                    at = self.valid_steps[e][lows[w]]
+                    at = at if at < highs[w] else -1
+                else:
+                    at = self.valid_steps[e][highs[w]]
+                    at = at if at >= lows[w] else -1
+                rows.append(self.order[at] if at >= 0 else -1)
+            return self.input._columns[c].take_or_null(rows).renamed(name)
         # Each window's count of values.
         var counts = List[Int](capacity=n)
         for w in range(n):
@@ -1287,6 +1389,8 @@ struct TimeWindowSink(Movable, Rounds):
         self.int_trees = List[List[Int128]]()
         self.moment_trees = List[List[VarState]]()
         self.nans = List[List[Int]]()
+        self.order = List[Int]()
+        self.valid_steps = List[List[Int]]()
         self.result = DataFrame(columns^, height=self.cuts[len(self.cuts) - 1])
         self.stage = _DONE
 

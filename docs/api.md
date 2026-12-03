@@ -2736,7 +2736,8 @@ A snapshot plus a duration grouping request, evaluated by agg.
 
 Each window is a range of its group's time-ordered rows. Counts, and
 sums, means, extremes, standard deviations and variances of numeric
-columns, are read from those ranges, so their cost does not grow with
+columns, and first and last values of any column, are read from those
+ranges, so their cost does not grow with
 how much windows overlap; other aggregations gather each window's rows
 and run the grouped reducers. Empty rolling windows are
 retained; empty dynamic windows are omitted.
