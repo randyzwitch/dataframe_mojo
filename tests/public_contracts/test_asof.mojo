@@ -9,7 +9,12 @@ from tests.support.numeric_model import (
     integer_bounds,
 )
 from tests.support.coverage_generators import offset_layout, chunk_layout
-from tests.support.asof_reference import reference_asof, assert_asof_rows
+from tests.support.asof_reference import (
+    reference_asof,
+    reference_nearest_scan,
+    assert_asof_rows,
+)
+from tests.support.group_strategy_reference import ScopedEnvironment
 from tests.support.join_typed_reference import typed_join_values
 
 
@@ -897,3 +902,271 @@ def test_asof_tolerance_extrema_and_subtick_duration_bounds_are_inclusive() rais
                     on="k",
                     tolerance=AnyValue.temporal(DataType.duration("ns"), -1),
                 )
+
+
+def _nearest_payloads(
+    left: DataFrame,
+    right: DataFrame,
+    by: List[String],
+    exact: Bool,
+    tolerance: Optional[AnyValue],
+) raises -> List[List[Int]]:
+    """Each left row's matched `p` (-1: none) from a nearest join, eager
+    and lazy."""
+    var frames = List[DataFrame]()
+    frames.append(
+        left.join_asof(
+            right,
+            on="k",
+            by=by,
+            strategy="nearest",
+            allow_exact_matches=exact,
+            tolerance=tolerance,
+        )
+    )
+    frames.append(
+        left.lazy()
+        .join_asof(
+            right.lazy(),
+            on="k",
+            by=by,
+            strategy="nearest",
+            allow_exact_matches=exact,
+            tolerance=tolerance,
+        )
+        .collect()
+    )
+    var result = List[List[Int]]()
+    for frame in frames:
+        assert_equal(frame.height(), left.height())
+        var column = frame.column("p")
+        var payloads = List[Int]()
+        for row in range(frame.height()):
+            var value = column.get(row)
+            payloads.append(-1 if value.is_null() else Int(value.int64()))
+        result.append(payloads^)
+    return result^
+
+
+def _check_nearest(
+    left: DataFrame,
+    right: DataFrame,
+    by: List[String],
+    exact: Bool,
+    tolerance: Optional[AnyValue],
+    expected: List[Int],
+) raises:
+    for payloads in _nearest_payloads(left, right, by, exact, tolerance):
+        assert_equal(payloads, expected)
+
+
+def test_asof_nearest_equal_distances_take_the_higher_run_end() raises:
+    # Literal answers from Polars 2.1.0 join_asof(strategy="nearest"), the
+    # same on its in-memory and streaming engines. At equal distance the
+    # key above wins, and a run of equal keys answers with its last row.
+    var left = DataFrame(
+        [Series("k", Column[Int64]([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64]([1, 3, 3, 5, 5, 5, 9])),
+            Series("p", Column[Int64]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    var none = List[String]()
+    _check_nearest(
+        left, right, none, True, None, [0, 0, 2, 2, 5, 5, 5, 6, 6, 6, 6]
+    )
+    _check_nearest(
+        left,
+        right,
+        none,
+        True,
+        AnyValue(Int64(1)),
+        [0, 0, 2, 2, 5, 5, 5, -1, 6, 6, 6],
+    )
+    _check_nearest(
+        left, right, none, False, None, [0, 2, 2, 5, 5, 2, 5, 6, 6, 5, 6]
+    )
+    _check_nearest(
+        left,
+        right,
+        none,
+        False,
+        AnyValue(Int64(1)),
+        [0, -1, 2, -1, 5, -1, 5, -1, 6, -1, 6],
+    )
+    var fleft = DataFrame(
+        [Series("k", Column[Float64]([0.5, 1.0, 1.5, 2.25, 3.0]))]
+    )
+    var fright = DataFrame(
+        [
+            Series("k", Column[Float64]([0.0, 1.0, 2.0, 2.5, 2.5, 3.5])),
+            Series("p", Column[Int64]([0, 1, 2, 3, 4, 5])),
+        ]
+    )
+    _check_nearest(fleft, fright, none, True, None, [1, 1, 2, 4, 5])
+    _check_nearest(fleft, fright, none, False, None, [1, 2, 2, 4, 5])
+
+
+def test_asof_nearest_groups_null_keys_and_tolerance_match_polars() raises:
+    # Literal answers from Polars 2.1.0 (both engines), with groups a, b, c
+    # as 0, 1, 2. A null left key or group matches nothing, a null right
+    # group is never matched, and a null right key is skipped.
+    var left = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int64](
+                    [0, 0, 1, 1, 0, 0, 1, 2, 0, 1],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int64](
+                    [2, 4, 0, 6, 3, 7, 7, 1, 10, 4],
+                    [
+                        True,
+                        True,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
+                ),
+            ),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int64](
+                    [0, 1, 0, 1, 0, 0, 1, 0, 2],
+                    [True, True, True, True, True, False, True, True, True],
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int64](
+                    [0, 2, 3, 5, 5, 6, 0, 9, 1],
+                    [False, True, True, True, True, True, False, True, True],
+                ),
+            ),
+            Series("p", Column[Int64]([0, 1, 2, 3, 4, 5, 6, 7, 8])),
+        ]
+    )
+    var by: List[String] = ["g"]
+    _check_nearest(
+        left, right, by, True, None, [2, 4, -1, 3, -1, 7, 3, 8, 7, 3]
+    )
+    _check_nearest(
+        left,
+        right,
+        by,
+        True,
+        AnyValue(Int64(1)),
+        [2, 4, -1, 3, -1, -1, -1, 8, 7, 3],
+    )
+    _check_nearest(
+        left, right, by, False, None, [2, 4, -1, 3, -1, 7, 3, -1, 7, 3]
+    )
+    _check_nearest(
+        left,
+        right,
+        by,
+        False,
+        AnyValue(Int64(1)),
+        [2, 4, -1, 3, -1, -1, -1, -1, 7, 3],
+    )
+
+
+def test_asof_nearest_spans_worker_ranges_at_one_and_eight_threads() raises:
+    # 40,000 left rows split into eight ranges at eight threads. Left keys
+    # are out of order with repeats and nulls, in four groups and a null
+    # group; group 3 has no right rows. Right keys ascend within each of
+    # three groups with runs of equal keys, null keys in place and rows of
+    # a null group, and keys 10 apart so that many left keys sit at equal
+    # distance from two right keys.
+    var rows = 40000
+    var lk = List[Int64]()
+    var lv = List[Bool]()
+    var lg = List[Int]()
+    var lgv = List[Bool]()
+    for row in range(rows):
+        lk.append(Int64((row * 7919) % 30000))
+        lv.append(row % 13 != 6)
+        lg.append(row % 5)
+        lgv.append(row % 5 != 4)
+    var size = 6000
+    var rk = List[Int64]()
+    var rv = List[Bool]()
+    var rg = List[Int]()
+    var rgv = List[Bool]()
+    var payload = List[Int64]()
+    for row in range(size):
+        rk.append(Int64((row // 4) * 10))
+        rv.append(row % 17 != 3)
+        rg.append(row % 3)
+        rgv.append(row % 23 != 11)
+        payload.append(Int64(row))
+    var left_groups = List[Int64]()
+    var reference_left = List[Int]()
+    for row in range(rows):
+        left_groups.append(Int64(lg[row]))
+        reference_left.append(lg[row] if lgv[row] else -1)
+    var right_groups = List[Int64]()
+    var reference_right = List[Int]()
+    for row in range(size):
+        right_groups.append(Int64(rg[row]))
+        reference_right.append(rg[row] if rgv[row] else -1)
+    var left = DataFrame(
+        [
+            Series("k", Column[Int64](lk.copy(), lv.copy())),
+            Series("g", Column[Int64](left_groups^, lgv)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64](rk.copy(), rv.copy())),
+            Series("g", Column[Int64](right_groups^, rgv)),
+            Series("p", Column[Int64](payload^)),
+        ]
+    )
+    var by: List[String] = ["g"]
+    for exact in [True, False]:
+        for limited in [False, True]:
+            var expected = reference_nearest_scan(
+                lk,
+                rk,
+                lv,
+                rv,
+                reference_left,
+                reference_right,
+                exact,
+                limited,
+                4,
+            )
+            var tolerance = Optional[AnyValue](
+                AnyValue(Int64(4))
+            ) if limited else Optional[AnyValue](None)
+            for threads in ["1", "8"]:
+                var setting = ScopedEnvironment("DATAFRAME_THREADS", threads)
+                _check_nearest(left, right, by, exact, tolerance, expected)
+                _ = setting^
