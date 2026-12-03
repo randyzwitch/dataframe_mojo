@@ -14,8 +14,7 @@ from .compound_predicate import _pointer, predicate_matches
 from .filter_sum import _valid
 from .group_tuple_hash import claim_tuple
 from .group_hash import NO_GROUP
-from .mixed_ordered import update_mixed_numeric
-from .group_state import GROUP_STATE_WORDS, initial_group_word
+from .mixed_ordered import update_mixed_numeric, mixed_initial_word
 from .ordered_value import ordered_bits, ordered_better, update_ordered_arg
 
 
@@ -56,10 +55,11 @@ def initialize_ordered(
     var extra = Int(metadata[unsafe_offset=9])
     if extra and row >= total:
         if row - total < Int(metadata[unsafe_offset=extra + 1]):
-            var offset = (row - total) % Int(metadata[unsafe_offset=extra + 2])
-            scratch[unsafe_offset=row] = initial_group_word(
-                offset % GROUP_STATE_WORDS
-            ) if offset < Int(metadata[unsafe_offset=extra + 3]) else UInt32(0)
+            scratch[unsafe_offset=row] = mixed_initial_word(
+                row - total,
+                Int(metadata[unsafe_offset=extra + 2]),
+                Int(metadata[unsafe_offset=extra + 3]),
+            )
         return
     if row >= total:
         return

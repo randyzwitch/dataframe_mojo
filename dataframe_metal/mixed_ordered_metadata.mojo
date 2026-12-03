@@ -27,6 +27,7 @@ def pack_mixed_numeric(
             value.tag != ordered_tag(numeric.fields[i].dtype)
             or value.rows != Int(words[0])
             or value.bit_offset < 0
+            or value.bit_offset > Int(UInt32.max) - value.rows
         ):
             raise Error(
                 "Metal mixed input does not match its bound native view"

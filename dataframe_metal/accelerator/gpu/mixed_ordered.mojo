@@ -1,10 +1,37 @@
 """Update numeric fields for a row already selected and assigned its ordered tuple slot."""
+from max.gpu import global_idx
 from std.atomic import Atomic
 from std.memory import Pointer
 from .compound_predicate import _pointer
 from .filter_sum import _valid
-from .group_state import add_float_sum, add_integer_sum
+from .group_state import (
+    GROUP_STATE_WORDS,
+    initial_group_word,
+    add_float_sum,
+    add_integer_sum,
+)
 from .multi_reduce import Bytes, read_integer
+
+
+@always_inline
+def mixed_initial_word(row: Int, stride: Int, float_words: Int) -> UInt32:
+    var offset = row % stride
+    return initial_group_word(
+        offset % GROUP_STATE_WORDS
+    ) if offset < float_words else UInt32(0)
+
+
+def initialize_mixed_numeric(
+    state: Pointer[UInt32, MutUntrackedOrigin],
+    size: UInt32,
+    stride: UInt32,
+    float_words: UInt32,
+):
+    var row = global_idx.x
+    if row < Int(size):
+        state[unsafe_offset=row] = mixed_initial_word(
+            row, Int(stride), Int(float_words)
+        )
 
 
 @always_inline
