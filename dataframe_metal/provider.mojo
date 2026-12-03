@@ -18,7 +18,12 @@ from dataframe.frame import DataFrame
 from dataframe.planning.graph import plan_resident_probe
 from dataframe.placement import calibration_path
 from dataframe.lazy import LazyFrame
-from .metal import MetalRuntime, default_runtime, metal_installed
+from .metal import (
+    MetalRuntime,
+    default_runtime,
+    metal_installed,
+    configured_device_memory_limit,
+)
 from . import handoff
 from .calibration import (
     measured_costs,
@@ -77,8 +82,29 @@ def handoff_supports(region: LazyFrame) -> Bool:
     return handoff.supports(region)
 
 
+def _bind_default_memory_limit(mut region: LazyFrame) raises:
+    if region._plan._device_memory_limit:
+        return
+    if region._plan._default_device_memory_limit:
+        ref value = region._plan._default_device_memory_limit.value()[].value
+        var current = value.load()
+        if current == -2:
+            var configured = Int64(configured_device_memory_limit())
+            if value.compare_exchange(current, configured):
+                current = configured
+            else:
+                current = value.load()
+        region._plan._device_memory_limit = Int(current)
+    else:
+        region._plan._device_memory_limit = configured_device_memory_limit()
+
+
 def handoff_execute(region: LazyFrame) raises -> DataFrame:
-    return _execute_region(region, automatic=False)
+    if region._plan._device_memory_limit:
+        return _execute_region(region, automatic=False)
+    var bound = region.copy()
+    _bind_default_memory_limit(bound)
+    return _execute_region(bound, automatic=False)
 
 
 def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
@@ -227,6 +253,7 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
     if device != 0:
         raise Error("Metal runs pipelines on device 0 only")
     var observed_pipeline = pipeline.copy()
+    _bind_default_memory_limit(observed_pipeline)
     if not observed_pipeline._plan._device_observation and getenv(
         "DATAFRAME_METAL_PLACEMENT_TRACE"
     ):

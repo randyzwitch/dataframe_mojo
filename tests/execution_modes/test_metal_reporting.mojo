@@ -1,6 +1,6 @@
 """Observed device launches, CPU fallbacks and host phase timings."""
 # contract-group: execution.backends
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal, assert_true, assert_false
 from std.memory import ArcPointer
 from dataframe import Column, DataFrame, Expr, Series, col
 from dataframe.execution_observation import DeviceObservation
@@ -188,3 +188,79 @@ def test_metal_adjudication_preserves_discarded_gpu_attempt() raises:
             )
     assert_true(discarded_gpu)
     assert_true(cpu_result)
+
+
+# requires: metal
+def test_metal_public_memory_limit_survives_lowering_and_is_query_local() raises:
+    from std.testing import assert_raises
+    from dataframe.execution_report import ExecutionReport
+    from dataframe_metal.metal import MetalRuntime
+
+    var query = (
+        DataFrame(
+            [
+                Series("k", Column[Int32]([0, 1, 0, 1])),
+                Series("v", Column[Int32]([2, 3, 5, 7])),
+            ]
+        )
+        .lazy()
+        .with_columns([(col("v") + 1).alias("x")])
+        .group_by("k", maintain_order=True)
+        .agg(col("x").sum().alias("total"))
+    )
+    var expected = query.collect(engine="cpu")
+    var unlimited = MetalRuntime(memory_limit_bytes=-1)
+    for limit in [0, 1]:
+        var limited = MetalRuntime(memory_limit_bytes=limit)
+        with assert_raises(contains="memory budget before submission"):
+            _ = query.collect(accelerator=limited)
+        # Keep the failed dispatch's own observations accessible after the
+        # public error. The same runtime entry executes the normalized query.
+        var report = ArcPointer(ExecutionReport())
+        with assert_raises(contains="memory budget before submission"):
+            _ = limited._run(query, report)
+        var failures = 0
+        for record in report[].records:
+            if record.device:
+                ref observation = record.device.value()[]
+                assert_equal(observation.launches.load(), Int64(0))
+                assert_equal(observation.completed_launches.load(), Int64(0))
+                if observation.status == "failed":
+                    assert_true("memory budget" in observation.reason)
+                    failures += 1
+        assert_equal(failures, 1)
+        var accepted = query.profile(accelerator=unlimited)
+        assert_true(accepted[0].equals(expected))
+        var row = _device_row(accepted[1], "completed")
+        assert_true(accepted[1].item(row, "gpu_completed_launches").int64() > 0)
+        assert_false(Bool(query._plan._device_memory_limit))
+
+
+def test_metal_query_memory_limit_is_preserved_in_independent_regions() raises:
+    from dataframe.lazy_api import _from_context
+    from dataframe.planning.graph import plan_subplan
+    from dataframe_metal.provider import _bind_default_memory_limit
+
+    var source = DataFrame([Series("v", Column[Int32]([2, 3, 5, 7]))])
+    var ordinary = source.lazy().select(col("v").sum())
+    var automatic = ordinary.copy()
+    automatic._plan.prepare_default_device_memory_limit()
+    # An already resolved default applies identically to every region sharing
+    # this request. Other queries do not share that settings cell.
+    _ = automatic._plan._default_device_memory_limit.value()[].value.store(17)
+    var region = _from_context(automatic._plan.with_input(source))
+    _bind_default_memory_limit(region)
+    assert_equal(region._plan.device_memory_limit(), 17)
+    for explicit in [-1, 0, 1, 100]:
+        var query = automatic.copy()
+        query._plan._device_memory_limit = explicit
+        var sub = _from_context(
+            plan_subplan(query._plan, len(query._plan._nodes) - 1)
+        )
+        _bind_default_memory_limit(sub)
+        assert_equal(sub._plan.device_memory_limit(), explicit)
+        assert_equal(
+            sub._plan.with_input(source).device_memory_limit(), explicit
+        )
+    assert_false(Bool(ordinary._plan._device_memory_limit))
+    assert_false(Bool(ordinary._plan._default_device_memory_limit))

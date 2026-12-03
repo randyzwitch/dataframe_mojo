@@ -66,6 +66,7 @@ def _lower(region: LazyFrame, source: DataFrame) raises -> LazyFrame:
     lowered = lowered.group_by(
         root.group_keys(), maintain_order=root.maintain_order
     ).agg(root.exprs)
+    lowered._plan._device_memory_limit = region._plan._device_memory_limit
     lowered._plan._device_observation = region._plan._device_observation
     return lowered^
 

@@ -129,7 +129,9 @@ def _mapped_groups(
     ref source = plan.lowered._plan._frames[0]
     var timings = HandoffTimings()
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     var started = Int(perf_counter_ns())
     _ = scope.context()
@@ -218,6 +220,7 @@ def execute_dictionary_numeric(
         reduced = _mapped_groups(region, plan, zero_copy)
     else:
         var lowered = plan.lowered.copy()
+        lowered._plan._device_memory_limit = region._plan._device_memory_limit
         lowered._plan._device_observation = region._plan._device_observation
         # Adjudicate the original string query when an exact Float32 sum cannot
         # be proven; numeric-key CPU grouping may use a different order.

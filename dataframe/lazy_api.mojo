@@ -2019,6 +2019,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 cpu_streaming,
                 batch_size,
                 optimized,
+                registered_provider=True,
             )
             if placed:
                 return placed.take()
@@ -2037,7 +2038,9 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                     optimized=True,
                 )
             elif engine == "auto" and _automatic_handoff():
-                result = self._with_handoff(HANDOFF_AUTO)._collect(
+                var handoff = self._with_handoff(HANDOFF_AUTO)
+                handoff._plan.prepare_default_device_memory_limit()
+                result = handoff._collect(
                     optimize=optimize,
                     streaming=streaming,
                     batch_size=batch_size,
@@ -3340,6 +3343,8 @@ def _collect_placed[
     mut streaming: Bool,
     batch_size: Int,
     mut optimized: Optional[LazyFrame],
+    *,
+    registered_provider: Bool = False,
 ) raises -> Optional[DataFrame]:
     """Collect with the units placement puts on a device run there; None
     when the backend reports no devices or every unit stays on the CPU. In
@@ -3450,6 +3455,8 @@ def _collect_placed[
         for c in units[p].children:
             parent[c] = p
     var context = plan._plan.copy()
+    if registered_provider:
+        context.prepare_default_device_memory_limit()
     var crew = Crew.start()
     try:
         for p in range(len(units)):
@@ -3471,6 +3478,10 @@ def _collect_placed[
                 .height()
             )
             var observed = plan_observe(context, units[p].top)
+            region._device_memory_limit = context._device_memory_limit
+            region._default_device_memory_limit = (
+                context._default_device_memory_limit
+            )
             region._device_observation = observed
             # Its inputs have run: decide again from exact rows, bytes and
             # where they live, with finished units' costs spent and

@@ -118,6 +118,7 @@ struct UngroupedLayout(Copyable, Movable):
 
     var layout: AggregateLayout
     var integral_combine: Optional[IntegralCombine]
+    var device_memory_limit: Int
     var combine_observation: Optional[ArcPointer[DeviceObservation]]
     var expressions: List[Optional[VectorExpression]]
     # Per input, an aggregate filter: an
@@ -139,6 +140,7 @@ struct UngroupedLayout(Copyable, Movable):
 
     def __init__(out self, *, copy: Self):
         self.integral_combine = copy.integral_combine
+        self.device_memory_limit = copy.device_memory_limit
         self.combine_observation = copy.combine_observation
         self.layout = copy.layout.copy()
         self.expressions = copy.expressions.copy()
@@ -165,6 +167,7 @@ struct UngroupedLayout(Copyable, Movable):
         template: _StreamReduction,
     ):
         self.integral_combine = None
+        self.device_memory_limit = -1
         self.combine_observation = None
         self.layout = layout^
         self.expressions = expressions^
@@ -1024,7 +1027,12 @@ def _combine_integrals(
     if not rows:
         return False
     var combine = layout.integral_combine.value()
-    var merged = combine(packed, len(slots), layout.combine_observation)
+    var merged = combine(
+        packed,
+        len(slots),
+        layout.combine_observation,
+        layout.device_memory_limit,
+    )
     if len(merged) != 3 * len(slots):
         raise Error("Invalid number of combined integer aggregate states")
     var out_words = _words(

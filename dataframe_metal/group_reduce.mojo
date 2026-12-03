@@ -330,7 +330,9 @@ def execute_planned_grouped(
             timings^,
         )
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     var started = Int(perf_counter_ns())
     _ = scope.context()

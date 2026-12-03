@@ -8,6 +8,7 @@ from dataframe.execution_report import (
 from dataframe.execution_observation import DeviceObservation, IntegralCombine
 from dataframe.execution_settings import (
     ExecutionSettings,
+    DefaultDeviceMemoryLimit,
 )
 from dataframe.frame import (
     DataFrame,
@@ -342,6 +343,11 @@ struct QueryContext(Copyable, Deinitable, Movable):
     # by every copy of the plan made while it runs; None otherwise.
     var _report: Optional[ArcPointer[ExecutionReport]]
     var _report_node_base: Int
+    # None leaves configuration to the provider; an explicit -1 is unlimited.
+    var _device_memory_limit: Optional[Int]
+    var _default_device_memory_limit: Optional[
+        ArcPointer[DefaultDeviceMemoryLimit]
+    ]
     var _device_observation: Optional[ArcPointer[DeviceObservation]]
     var _reported_materializations: List[Int]
     # For a frame slot holding a shared subplan's result: the rows of the
@@ -434,6 +440,8 @@ struct QueryContext(Copyable, Deinitable, Movable):
         self._schemas = schemas^
         self._report = None
         self._report_node_base = 0
+        self._device_memory_limit = None
+        self._default_device_memory_limit = None
         self._device_observation = None
         self._reported_materializations = List[Int]()
         self._origin_rows = Dict[Int, Int]()
@@ -463,6 +471,20 @@ struct QueryContext(Copyable, Deinitable, Movable):
         self._selection_node = -1
         self._selection_output = None
 
+    def prepare_default_device_memory_limit(mut self):
+        if (
+            not self._device_memory_limit
+            and not self._default_device_memory_limit
+        ):
+            self._default_device_memory_limit = ArcPointer(
+                DefaultDeviceMemoryLimit()
+            )
+
+    def device_memory_limit(self) -> Int:
+        return (
+            self._device_memory_limit.value() if self._device_memory_limit else -1
+        )
+
     def with_input(self, frame: DataFrame) -> Self:
         var result = Self(
             [_frame_scan_node(slot=0)],
@@ -477,6 +499,8 @@ struct QueryContext(Copyable, Deinitable, Movable):
         result._integral_combine = self._integral_combine
         result._selection_supports = self._selection_supports
         result._selection_execute = self._selection_execute
+        result._device_memory_limit = self._device_memory_limit
+        result._default_device_memory_limit = self._default_device_memory_limit
         result._device_observation = self._device_observation
         return result^
 

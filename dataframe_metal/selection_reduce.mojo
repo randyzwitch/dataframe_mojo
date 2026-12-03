@@ -273,7 +273,11 @@ def execute_selection_timed(
     batches.validate()
     var validation_ns = Int(perf_counter_ns()) - started
     return _execute_selection_validated(
-        plan, batches, validation_ns, region._device_observation
+        plan,
+        batches,
+        validation_ns,
+        region._device_observation,
+        region.device_memory_limit(),
     )
 
 
@@ -282,6 +286,7 @@ def _execute_selection_validated(
     batches: SelectionBatches,
     validation_ns: Int,
     observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int,
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     # Both public entry points validate once before reaching this path.
     var timings = HandoffTimings()
@@ -299,7 +304,9 @@ def _execute_selection_validated(
     comptime if not METAL_TARGET:
         raise Error("Metal selection reduction requires an Apple target")
     else:
-        var scope = Scope(service=shared_service(), observation=observation)
+        var scope = Scope(
+            budget=budget, service=shared_service(), observation=observation
+        )
         started = Int(perf_counter_ns())
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
@@ -498,7 +505,11 @@ def selection_execute(
     if region._device_observation:
         region._device_observation.value()[].provider = "metal"
     var result = _execute_selection_validated(
-        matched.value(), batches, validation_ns, region._device_observation
+        matched.value(),
+        batches,
+        validation_ns,
+        region._device_observation,
+        region.device_memory_limit(),
     )
     result[1].record(region._device_observation)
     return result[0].copy()

@@ -568,7 +568,11 @@ at commit `d51540d4` (`dataframe_metal/`) for reference.
 Building is unchanged. Metal is the default provider (`-I .`); on Linux
 `installed()` is False. `-I providers/cpu -I .` compiles no GPU code.
 `DATAFRAME_ACCEL_DEVICE` and `DATAFRAME_ACCEL_MEMORY_LIMIT` still configure
-the default runtime.
+the default runtime. The limit is measured in bytes and applies to the Metal
+work that a collect executes, including automatically placed regions. An
+explicit `MetalRuntime(memory_limit_bytes=n)` supplies the limit for that
+execution. The default is unlimited. Metal checks the current reservations against this
+limit before reserving the memory for more work.
 
 ## Design
 

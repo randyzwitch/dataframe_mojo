@@ -273,6 +273,7 @@ def execute_dictionary_group(
             .group_by(plan.keys, maintain_order=root.maintain_order)
             .agg(expressions)
         )
+        lowered._plan._device_memory_limit = region._plan._device_memory_limit
         lowered._plan._device_observation = region._plan._device_observation
         preparation = Int(perf_counter_ns()) - started
         reduced = execute_grouped(lowered, zero_copy)
@@ -296,6 +297,7 @@ def execute_dictionary_group(
                 projection^,
                 plan.maps,
                 plan.predicate,
+                budget=region._plan.device_memory_limit(),
             )
         else:
             var right_labels = len(plan.dictionaries[1].dictionary()[])
@@ -310,6 +312,7 @@ def execute_dictionary_group(
                     projection^,
                     plan.maps,
                     plan.predicate,
+                    budget=region._plan.device_memory_limit(),
                 )
             else:
                 reduced = execute_dictionary_sum[False, True, True](
@@ -322,6 +325,7 @@ def execute_dictionary_group(
                     projection^,
                     plan.maps,
                     plan.predicate,
+                    budget=region._plan.device_memory_limit(),
                 )
     elif plan.dense_dictionary(frame.height()) and len(plan.keys) == 1:
         reduced = execute_dictionary_sum[True](
@@ -331,6 +335,7 @@ def execute_dictionary_group(
             len(plan.dictionaries[0].dictionary()[]),
             0,
             zero_copy,
+            budget=region._plan.device_memory_limit(),
         )
     elif plan.dense_dictionary(frame.height()):
         reduced = execute_dictionary_sum[False](
@@ -340,6 +345,7 @@ def execute_dictionary_group(
             len(plan.dictionaries[0].dictionary()[]),
             len(plan.dictionaries[1].dictionary()[]),
             zero_copy,
+            budget=region._plan.device_memory_limit(),
         )
     else:
         reduced = execute_dictionary_sum[False, True](
@@ -349,6 +355,7 @@ def execute_dictionary_group(
             len(plan.dictionaries[0].dictionary()[]),
             len(plan.dictionaries[1].dictionary()[]),
             zero_copy,
+            budget=region._plan.device_memory_limit(),
         )
     started = Int(perf_counter_ns())
     var result = reduced[0].copy()

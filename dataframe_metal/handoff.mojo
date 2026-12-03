@@ -775,6 +775,9 @@ def execute_timed(
                 )
                 return (merged^, timings^)
             var lowered = logical.value().region.copy()
+            lowered._plan._device_memory_limit = (
+                region._plan._device_memory_limit
+            )
             lowered._plan._device_observation = region._plan._device_observation
             var result = execute_timed(lowered, zero_copy)
             var started = Int(perf_counter_ns())
@@ -793,6 +796,7 @@ def execute_timed(
                 "Metal unsupported [handoff]: row expressions cannot be fused"
             )
         var selected = normalized.take()
+        selected._plan._device_memory_limit = region._plan._device_memory_limit
         selected._plan._device_observation = region._plan._device_observation
         var result = _execute_on_device(selected, zero_copy)
         _ = selected^
@@ -841,7 +845,9 @@ def _execute_on_device(
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var started = Int(perf_counter_ns())
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     _ = scope.context()
     timings.context_ns = Int(perf_counter_ns()) - started

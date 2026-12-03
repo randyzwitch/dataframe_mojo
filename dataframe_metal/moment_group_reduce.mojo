@@ -217,6 +217,7 @@ def execute_grouped_moments_math(
             )
             input_ns = Int(perf_counter_ns()) - input_started
         var scope = Scope(
+            budget=region._plan.device_memory_limit(),
             service=shared_service(),
             observation=region._plan._device_observation,
         )

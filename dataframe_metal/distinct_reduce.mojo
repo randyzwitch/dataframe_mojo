@@ -80,6 +80,7 @@ def execute_planned_distinct[
             return (result^, timings^)
         var started = Int(perf_counter_ns())
         var scope = Scope(
+            budget=region._plan.device_memory_limit(),
             service=shared_service(),
             observation=region._plan._device_observation,
         )
