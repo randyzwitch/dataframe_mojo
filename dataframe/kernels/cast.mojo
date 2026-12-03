@@ -223,9 +223,10 @@ def _scaled_integers[
     # DECIMAL(19,0), INTEGER to DECIMAL(10,0) or wider): no row can
     # overflow, so the scaling is one unchecked pass over every slot,
     # which vectorizes, and the source's validity is copied as it is.
-    # Determine conversion eligibility from the types before reading values.
-    var bound = Scalar[D].max.cast[DType.int128]() + 1
-    if bound <= (limit - 1) // factor:
+    # Determine conversion eligibility from the types before reading values:
+    # the least value's magnitude is one past the largest, which may already
+    # be Int128's.
+    if Scalar[D].max.cast[DType.int128]() < (limit - 1) // factor:
         var scaled = Scalar[W](factor.cast[W]())
         for i in range(n):
             out[unsafe_offset=i] = source[unsafe_offset=i].cast[W]() * scaled
