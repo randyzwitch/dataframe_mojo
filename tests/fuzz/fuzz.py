@@ -758,6 +758,14 @@ def to_pl_expr(e, types):
         return getattr(E(1), "rolling_" + e[3] + "_by")(
             E(2), e[4], closed=e[5], min_samples=e[6]
         )
+    if op == "rolling_rank":
+        # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
+        ms = None if e[4] < 0 else e[4]
+        return E(1).rolling_rank(e[2], e[3], min_samples=ms, center=e[5])
+    if op == "rolling_rank_by":
+        # (rolling_rank_by EXPR BY PERIOD METHOD CLOSED MIN_SAMPLES)
+        return E(1).rolling_rank_by(E(2), e[3], e[4], closed=e[5],
+                                    min_samples=e[6])
     if op == "rolling_quantile_by":
         # (rolling_quantile_by EXPR BY PERIOD Q METHOD CLOSED MIN_SAMPLES)
         return E(1).rolling_quantile_by(
@@ -869,6 +877,9 @@ def expr_type(e, types):
         return "float64"
     if op == "udf.elem_bang":
         return "string"
+    if op in ("rolling_rank", "rolling_rank_by"):
+        method = e[3] if op == "rolling_rank" else e[4]
+        return "float64" if method == "average" else "uint32"
     if op == "bin.size":
         return "uint32"
     if op == "cat.physical":
@@ -1889,6 +1900,10 @@ class PlanGen:
                 if plain and r.random() < 0.15:
                     e = ("rolling_moment", c, r.choice(["skew", "kurtosis"]),
                          w, ms, center, r.random() < 0.5, r.random() < 0.5)
+                elif r.random() < 0.1:
+                    # Ties broken at random differ from Polars' generator.
+                    e = ("rolling_rank", c, w, r.choice(
+                        ["average", "min", "max", "dense"]), ms, center)
                 elif fn == "median":
                     e = ("rolling_median", c, w, ms, center, weights)
                 elif fn == "quantile":
@@ -1910,7 +1925,11 @@ class PlanGen:
                 ms = r.choice([0, 1, 1, 2])
                 if fn == "median":
                     fn, q, method = "quantile", 0.5, "linear"
-                if r.random() < 0.15:
+                if r.random() < 0.1:
+                    e = ("rolling_rank_by", c, axis, period, r.choice(
+                        ["average", "min", "max", "dense"]),
+                        r.choice(["right", "both"]), ms)
+                elif r.random() < 0.15:
                     e = ("ewm_by", c, axis, r.choice(["mean", "sum"]), period)
                 elif fn == "quantile":
                     e = ("rolling_quantile_by", c, axis, period, q, method,
@@ -2755,7 +2774,7 @@ def uses_order(node):
         if node[0] in ("first", "last", "arg_min", "arg_max", "cum_sum", "cum_max",
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
                        "rolling_agg", "rolling_quantile", "rolling_median",
-                       "rolling_moment",
+                       "rolling_moment", "rolling_rank",
                        "ewm"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))

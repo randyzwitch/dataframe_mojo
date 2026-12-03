@@ -53,6 +53,8 @@ from .expr import (
     ROLLING_KURTOSIS,
     ROLLING_BIAS,
     ROLLING_FISHER,
+    ROLLING_RANK,
+    ROLLING_RANK_BY,
     rolling_options,
     is_fixed_rolling,
     RollingOptions,
@@ -77,7 +79,12 @@ from dataframe.aggregation.function import ReducerSpec
 from .series import Series, FixedElements
 from .window_segment_tree import frame_states_supported, window_segment_tree
 from .window_sort import rank_rows
-from .window_quantile import quantile_frames, fixed_quantiles
+from .window_quantile import (
+    quantile_frames,
+    fixed_quantiles,
+    frame_ranks,
+    rank_method_code,
+)
 from .window_moments import moment_frames
 from .window_ewm import ewm_frames, ewm_by_frames, ewm_kind
 from .window_weights import (
@@ -451,6 +458,7 @@ def _window_ranges(
         or op == ROLLING_QUANTILE
         or op == ROLLING_SKEW
         or op == ROLLING_KURTOSIS
+        or op == ROLLING_RANK
     ):
         return _rolling_frames(input, starts, node)
     # The remaining operations gather a source row per output row.
@@ -1184,6 +1192,17 @@ def _frames(
     Fewer than `needed` valid values give null, and a frame without any
     gives null unless it is an empty sum. A minimum or maximum over a frame
     holding a NaN is NaN."""
+    if node.op == ROLLING_RANK or node.op == ROLLING_RANK_BY:
+        var options = rolling_options(node)
+        return frame_ranks(
+            input,
+            begins,
+            ends,
+            starts,
+            needed,
+            rank_method_code(options.rank_method),
+            options.seed,
+        )
     if node.op == ROLLING_QUANTILE or node.op == ROLLING_QUANTILE_BY:
         var options = rolling_options(node)
         return quantile_frames(
@@ -1489,6 +1508,8 @@ def _rolling_frames(
             )
             begins[j] = bounds[0]
             ends[j] = bounds[1]
+    if node.op == ROLLING_RANK:
+        return _frames(node, input, begins, ends, starts, needed)
     if node.op == ROLLING_SKEW or node.op == ROLLING_KURTOSIS:
         var result = moment_frames(
             input,
@@ -1606,8 +1627,8 @@ def rolling_by_op(
     if input.is_chunked() or index.is_chunked():
         return rolling_by_op(node, input.rechunk(), index.rechunk(), ids)
     var closed = node.text2
-    if node.op == ROLLING_QUANTILE_BY:
-        # Quantiles read every numeric type as it is.
+    if node.op == ROLLING_QUANTILE_BY or node.op == ROLLING_RANK_BY:
+        # Quantiles and ranks read every type as it is.
         closed = rolling_options(node).closed
     elif input.dtype().is_decimal():
         if node.op != ROLLING_SUM_BY and (
@@ -1618,6 +1639,7 @@ def rolling_by_op(
         node.op != ROLLING_MIN_BY
         and node.op != ROLLING_MAX_BY
         and node.op != ROLLING_QUANTILE_BY
+        and node.op != ROLLING_RANK_BY
     )
     if numeric and node.op != ROLLING_SUM_BY and _is_narrow(input.dtype()):
         return rolling_by_op(node, input.cast(DataType.FLOAT64), index, ids)

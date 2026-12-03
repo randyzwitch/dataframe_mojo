@@ -37,8 +37,12 @@ from std.bit import pop_count, count_trailing_zeros
 from std.math import floor, ceil
 from std.memory import Pointer
 from dataframe.storage.column import Column
+from std.collections import Optional
+from std.time import perf_counter_ns
 from .dtype import DataType
 from .series import Series
+from dataframe.kernels.binary import validity
+from dataframe.kernels.sampling import SplitMix64
 
 
 @always_inline
@@ -159,6 +163,28 @@ struct _RankFrame:
         return (word << 6) + _select_in_word(
             bits[unsafe_offset=word], Int(rest)
         )
+
+    @always_inline
+    def count_below(self, rank: Int) -> Int:
+        """How many ranks in the frame are below `rank` (at most the
+        partition's rank count): the tree's superblocks before it, then
+        its superblock's blocks, its block's words and its word's bits."""
+        var total = 0
+        var tree = self._tree()
+        var i = rank >> 13
+        while i > 0:
+            total += Int(tree[unsafe_offset=i - 1])
+            i -= i & -i
+        var blocks = self._blocks()
+        for block in range((rank >> 13) << 4, rank >> 9):
+            total += Int(blocks[unsafe_offset=block])
+        var bits = self._bits()
+        for word in range((rank >> 9) << 3, rank >> 6):
+            total += Int(pop_count(bits[unsafe_offset=word]))
+        if (rank & 63) != 0:
+            var mask = (UInt64(1) << UInt64(rank & 63)) - 1
+            total += Int(pop_count(bits[unsafe_offset=rank >> 6] & mask))
+        return total
 
     @always_inline
     def after(self, rank: Int, k: Int) -> Int:
@@ -1000,3 +1026,255 @@ def _fixed_quantiles[
     if any_null:
         return Series("", Column[Scalar[D]](out^, ok))
     return Series("", Column[Scalar[D]](out^))
+
+
+# Ranks within frames.
+#
+# A row's rank in its frame needs the number of frame values below its
+# own and the number equal to it. Rows of a partition are ordered once by
+# value (equal values by row), so equal values hold a run of consecutive
+# ranks; a frame's ranks are kept in the same `_RankFrame` as for
+# quantiles, and counting the frame's ranks below a run's first rank and
+# below its last gives both numbers. A dense rank counts the distinct
+# values below instead: a second `_RankFrame` holds which runs have at
+# least one row in the frame, each run counted by how many of its rows
+# are in.
+
+comptime RANK_AVERAGE = 0
+comptime RANK_MIN = 1
+comptime RANK_MAX = 2
+comptime RANK_DENSE = 3
+comptime RANK_RANDOM = 4
+
+
+def rank_method_code(method: String) raises -> Int:
+    if method == "average":
+        return RANK_AVERAGE
+    if method == "min":
+        return RANK_MIN
+    if method == "max":
+        return RANK_MAX
+    if method == "dense":
+        return RANK_DENSE
+    if method == "random":
+        return RANK_RANDOM
+    raise Error("rank method must be average, min, max, dense or random")
+
+
+@fieldwise_init
+struct _Ids(Copyable, ImplicitlyCopyable, Movable):
+    """Addresses of each row's partition rank, each slot's run number and
+    each run's count of rows in the frame."""
+
+    var rank: Int
+    var run_id: Int
+    var run_rows: Int
+
+
+@always_inline
+def _rank_change(
+    frame: _RankFrame,
+    runs: _RankFrame,
+    ids: _Ids,
+    lo: Int,
+    row: Int,
+    delta: Int32,
+    dense: Bool,
+):
+    """Put a valid row's rank in the frame (delta 1) or take it out (-1);
+    for a dense rank, its run enters the run frame with its first row and
+    leaves with its last."""
+    var r = Int(
+        Pointer[Int32, MutAnyOrigin](unsafe_from_address=ids.rank)[
+            unsafe_offset=row
+        ]
+    )
+    frame.add(r, delta)
+    if not dense:
+        return
+    var id = Int(
+        Pointer[Int32, MutAnyOrigin](unsafe_from_address=ids.run_id)[
+            unsafe_offset=lo + r
+        ]
+    )
+    var rows = Pointer[Int32, MutAnyOrigin](unsafe_from_address=ids.run_rows)
+    var before = rows[unsafe_offset=lo + id]
+    rows[unsafe_offset=lo + id] = before + delta
+    if before == 0 or before + delta == 0:
+        runs.add(id, delta)
+
+
+def frame_ranks(
+    input: Series,
+    begins: List[Int],
+    ends: List[Int],
+    starts: List[Int],
+    needed: Int,
+    method: Int,
+    seed: Optional[Int],
+) raises -> Series:
+    """Each row's rank (from 1) among the valid values of its frame
+    [begins, ends) of `input`, inside the partitions at `starts` (row
+    ranges). Null where the row is null or outside its own frame, or the
+    frame holds fewer than `needed` valid values. Average gives Float64,
+    the other methods UInt32; random breaks ties uniformly with a
+    generator seeded by `seed` (the clock when none)."""
+    var column = input.rechunk()
+    var n = len(column)
+    var parts = len(starts) - 1
+    var dense = column._sort_ranks(False, True)
+    var valid = validity(column)
+    var keys = List[Int64](unsafe_uninit_length=n)
+    for i in range(n):
+        keys[i] = Int64(dense[i])
+    var ranked = _Ranked(Series("", Column[Int64](keys^, valid)), starts)
+    ref rank = ranked.rank
+    ref row_at = ranked.row_at
+    ref fill = ranked.fill
+    # Each slot's run of equal values, as partition ranks: its first and
+    # last rank and the run's number in the partition.
+    var run_first = List[Int32](unsafe_uninit_length=n)
+    var run_last = List[Int32](unsafe_uninit_length=n)
+    var run_id = List[Int32](unsafe_uninit_length=n)
+    for p in range(parts):
+        var lo = starts[p]
+        var first = lo
+        var id = Int32(-1)
+        for slot in range(lo, fill[p]):
+            if slot == lo or dense[row_at[slot]] != dense[row_at[slot - 1]]:
+                first = slot
+                id += 1
+            run_first[slot] = Int32(first - lo)
+            run_id[slot] = id
+        var last = fill[p] - 1
+        for slot in range(fill[p] - 1, lo - 1, -1):
+            if slot < fill[p] - 1 and run_id[slot] != run_id[slot + 1]:
+                last = slot
+            run_last[slot] = Int32(last - lo)
+    var layout = _Layout(starts)
+    var bits = List[UInt64](length=max(layout.words[parts], 1), fill=0)
+    var blocks = List[Int32](length=max(layout.blocks[parts], 1), fill=0)
+    var tree = List[Int32](length=max(layout.trees[parts], 1), fill=0)
+    var is_dense = method == RANK_DENSE
+    var run_bits = List[UInt64](
+        length=max(layout.words[parts], 1) if is_dense else 0, fill=0
+    )
+    var run_blocks = List[Int32](
+        length=max(layout.blocks[parts], 1) if is_dense else 0, fill=0
+    )
+    var run_tree = List[Int32](
+        length=max(layout.trees[parts], 1) if is_dense else 0, fill=0
+    )
+    var run_rows = List[Int32](length=n if is_dense else 0, fill=0)
+    var generator = SplitMix64(
+        UInt64(seed.value()) if seed else UInt64(perf_counter_ns())
+    )
+    var average = method == RANK_AVERAGE
+    var floats = List[Float64](unsafe_uninit_length=n if average else 0)
+    var counts = List[UInt32](unsafe_uninit_length=0 if average else n)
+    var ok = List[Bool](unsafe_uninit_length=n)
+    var any_null = False
+    var ranks = rank.unsafe_ptr()
+    var ids = _Ids(
+        Int(rank.unsafe_ptr()),
+        Int(run_id.unsafe_ptr()),
+        Int(run_rows.unsafe_ptr()),
+    )
+    for p in range(parts):
+        var lo = starts[p]
+        var hi = starts[p + 1]
+        var frame = _RankFrame(
+            Int(bits.unsafe_ptr()) + 8 * layout.words[p],
+            Int(blocks.unsafe_ptr()) + 4 * layout.blocks[p],
+            Int(tree.unsafe_ptr()) + 4 * layout.trees[p],
+            layout.sizes[p],
+            layout.words[p + 1] - layout.words[p],
+            layout.blocks[p + 1] - layout.blocks[p],
+        )
+        var runs = _RankFrame(
+            Int(run_bits.unsafe_ptr()) + 8 * layout.words[p],
+            Int(run_blocks.unsafe_ptr()) + 4 * layout.blocks[p],
+            Int(run_tree.unsafe_ptr()) + 4 * layout.trees[p],
+            layout.sizes[p],
+            layout.words[p + 1] - layout.words[p],
+            layout.blocks[p + 1] - layout.blocks[p],
+        )
+
+        var first = lo
+        var last = lo
+        var count = 0
+        var visit = _visit_order(begins, ends, lo, hi, lo, hi)
+        for step in range(lo, hi):
+            var j = step if len(visit) == 0 else visit[step - lo]
+            var b = begins[j]
+            var e = ends[j]
+            if b >= last or e <= first:
+                for row in range(first, last):
+                    if ranks[unsafe_offset=row] >= 0:
+                        _rank_change(frame, runs, ids, lo, row, -1, is_dense)
+                count = 0
+                first = b
+                last = b
+            while last < e:
+                if ranks[unsafe_offset=last] >= 0:
+                    _rank_change(frame, runs, ids, lo, last, 1, is_dense)
+                    count += 1
+                last += 1
+            while first > b:
+                first -= 1
+                if ranks[unsafe_offset=first] >= 0:
+                    _rank_change(frame, runs, ids, lo, first, 1, is_dense)
+                    count += 1
+            while last > e:
+                last -= 1
+                if ranks[unsafe_offset=last] >= 0:
+                    _rank_change(frame, runs, ids, lo, last, -1, is_dense)
+                    count -= 1
+            while first < b:
+                if ranks[unsafe_offset=first] >= 0:
+                    _rank_change(frame, runs, ids, lo, first, -1, is_dense)
+                    count -= 1
+                first += 1
+            var r = Int(ranks[unsafe_offset=j])
+            if r < 0 or j < b or j >= e or count < needed or count == 0:
+                ok[j] = False
+                if average:
+                    floats[j] = 0
+                else:
+                    counts[j] = 0
+                any_null = True
+                continue
+            ok[j] = True
+            var slot = lo + r
+            if is_dense:
+                counts[j] = UInt32(runs.count_below(Int(run_id[slot])) + 1)
+                continue
+            var below = frame.count_below(Int(run_first[slot]))
+            var equal = frame.count_below(Int(run_last[slot]) + 1) - below
+            if average:
+                floats[j] = Float64(below) + Float64(equal + 1) / 2
+            elif method == RANK_MIN:
+                counts[j] = UInt32(below + 1)
+            elif method == RANK_MAX:
+                counts[j] = UInt32(below + equal)
+            else:
+                counts[j] = UInt32(below + 1 + generator.below(equal))
+    _ = bits^
+    _ = blocks^
+    _ = tree^
+    _ = run_bits^
+    _ = run_blocks^
+    _ = run_tree^
+    # Read through addresses (`_Ids`) in the loop: kept alive to here.
+    _ = run_rows^
+    _ = run_id^
+    _ = run_first^
+    _ = run_last^
+    _ = ranked^
+    if average:
+        if any_null:
+            return Series("", Column[Float64](floats^, ok))
+        return Series("", Column[Float64](floats^))
+    if any_null:
+        return Series("", Column[UInt32](counts^, ok))
+    return Series("", Column[UInt32](counts^))
