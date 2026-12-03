@@ -118,10 +118,25 @@ def add_total(
 
 
 def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
-    """Parse plain decimal text exactly at dtype.scale(); excess digits fail."""
+    """The unscaled decimal for plain decimal text at dtype.scale().
+
+    The text is an optional sign, digits, and an optional point with more
+    digits. Digits past the scale round half to even, as every other cast
+    that drops decimal digits does (#342), so "1.250" at scale 2 is 1.25
+    and "0.125" is 0.12. The digits past the scale only decide the rounding:
+    the first one is compared with 5 and the rest only matter when they are
+    not all zero (a tie is exactly 5 followed by zeros), so any number of
+    them can follow without growing the value. A value outside the
+    precision, before or after rounding, raises.
+    """
     var bytes = text.as_bytes()
     if len(bytes) == 0:
         raise Error("empty decimal value")
+    var scale = dtype.scale()
+    # An integer part with more significant digits than precision - scale is
+    # at least 10^precision once scaled. Rejecting it while reading keeps the
+    # running value below 10^precision <= 10^38, inside Int128.
+    var integral_room = dtype.precision() - scale
     var i = 0
     var negative = False
     if bytes[0] == 45 or bytes[0] == 43:
@@ -129,7 +144,11 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
         i = 1
     var value = Int128(0)
     var digits = 0
+    var integral = 0
     var fraction = -1
+    # The first digit past the scale, and whether any later one is nonzero.
+    var first_dropped = -1
+    var later_nonzero = False
     while i < len(bytes):
         var byte = bytes[i]
         if byte == 46 and fraction < 0:
@@ -138,21 +157,33 @@ def parse_decimal(text: StringSpan, dtype: DataType) raises -> Int128:
             continue
         if byte < 48 or byte > 57:
             raise Error("invalid decimal value '" + String(text) + "'")
-        if fraction >= 0:
-            fraction += 1
-            if fraction > dtype.scale():
-                raise Error(
-                    "decimal has more than "
-                    + String(dtype.scale())
-                    + " fractional digits"
-                )
-        value = value * 10 + Int128(byte - 48)
+        var digit = Int(byte - 48)
         digits += 1
         i += 1
+        if fraction < 0:
+            if value != 0 or digit != 0:
+                integral += 1
+                if integral > integral_room:
+                    raise Error(
+                        "value exceeds decimal precision "
+                        + String(dtype.precision())
+                    )
+        elif fraction < scale:
+            fraction += 1
+        else:
+            if first_dropped < 0:
+                first_dropped = digit
+            elif digit != 0:
+                later_nonzero = True
+            continue
+        value = value * 10 + Int128(digit)
     if digits == 0:
         raise Error("invalid decimal value '" + String(text) + "'")
-    var seen_scale = max(fraction, 0)
-    value *= pow10(dtype.scale() - seen_scale)
+    value *= pow10(scale - max(fraction, 0))
+    if first_dropped > 5 or (
+        first_dropped == 5 and (later_nonzero or value % 2 == 1)
+    ):
+        value += 1
     if negative:
         value = -value
     return check_precision(value, dtype)

@@ -308,3 +308,26 @@ def test_csv_unsupported_binary_input_and_writer_types_reject_even_empty_columns
         var frame = DataFrame([Series.binary("v", values)])
         with assert_raises(contains="binary"):
             _ = to_csv_string(frame)
+
+
+def test_csv_decimal_fields_round_half_to_even() raises:
+    # Digits past the declared scale round half to even, as the string cast
+    # does (#1621); a value that rounds past the precision is an error, or
+    # null with ignore_errors. Narrow decimal fields keep their width.
+    _write("v\n0.125\n1.250\n-0.005\n 1.255\n0.135\n9.995\n")
+    for width in [32, 64, 128]:
+        var actual = read_csv(
+            _path(), CsvSchema([CsvField("v", DataType.decimal(4, 2, width))])
+        )
+        var want: List[Int128] = [12, 125, 0, 126, 14, 1000]
+        assert_equal(actual.height(), len(want))
+        assert_true(actual.column("v").dtype() == DataType.decimal(4, 2, width))
+        for row in range(len(want)):
+            assert_equal(actual.column("v")._decimal_raw(row), want[row])
+        var three = CsvSchema([CsvField("v", DataType.decimal(3, 2, width))])
+        with assert_raises(contains="value exceeds decimal precision 3"):
+            _ = read_csv(_path(), three)
+        var relaxed = read_csv(_path(), three, ignore_errors=True)
+        assert_equal(relaxed.height(), len(want))
+        assert_equal(relaxed.column("v")._decimal_raw(0), Int128(12))
+        assert_true(relaxed.item(5, "v").is_null())

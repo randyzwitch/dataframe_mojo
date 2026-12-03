@@ -4,7 +4,7 @@
 # contract-group: expr.decimal_conversions
 from std.memory import ArcPointer
 from std.utils.numerics import inf, nan
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import (
     BoolColumn,
     Column,
@@ -229,13 +229,13 @@ def test_float_sources_round_and_string_sources_keep_text_parser_rules() raises:
     for width in [32, 64, 128]:
         var target = DataType.decimal(6, 2, width)
         var valid: List[Bool] = [True, True, True, False, True]
-        var wants: List[Int128] = [125, -250, 0, 0, 0]
-        var accepted: List[Bool] = [True, True, False, False, True]
+        var wants: List[Int128] = [125, -250, 125, 0, 0]
+        var accepted: List[Bool] = [True, True, True, False, True]
         var floats = _numbers[DType.float32](
             [1.25, -2.5, 0.125, 7.0, 0.0], valid
         )
-        # Floats round to the scale (0.125 is a tie and goes to even, 0.12);
-        # text with excess digits fails.
+        # Floats and text both round to the scale (0.125 is a tie and goes
+        # to even, 0.12; "1.250" is exactly 1.25).
         var float_wants: List[Int128] = [125, -250, 12, 0, 0]
         var float_accepted: List[Bool] = [True, True, True, False, True]
         _check_decimal(
@@ -263,13 +263,14 @@ def test_float_sources_round_and_string_sources_keep_text_parser_rules() raises:
         assert_equal(text._chunked.value()[].cache[].state.load(), Int64(0))
         assert_equal(
             _error(
-                _texts(["+1.25", "-2.50", "1.250", "bad", "0"], valid),
+                _texts(["+1.25", "-2.50", "1.2.5", "bad", "0"], valid),
                 target,
                 [],
             ),
             "cast from string to "
             + _decimal_name(width, 6, 2)
-            + " failed at row 39 for value '1.250': decimal has more than 2 fractional digits",
+            + " failed at row 39 for value '1.2.5': invalid decimal value"
+            " '1.2.5'",
         )
 
 
@@ -1361,3 +1362,156 @@ def test_float_to_decimal_eager_and_lazy() raises:
         _check_valid_decimal(result.column("f"), target, [14, 29, 100])
         _check_valid_decimal(result.column("h"), target, [-270, 50, 150])
         _check_valid_decimal(result.column("d"), target, [14, 29, 100])
+
+
+def _string_cases(
+    values: List[String], target: DataType, want: List[Int128]
+) raises:
+    var valid = List[Bool](length=len(values), fill=True)
+    for chunked in [False, True]:
+        var source = _texts(values, valid) if chunked else Series(
+            "x", StringColumn(values.copy())
+        )
+        _check_valid_decimal(source.cast(target, strict=False), target, want)
+
+
+def test_string_to_decimal_rounds_half_to_even() raises:
+    # Issue #1621: digits past the scale made the cast fail even when they
+    # were zeros. They round half to even, as float and decimal sources do;
+    # a tie is a 5 followed only by zeros, however many digits follow.
+    var many = String("1.2345678901234567890123456789012345678901234567")
+    var tiny = String("0.00000000000000000000000000000000000000000000005")
+    var above = String("0.0050000000000000000000000000000000000000000001")
+    var values: List[String] = [
+        "0.125",
+        "0.135",
+        "1.250",
+        "-0.005",
+        "-0.015",
+        "-0.025",
+        "0.005",
+        "+1.255",
+        "-1.255",
+        many,
+        tiny,
+        above,
+        "-" + above,
+        "1.",
+        ".125",
+        "00001.235",
+        "1.995",
+        "9.995",
+        " 1.25",
+        "1.25 ",
+        "",
+        "-",
+        ".",
+        "1.2.3",
+    ]
+    var want: List[Int128] = [
+        12,
+        14,
+        125,
+        0,
+        -2,
+        -2,
+        0,
+        126,
+        -126,
+        123,
+        0,
+        1,
+        -1,
+        100,
+        12,
+        124,
+        200,
+        1000,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+    ]
+    for width in [32, 64, 128]:
+        _string_cases(values, DataType.decimal(9, 2, width), want)
+        _string_cases(
+            ["0.5", "1.5", "2.5", "-2.5", "-0.5"],
+            DataType.decimal(9, 0, width),
+            [0, 2, 2, -2, 0],
+        )
+    _string_cases(
+        ["123456789012345678901234567890123456.785", "1234567.775"],
+        DataType.decimal(38, 2),
+        [Int128(12345678901234567890123456789012345678), 123456778],
+    )
+    var deep = "0." + String("0") * 37
+    _string_cases(
+        [deep + "15", deep + "25", deep + "05", deep + "051"],
+        DataType.decimal(38, 38),
+        [2, 2, 0, 1],
+    )
+
+
+def test_string_to_decimal_rounding_carry_and_overflow() raises:
+    # Rounding can carry into a new integer digit: 9.995 is 10.00, which
+    # fits four digits but not three.
+    for width in [32, 64, 128]:
+        var three = DataType.decimal(3, 2, width)
+        _string_cases(
+            ["9.995", "-9.995", "9.994", "-9.9949999"],
+            three,
+            [_NULL, _NULL, 999, -999],
+        )
+        _string_cases(
+            ["9.995", "-9.995"], DataType.decimal(4, 2, width), [1000, -1000]
+        )
+        assert_equal(
+            _error(_texts(["9.995"], [True]), three, []),
+            "cast from string to "
+            + _decimal_name(width, 3, 2)
+            + " failed at row 37 for value '9.995': value exceeds decimal"
+            " precision 3",
+        )
+    for width in [64, 128]:
+        _string_cases(
+            ["12345678901234567.895", "1234567890123456.785"],
+            DataType.decimal(18, 2, width),
+            [_NULL, 123456789012345678],
+        )
+    # Integer parts past 38 digits used to wrap around Int128.
+    _string_cases(
+        [
+            "1" + String("0") * 40,
+            "99999999999999999999999999999999999999.5",
+            "-" + String("9") * 39,
+            String("0") * 50 + "7",
+        ],
+        DataType.decimal(38, 0),
+        [_NULL, _NULL, _NULL, 7],
+    )
+
+
+def test_string_to_decimal_eager_and_lazy() raises:
+    var frame = DataFrame(
+        [Series("s", StringColumn(["0.125", "1.250", "0.135", "-0.005"]))]
+    )
+    var target = DataType.decimal(10, 2)
+    var exprs: List[Expr] = [
+        col("s").cast(target).alias("strict"),
+        col("s").cast(DataType.decimal(3, 2), strict=False).alias("loose"),
+    ]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for result in [eager^, lazy^]:
+        _check_valid_decimal(result.column("strict"), target, [12, 125, 14, 0])
+        _check_valid_decimal(
+            result.column("loose"), DataType.decimal(3, 2), [12, 125, 14, 0]
+        )
+    var wide = DataFrame([Series("s", StringColumn(["1.0", "9.995"]))])
+    var three: List[Expr] = [col("s").cast(DataType.decimal(3, 2))]
+    with assert_raises(contains="value exceeds decimal precision 3"):
+        _ = wide.select_exprs(three)
+    with assert_raises(contains="value exceeds decimal precision 3"):
+        _ = wide.lazy().select_exprs(three).collect()

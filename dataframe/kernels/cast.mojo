@@ -1855,8 +1855,9 @@ struct _DecimalCastPlan(Copyable):
             )
         if self.source.is_float():
             return float_to_decimal(window.float(row), self.target)
-        # Preserve original-width scalar formatting and the exact parser,
-        # including exponent/excess-digit errors and Int128 accumulation wrap.
+        # Other sources go through their text form, so they share the
+        # string parser's rules: exponents are rejected and digits past the
+        # scale round half to even.
         var rendered = window.text(row)
         var value = parse_decimal(StringSpan(rendered), self.target)
         _ = rendered^
