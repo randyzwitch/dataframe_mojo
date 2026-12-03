@@ -19,7 +19,7 @@ comptime EXTENDED_KEY = UInt64(1) << 63
 
 @always_inline
 def float_key_word[width: Int](bits: UInt64) -> UInt64:
-    comptime SIGN = UInt64(1) << (width - 1)
+    comptime SIGN = UInt64(1) << UInt64(width - 1)
     comptime INF = UInt64(
         0x7C00 if width
         == 16 else 0x7F80_0000 if width

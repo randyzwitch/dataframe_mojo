@@ -87,15 +87,18 @@ def execute_planned_ordered[
         var timings = HandoffTimings()
         if frame.height() == 0:
             var started = Int(perf_counter_ns())
-            var empty = List[UInt32]()
+            var empty_first = List[UInt32]()
+            var empty_final = List[UInt32]()
+            var empty_numeric = List[UInt32]()
+            var empty_slots = List[UInt32]()
             var result = finish_mixed_ordered(
                 numeric,
                 plan,
                 output_frame,
-                Span(empty),
-                Span(empty),
-                Span(empty),
-                Span(empty),
+                Span(empty_first),
+                Span(empty_final),
+                Span(empty_numeric),
+                Span(empty_slots),
             )
             timings.finish_ns = Int(perf_counter_ns()) - started
             return (result^, timings^)

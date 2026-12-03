@@ -140,10 +140,10 @@ def plan_mixed_ordered(region: LazyFrame) raises -> Optional[MixedOrderedPlan]:
         ).agg(selections)
     else:
         offered = offered.select_exprs(selections)
-    var match = plan_ordered(offered)
-    if not match:
+    var matched_ordered = plan_ordered(offered)
+    if not matched_ordered:
         return None
-    var ordered = match.take()
+    var ordered = matched_ordered.take()
     for field in numeric.fields:
         var slot = -1
         for i in range(len(ordered.inputs)):

@@ -84,13 +84,13 @@ def _payload[
                             values[i]
                         ) & UInt64(0x7FFF_FFFF_FFFF_FFFF)
                         if magnitude > UInt64(0x7FF0_0000_0000_0000):
-                            values[i] = Float64(0) / Float64(0)
+                            values[i] = rebind[Scalar[D]](Float64(0) / Float64(0))
                     else:
                         var magnitude = bitcast[DType.uint32](
                             values[i]
                         ) & UInt32(0x7FFF_FFFF)
                         if magnitude > UInt32(0x7F80_0000):
-                            values[i] = Float32(Float64(0) / Float64(0))
+                            values[i] = rebind[Scalar[D]](Float32(Float64(0) / Float64(0)))
         bits[i // 8] |= mask
     comptime if D == DType.bool:
         return Series(name, BoolColumn(values=packed^, bits=bits^, length=n))

@@ -16,8 +16,9 @@ def group_key_tag(dtype: DataType) -> Int:
     if dtype == DataType.BOOL:
         return 3
     comptime for i in range(len(KEY_TYPES)):
-        comptime if KEY_TYPES[i] != DType.bool:
-            if dtype == DataType.of(KEY_TYPES[i]):
+        comptime D = KEY_TYPES[i]
+        comptime if D != DType.bool:
+            if dtype == DataType.of(D):
                 return i
     return -1
 

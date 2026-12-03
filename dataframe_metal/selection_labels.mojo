@@ -48,7 +48,7 @@ def label_segments(
                 k.rows,
             )
         write_predicate(meta, 16, predicate, segment)
-        words.extend(meta)
+        words.extend(meta^)
         base += rows
     var record_words = 3 + capacity * (2 + 2 * len(key_slots))
     var reservation = _NativeReservation(

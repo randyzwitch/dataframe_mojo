@@ -28,7 +28,7 @@ def segmented_selection(plan: OrderedPlan, frame: DataFrame) raises -> Bool:
         return False
     var names = plan.inputs.copy()
     if plan.keys:
-        names.extend(plan.keys.value().names)
+        names.extend(plan.keys.value().names.copy())
     for name in names:
         var source = frame.column(name)
         if source.is_chunked() and not single_native_span(source):

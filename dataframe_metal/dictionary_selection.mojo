@@ -67,7 +67,7 @@ struct DictionarySelection(Copyable, Movable):
 def plan_dictionary_selection(
     region: LazyFrame,
 ) raises -> Optional[DictionarySelection]:
-    if not region._plan._nodes:
+    if len(region._plan._nodes) == 0:
         return None
     ref root = region._plan._nodes[len(region._plan._nodes) - 1]
     if root.kind != AGG:
