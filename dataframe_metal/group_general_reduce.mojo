@@ -277,7 +277,8 @@ def scan_general_groups[
                         WITH_EXTREMA,
                         translated_keys=translated_keys,
                     ]
-                    for window in windows:
+                    for i in range(len(windows)):
+                        ref window = windows[i]
                         ref inputs = window.inputs
                         ref keys = window.keys
                         ref predicate = inputs[predicate_input]
