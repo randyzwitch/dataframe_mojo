@@ -49,6 +49,10 @@ from .expr import (
     ROLLING_MAX,
     ROLLING_QUANTILE,
     ROLLING_QUANTILE_BY,
+    ROLLING_SKEW,
+    ROLLING_KURTOSIS,
+    ROLLING_BIAS,
+    ROLLING_FISHER,
     rolling_options,
     is_fixed_rolling,
     RollingOptions,
@@ -74,6 +78,7 @@ from .series import Series, FixedElements
 from .window_segment_tree import frame_states_supported, window_segment_tree
 from .window_sort import rank_rows
 from .window_quantile import quantile_frames, fixed_quantiles
+from .window_moments import moment_frames
 from .window_ewm import ewm_frames, ewm_by_frames, ewm_kind
 from .window_weights import (
     weighted_frames,
@@ -444,6 +449,8 @@ def _window_ranges(
         or op == ROLLING_MIN
         or op == ROLLING_MAX
         or op == ROLLING_QUANTILE
+        or op == ROLLING_SKEW
+        or op == ROLLING_KURTOSIS
     ):
         return _rolling_frames(input, starts, node)
     # The remaining operations gather a source row per output row.
@@ -1482,6 +1489,22 @@ def _rolling_frames(
             )
             begins[j] = bounds[0]
             ends[j] = bounds[1]
+    if node.op == ROLLING_SKEW or node.op == ROLLING_KURTOSIS:
+        var result = moment_frames(
+            input,
+            begins,
+            ends,
+            needed,
+            node.op == ROLLING_KURTOSIS,
+            (node.min_count & ROLLING_FISHER) != 0,
+            (node.min_count & ROLLING_BIAS) != 0,
+        )
+        if (
+            input.dtype() == DataType.FLOAT32
+            or input.dtype() == DataType.FLOAT16
+        ):
+            return result.cast(input.dtype())
+        return result^
     return _frames(node, input, begins, ends, starts, needed)
 
 

@@ -328,6 +328,14 @@ comptime ROLLING_VAR_BY = 180
 # linearly.
 comptime ROLLING_QUANTILE = 340
 comptime ROLLING_QUANTILE_BY = 341
+# Third and fourth standardized moments of fixed windows (integer: window
+# size, floating: min_samples, text2: the packed options as for the other
+# fixed windows). min_count holds the flags ROLLING_BIAS and, for
+# kurtosis, ROLLING_FISHER.
+comptime ROLLING_SKEW = 380
+comptime ROLLING_KURTOSIS = 381
+comptime ROLLING_BIAS = 1
+comptime ROLLING_FISHER = 2
 # Exponentially weighted functions. EWM: text is the function (mean, var,
 # std, sum), floating alpha (NaN when the smoothing options were not one
 # valid choice; text2 then holds the error), integer min_samples, and
@@ -602,6 +610,8 @@ def is_fixed_rolling(op: Int) -> Bool:
         or op == ROLLING_STD
         or op == ROLLING_VAR
         or op == ROLLING_QUANTILE
+        or op == ROLLING_SKEW
+        or op == ROLLING_KURTOSIS
     )
 
 
@@ -820,6 +830,8 @@ def is_window(op: Int) -> Bool:
         or (op >= ROLLING_STD and op <= ROLLING_VAR_BY)
         or op == ROLLING_QUANTILE
         or op == ROLLING_QUANTILE_BY
+        or op == ROLLING_SKEW
+        or op == ROLLING_KURTOSIS
         or op == EWM
         or op == EWM_BY
         or is_distinct_flag(op)
@@ -2459,6 +2471,58 @@ struct Expr(Copyable):
             0,
             quantile,
             interpolation,
+        )
+
+    def rolling_skew(
+        self,
+        window_size: Int,
+        *,
+        bias: Bool = True,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) -> Self:
+        """Sample skewness of the current row and the window_size - 1
+        rows before it (center as for rolling_sum).
+
+        Nulls are skipped; fewer than min_samples valid values (default
+        window_size) give null. bias=False corrects for sample size and
+        needs at least three values. A window holding NaN or infinity is
+        NaN, and so is one whose values are all equal. Float64, except
+        that Float32 and Float16 keep their type.
+        """
+        return self._rolling(
+            ROLLING_SKEW,
+            window_size,
+            min_samples,
+            center,
+            List[Float64](),
+            ROLLING_BIAS if bias else 0,
+        )
+
+    def rolling_kurtosis(
+        self,
+        window_size: Int,
+        *,
+        fisher: Bool = True,
+        bias: Bool = True,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) -> Self:
+        """Sample kurtosis of the window (see rolling_skew): excess
+        kurtosis (normal is 0.0) when fisher, Pearson's (normal is 3.0)
+        otherwise. bias=False corrects for sample size and needs at least
+        four values.
+        """
+        var flags = ROLLING_BIAS if bias else 0
+        if fisher:
+            flags += ROLLING_FISHER
+        return self._rolling(
+            ROLLING_KURTOSIS,
+            window_size,
+            min_samples,
+            center,
+            List[Float64](),
+            flags,
         )
 
     def _rolling_by(

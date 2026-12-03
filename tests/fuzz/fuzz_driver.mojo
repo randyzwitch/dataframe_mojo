@@ -590,6 +590,23 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         if kind == "std":
             return x.rolling_std(w, ms, center=center, weights=weights)
         return x.rolling_var(w, ms, center=center, weights=weights)
+    if op == "rolling_moment":
+        # (rolling_moment EXPR FN WINDOW MIN_SAMPLES CENTER BIAS FISHER)
+        var w = t.int(t.kid(i, 3))
+        var ms = t.int(t.kid(i, 4))
+        var center = t.flag(t.kid(i, 5))
+        var bias = t.flag(t.kid(i, 6))
+        if t.text(t.kid(i, 2)) == "skew":
+            return ea(t, i, 1).rolling_skew(
+                w, bias=bias, min_samples=ms, center=center
+            )
+        return ea(t, i, 1).rolling_kurtosis(
+            w,
+            fisher=t.flag(t.kid(i, 7)),
+            bias=bias,
+            min_samples=ms,
+            center=center,
+        )
     if op == "rolling_quantile":
         return ea(t, i, 1).rolling_quantile(
             t.nodes[t.kid(i, 2)].fval,

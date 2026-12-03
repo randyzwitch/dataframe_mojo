@@ -1292,6 +1292,10 @@ A flat, topologically ordered tree; composition never evaluates data.
   Median of the current row and the window_size - 1 rows before it, as Float64 (Float32 stays Float32, a decimal keeps its type).
 - `def rolling_quantile(self, quantile: Float64, interpolation: String = "nearest", window_size: Int = Int(2), min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
   Quantile of the current row and the window_size - 1 rows before it. Interpolation: nearest, lower, higher, midpoint, linear or equiprobable; types, nulls, center and weights as in rolling_median. A weighted quantile treats each value as spanning its weight.
+- `def rolling_skew(self, window_size: Int, *, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  Sample skewness of the current row and the window_size - 1 rows before it (center as for rolling_sum).
+- `def rolling_kurtosis(self, window_size: Int, *, fisher: Bool = True, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  Sample kurtosis of the window (see rolling_skew): excess kurtosis (normal is 0.0) when fisher, Pearson's (normal is 3.0) otherwise. bias=False corrects for sample size and needs at least four values.
 - `def rolling_sum_by(self, by: Self, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`
   Rolling sum over a Date/Datetime duration window (any row order).
 - `def rolling_sum_by(self, by: String, window_size: String, closed: String = "right", min_samples: Int = Int(1)) -> Self`

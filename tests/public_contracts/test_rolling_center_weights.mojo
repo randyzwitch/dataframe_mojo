@@ -1,8 +1,17 @@
-"""Centered and weighted fixed-size rolling windows."""
+"""Centered and weighted fixed-size rolling windows, and rolling skewness
+and kurtosis."""
 # contract-group: expr.rolling_quantiles
 from std.math import abs, isnan, sqrt
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import Column, DataFrame, DataType, Expr, Series, col
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    StringColumn,
+    col,
+)
 from tests.support.coverage_generators import chunk_layout
 
 
@@ -469,3 +478,179 @@ def test_weighted_quantile_keeps_equal_values_in_row_order() raises:
             valid,
             "linear",
         )
+
+
+def _expected(text: String) raises -> Tuple[List[Float64], List[Bool]]:
+    """Answers written as space-separated text: "N" null, "nan" NaN,
+    otherwise a number."""
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    for part in text.split(" "):
+        var item = String(part)
+        valid.append(item != "N")
+        if item == "N":
+            values.append(0)
+        elif item == "nan":
+            values.append(Float64(FloatLiteral.nan))
+        else:
+            values.append(atof(item))
+    return (values^, valid^)
+
+
+def _moment_frame() raises -> DataFrame:
+    var nan = Float64(FloatLiteral.nan)
+    var x: List[Float64] = [1, 2, 0, 4, 9, nan, 3, 3, 3, 3]
+    x += [7, 1, -2, 5.5, 0, 0, 8, 0.25, 6, 2]
+    var valid = List[Bool]()
+    var groups = List[Int64]()
+    for row in range(20):
+        valid.append(row != 2 and row != 14 and row != 15)
+        groups.append(Int64(0 if row < 7 else (1 if row < 14 else 2)))
+    return DataFrame(
+        [
+            Series("x", Column[Float64](x^, valid)),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+
+
+def test_rolling_skew_and_kurtosis_match_polars() raises:
+    # Answers from Polars 2.1 on the same column: nulls at rows 2, 14 and
+    # 15, a NaN at row 5, and a run of equal values (rows 6-9).
+    var frame = _moment_frame()
+    var exprs: List[Expr] = [
+        col("x").rolling_skew(3).alias("skew3"),
+        col("x").rolling_skew(4, bias=False, min_samples=3).alias("skew4"),
+        col("x").rolling_skew(5, min_samples=2, center=True).alias("skew5"),
+        col("x").rolling_kurtosis(4).alias("kurt4"),
+        col("x")
+        .rolling_kurtosis(5, fisher=False, bias=False, min_samples=4)
+        .alias("kurt5"),
+        col("x").rolling_kurtosis(6, min_samples=1, center=True).alias("kurt6"),
+        col("x").rolling_skew(3, min_samples=2).over("g").alias("skew_g"),
+        col("x")
+        .rolling_kurtosis(4, min_samples=2, center=True, bias=False)
+        .over("g")
+        .alias("kurt_g"),
+    ]
+    var answers = List[String]()
+    answers.append(
+        "N N N N N nan nan nan nan nan 0.7071067811865477 "
+        + "0.3818017741606062 0.3818017741606063 0.2390631469295448 N N N N "
+        + "-0.515671469856881 0.43719913621154627"
+    )
+    answers.append(
+        "N N N 0.9352195295828243 1.1520696383139373 nan nan nan nan nan "
+        + "1.9999999999999998 1.1293381149712478 0.3578561105052925 "
+        + "-0.32323140755718455 0.5855827262813877 N N N "
+        + "-1.2631319760603545 0.06097510353438768"
+    )
+    answers.append(
+        "0.0 0.38180177416060623 0.7684172579878227 nan nan nan nan nan "
+        + "1.5 0.867527617235709 0.07749157365286286 -0.23199462890624997 "
+        + "-0.18661774016368216 0.2390631469295448 -0.5280049792181878 "
+        + "-0.4028793303028583 -0.515671469856881 0.03520399243944403 "
+        + "0.03520399243944403 0.43719913621154627"
+    )
+    answers.append(
+        "N N N N N N nan nan nan nan -0.666666666666667 "
+        + "-0.9030470914127426 -1.1656920077972714 -1.6043956043956045 N N "
+        + "N N N -1.6630527598463543"
+    )
+    answers.append(
+        "N N N N 4.5 nan nan nan nan nan 8.000000000000002 "
+        + "5.916666666666666 3.859053497942386 2.0021514892578116 "
+        + "-0.03296703296703285 N N N N -0.4728956988476569"
+    )
+    answers.append(
+        "-2.0 -1.4999999999999996 -1.0 nan nan nan nan nan nan "
+        + "0.3781212841854944 -0.38287752675386466 -0.8940448518015591 "
+        + "-1.249462127685547 -1.6043956043956045 -1.5569271778547695 "
+        + "-1.6767147810773617 -0.8723784846387752 -1.6630527598463543 "
+        + "-1.6630527598463543 -1.6630527598463543"
+    )
+    answers.append(
+        "N 0.0 0.0 0.0 0.0 nan nan N nan nan 0.7071067811865475 "
+        + "0.3818017741606063 0.3818017741606063 0.2390631469295448 N N N "
+        + "0.0 -0.515671469856881 0.43719913621154627"
+    )
+    answers.append(
+        "N N N N N nan N N N 4.000000000000002 2.227146814404435 "
+        + "0.25730994152046716 -3.032967032967033 N N N N N "
+        + "-3.472895698847657 N"
+    )
+    var names: List[String] = [
+        "skew3",
+        "skew4",
+        "skew5",
+        "kurt4",
+        "kurt5",
+        "kurt6",
+        "skew_g",
+        "kurt_g",
+    ]
+    var eager = frame.select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for k in range(len(names)):
+        var expected = _expected(answers[k])
+        for result in [eager.copy(), lazy.copy()]:
+            var column = result.column(names[k])
+            assert_true(column.dtype() == DataType.FLOAT64)
+            _assert_values(column, expected[0], expected[1], names[k])
+
+
+def test_rolling_moments_types_chunks_and_errors() raises:
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32]([1, 2, 3, 5, 8, 13])),
+            Series("t", StringColumn(["a", "b", "c", "d", "e", "f"])),
+        ]
+    )
+    var result = frame.select_exprs(
+        [
+            col("i").rolling_skew(3).alias("int"),
+            col("i").cast(DataType.FLOAT32).rolling_kurtosis(4).alias("f32"),
+            col("i").cast(DataType.FLOAT16).rolling_skew(3).alias("f16"),
+        ]
+    )
+    assert_true(result.column("int").dtype() == DataType.FLOAT64)
+    assert_true(result.column("f32").dtype() == DataType.FLOAT32)
+    assert_true(result.column("f16").dtype() == DataType.FLOAT16)
+    # Answers from Polars 2.1.
+    var skew = _expected(
+        "N N 0.0 0.38180177416060623 0.2390631469295448 0.29479962014482886"
+    )
+    _assert_values(result.column("int"), skew[0], skew[1], "int")
+    var kurt = _expected(
+        "N N N -1.1542857142857144 -1.238095238095238 -1.2048749247996273"
+    )
+    var f32 = result.column("f32").cast(DataType.FLOAT64)
+    for row in range(3, 6):
+        assert_true(abs(f32.get(row).float64() - kurt[0][row]) < 1e-6)
+    # A chunked column gives the same answers.
+    var chunked = chunk_layout(
+        DataFrame([frame.column("i").cast(DataType.FLOAT64)])
+    )
+    var again = chunked.select_exprs([col("i").rolling_skew(3)])
+    _assert_values(again.column("i"), skew[0], skew[1], "chunked")
+    with assert_raises(contains="numeric"):
+        _ = frame.select_exprs([col("t").rolling_skew(3)])
+    with assert_raises(contains="window_size must be at least 1"):
+        _ = frame.lazy().select_exprs([col("i").rolling_kurtosis(0)]).collect()
+
+
+def test_rolling_skew_of_an_infinite_value_is_nan() raises:
+    var inf = Float64(FloatLiteral.infinity)
+    var frame = DataFrame([Series("x", Column[Float64]([1, inf, 2, 3, 4, 5]))])
+    var result = frame.select_exprs(
+        [
+            col("x").rolling_skew(2, min_samples=1).alias("skew"),
+            col("x").rolling_kurtosis(3).alias("kurt"),
+        ]
+    )
+    # Polars: skew [nan, nan, nan, 0.0, 0.0, 0.0]; kurtosis [None, None,
+    # nan, nan, -1.5, -1.5].
+    var skew = _expected("nan nan nan 0.0 0.0 0.0")
+    _assert_values(result.column("skew"), skew[0], skew[1], "skew")
+    var kurt = _expected("N N nan nan -1.5 -1.5")
+    _assert_values(result.column("kurt"), kurt[0], kurt[1], "kurt")
