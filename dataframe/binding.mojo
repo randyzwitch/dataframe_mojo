@@ -305,6 +305,7 @@ from .udf import ELEMENTS_SEES_NULLS, ELEMENTS_SKIP_NULLS
 from .decimal import (
     common_decimal,
     decimal_add_type,
+    decimal_mod_type,
     decimal_mul_type,
     pow10,
 )
@@ -852,13 +853,16 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
             return DataType.BOOL
         # Decimal arithmetic result types: sums and differences at the
         # larger scale with one more integer digit, exact products, and
-        # quotients as DOUBLE.
+        # quotients (true or floored) as DOUBLE, and remainders at the
+        # larger scale.
         if op == ADD or op == SUB:
             return decimal_add_type(left, right)
         if op == MUL:
             return decimal_mul_type(left, right)
-        if op == DIV:
+        if op == DIV or op == FLOORDIV:
             return DataType.FLOAT64
+        if op == MOD:
+            return decimal_mod_type(left, right)
         if op == FILL_NULL:
             return common_decimal(left, right)
         raise Error(op_name(op) + " is not supported for decimal operands")

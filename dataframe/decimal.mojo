@@ -42,6 +42,24 @@ def decimal_add_type(left: DataType, right: DataType) raises -> DataType:
     return DataType.decimal(precision, scale, decimal_width_for(precision))
 
 
+def decimal_mod_type(left: DataType, right: DataType) raises -> DataType:
+    """Result type for a decimal remainder: the larger scale, with room for
+    the larger integer part and at least the wider input's digits. The
+    remainder is smaller in magnitude than the divisor, so it needs no
+    carry digit. Past 38 digits the operands at their common scale may not
+    fit a decimal at all, and the result is Float64."""
+    var scale = max(left.scale(), right.scale())
+    var integral = max(
+        left.precision() - left.scale(), right.precision() - right.scale()
+    )
+    var precision = max(
+        integral + scale, max(left.precision(), right.precision())
+    )
+    if precision > 38:
+        return DataType.FLOAT64
+    return DataType.decimal(precision, scale, decimal_width_for(precision))
+
+
 def decimal_mul_type(left: DataType, right: DataType) raises -> DataType:
     """Result type for a decimal product: add input scales and precisions
     exactly, with precision capped at 38 (18 when both inputs fit 64 bits

@@ -31,6 +31,7 @@ from tests.support.arithmetic_reference import (
     checked_product,
     floor_quotient,
 )
+from dataframe.decimal import pow10
 from tests.support.coverage_generators import offset_layout, chunk_layout
 from tests.support.coverage_compare import assert_frame, assert_float
 from tests.support.float_order import (
@@ -1142,6 +1143,180 @@ def test_decimal_arithmetic_takes_duckdb_types_and_null_zero_divisor() raises:
     )
     with assert_raises(contains="scale 40"):
         _ = fine.select(col("a") * col("a"))
+
+
+def _eager_and_lazy(
+    frame: DataFrame, expression: Expr, expected: DataFrame
+) raises:
+    assert_frame(frame.select(expression.alias("r")), expected)
+    assert_frame(frame.lazy().select(expression.alias("r")).collect(), expected)
+
+
+def _floats(values: List[Float64], valid: List[Bool]) raises -> DataFrame:
+    return DataFrame(
+        [Series("r", Column[Float64](values.copy(), valid.copy()))]
+    )
+
+
+def test_decimal_floor_division_and_remainder() raises:
+    """Decimal `//` and `%` compute exactly at the operands' common scale.
+
+    Result types follow duckdb 2.0.0: a remainder at the larger scale, with
+    the larger integer part and at least the wider input's digits
+    (decimal(8,2) % decimal(4,1) is DECIMAL(8,2), decimal(10,2) % an Int32
+    is DECIMAL(12,2)), DOUBLE past 38 digits; a floored quotient is
+    DOUBLE. Values follow the integer operators: `//` floors and `%` takes
+    the divisor's sign (duckdb's `%` takes the dividend's, and its `//` on
+    decimals does not floor: 7.25 // 2.0 is 3.625 there), and a zero
+    divisor gives null. Magnitudes match duckdb (read with ::VARCHAR):
+    7.25 % 2.0 = 1.25, 0.30 % 0.1 = 0.00, -7.25 % 1.5 = -1.25 there and
+    0.25 here."""
+    var left: List[Int128] = [725, -725, 725, -725, 30, 999, 125]
+    var right: List[Int128] = [20, 20, -20, -20, 1, 10, 0]
+    var valid: List[Bool] = [True, True, True, True, True, False, True]
+    var all_valid = List[Bool](length=len(right), fill=True)
+    # Nulls for a null dividend and for the zero divisor.
+    var result_valid = valid.copy()
+    result_valid[6] = False
+    for bits in [32, 64, 128]:
+        var source = DataFrame(
+            [
+                _decimals("a", left, valid, DataType.decimal(8, 2, bits)),
+                _decimals("b", right, all_valid, DataType.decimal(4, 1, bits)),
+                Series("i", Column[Int32]([2, 2, -2, -2, 1, 1, 1])),
+            ]
+        )
+        for layout in range(3):
+            var frame = _layout(source, layout)
+            _eager_and_lazy(
+                frame,
+                col("a") % col("b"),
+                DataFrame(
+                    [
+                        _decimals(
+                            "r",
+                            [125, 75, -75, -125, 0, 0, 0],
+                            result_valid,
+                            DataType.decimal(8, 2, 32),
+                        )
+                    ]
+                ),
+            )
+            _eager_and_lazy(
+                frame,
+                col("a") // col("b"),
+                _floats([3.0, -4.0, -4.0, 3.0, 3.0, 0.0, 0.0], result_valid),
+            )
+            # An integer column computes as decimal(10, 0).
+            _eager_and_lazy(
+                frame,
+                col("a") % col("i"),
+                DataFrame(
+                    [
+                        _decimals(
+                            "r",
+                            [125, 75, -75, -125, 30, 0, 25],
+                            valid,
+                            DataType.decimal(12, 2, 64),
+                        )
+                    ]
+                ),
+            )
+            # Typed scalars on either side, at a different scale.
+            var step = lit("1.5").cast(DataType.decimal(4, 1))
+            _eager_and_lazy(
+                frame,
+                col("a") % step,
+                DataFrame(
+                    [
+                        _decimals(
+                            "r",
+                            [125, 25, 125, 25, 30, 0, 125],
+                            valid,
+                            DataType.decimal(8, 2, 32),
+                        )
+                    ]
+                ),
+            )
+            _eager_and_lazy(
+                frame,
+                step // col("a"),
+                _floats([0.0, -1.0, 0.0, -1.0, 5.0, 0.0, 1.0], valid),
+            )
+            _eager_and_lazy(
+                frame,
+                step % col("a"),
+                DataFrame(
+                    [
+                        _decimals(
+                            "r",
+                            [150, -575, 150, -575, 0, 0, 25],
+                            valid,
+                            DataType.decimal(8, 2, 32),
+                        )
+                    ]
+                ),
+            )
+            _eager_and_lazy(
+                frame.clear(),
+                col("a") % col("b"),
+                DataFrame(
+                    [
+                        _decimals(
+                            "r",
+                            List[Int128](),
+                            List[Bool](),
+                            DataType.decimal(8, 2, 32),
+                        )
+                    ]
+                ),
+            )
+    # Integers above 2^53 stay exact.
+    var large = DataFrame(
+        [
+            Series("a", Column[Int128]([9007199254740993])).with_dtype(
+                DataType.decimal(20, 0)
+            ),
+            Series("b", Column[Int128]([2])).with_dtype(
+                DataType.decimal(20, 0)
+            ),
+        ]
+    )
+    var one: List[Bool] = [True]
+    _eager_and_lazy(
+        large,
+        col("a") % col("b"),
+        DataFrame([_decimals("r", [1], one, DataType.decimal(20, 0))]),
+    )
+    _eager_and_lazy(
+        large,
+        col("a") // col("b"),
+        _floats([4503599627370496.0], one),
+    )
+    # Past 38 digits the remainder is DOUBLE. Rows whose operands fit 128
+    # bits at the common scale (37) are still exact; 10^37 does not, and
+    # is computed from its Float64 value.
+    var wide_scale = pow10(36)
+    var wide = DataFrame(
+        [
+            Series("a", Column[Int128]([7, -7, pow10(37)])).with_dtype(
+                DataType.decimal(38, 0)
+            ),
+            Series(
+                "b",
+                Column[Int128](
+                    [15 * wide_scale, 15 * wide_scale, 5 * wide_scale]
+                ),
+            ).with_dtype(DataType.decimal(38, 37)),
+        ]
+    )
+    var three = List[Bool](length=3, fill=True)
+    _eager_and_lazy(wide, col("a") % col("b"), _floats([1.0, 0.5, 0.0], three))
+    _eager_and_lazy(
+        wide,
+        col("a") // col("b"),
+        _floats([4.0, -5.0, Float64(1e37) * 2], three),
+    )
 
 
 def test_decimal_sums_carry_a_digit_and_products_stay_64_bit() raises:

@@ -37,6 +37,7 @@ from dataframe.kernels.bitmap_input import (
 from dataframe.decimal import (
     common_decimal,
     decimal_add_type,
+    decimal_mod_type,
     decimal_mul_type,
     check_limit,
     precision_limit,
@@ -895,8 +896,10 @@ def _decimal_result(
         return decimal_add_type(left, right)
     if op == MUL:
         return decimal_mul_type(left, right)
-    if op == DIV:
+    if op == DIV or op == FLOORDIV:
         return DataType.FLOAT64
+    if op == MOD:
+        return decimal_mod_type(left, right)
     raise Error("decimal operation is not supported")
 
 
@@ -976,6 +979,77 @@ def _decimal_quotient(left: Series, right: Series) raises -> Series:
             values[i] = a._get(ai) / b._get(bi)
             valid[i] = True
     return Series("", Column[Float64](values^, valid))
+
+
+def _decimal_floor_mod[
+    op: Int
+](left: Series, right: Series, mask: List[Bool]) raises -> Series:
+    """Floored quotient (`//`, as Float64) or remainder (`%`) of two decimal
+    columns of 128-bit storage, null where the divisor is zero or either
+    side is null, as for integers.
+
+    Both operands are first brought to their common (larger) scale, where
+    they are exact integers x and y. Then x // y is the floored quotient of
+    the decimal values, and x % y (which takes the divisor's sign, as the
+    integer remainder does) is their remainder at that scale. A remainder
+    is smaller in magnitude than its divisor, so it always fits the result
+    precision. When the result type is decimal, its precision bounds every
+    operand at the common scale by 10^38, so the rescaling cannot overflow.
+    Only a Float64 remainder (past 38 digits) or a floored quotient can
+    meet an operand that leaves 128 bits at the common scale; that row is
+    computed from the Float64 values instead, the closest the result type
+    holds."""
+    ref a = left._data[Column[Int128]]
+    ref b = right._data[Column[Int128]]
+    var n = _length(len(a), len(b))
+    var result_dtype = _decimal_result(op, left.dtype(), right.dtype())
+    var decimal_result = result_dtype.is_decimal()
+    var scale = max(left.dtype().scale(), right.dtype().scale())
+    var left_factor = pow10(scale - left.dtype().scale())
+    var right_factor = pow10(scale - right.dtype().scale())
+    var left_unit = Float64(pow10(left.dtype().scale()))
+    var right_unit = Float64(pow10(right.dtype().scale()))
+    var unit = Float64(pow10(scale))
+    var limit = precision_limit(
+        result_dtype.precision() if decimal_result else 38
+    )
+    var valid = List[Bool](length=n, fill=False)
+    var exact = List[Int128](length=n if decimal_result else 0, fill=0)
+    var floats = List[Float64](length=0 if decimal_result else n, fill=0)
+    for i in range(n):
+        var ai = 0 if len(a) == 1 else i
+        var bi = 0 if len(b) == 1 else i
+        if not (a._valid(ai) and b._valid(bi)):
+            continue
+        if len(mask) == n and not mask[i]:
+            continue
+        var raw_x = a._get(ai)
+        var raw_y = b._get(bi)
+        if raw_y == 0:
+            continue
+        valid[i] = True
+        var x = wide_mul(raw_x, left_factor)
+        var y = wide_mul(raw_y, right_factor)
+        if x[1] or y[1]:
+            # Only reachable for a Float64 result (see above).
+            var fx = Float64(raw_x) / left_unit
+            var fy = Float64(raw_y) / right_unit
+            comptime if op == FLOORDIV:
+                floats[i] = floor(fx / fy)
+            else:
+                floats[i] = _float_scalar[MOD, DType.float64](fx, fy)
+            continue
+        comptime if op == FLOORDIV:
+            floats[i] = Float64(x[0] // y[0])
+        else:
+            var remainder = x[0] % y[0]
+            if decimal_result:
+                exact[i] = check_limit(remainder, limit, result_dtype)
+            else:
+                floats[i] = Float64(remainder) / unit
+    if decimal_result:
+        return _decimal_output(exact^, valid^, result_dtype)
+    return Series("", Column[Float64](floats^, valid))
 
 
 def _decimal_mul(a: Int128, b: Int128) raises -> Int128:
@@ -1375,6 +1449,10 @@ def _decimal_binary[
             return _decimal_binary[op](left, right, List[Bool]())
     comptime if op == DIV:
         return _decimal_quotient(left, right)
+    comptime if op == FLOORDIV or op == MOD:
+        return _decimal_floor_mod[op](
+            left._decimal128(), right._decimal128(), mask
+        )
     # decimal32 sides, which sums and products of short decimals produce,
     # are read at 64 bits.
     if left._data.isa[Column[Int32]]() or right._data.isa[Column[Int32]]():
