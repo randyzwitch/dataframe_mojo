@@ -6,7 +6,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from dataframe import DataFrame, DataType
 from .accelerator.faults import data_fault
 from .accelerator.gpu.chunked_distinct import scan_distinct
-from .accelerator.gpu.erased_input import single_native_span, numeric_views
+from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -18,24 +18,6 @@ from .distinct_plan import DistinctPlan
 from .group_layout import GENERAL_TABLE_LIMIT
 from .group_properties import sample_group_tuples
 from .selection_labels import label_segments
-
-
-def segmented_classes[
-    translated_keys: Bool = False
-](plan: DistinctPlan, frame: DataFrame) raises -> Bool:
-    var has_float64 = False
-    for field in plan.fields:
-        has_float64 = has_float64 or field.dtype == DataType.FLOAT64
-    if (not translated_keys and not has_float64) or not frame.height():
-        return False
-    var names = plan.inputs.copy()
-    if plan.keys:
-        names.extend(plan.keys.value().names.copy())
-    for name in names:
-        var source = frame.column(name)
-        if source.is_chunked() and not single_native_span(source):
-            return True
-    return False
 
 
 def _scan_classes[

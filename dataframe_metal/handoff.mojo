@@ -26,12 +26,11 @@ from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .region_plan import normalize_region
 from .logical_plan import plan_logical, logical_key, finish_logical
-from .selection_segments import segmented_selection
+from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
 from .ordered_reduce import execute_ordered
-from .distinct_segments import segmented_classes
 from .distinct_plan import plan_distinct, distinct_key, chunked_distinct
 from .distinct_properties import cardinality_key
 from .distinct_reduce import execute_distinct
@@ -174,26 +173,25 @@ def region_key(region: LazyFrame) raises -> String:
             ).key()
         if chunked_distinct(distinct.value(), frame):
             key += ":chunk-native:v1"
-        elif segmented_classes(distinct.value(), frame):
+        elif has_fragmented_selection_inputs(
+            frame, distinct.value().inputs, distinct.value().keys
+        ):
             key += ":segmented_classes:v1"
         return key^
     var ordered = plan_ordered(region)
     if ordered:
         var key = ordered_key(ordered.value())
+        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
         if ordered.value().keys:
-            ref frame = region._plan._frames[
-                region._plan._nodes[0].source_slot()
-            ]
             key += sample_group_tuples(
                 frame, ordered.value().keys.value().names
             ).key()
-        if segmented_selection(
-            ordered.value(),
-            region._plan._frames[region._plan._nodes[0].source_slot()],
+        if segmented_ordered_supported(region, ordered.value()):
+            key += ":segmented_i32:v1"
+        elif has_fragmented_selection_inputs(
+            frame, ordered.value().inputs, ordered.value().keys
         ):
             key += ":segmented_selection:v1"
-        elif segmented_ordered_supported(region, ordered.value()):
-            key += ":segmented_i32:v1"
         return key^
     var mixed = plan_mixed_ordered(region)
     if mixed:
@@ -203,8 +201,8 @@ def region_key(region: LazyFrame) raises -> String:
             key += sample_group_tuples(
                 frame, mixed.value().ordered.keys.value().names
             ).key()
-        if segmented_selection[mixed_numeric=True](
-            mixed.value().ordered, frame
+        if has_fragmented_selection_inputs(
+            frame, mixed.value().ordered.inputs, mixed.value().ordered.keys
         ):
             key += ":segmented_mixed:v1"
         return key^

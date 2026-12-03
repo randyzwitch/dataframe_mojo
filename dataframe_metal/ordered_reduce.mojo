@@ -5,7 +5,8 @@ from std.memory import ArcPointer, Pointer
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
 from dataframe.execution_observation import DeviceObservation
-from .selection_segments import segmented_selection, execute_selection_segments
+from .selection_segments import execute_selection_segments
+from .selection_labels import has_fragmented_selection_inputs
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .dictionary_numeric_metadata import pack_dictionary_maps
 from .ordered_plan import OrderedPlan, plan_ordered
@@ -141,32 +142,34 @@ def _execute_bound_ordered[
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
         if (
-            numeric.fields
-            and zero_copy
-            and segmented_selection[
-                translated_keys=translated_keys, mixed_numeric=True
-            ](plan, frame)
+            not translated_keys
+            and not numeric.fields
+            and _segmented_ordered_shape(plan, two_node_region)
+            and _segmented_ordered_input(plan, frame)
         ):
-            return (
-                execute_selection_segments[
-                    translated_keys=translated_keys, mixed_numeric=True
-                ](
-                    plan,
-                    frame,
-                    scope,
-                    zero_copy,
-                    timings,
-                    output_frame,
-                    mappings,
-                    numeric,
-                ),
-                timings^,
+            var segmented = execute_segmented_ordered(
+                plan, frame, scope, zero_copy, timings
             )
-        if (
-            not numeric.fields
-            and (not translated_keys or zero_copy)
-            and segmented_selection[translated_keys](plan, frame)
+            return (segmented^, timings^)
+        if zero_copy and has_fragmented_selection_inputs(
+            frame, plan.inputs, plan.keys
         ):
+            if numeric.fields:
+                return (
+                    execute_selection_segments[
+                        translated_keys=translated_keys, mixed_numeric=True
+                    ](
+                        plan,
+                        frame,
+                        scope,
+                        zero_copy,
+                        timings,
+                        output_frame,
+                        mappings,
+                        numeric,
+                    ),
+                    timings^,
+                )
             return (
                 execute_selection_segments[translated_keys](
                     plan,
@@ -179,16 +182,6 @@ def _execute_bound_ordered[
                 ),
                 timings^,
             )
-        if (
-            not translated_keys
-            and not numeric.fields
-            and _segmented_ordered_shape(plan, two_node_region)
-            and _segmented_ordered_input(plan, frame)
-        ):
-            var segmented = execute_segmented_ordered(
-                plan, frame, scope, zero_copy, timings
-            )
-            return (segmented^, timings^)
         started = Int(perf_counter_ns())
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()

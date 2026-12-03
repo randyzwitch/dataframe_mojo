@@ -12,7 +12,6 @@ from .dictionary_key_input import (
 from .distinct_plan import DistinctPlan, distinct_key, plan_distinct
 from .distinct_properties import cardinality_key
 from .distinct_reduce import execute_planned_distinct
-from .distinct_segments import segmented_classes
 from .group_properties import sample_group_tuples
 from .mixed_ordered_plan import (
     MixedNumeric,
@@ -22,7 +21,7 @@ from .mixed_ordered_plan import (
 )
 from .ordered_plan import ordered_key, plan_ordered
 from .ordered_reduce import execute_planned_ordered
-from .selection_segments import segmented_selection
+from .selection_labels import has_fragmented_selection_inputs
 
 
 @fieldwise_init
@@ -38,7 +37,9 @@ struct DictionarySelection(Copyable, Movable):
         var retained: Bool
         if self.distinct:
             ref plan = self.distinct.value()
-            retained = segmented_classes[True](plan, frame)
+            retained = has_fragmented_selection_inputs(
+                frame, plan.inputs, plan.keys
+            )
             key = distinct_key(plan) + cardinality_key(
                 plan, frame, self.input.mappings
             )
@@ -46,7 +47,9 @@ struct DictionarySelection(Copyable, Movable):
         else:
             ref combined = self.ordered.value()
             ref plan = combined.ordered
-            retained = segmented_selection[True](plan, frame)
+            retained = has_fragmented_selection_inputs(
+                frame, plan.inputs, plan.keys
+            )
             key = mixed_ordered_key(
                 combined
             ) if combined.numeric.fields else ordered_key(plan)

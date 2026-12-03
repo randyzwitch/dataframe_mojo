@@ -1,12 +1,14 @@
 """Native group/predicate labels for arbitrary fragmented selection payloads."""
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.memory import ArcPointer
+from dataframe import DataFrame
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .dictionary_window_metadata import (
     append_window_values,
     window_map_layout,
     write_window_maps,
 )
+from .accelerator.gpu.erased_input import single_native_span
 from .accelerator.gpu.numeric_view import NumericView
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import _NativeReservation
@@ -18,6 +20,22 @@ from .group_keys import GroupKeys, tuple_descriptor
 from .group_layout import GROUP_CAPACITY_FAULT
 from .predicate_program import PredicateProgram
 from .value_program_metadata import predicate_words, write_predicate
+
+
+def has_fragmented_selection_inputs(
+    frame: DataFrame, inputs: List[String], keys: Optional[GroupKeys]
+) raises -> Bool:
+    """Whether any bound selection input needs independently mapped windows."""
+    if not frame.height():
+        return False
+    var names = inputs.copy()
+    if keys:
+        names.extend(keys.value().names.copy())
+    for name in names:
+        var column = frame.column(name)
+        if column.is_chunked() and not single_native_span(column):
+            return True
+    return False
 
 
 def label_segments[

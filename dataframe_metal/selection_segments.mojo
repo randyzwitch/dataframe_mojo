@@ -5,7 +5,7 @@ from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from dataframe import DataFrame, DataType
 from dataframe.expr import ARG_MIN, ARG_MAX
 from .accelerator.faults import data_fault
-from .accelerator.gpu.erased_input import numeric_views, single_native_span
+from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.selection_segments import selection_segment
 from .accelerator.gpu.query_scope import Scope
@@ -19,26 +19,6 @@ from .mixed_ordered_plan import MixedNumeric
 from .mixed_ordered_finish import finish_mixed_ordered
 from .ordered_plan import OrderedPlan
 from .ordered_segments import _finish_tickets
-
-
-def segmented_selection[
-    translated_keys: Bool = False, mixed_numeric: Bool = False
-](plan: OrderedPlan, frame: DataFrame) raises -> Bool:
-    if frame.height() == 0:
-        return False
-    var has_float64 = False
-    for field in plan.fields:
-        has_float64 = has_float64 or field.dtype == DataType.FLOAT64
-    if not translated_keys and not mixed_numeric and not has_float64:
-        return False
-    var names = plan.inputs.copy()
-    if plan.keys:
-        names.extend(plan.keys.value().names.copy())
-    for name in names:
-        var source = frame.column(name)
-        if source.is_chunked() and not single_native_span(source):
-            return True
-    return False
 
 
 def execute_selection_segments[

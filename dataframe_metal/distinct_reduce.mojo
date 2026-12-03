@@ -7,7 +7,8 @@ from dataframe import DataFrame, LazyFrame
 from dataframe.execution_observation import DeviceObservation
 from .distinct_plan import DistinctPlan, chunked_distinct, plan_distinct
 from .chunked_distinct_reduce import execute_chunked_distinct
-from .distinct_segments import segmented_classes, execute_distinct_segments
+from .distinct_segments import execute_distinct_segments
+from .selection_labels import has_fragmented_selection_inputs
 from .distinct_layout import (
     DistinctLayout,
     DISTINCT_CAPACITY_FAULT,
@@ -115,7 +116,9 @@ def _execute_bound_distinct[
             var result = execute_chunked_distinct(frame, plan, scope, timings)
             scope.mark_success()
             return (result^, timings^)
-        if zero_copy and segmented_classes[translated_keys](plan, frame):
+        if zero_copy and has_fragmented_selection_inputs(
+            frame, plan.inputs, plan.keys
+        ):
             var result = execute_distinct_segments[translated_keys](
                 plan, frame, scope, timings, output_frame, mappings
             )
