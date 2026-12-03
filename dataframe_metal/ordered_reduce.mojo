@@ -4,6 +4,7 @@ from std.ffi import external_call
 from std.memory import ArcPointer, Pointer
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
+from dataframe.execution_observation import DeviceObservation
 from .selection_segments import segmented_selection, execute_selection_segments
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .dictionary_numeric_metadata import pack_dictionary_maps
@@ -12,7 +13,8 @@ from .mixed_ordered_plan import MixedNumeric, plan_mixed_ordered
 from .mixed_ordered_metadata import pack_mixed_numeric
 from .mixed_ordered_finish import finish_mixed_ordered
 from .ordered_segments import (
-    segmented_ordered_supported,
+    _segmented_ordered_shape,
+    _segmented_ordered_input,
     execute_segmented_ordered,
 )
 from .ordered_metadata import ordered_metadata, ordered_scratch_words
@@ -79,6 +81,34 @@ def execute_planned_ordered[
     ](),
     numeric: MixedNumeric = MixedNumeric(),
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    return _execute_bound_ordered[translated_keys](
+        plan,
+        frame,
+        output_frame,
+        zero_copy,
+        region._plan.device_memory_limit(),
+        region._plan._device_observation,
+        len(region._plan._nodes) == 2,
+        mappings,
+        numeric,
+    )
+
+
+def _execute_bound_ordered[
+    translated_keys: Bool = False
+](
+    plan: OrderedPlan,
+    frame: DataFrame,
+    output_frame: DataFrame,
+    zero_copy: Bool,
+    budget: Int,
+    observation: Optional[ArcPointer[DeviceObservation]],
+    two_node_region: Bool,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
+    numeric: MixedNumeric = MixedNumeric(),
+) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error(
             "Metal ordered reductions require an Apple compilation target"
@@ -104,9 +134,9 @@ def execute_planned_ordered[
             return (result^, timings^)
         var started = Int(perf_counter_ns())
         var scope = Scope(
-            budget=region._plan.device_memory_limit(),
+            budget=budget,
             service=shared_service(),
-            observation=region._plan._device_observation,
+            observation=observation,
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
@@ -152,7 +182,8 @@ def execute_planned_ordered[
         if (
             not translated_keys
             and not numeric.fields
-            and segmented_ordered_supported(region, plan)
+            and _segmented_ordered_shape(plan, two_node_region)
+            and _segmented_ordered_input(plan, frame)
         ):
             var segmented = execute_segmented_ordered(
                 plan, frame, scope, zero_copy, timings

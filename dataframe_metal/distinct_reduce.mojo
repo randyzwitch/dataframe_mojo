@@ -4,6 +4,7 @@ from std.memory import ArcPointer
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .dictionary_numeric_metadata import pack_dictionary_maps
 from dataframe import DataFrame, LazyFrame
+from dataframe.execution_observation import DeviceObservation
 from .distinct_plan import DistinctPlan, chunked_distinct, plan_distinct
 from .chunked_distinct_reduce import execute_chunked_distinct
 from .distinct_segments import segmented_classes, execute_distinct_segments
@@ -62,6 +63,30 @@ def execute_planned_distinct[
         ArcPointer[DictionaryCodeMap]
     ](),
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    return _execute_bound_distinct[translated_keys](
+        plan,
+        frame,
+        output_frame,
+        zero_copy,
+        region._plan.device_memory_limit(),
+        region._plan._device_observation,
+        mappings,
+    )
+
+
+def _execute_bound_distinct[
+    translated_keys: Bool = False
+](
+    plan: DistinctPlan,
+    frame: DataFrame,
+    output_frame: DataFrame,
+    zero_copy: Bool,
+    budget: Int,
+    observation: Optional[ArcPointer[DeviceObservation]],
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
+) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal exact distinct requires an Apple compilation target")
     else:
@@ -80,9 +105,9 @@ def execute_planned_distinct[
             return (result^, timings^)
         var started = Int(perf_counter_ns())
         var scope = Scope(
-            budget=region._plan.device_memory_limit(),
+            budget=budget,
             service=shared_service(),
-            observation=region._plan._device_observation,
+            observation=observation,
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
