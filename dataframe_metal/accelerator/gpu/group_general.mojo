@@ -51,6 +51,7 @@ def general_grouped_partials[
     moments: Bool = False,
     with_extrema: Bool = True,
     translated_keys: Bool = False,
+    windowed: Bool = False,
 ](
     v0: Bytes,
     v1: Bytes,
@@ -95,9 +96,10 @@ def general_grouped_partials[
     var states = scratch.unsafe_offset(layout.states_offset())
     var flags = UInt32(metadata[unsafe_offset=9])
     var row = global_idx.x
-    var window_tag = UInt32(metadata[unsafe_offset=0] >> 32)
-    var base = window_tag - 1 if window_tag else UInt32(0)
-    while row < Int(UInt32(metadata[unsafe_offset=0])):
+    var row_word = metadata[unsafe_offset=0]
+    var base = UInt32(row_word >> 32) - 1 if windowed else UInt32(0)
+    var rows = Int(UInt32(row_word)) if windowed else Int(row_word)
+    while row < rows:
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
             return
         if predicate_matches(
@@ -123,7 +125,9 @@ def general_grouped_partials[
             b7,
             predicate_bits,
         ):
-            var slot = claim_general_tuple[translated=translated_keys](
+            var slot = claim_general_tuple[
+                translated=translated_keys, windowed=windowed
+            ](
                 metadata,
                 row,
                 k0,
@@ -137,6 +141,7 @@ def general_grouped_partials[
                 table,
                 scratch,
                 layout.words(),
+                base,
             )
             if slot == NO_GROUP:
                 return

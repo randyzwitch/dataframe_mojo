@@ -260,15 +260,25 @@ def scan_general_groups[
             # Int64 extrema reevaluate winning expressions under a ticket lock.
             # Compile those paths only when a moment query requests MIN/MAX.
             # Ordinary grouped kernels retain their existing specialization.
-            comptime for mode in range(1 if translated_keys else 2):
-                comptime WITH_EXTREMA = mode == 0
-                if (
-                    moments
-                    and has_extrema(plan.selected.bundle) == WITH_EXTREMA
-                ) or (not moments and cached == Bool(mode)):
+            # Only multi-window scans need a hash table that can compare
+            # earlier owners. Select the addressing mode before submission.
+            comptime for variant in range(1 if translated_keys else 4):
+                comptime WINDOWED = variant >= 2
+                comptime WITH_EXTREMA = (variant % 2) == 0
+                if (len(windows) > 1) == WINDOWED and (
+                    (
+                        moments
+                        and has_extrema(plan.selected.bundle) == WITH_EXTREMA
+                    )
+                    or (not moments and cached != WITH_EXTREMA)
+                ):
                     comptime kernel = cached_grouped_partials[
-                        cases, simple_cases, global_state, value_types
-                    ] if not moments and mode == 1 and not translated_keys else general_grouped_partials[
+                        cases,
+                        simple_cases,
+                        global_state,
+                        value_types,
+                        windowed=WINDOWED,
+                    ] if not moments and not WITH_EXTREMA and not translated_keys else general_grouped_partials[
                         cases,
                         simple_cases,
                         global_state,
@@ -276,6 +286,7 @@ def scan_general_groups[
                         moments,
                         WITH_EXTREMA,
                         translated_keys=translated_keys,
+                        windowed=WINDOWED,
                     ]
                     for i in range(len(windows)):
                         ref window = windows[i]

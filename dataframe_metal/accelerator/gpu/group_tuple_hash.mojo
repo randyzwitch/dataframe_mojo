@@ -323,7 +323,7 @@ def claim_window_tuple[
 
 @always_inline
 def claim_general_tuple[
-    translated: Bool = False
+    translated: Bool = False, windowed: Bool = False
 ](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     row: Int,
@@ -338,28 +338,29 @@ def claim_general_tuple[
     table: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
     record_offset: Int,
+    window_base: UInt32,
 ) -> UInt32:
     # A segmented scan can encounter a winner from an earlier native
     # window. Its canonical words remain available after that dispatch.
-    comptime if not translated:
-        var tag = UInt32(metadata[unsafe_offset=0] >> 32)
-        if tag:
-            return claim_window_tuple[False](
-                metadata,
-                control.unsafe_offset(record_offset),
-                control,
-                tag - 1,
-                UInt32(metadata[unsafe_offset=3]),
-                row,
-                k0,
-                k1,
-                k2,
-                k3,
-                b0,
-                b1,
-                b2,
-                b3,
-            )
-    return claim_tuple[translated](
-        metadata, row, k0, k1, k2, k3, b0, b1, b2, b3, table, control
-    )
+    comptime if windowed:
+        comptime assert not translated
+        return claim_window_tuple[False](
+            metadata,
+            control.unsafe_offset(record_offset),
+            control,
+            window_base,
+            UInt32(metadata[unsafe_offset=3]),
+            row,
+            k0,
+            k1,
+            k2,
+            k3,
+            b0,
+            b1,
+            b2,
+            b3,
+        )
+    else:
+        return claim_tuple[translated](
+            metadata, row, k0, k1, k2, k3, b0, b1, b2, b3, table, control
+        )

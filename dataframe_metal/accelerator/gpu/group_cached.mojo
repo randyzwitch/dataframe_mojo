@@ -129,6 +129,7 @@ def cached_grouped_partials[
     simple_cases: Bool = False,
     global_state: Bool = True,
     value_types: Int = 7,
+    windowed: Bool = False,
 ](
     v0: Bytes,
     v1: Bytes,
@@ -174,9 +175,10 @@ def cached_grouped_partials[
     var min_cache = TicketCache()
     var max_cache = TicketCache()
     var row = global_idx.x
-    var window_tag = UInt32(metadata[unsafe_offset=0] >> 32)
-    var base = window_tag - 1 if window_tag else UInt32(0)
-    while row < Int(UInt32(metadata[unsafe_offset=0])):
+    var row_word = metadata[unsafe_offset=0]
+    var base = UInt32(row_word >> 32) - 1 if windowed else UInt32(0)
+    var rows = Int(UInt32(row_word)) if windowed else Int(row_word)
+    while row < rows:
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
             return
         if predicate_matches(
@@ -224,7 +226,7 @@ def cached_grouped_partials[
                     layout,
                     scratch,
                 )
-                slot = claim_general_tuple(
+                slot = claim_general_tuple[windowed=windowed](
                     metadata,
                     row,
                     k0,
@@ -238,6 +240,7 @@ def cached_grouped_partials[
                     table,
                     scratch,
                     layout.words(),
+                    base,
                 )
                 if slot == NO_GROUP:
                     return
