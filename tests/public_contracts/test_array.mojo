@@ -30,6 +30,10 @@ from dataframe import (
     import_arrow,
     null,
     read_ipc,
+    read_json,
+    read_ndjson,
+    scan_ndjson,
+    write_ndjson,
     read_parquet,
     write_ipc,
     write_parquet,
@@ -800,3 +804,63 @@ def test_list_vector_functions_match_duckdb() raises:
                 [list_distance(col("a"), col("b").list().head(1))],
                 lazy,
             )
+
+
+def test_json_reads_an_array_schema() raises:
+    # polars 2.1.0 reads the same rows with this schema as [1, 2, 3], null,
+    # [4, null, 6] and {[1.5, null]}, null, {null}.
+    var path = getenv("COVERAGE_TEST_TMP") + "/array.ndjson"
+    with open(path, "w") as file:
+        file.write(
+            '{"a":[1,2,3],"s":{"v":[1.5,null]},"l":[[1,2]]}\n'
+            '{"a":null,"s":null,"l":null}\n'
+            '{"a":[4,null,6],"s":{"v":null},"l":[null,[3,4]]}\n'
+        )
+    var dtype = DataType.array(DataType.INT64, 3)
+    var vector = DataType.array(DataType.FLOAT64, 2)
+    var pairs = DataType.list(DataType.array(DataType.INT64, 2))
+    var schema = DataType.struct(
+        ["a", "s", "l"], [dtype, DataType.struct(["v"], [vector]), pairs]
+    )
+    for lazy in [False, True]:
+        var frame = scan_ndjson(path, schema).collect() if lazy else (
+            read_ndjson(path, schema)
+        )
+        assert_true(frame.column("a").dtype() == dtype)
+        assert_true(frame.column("s").dtype().field_dtype(0) == vector)
+        assert_true(frame.column("l").dtype() == pairs)
+        _assert_ints(frame.column("a").get(0).list(), [1, 2, 3])
+        assert_true(frame.item(1, "a").is_null())
+        _assert_ints(frame.column("a").get(2).list(), [4, NA, 6])
+        var v = frame.select_exprs([col("s").field("v").alias("v")]).column("v")
+        assert_true(v.dtype() == vector)
+        assert_equal(v.get(0).list().get(0).numeric[DType.float64](), 1.5)
+        assert_true(v.get(0).list().get(1).is_null())
+        assert_true(v.get(1).is_null())
+        assert_true(v.get(2).is_null())
+        _assert_ints(frame.column("l").get(0).list().get(0).list(), [1, 2])
+        assert_true(frame.column("l").get(2).list().get(0).is_null())
+        _assert_ints(frame.column("l").get(2).list().get(1).list(), [3, 4])
+        # Array functions run on what was read.
+        _assert_ints(
+            frame.select_exprs([col("a").arr().sum()]).column("a"),
+            [6, NA, 10],
+        )
+    # JSON written from arrays reads back with the same schema.
+    var out = getenv("COVERAGE_TEST_TMP") + "/array_out.ndjson"
+    write_ndjson(_frame(), out)
+    var back = read_ndjson(
+        out, DataType.struct(["id", "a"], [DataType.INT64, dtype])
+    )
+    assert_true(back.column("a").equals(_frame().column("a")))
+    # A JSON array file, and a row of another width.
+    var array_path = getenv("COVERAGE_TEST_TMP") + "/array.json"
+    with open(array_path, "w") as file:
+        file.write('[{"a":[1,2,3]},{"a":[5,6,7]}]')
+    var arrays = read_json(array_path, DataType.struct(["a"], [dtype]))
+    assert_true(arrays.column("a").dtype() == dtype)
+    _assert_ints(arrays.column("a").get(1).list(), [5, 6, 7])
+    with open(array_path, "w") as file:
+        file.write('[{"a":[1,2,3]},{"a":[5,6]}]')
+    with assert_raises(contains="not all elements have the specified width 3"):
+        _ = read_json(array_path, DataType.struct(["a"], [dtype]))
