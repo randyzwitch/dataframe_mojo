@@ -16,7 +16,7 @@ from dataframe_metal.accelerator.gpu.group_tuple_hash import (
 from dataframe_metal.accelerator.gpu.group_hash import NO_GROUP
 
 
-def test_metal_group_tuple_key_schema_keeps_native_integer_types() raises:
+def test_metal_group_tuple_key_schema_keeps_native_types() raises:
     var frame = DataFrame(
         [
             Series("a", Column[Int32]([0])),
@@ -28,7 +28,7 @@ def test_metal_group_tuple_key_schema_keeps_native_integer_types() raises:
     )
     assert_true(Bool(compile_group_keys(["a"], frame)))
     assert_true(Bool(compile_group_keys(["a", "b", "c", "d"], frame)))
-    assert_false(Bool(compile_group_keys(["a", "f"], frame)))
+    assert_true(Bool(compile_group_keys(["a", "f"], frame)))
     assert_false(Bool(compile_group_keys(["a", "missing"], frame)))
     assert_false(Bool(compile_group_keys(["a", "a"], frame)))
     assert_false(Bool(compile_group_keys(List[String](), frame)))
@@ -1184,3 +1184,227 @@ def test_metal_group_samples_own_reproducible_random_streams() raises:
         assert_equal(
             sample_indices(100, 17, False, True, Optional[Int](7)), public_rows
         )
+
+
+def _check_wide_key_profile(report: DataFrame) raises:
+    var completed = 0
+    for row in range(report.height()):
+        if report.item(row, "operator").string().startswith("GROUP_BY "):
+            assert_true(report.item(row, "result_used").bool())
+            assert_equal(report.item(row, "result_device").string(), "metal")
+            assert_equal(
+                report.item(row, "device_status").string(), "completed"
+            )
+            assert_equal(report.item(row, "fallback_reason").string(), "")
+            var launches = report.item(row, "gpu_launches").int64()
+            assert_true(launches > 0)
+            assert_equal(
+                report.item(row, "gpu_completed_launches").int64(), launches
+            )
+            completed += 1
+    assert_equal(completed, 1)
+
+
+def _float_key_contract[D: DType, U: DType, width: Int]() raises:
+    from std.memory import bitcast
+    from dataframe import DataType, col
+    from tests.support.metal_outcomes import require_metal
+
+    comptime SIGN = UInt64(1) << (width - 1)
+    comptime INF = UInt64(
+        0x7C00 if width
+        == 16 else 0x7F80_0000 if width
+        == 32 else 0x7FF0_0000_0000_0000
+    )
+    comptime QUIET = UInt64(1) << (
+        9 if width == 16 else 22 if width == 32 else 51
+    )
+    var bits = List[UInt64](
+        [
+            SIGN,
+            0,
+            INF | QUIET | 3,
+            SIGN | INF | QUIET | 5,
+            INF,
+            SIGN | INF,
+            1,
+            SIGN | 1,
+            2,
+            2,
+            0,
+            SIGN | INF,
+        ]
+    )
+    var first = List[Int]([0, 2, 4, 5, 6, 7, 8, 10])
+    var counts = List[Int64]([2, 2, 1, 1, 1, 1, 2, 2])
+    for chunk_count in [1, 2]:
+        var parts = List[Series]()
+        for part in range(chunk_count):
+            var offset = 3 + part * 2
+            var values = List[Scalar[D]](length=offset, fill=0)
+            var validity = List[Bool](length=offset, fill=False)
+            for i in range(len(bits)):
+                values.append(bitcast[D](bits[i].cast[U]()))
+                validity.append(i < 10)
+            parts.append(
+                Series("key", Column[Scalar[D]](values^, validity^)).slice(
+                    offset, len(bits)
+                )
+            )
+        var key = parts[0].copy() if chunk_count == 1 else Series._from_chunks(
+            parts
+        )
+        var query = (
+            DataFrame([key^])
+            .lazy()
+            .group_by(["key"], maintain_order=True)
+            .agg(
+                [
+                    col("key").len().alias("rows"),
+                    col("key").count().alias("valid"),
+                ]
+            )
+        )
+        var cpu = query.collect(engine="cpu")
+        var observed = query.profile(accelerator=require_metal())
+        _check_wide_key_profile(observed[1])
+        for table in [cpu, observed[0]]:
+            assert_equal(
+                table.columns(), List[String](["key", "rows", "valid"])
+            )
+            assert_equal(table.column("key").dtype(), DataType.of(D))
+            assert_equal(table.height(), len(first))
+            var keys = table.column("key").numeric[D]()
+            for i in range(len(first)):
+                var valid = first[i] != 10
+                assert_equal(keys.is_valid(i), valid)
+                if valid:
+                    assert_equal(
+                        UInt64(bitcast[U](keys._get(i))), bits[first[i]]
+                    )
+                assert_equal(
+                    table.item(i, "rows").int64(),
+                    counts[i] * Int64(chunk_count),
+                )
+                assert_equal(
+                    table.item(i, "valid").int64(),
+                    counts[i] * Int64(chunk_count) * Int64(valid),
+                )
+
+
+# requires: metal
+def test_metal_native_float_group_keys_preserve_first_ieee_payload() raises:
+    _float_key_contract[DType.float16, DType.uint16, 16]()
+    _float_key_contract[DType.float32, DType.uint32, 32]()
+    _float_key_contract[DType.float64, DType.uint64, 64]()
+
+
+# requires: metal
+def test_metal_wide_group_keys_sliced_tuples_across_reducers() raises:
+    from dataframe import BoolColumn, DataType, Expr, col
+    from tests.support.metal_outcomes import require_metal
+
+    var columns = List[Series]()
+    comptime for i in range(4):
+        comptime D = DType.uint8 if i == 0 else DType.uint16 if i == 1 else DType.uint32 if i == 2 else DType.uint64
+        var name = "k" + String(i)
+        var parts = List[Series]()
+        var start = 0
+        for length in [7 + i, 33 - i]:
+            var offset = 1 + i
+            var data = List[Scalar[D]](length=offset, fill=0)
+            var valid = List[Bool](length=offset, fill=False)
+            for j in range(length):
+                var g = (start + j) % 10
+                # The last group differs from group 0 only at UInt64 bit 63.
+                var word = UInt64(g % 3) if g < 9 else UInt64(0)
+                var present = g % 4 != i or g == 9 or g == 0
+                if i == 3 and g == 9:
+                    word |= UInt64(1) << 63
+                if not present:
+                    word = UInt64(start + j)
+                data.append(word.cast[D]())
+                valid.append(present)
+            parts.append(
+                Series(name, Column[Scalar[D]](data^, valid^)).slice(
+                    offset, length
+                )
+            )
+            start += length
+        columns.append(Series._from_chunks(parts))
+    var flag = List[Bool](length=3, fill=False)
+    var valid_flag = List[Bool](length=3, fill=False)
+    var payload = List[Int32]()
+    for i in range(40):
+        flag.append((i % 10) % 2 == 0)
+        valid_flag.append(i % 10 != 4)
+        payload.append(Int32(1 if i < 20 else -1))
+    columns.append(Series("flag", BoolColumn(flag^, valid_flag^)).slice(3, 40))
+    columns.append(Series("v", Column[Int32](payload^)))
+    var frame = DataFrame(columns^)
+    for keys in [
+        List[String](["k0", "k1", "k2", "k3"]),
+        List[String](["flag", "k1", "k2", "k3"]),
+    ]:
+        for family in range(4):
+            var outputs = List[Expr]()
+            if family == 0:
+                outputs.append(col("v").sum().alias("amount"))
+                outputs.append(col("k3").count().alias("valid"))
+                outputs.append(col("v").len().alias("rows"))
+            elif family == 1:
+                outputs.append(col("v").first().alias("opening"))
+                outputs.append(col("v").last().alias("closing"))
+            elif family == 2:
+                outputs.append(col("v").n_unique().alias("observed"))
+            else:
+                outputs.append(col("v").var(ddof=0).alias("variance"))
+            var query = (
+                frame.lazy().group_by(keys, maintain_order=True).agg(outputs)
+            )
+            var expected = query.collect(engine="cpu")
+            var observed = query.profile(accelerator=require_metal())
+            _check_wide_key_profile(observed[1])
+            assert_true(observed[0].equals(expected))
+            for name in keys:
+                assert_equal(
+                    observed[0].column(name).dtype(), frame.column(name).dtype()
+                )
+            assert_true(
+                observed[0]
+                .column("k3")
+                .numeric[DType.uint64]()
+                ._get(expected.height() - 1)
+                == UInt64(1) << 63
+            )
+
+
+def test_metal_tuple_key_bool_value_and_validity_offsets_are_independent() raises:
+    from dataframe import DataType
+    from dataframe_metal.group_keys import tuple_descriptor
+    from dataframe_metal.accelerator.gpu.group_tuple_hash import tuple_equal
+
+    # Six rows read Boolean values starting at bit 5 and validity at bit 2.
+    # Rows 0/1 are true; 2/3 are both null with contradictory payloads;
+    # 4/5 are false/true, and the last value crosses a byte boundary.
+    var values = List[UInt8]([0b11100000, 0b00000100])
+    var bits = List[UInt8]([0b11001100])
+    var words = List[UInt64](length=16, fill=0)
+    words[11] = 1
+    words[12] = tuple_descriptor(DataType.BOOL, 3, True, 2, 5, 6)
+    var v = Bytes(unsafe_from_address=Int(values.unsafe_ptr()))
+    var b = Bytes(unsafe_from_address=Int(bits.unsafe_ptr()))
+    var metadata = Pointer[UInt64, UntrackedOrigin[mut=False]](
+        unsafe_from_address=Int(words.unsafe_ptr())
+    )
+    var group = List[Int]([0, 0, 1, 1, 2, 0])
+    for i in range(6):
+        for j in range(6):
+            var same = tuple_equal(metadata, i, j, v, v, v, v, b, b, b, b)
+            assert_equal(same, group[i] == group[j])
+            if same:
+                assert_equal(
+                    tuple_hash(metadata, i, v, v, v, v, b, b, b, b),
+                    tuple_hash(metadata, j, v, v, v, v, b, b, b, b),
+                )
+    _ = (values^, bits^, words^)

@@ -25,7 +25,9 @@ struct PredicateComposition(Copyable, Movable):
 
 
 def plan_predicates(
-    region: LazyFrame, allow_simple: Bool = False
+    region: LazyFrame,
+    allow_simple: Bool = False,
+    validity_count_keys: List[String] = List[String](),
 ) raises -> Optional[PredicateComposition]:
     var n = len(region._plan._nodes)
     if (
@@ -61,7 +63,9 @@ def plan_predicates(
         if i > 1:
             code.append(-1)
     var offered = plan_composition(
-        frame.lazy().select_exprs(root.exprs), include_native=True
+        frame.lazy().select_exprs(root.exprs),
+        include_native=True,
+        validity_count_keys=validity_count_keys,
     )
     if not offered:
         return None

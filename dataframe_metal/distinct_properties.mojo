@@ -1,4 +1,5 @@
 """Bounded cardinality hints for placement, never for the exact GPU answer."""
+from .group_keys import sample_key_word
 from dataframe.hash_bits import _splitmix64 as _mix
 from std.bit import next_power_of_two
 from std.memory import bitcast
@@ -31,9 +32,9 @@ def cardinality_key(plan: DistinctPlan, frame: DataFrame) raises -> String:
                 var value = frame.item(row, plan.keys.value().names[key])
                 var bits = UInt64(0xD1B54A32D192ED03)
                 if not value.is_null():
-                    var integer = value.int64() if plan.keys.value().dtypes[
-                        key
-                    ] == DataType.INT64 else Int64(value.int32())
+                    var integer = sample_key_word(
+                        value, plan.keys.value().dtypes[key]
+                    )
                     bits = bitcast[DType.uint64](integer) ^ 0xA24BAED4963EE407
                 group = _mix(group ^ _mix(bits))
         for field in range(len(plan.fields)):

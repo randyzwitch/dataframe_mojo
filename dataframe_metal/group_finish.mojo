@@ -4,6 +4,7 @@ from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.kernels.scalar_gather import gather_scalars
 from .group_plan import GroupedComposition
+from .group_key_format import KEY_TYPES
 from .group_output import GroupOutput, group_order_words
 from dataframe.expr import MIN, MAX
 from .accelerator.faults import data_fault
@@ -71,6 +72,20 @@ def _gather_keys[D: DType](source: Series, indices: List[Int]) raises -> Series:
     return Series._from_chunks(parts).rechunk()
 
 
+def gather_native_key(source: Series, indices: List[Int]) raises -> Series:
+    if source.dtype() == DataType.BOOL:
+        # A gather is result-sized even when the source has independent chunks.
+        if source.is_chunked():
+            return source._take_from_chunks(indices)
+        return source.take(indices)
+    comptime for i in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[i]
+        comptime if D != DType.bool:
+            if source.dtype() == DataType.of(D):
+                return _gather_keys[D](source, indices)
+    raise Error("Unsupported Metal group key output dtype")
+
+
 def finish_grouped(
     plan: GroupedComposition,
     frame: DataFrame,
@@ -114,10 +129,7 @@ def gather_group_keys(
     var answer = List[Series](capacity=len(plan.keys.names) + len(plan.outputs))
     for i in range(len(plan.keys.names)):
         var source = frame.column(plan.keys.names[i])
-        if plan.keys.dtypes[i] == DataType.INT32:
-            answer.append(_gather_keys[DType.int32](source, indices))
-        else:
-            answer.append(_gather_keys[DType.int64](source, indices))
+        answer.append(gather_native_key(source, indices))
     return answer^
 
 

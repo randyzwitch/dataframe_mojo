@@ -1,6 +1,7 @@
 """Collision-checked native tuple hashing with immutable original-row tickets."""
 from std.atomic import Atomic
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
+from ...group_key_format import EXTENDED_KEY, float_key_word
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
 from .group_hash import _key_hash, NO_GROUP
@@ -44,6 +45,31 @@ def _tuple_value[
     row: Int,
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
 ) -> Int64:
+    # Dictionary keys are always Int32 codes; their upper 30 bits form
+    # an unrestricted table pointer, even when the highest bit is set.
+    comptime if not translated:
+        if descriptor & EXTENDED_KEY:
+            var tag = UInt32((descriptor >> 34) & 15)
+            if tag == 2:
+                var bits = values.unsafe_bitcast[UInt32]()[unsafe_offset=row]
+                return Int64(float_key_word[32](UInt64(bits)))
+            if tag == 3:
+                return Int64(
+                    _valid(values, UInt32((descriptor >> 38) & 7), row)
+                )
+            if tag == 4:
+                var bits = values.unsafe_bitcast[UInt64]()[unsafe_offset=row]
+                return bitcast[DType.int64](float_key_word[64](bits))
+            if tag == 5:
+                return Int64(values[unsafe_offset=row])
+            if tag == 6:
+                return Int64(values.unsafe_bitcast[UInt16]()[unsafe_offset=row])
+            if tag == 7:
+                return Int64(values.unsafe_bitcast[UInt32]()[unsafe_offset=row])
+            if tag == 8:
+                return values.unsafe_bitcast[Int64]()[unsafe_offset=row]
+            var bits = values.unsafe_bitcast[UInt16]()[unsafe_offset=row]
+            return Int64(float_key_word[16](UInt64(bits)))
     var value = read_integer(values, UInt32(descriptor & 1), row)
     comptime if translated:
         var table = Int(descriptor >> 34)

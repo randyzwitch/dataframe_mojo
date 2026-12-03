@@ -26,6 +26,7 @@ from .accelerator.gpu.identity import hardware, runtime_build_id
 from .accelerator.gpu.erased_input import single_native_span
 from .accelerator.gpu.query_scope import shared_service
 from .dictionary_properties import dictionary_layout
+from .group_key_format import KEY_TYPES
 
 comptime SCHEMA_VERSION = 2
 
@@ -49,9 +50,14 @@ def identity_json() raises -> String:
     )
 
 
-def _chunk_has_bitmap[D: DType](series: Series) raises -> Bool:
-    var column = series.numeric[D]()
-    return len(column._bits[]) != 0
+def _numeric_bitmap(series: Series) raises -> Bool:
+    comptime for i in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[i]
+        comptime if D != DType.bool:
+            if series.dtype() == DataType.of(D):
+                var column = series.numeric[D]()
+                return len(column._bits[]) != 0
+    raise Error("Unsupported Metal calibration layout")
 
 
 def _chunk_layout_prefix(chunks: Int) -> String:
@@ -123,15 +129,7 @@ def shape_keys(
                 + "/"
             )
             var bitmap: Bool
-            if chunk.dtype() == DataType.INT32:
-                bitmap = _chunk_has_bitmap[DType.int32](chunk)
-            elif chunk.dtype() == DataType.INT64:
-                bitmap = _chunk_has_bitmap[DType.int64](chunk)
-            elif chunk.dtype() == DataType.FLOAT64:
-                bitmap = _chunk_has_bitmap[DType.float64](chunk)
-            elif chunk.dtype() == DataType.FLOAT32:
-                bitmap = _chunk_has_bitmap[DType.float32](chunk)
-            elif (
+            if (
                 chunk.dtype() == DataType.STRING
                 and chunk._data.isa[StringColumn]()
             ):
@@ -141,7 +139,7 @@ def shape_keys(
                 # native input maps it only when this window contains nulls.
                 bitmap = chunk.null_count() > 0
             else:
-                raise Error("Unsupported Metal calibration layout")
+                bitmap = _numeric_bitmap(chunk)
             key += String(Int(bitmap)) + ","
             bitmap_kinds |= 1 << Int(bitmap)
         key += "]"

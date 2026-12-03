@@ -1,6 +1,6 @@
 """Recover first-seen group keys from the native input chunks."""
-from dataframe import DataFrame, DataType, Series
-from .group_finish import _gather_keys
+from dataframe import DataFrame, Series
+from .group_finish import gather_native_key
 from .group_keys import GroupKeys
 
 
@@ -19,8 +19,5 @@ def gather_group_keys(
     var answer = List[Series](capacity=len(keys.names))
     for i in range(len(keys.names)):
         var source = frame.column(keys.names[i])
-        if keys.dtypes[i] == DataType.INT32:
-            answer.append(_gather_keys[DType.int32](source, indices))
-        else:
-            answer.append(_gather_keys[DType.int64](source, indices))
+        answer.append(gather_native_key(source, indices))
     return answer^

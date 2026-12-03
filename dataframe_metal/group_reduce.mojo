@@ -390,6 +390,7 @@ def _dispatch_grouped(
 ) raises -> GroupedPartials:
     if (
         len(plan.keys.names) != 1
+        or plan.key_dtype not in [DataType.INT32, DataType.INT64]
         or needs_general_values(plan.selected.bundle)
         or sample_group_tuples(frame, plan.keys.names).global_state()
     ):

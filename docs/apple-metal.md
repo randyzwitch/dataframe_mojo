@@ -13,7 +13,7 @@ var placed = plan.collect()  # engine="auto": by measured cost, see below
 print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
-Metal supports fused global reductions and bounded integer-key grouped
+Metal supports fused global reductions and bounded native-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
 counts and Int32, Int64 or Float32 sums, means, minima and maxima.
 Numeric value expressions can feed the same grouped reductions.
@@ -28,11 +28,11 @@ Accepted expressions and predicates run within the reduction scan.
 | Values | Native numeric columns and casts, bounded arithmetic trees, unary numeric operations, zero-decimal rounding, clipping, supported division and remainder |
 | Null-aware expressions | `fill_null`, Float32 `fill_nan`, `eq_missing` and `ne_missing` |
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
-| Exact distinct counts | Native N_UNIQUE globally or within bounded integer-key groups |
-| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded integer-key groups |
+| Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups |
+| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
-| Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
+| Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
@@ -737,7 +737,7 @@ Grouped and unsupported predicate shapes retain the general fused scan.
 
 Global `len`, `null_count` on native values, and Bool `count` use the same
 state. They can share a projection with supported numeric aggregates and
-bounded integer-key grouping. Existing grouped LEN retains its original route.
+bounded native tuple grouping. Existing grouped LEN retains its original route.
 The existing limits of four distinct aggregate values and nine native input
 bindings apply after lowering; shared Boolean state consumes one value and
 row counts consume one more. The host only finishes result rows, with no input
@@ -821,10 +821,11 @@ before automatic execution selects Metal.
 
 ### Bounded grouped reductions
 
-Up to four native Int32/Int64 keys can group the same numeric aggregate
+Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
 values, including CASE, membership conditions and bounded arithmetic trees.
-Arbitrary signed values and independent nulls are supported in each key.
-A tuple's null pattern participates in equality; null payload bytes do not.
+Each key has independent validity. Nulls compare equal in the same tuple position.
+Floating keys group all NaN encodings together and treat both signs of zero as equal.
+The result retains each group’s first original key values, including floating bit patterns.
 The limit is 65,536 actual groups. Group existence and row counts include
 rows whose aggregate values are null. LEN outputs use the existing row
 counter, without consuming an aggregate value or an input binding. Four
@@ -955,7 +956,7 @@ identity for Float64 inputs and requires measured costs for automatic placement.
 ### Native casts inside aggregate values
 
 Explicit casts between Int32, Int64 and Float32 can share the existing
-aggregate scan, including bounded arithmetic trees and integer-key grouping.
+aggregate scan, including bounded arithmetic trees and native tuple grouping.
 For example, `(col("quantity").cast(DataType.FLOAT32) * col("price")).sum()`
 reads the original integer and Float32 buffers without a cast result column.
 Arithmetic operands must have matching types after casting, as the CPU API
@@ -1039,7 +1040,7 @@ own build- and layout-matched calibration keys; unmeasured shapes remain on CPU.
 ### Native ordered reductions
 
 `first`, `last`, `arg_min` and `arg_max` accept native Int32, Int64,
-Float32 and Bool columns, globally or with the existing integer tuple keys
+Float32 and Bool columns, globally or with native tuple keys
 and fused filters. FIRST/LAST preserve the source dtype and payload;
 `ignore_nulls=True` skips null values. ARG_MIN/MAX ignore null values,
 return nullable UInt32 positions and select the first tie. Numbers precede
@@ -1062,7 +1063,7 @@ CPU execution. Automatic placement requires matching measurements for
 ### Exact distinct counts
 
 `n_unique()` accepts native Int32, Int64, Float32 and Bool columns, globally
-or with the existing integer tuple keys and fused filters. Results are
+or with native tuple keys and fused filters. Results are
 non-null Int64 counts. The default counts null as one distinct value;
 `ignore_nulls=True` and `drop_nulls().n_unique()` exclude it. All Float32 NaNs
 share one class and both signed zeros share one class. Int64 keys retain

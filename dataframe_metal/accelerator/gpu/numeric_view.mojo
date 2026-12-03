@@ -50,7 +50,13 @@ struct NumericView(Copyable, Movable):
                 self.nullable,
                 first % 8,
             )
-        var width = 8 if self.tag == 1 or self.tag == 4 else 4
+        var width = 4
+        if self.tag == 1 or self.tag == 4 or self.tag == 8:
+            width = 8
+        elif self.tag == 5:
+            width = 1
+        elif self.tag == 6 or self.tag == 9:
+            width = 2
         return Self(
             self.values.create_sub_buffer[DType.uint8](
                 start * width, length * width

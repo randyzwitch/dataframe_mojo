@@ -9,6 +9,7 @@ from .reduction_inputs import _place_chunks
 from .typed_storage import NativeColumnAny, coalesced_native_chunks
 
 
+from ...group_key_format import KEY_TYPES
 from .numeric_view import NumericView
 from .packed_bool_input import (
     place_packed_bool,
@@ -73,35 +74,29 @@ def numeric_views(
         return place_packed_bool(
             frame.column(name), scope, zero_copy, owners, coalesce
         )
-    if dtype == DataType.INT32:
-        return _place[DType.int32](
-            frame, name, scope, zero_copy, empty, 0, owners, coalesce
-        )
-    if dtype == DataType.INT64:
-        return _place[DType.int64](
-            frame, name, scope, zero_copy, empty, 1, owners, coalesce
-        )
-    if dtype == DataType.FLOAT64:
-        return _place[DType.float64](
-            frame, name, scope, zero_copy, empty, 4, owners, coalesce
-        )
-    return _place[DType.float32](
-        frame, name, scope, zero_copy, empty, 2, owners, coalesce
-    )
+    comptime for tag in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[tag]
+        comptime if D != DType.bool:
+            if dtype == DataType.of(D):
+                return _place[D](
+                    frame, name, scope, zero_copy, empty, tag, owners, coalesce
+                )
+    raise Error("Metal numeric input has unsupported physical storage")
 
 
 def single_native_span(series: Series) raises -> Bool:
     """Whether all logical chunks can share one native value/bitmap mapping."""
     if series.dtype() == DataType.BOOL:
         return len(coalesced_bool_chunks(series)) == 1
-    comptime for i in range(4):
-        comptime D = DType.int32 if i == 0 else (
-            DType.int64 if i
-            == 1 else (DType.float32 if i == 2 else DType.float64)
-        )
-        if series.dtype() == DataType.of(D):
-            var groups = coalesced_native_chunks[D](series)
-            return len(groups) == 1 and groups[0]._data.isa[Column[Scalar[D]]]()
+    comptime for i in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[i]
+        comptime if D != DType.bool:
+            if series.dtype() == DataType.of(D):
+                var groups = coalesced_native_chunks[D](series)
+                return (
+                    len(groups) == 1
+                    and groups[0]._data.isa[Column[Scalar[D]]]()
+                )
     return False
 
 

@@ -112,6 +112,7 @@ def plan_composition(
     region: LazyFrame,
     include_native: Bool = False,
     native_patterns: Bool = True,
+    validity_count_keys: List[String] = List[String](),
 ) raises -> Optional[Composition]:
     var n = len(region._plan._nodes)
     if n < 2 or region._plan._nodes[0].kind != SCAN_FRAME:
@@ -172,6 +173,16 @@ def plan_composition(
             if expression._nodes[0].op != COL or aggregate.left != 0:
                 return None
             var matched = plan_region(offered.select(total))
+            if (
+                not matched
+                and n == 2
+                and aggregate.op == COUNT
+                and expression._nodes[0].text in validity_count_keys
+            ):
+                # Grouped COUNT of a native key consumes only its validity.
+                # The narrow state tracks the count; it never reads the payload.
+                ref key = expression._nodes[0].text
+                matched = FilterSum(key.copy(), key.copy(), DataType.INT32)
             if not matched:
                 return None
             var p = matched.take()
