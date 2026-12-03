@@ -2,14 +2,21 @@
 from .group_keys import sample_key_word
 from dataframe.hash_bits import _splitmix64 as _mix
 from std.bit import next_power_of_two
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from dataframe import DataFrame, DataType
 from .distinct_plan import DistinctPlan
 from .accelerator.gpu.distinct_value import distinct_canonical
 from .ordered_plan import ordered_tag
 
 
-def cardinality_key(plan: DistinctPlan, frame: DataFrame) raises -> String:
+def cardinality_key(
+    plan: DistinctPlan,
+    frame: DataFrame,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
+) raises -> String:
     # Sampling is a cost hint. Exhausted GPU tables always retry/fallback;
     # neither a sample nor its fingerprints determine any distinct count.
     var samples = min(frame.height(), 4096)
@@ -35,6 +42,19 @@ def cardinality_key(plan: DistinctPlan, frame: DataFrame) raises -> String:
                     var integer = sample_key_word(
                         value, plan.keys.value().dtypes[key]
                     )
+                    if mappings and mappings[key][].values:
+                        ref mapping = mappings[key][]
+                        var span = mapping.span(row)
+                        var local = mapping.descriptors[span]
+                        if integer < 0 or integer >= Int64(local >> 32):
+                            raise Error(
+                                "Dictionary code exceeds its local domain"
+                            )
+                        var start = Int(UInt32(local))
+                        if start:
+                            integer = Int64(
+                                mapping.values[start - 1 + Int(integer)]
+                            )
                     bits = bitcast[DType.uint64](integer) ^ 0xA24BAED4963EE407
                 group = _mix(group ^ _mix(bits))
         for field in range(len(plan.fields)):

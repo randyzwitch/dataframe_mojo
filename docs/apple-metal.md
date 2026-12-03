@@ -16,6 +16,8 @@ print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 Metal supports fused global reductions and bounded native-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
 counts and Int32, Int64 or Float32 sums, means, minima and maxima.
+These string keys also support FIRST/LAST, ARG_MIN/ARG_MAX and exact
+N_UNIQUE on native Int32, Int64, Float32 and Bool values.
 Numeric value expressions can feed the same grouped reductions.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
@@ -37,8 +39,8 @@ Accepted expressions and predicates run within the reduction scan.
 | Values | Native numeric columns and casts, bounded arithmetic trees, unary numeric operations, zero-decimal rounding, clipping, supported division and remainder |
 | Null-aware expressions | `fill_null`, Float32 `fill_nan`, `eq_missing` and `ne_missing` |
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
-| Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups |
-| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups |
+| Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
+| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |

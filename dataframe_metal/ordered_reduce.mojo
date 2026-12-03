@@ -1,11 +1,13 @@
 """Native ordered GPU scans, bounded retries and result-sized finishing."""
 from max.gpu.host import DeviceBuffer
 from std.ffi import external_call
-from std.memory import Pointer
+from std.memory import ArcPointer, Pointer
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
 from .selection_segments import segmented_selection, execute_selection_segments
-from .ordered_plan import plan_ordered
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
+from .dictionary_numeric_metadata import pack_dictionary_maps
+from .ordered_plan import OrderedPlan, plan_ordered
 from .mixed_ordered_plan import MixedNumeric, plan_mixed_ordered
 from .mixed_ordered_metadata import pack_mixed_numeric
 from .mixed_ordered_finish import finish_mixed_ordered
@@ -59,6 +61,29 @@ def execute_ordered(
         var frame = region._plan._frames[
             region._plan._nodes[0].source_slot()
         ].copy()
+        return execute_planned_ordered(
+            region, plan, frame, frame, zero_copy, numeric=numeric
+        )
+
+
+def execute_planned_ordered[
+    translated_keys: Bool = False
+](
+    region: LazyFrame,
+    plan: OrderedPlan,
+    frame: DataFrame,
+    output_frame: DataFrame,
+    zero_copy: Bool,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
+    numeric: MixedNumeric = MixedNumeric(),
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error(
+            "Metal ordered reductions require an Apple compilation target"
+        )
+    else:
         var timings = HandoffTimings()
         if frame.height() == 0:
             var started = Int(perf_counter_ns())
@@ -66,7 +91,7 @@ def execute_ordered(
             var result = finish_mixed_ordered(
                 numeric,
                 plan,
-                frame,
+                output_frame,
                 Span(empty),
                 Span(empty),
                 Span(empty),
@@ -81,14 +106,14 @@ def execute_ordered(
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
-        if not numeric.fields and segmented_selection(plan, frame):
+        if not translated_keys and not numeric.fields and segmented_selection(plan, frame):
             return (
                 execute_selection_segments(
                     plan, frame, scope, zero_copy, timings
                 ),
                 timings^,
             )
-        if not numeric.fields and segmented_ordered_supported(region, plan):
+        if not translated_keys and not numeric.fields and segmented_ordered_supported(region, plan):
             var segmented = execute_segmented_ordered(
                 plan, frame, scope, zero_copy, timings
             )
@@ -137,7 +162,9 @@ def execute_ordered(
                             " span"
                         )
                     keys.append(mapped[0].copy())
-            var properties = sample_group_tuples(frame, plan.keys.value().names)
+            var properties = sample_group_tuples(
+                frame, plan.keys.value().names, mappings=mappings
+            )
             global_state = properties.global_state()
             capacity = max(1024, properties.capacity()) if global_state else 512
         timings.upload_ns += Int(perf_counter_ns()) - started
@@ -164,6 +191,8 @@ def execute_ordered(
                 numeric_start,
             )
             var scratch_words = numeric_start + numeric_size
+            comptime if translated_keys:
+                pack_dictionary_maps(words, mappings)
             # Small tables and global outputs stay on the fixed readback path.
             var compact = zero_copy and Bool(plan.keys) and capacity >= 8192
             if compact:
@@ -222,7 +251,7 @@ def execute_ordered(
                     block_dim=256,
                 )
                 scope.record_launches(1)
-                ctx.enqueue_function[ordered_partials](
+                ctx.enqueue_function[ordered_partials[translated_keys]](
                     inputs[0].values,
                     inputs[1].values,
                     inputs[2].values,
@@ -259,7 +288,7 @@ def execute_ordered(
                 # Partitioned winners must first be resolved across blocks.
                 for phase in range(2 if need_rank and not compact else 1):
                     if need_rank and (compact or phase == 1):
-                        ctx.enqueue_function[ordered_ranks](
+                        ctx.enqueue_function[ordered_ranks[translated_keys]](
                             inputs[0].values,
                             inputs[1].values,
                             inputs[2].values,
@@ -432,7 +461,7 @@ def execute_ordered(
                 result = finish_mixed_ordered(
                     numeric,
                     plan,
-                    frame,
+                    output_frame,
                     mapped[start : start + count],
                     mapped[values : values + count * width],
                     mapped[numeric_start : numeric_start + numeric_size],
@@ -443,7 +472,7 @@ def execute_ordered(
                 result = finish_mixed_ordered(
                     numeric,
                     plan,
-                    frame,
+                    output_frame,
                     Span(first),
                     Span(final),
                     Span(numeric_state),

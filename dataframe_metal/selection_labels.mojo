@@ -5,7 +5,7 @@ from .accelerator.gpu.numeric_view import NumericView
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.selection_labels import select_slots
-from .group_keys import GroupKeys
+from .group_keys import GroupKeys, tuple_descriptor
 from .group_layout import GROUP_CAPACITY_FAULT
 from .predicate_program import PredicateProgram
 from .value_program_metadata import predicate_words, write_predicate
@@ -39,18 +39,13 @@ def label_segments(
         meta[11] = UInt64(len(key_slots))
         for i in range(len(key_slots)):
             ref k = segment[key_slots[i]]
-            if (
-                k.tag not in [0, 1]
-                or k.bit_offset < 0
-                or k.bit_offset + k.rows > Int(UInt32.max)
-            ):
-                raise Error(
-                    "Metal segmented tuple key is not a matching native view"
-                )
-            meta[12 + i] = (
-                UInt64(k.tag)
-                | (UInt64(k.nullable) << 1)
-                | (UInt64(k.bit_offset) << 2)
+            meta[12 + i] = tuple_descriptor(
+                keys.value().dtypes[i],
+                k.tag,
+                k.nullable,
+                k.bit_offset,
+                k.value_bit_offset,
+                k.rows,
             )
         write_predicate(meta, 16, predicate, segment)
         words.extend(meta)

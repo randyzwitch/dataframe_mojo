@@ -1,7 +1,10 @@
 """Native exact distinct GPU submission and bounded resource retries."""
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
+from dataframe.storage.dictionary_domain import DictionaryCodeMap
+from .dictionary_numeric_metadata import pack_dictionary_maps
 from dataframe import DataFrame, LazyFrame
-from .distinct_plan import chunked_distinct, plan_distinct
+from .distinct_plan import DistinctPlan, chunked_distinct, plan_distinct
 from .chunked_distinct_reduce import execute_chunked_distinct
 from .distinct_segments import segmented_classes, execute_distinct_segments
 from .distinct_layout import (
@@ -44,12 +47,30 @@ def execute_distinct(
         var frame = region._plan._frames[
             region._plan._nodes[0].source_slot()
         ].copy()
+        return execute_planned_distinct(region, plan, frame, frame, zero_copy)
+
+
+def execute_planned_distinct[
+    translated_keys: Bool = False
+](
+    region: LazyFrame,
+    plan: DistinctPlan,
+    frame: DataFrame,
+    output_frame: DataFrame,
+    zero_copy: Bool,
+    mappings: List[ArcPointer[DictionaryCodeMap]] = List[
+        ArcPointer[DictionaryCodeMap]
+    ](),
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal exact distinct requires an Apple compilation target")
+    else:
         var timings = HandoffTimings()
         if frame.height() == 0:
             var started = Int(perf_counter_ns())
             var result = finish_distinct(
                 plan,
-                frame,
+                output_frame,
                 List[UInt32](),
                 List[UInt32](),
                 List[UInt32](),
@@ -64,11 +85,11 @@ def execute_distinct(
         )
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
-        if zero_copy and chunked_distinct(plan, frame):
+        if not translated_keys and zero_copy and chunked_distinct(plan, frame):
             var result = execute_chunked_distinct(frame, plan, scope, timings)
             scope.mark_success()
             return (result^, timings^)
-        if zero_copy and segmented_classes(plan, frame):
+        if not translated_keys and zero_copy and segmented_classes(plan, frame):
             var result = execute_distinct_segments(plan, frame, scope, timings)
             scope.mark_success()
             return (result^, timings^)
@@ -116,7 +137,9 @@ def execute_distinct(
                     keys.append(mapped[0].copy())
             capacity = max(
                 512,
-                sample_group_tuples(frame, plan.keys.value().names).capacity(),
+                sample_group_tuples(
+                    frame, plan.keys.value().names, mappings=mappings
+                ).capacity(),
             )
         timings.upload_ns += Int(perf_counter_ns()) - started
         var blocks = min(128, max(1, (frame.height() + 255) // 256))
@@ -136,6 +159,8 @@ def execute_distinct(
             var words = distinct_metadata(
                 plan, inputs, keys, layout, frame.height(), blocks
             )
+            comptime if translated_keys:
+                pack_dictionary_maps(words, mappings)
             var reservation = _NativeReservation(
                 scope, layout.words() * 4 + len(words) * 8
             )
@@ -175,7 +200,9 @@ def execute_distinct(
                 scope.record_launches(1)
                 comptime for mixed in range(2):
                     if Bool(mixed) == (layout.aggregate_stride != 0):
-                        ctx.enqueue_function[distinct_partials[Bool(mixed)]](
+                        ctx.enqueue_function[
+                            distinct_partials[Bool(mixed), translated_keys]
+                        ](
                             inputs[0].values,
                             inputs[1].values,
                             inputs[2].values,
@@ -286,7 +313,7 @@ def execute_distinct(
                 raise Error("Metal exact distinct kernel did not complete")
             started = Int(perf_counter_ns())
             var result = finish_distinct(
-                plan, frame, first, counts, nulls, aggregates
+                plan, output_frame, first, counts, nulls, aggregates
             )
             timings.finish_ns += Int(perf_counter_ns()) - started
             _ = (owners^, inputs^, keys^)

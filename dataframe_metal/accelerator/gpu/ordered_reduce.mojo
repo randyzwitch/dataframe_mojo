@@ -74,7 +74,9 @@ def initialize_ordered(
     scratch[unsafe_offset=row] = value
 
 
-def ordered_partials(
+def ordered_partials[
+    translated_keys: Bool = False
+](
     v0: Bytes,
     v1: Bytes,
     v2: Bytes,
@@ -132,7 +134,7 @@ def ordered_partials(
         ):
             var slot = UInt32(0)
             if metadata[unsafe_offset=11]:
-                slot = claim_tuple(
+                slot = claim_tuple[translated_keys](
                     metadata,
                     row,
                     k0,
@@ -344,7 +346,9 @@ def merge_ordered(
     scratch[unsafe_offset=target + 5] = maximum_rank
 
 
-def ordered_ranks(
+def ordered_ranks[
+    translated_keys: Bool = False
+](
     v0: Bytes,
     v1: Bytes,
     v2: Bytes,
@@ -402,7 +406,7 @@ def ordered_ranks(
         ):
             var slot = UInt32(0)
             if metadata[unsafe_offset=11]:
-                slot = claim_tuple(
+                slot = claim_tuple[translated_keys](
                     metadata,
                     row,
                     k0,

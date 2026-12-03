@@ -46,6 +46,10 @@ from .extrema_plan import plan_extrema, extrema_key
 from .extrema_reduce import execute_extrema
 from .predicate_plan import plan_predicates, predicate_key
 from .dictionary_group import plan_dictionary_group, execute_dictionary_group
+from .dictionary_selection import (
+    plan_dictionary_selection,
+    execute_dictionary_selection,
+)
 from .dictionary_numeric import (
     plan_dictionary_numeric,
     execute_dictionary_numeric,
@@ -103,6 +107,8 @@ def supports(region: LazyFrame) -> Bool:
             or Bool(plan_ordered(region))
             or Bool(plan_mixed_ordered(region))
         ):
+            return True
+        if plan_dictionary_selection(region):
             return True
         var logical = plan_logical(region)
         if logical:
@@ -200,6 +206,9 @@ def region_key(region: LazyFrame) raises -> String:
                 frame, mixed.value().ordered.keys.value().names
             ).key()
         return key^
+    var selected_dictionary = plan_dictionary_selection(region)
+    if selected_dictionary:
+        return selected_dictionary.value().identity()
     var logical = plan_logical(region)
     if logical:
         var underlying = region_key(logical.value().region)
@@ -732,6 +741,11 @@ def execute_timed(
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        var selected_dictionary = plan_dictionary_selection(region)
+        if selected_dictionary:
+            return execute_dictionary_selection(
+                region, selected_dictionary.value(), zero_copy
+            )
         var logical = plan_logical(region)
         if logical:
             var packed = plan_packed_logical(region)
