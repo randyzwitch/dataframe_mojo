@@ -54,12 +54,16 @@ def test_retained_group_uses_independent_duplicate_maps_and_first_rows() raises:
         batch.columns = frame._columns.copy()
         batch.starts = [1, 1, 1, 1]
         batch.lists = [0, 1, 1, 0]
-        batch.rows.append(
-            [UInt32(2), 1, 0, 1, 0] if i == 0 else [UInt32(2), 1, 1, 3]
-        )
-        batch.rows.append(
-            [UInt32(0), 2, 0, 2, 1] if i == 0 else [UInt32(3), 2, 2, 0]
-        )
+        if i == 0:
+            var left: List[UInt32] = [2, 1, 0, 1, 0]
+            var right: List[UInt32] = [0, 2, 0, 2, 1]
+            batch.rows.append(left^)
+            batch.rows.append(right^)
+        else:
+            var left: List[UInt32] = [2, 1, 1, 3]
+            var right: List[UInt32] = [3, 2, 2, 0]
+            batch.rows.append(left^)
+            batch.rows.append(right^)
         batch.count = len(batch.rows[0])
         batches.append(batch^)
     batches.ready = True
@@ -90,7 +94,8 @@ def test_retained_group_uses_independent_duplicate_maps_and_first_rows() raises:
     var empty_obs = ArcPointer(DeviceObservation())
     empty_obs[].begin()
     region._plan._device_observation = empty_obs
-    var zero = selection_execute(region._plan, empty).take()
+    var empty_result = selection_execute(region._plan, empty)
+    var zero = empty_result.take()
     empty_obs[].complete()
     assert_equal(empty_obs[].result_device, "host")
     assert_equal(empty_obs[].status, "no_device_work")
@@ -173,7 +178,8 @@ def test_retained_group_retry_keeps_all_logical_groups() raises:
     )
     var obs = ArcPointer(DeviceObservation())
     query._plan._device_observation = obs
-    var actual = selection_execute(query._plan, batches).take()
+    var outcome = selection_execute(query._plan, batches)
+    var actual = outcome.take()
     assert_equal(actual.height(), N)
     assert_equal(obs[].completed_launches.load(), 2)
     for row in range(N):
@@ -210,7 +216,8 @@ def test_retained_group_constant_keys_do_not_expand_storage() raises:
         .group_by(["k", "j"], maintain_order=True)
         .agg([col("v").sum().alias("total"), col("v").count().alias("present")])
     )
-    var actual = selection_execute(query._plan, batches).take()
+    var outcome = selection_execute(query._plan, batches)
+    var actual = outcome.take()
     assert_equal(actual.height(), 1)
     assert_equal(actual.item(0, "k").int32(), Int32(17))
     assert_true(actual.item(0, "j").is_null())
@@ -250,7 +257,8 @@ def test_retained_group_constant_map_does_not_consume_budget() raises:
     region._plan._device_memory_limit = 2 * page + 1024 * 16 * 4 + 512
     var obs = ArcPointer(DeviceObservation())
     region._plan._device_observation = obs
-    var result = selection_execute(region._plan, batches).take()
+    var outcome = selection_execute(region._plan, batches)
+    var result = outcome.take()
     assert_equal(result.height(), 1)
     assert_equal(result.item(0, "k").int32(), Int32(3))
     assert_equal(result.item(0, "total").int32(), Int32(3 * N))
