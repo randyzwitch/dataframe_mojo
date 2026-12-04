@@ -220,7 +220,11 @@ def test_metal_stable_topk_retains_winners_across_workgroup_tiles() raises:
     var query = frame.lazy().sort(["k"], maintain_order=True).head(k)
     var cpu = query.collect(engine="cpu")
     var expected: List[Int32] = [
-        Int32(second), Int32(n - 1), 37, 13 * 1024, Int32(second + 1)
+        Int32(second),
+        Int32(n - 1),
+        37,
+        13 * 1024,
+        Int32(second + 1),
     ]
     for i in range(2, k - 3):
         expected.append(Int32(second + i))
