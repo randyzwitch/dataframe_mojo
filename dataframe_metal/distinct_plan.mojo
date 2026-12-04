@@ -175,16 +175,26 @@ def chunked_distinct(plan: DistinctPlan, frame: DataFrame) raises -> Bool:
 
     if (
         frame.height() == 0
-        or not plan.keys
-        or len(plan.keys.value().dtypes) != 1
-        or plan.keys.value().dtypes[0] != DataType.INT32
         or len(plan.fields) != 1
         or len(plan.sums) > 1
         or plan.predicate.clauses
     ):
         return False
-    var key = frame.column(plan.keys.value().names[0])
     var value = frame.column(plan.fields[0].column)
+    if not plan.keys:
+        return (
+            plan.fields[0].dtype == DataType.FLOAT64
+            and not plan.sums
+            and not plan.needs_rows
+            and value.is_chunked()
+            and not single_native_span(value)
+        )
+    if (
+        len(plan.keys.value().dtypes) != 1
+        or plan.keys.value().dtypes[0] != DataType.INT32
+    ):
+        return False
+    var key = frame.column(plan.keys.value().names[0])
     if plan.sums:
         var summed = frame.column(plan.sums[0].column)
         if summed.is_chunked() and not single_native_span(summed):

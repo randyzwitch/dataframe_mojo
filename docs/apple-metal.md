@@ -13,13 +13,24 @@ var placed = plan.collect()  # engine="auto": by measured cost, see below
 print(plan.explain(accelerator=MetalRuntime()))  # HANDOFF metal: ...
 ```
 
-Metal supports fused global reductions and bounded integer-key grouped
+Metal supports fused global reductions and bounded native-key grouped
 reductions. With one or two dictionary-backed string keys, it supports
 counts and Int32, Int64 or Float32 sums, means, minima and maxima.
+These string keys also support FIRST/LAST, ARG_MIN/ARG_MAX and exact
+N_UNIQUE on native Int32, Int64, Float32, Float64 and Bool values.
 Numeric value expressions can feed the same grouped reductions.
 Numeric value programs read Int32, Int64 and Float32 inputs. Direct
 grouped means also read Float64 columns. Boolean, ordered and distinct
-reductions read packed Bool columns.
+reductions read packed Bool columns. Float64 value columns support native
+MIN, MAX, FIRST, LAST, ARG_MIN, ARG_MAX and N_UNIQUE globally and within
+supported groups. These operators read binary64 payloads as integer words.
+FIRST and LAST preserve the selected bits. MIN and MAX prefer numeric
+values to NaNs, keep the first signed zero on a tie, and return a valid
+NaN for an all-NaN group. ARG_MIN and ARG_MAX use the first matching
+group-relative position. N_UNIQUE counts all NaNs as one class and both
+signed zeros as one class. A null participates according to the expression's
+null policy. Independently allocated chunks retain their native values
+and validity offsets during these scans.
 Accepted expressions and predicates run within the reduction scan.
 
 | Area | Accepted regions |
@@ -28,11 +39,11 @@ Accepted expressions and predicates run within the reduction scan.
 | Values | Native numeric columns and casts, bounded arithmetic trees, unary numeric operations, zero-decimal rounding, clipping, supported division and remainder |
 | Null-aware expressions | `fill_null`, Float32 `fill_nan`, `eq_missing` and `ne_missing` |
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
-| Exact distinct counts | Native N_UNIQUE globally or within bounded integer-key groups |
-| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded integer-key groups |
+| Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
+| Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
-| Grouping | Up to four native Int32/Int64 keys, at most 65,536 groups including null tuples |
+| Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
@@ -557,7 +568,12 @@ at commit `d51540d4` (`dataframe_metal/`) for reference.
 Building is unchanged. Metal is the default provider (`-I .`); on Linux
 `installed()` is False. `-I providers/cpu -I .` compiles no GPU code.
 `DATAFRAME_ACCEL_DEVICE` and `DATAFRAME_ACCEL_MEMORY_LIMIT` still configure
-the default runtime.
+the default runtime. The byte limit bounds tracked Metal reservations during
+a collect, including automatically placed regions. An explicit
+`MetalRuntime(memory_limit_bytes=n)` supplies the limit for that execution.
+The default is unlimited. Some device allocations fall outside reservation
+accounting, including partial-result buffers for arithmetic sums and
+multi-column reductions.
 
 ## Design
 
@@ -737,7 +753,7 @@ Grouped and unsupported predicate shapes retain the general fused scan.
 
 Global `len`, `null_count` on native values, and Bool `count` use the same
 state. They can share a projection with supported numeric aggregates and
-bounded integer-key grouping. Existing grouped LEN retains its original route.
+bounded native tuple grouping. Existing grouped LEN retains its original route.
 The existing limits of four distinct aggregate values and nine native input
 bindings apply after lowering; shared Boolean state consumes one value and
 row counts consume one more. The host only finishes result rows, with no input
@@ -821,10 +837,11 @@ before automatic execution selects Metal.
 
 ### Bounded grouped reductions
 
-Up to four native Int32/Int64 keys can group the same numeric aggregate
+Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
 values, including CASE, membership conditions and bounded arithmetic trees.
-Arbitrary signed values and independent nulls are supported in each key.
-A tuple's null pattern participates in equality; null payload bytes do not.
+Each key has independent validity. Nulls compare equal in the same tuple position.
+Floating keys group all NaN encodings together and treat both signs of zero as equal.
+The result preserves the sign of the first qualifying zero. A NaN key is emitted as a positive quiet NaN with zero payload in the original floating-point width.
 The limit is 65,536 actual groups. Group existence and row counts include
 rows whose aggregate values are null. LEN outputs use the existing row
 counter, without consuming an aggregate value or an input binding. Four
@@ -847,9 +864,16 @@ winning high word. This reconstructs a value present in the group even when
 the maximum high and low words occur in different rows. Counts, sums and
 Int32 extrema in the same projection finish in the first pass.
 
-Metal can group by one or two Parquet string columns that retain dictionary
-codes. Each chunk must carry
-direct codes into a fixed dictionary with unique labels. When independent
+For ordered and distinct reductions, independently allocated dictionary keys
+and native values keep their own code, value and validity buffers. A GPU pass
+assigns each row a predicate-qualified group slot in four bytes of device
+scratch. Each local code table is packed once for that pass. Sliced windows
+refer to it with their own validity offsets, and duplicate labels in fixed
+dictionaries share a group. Finishing gathers the original string labels at
+the winning groups’ first rows.
+
+Metal can also group numeric sums and counts by one or two Parquet string
+columns that retain direct codes into a fixed dictionary with unique labels. When independent
 Parquet files assign different codes to the same label, Metal groups their
 chunks in a common domain of fewer than 65,536 labels per key. The scan
 reads the original code and validity buffers and translates valid codes
@@ -955,7 +979,7 @@ identity for Float64 inputs and requires measured costs for automatic placement.
 ### Native casts inside aggregate values
 
 Explicit casts between Int32, Int64 and Float32 can share the existing
-aggregate scan, including bounded arithmetic trees and integer-key grouping.
+aggregate scan, including bounded arithmetic trees and native tuple grouping.
 For example, `(col("quantity").cast(DataType.FLOAT32) * col("price")).sum()`
 reads the original integer and Float32 buffers without a cast result column.
 Arithmetic operands must have matching types after casting, as the CPU API
@@ -1039,39 +1063,49 @@ own build- and layout-matched calibration keys; unmeasured shapes remain on CPU.
 ### Native ordered reductions
 
 `first`, `last`, `arg_min` and `arg_max` accept native Int32, Int64,
-Float32 and Bool columns, globally or with the existing integer tuple keys
-and fused filters. FIRST/LAST preserve the source dtype and payload;
+Float32, Float64 and Bool columns, globally or within groups, with fused
+filters. A projection with a Float64 ordered input can also select MIN and
+MAX values. FIRST/LAST preserve the source dtype and payload.
 `ignore_nulls=True` skips null values. ARG_MIN/MAX ignore null values,
 return nullable UInt32 positions and select the first tie. Numbers precede
-NaNs for extrema; an all-NaN input selects the first NaN. Signed zeros tie.
+NaNs for extrema. On all-NaN input, ARG_MIN/MAX select the first NaN.
+Signed zeros tie.
 
 Positions refer to the selected rows within each group, after filtering.
 An explicit `drop_nulls().arg_min()` or `drop_nulls().arg_max()` also removes
 null positions. Empty global FIRST/LAST and ARG_MIN/MAX results are null.
 FIRST/LAST return the chosen value without numeric conversion, preserving
-Float32 NaN payloads, signed zeros and subnormals, and full-width Int64 values.
+Float32 and Float64 NaN payloads, signed zeros and subnormals, and full-width
+Int64 values.
 
 One scan shares up to four distinct `(column, drop_nulls)` states across the
-ordered outputs. Inputs can have nullable, sliced or chunked native storage;
-Bool values remain bit-packed. Grouping uses up to four Int32/Int64 keys and
-at most 65,536 groups. Expressions other than a native column with optional
-DROP_NULLS, and projections mixing these with other aggregate families, use
-CPU execution. Automatic placement requires matching measurements for
-`ordered_reductions:v1:` keys.
+ordered outputs. Inputs can have nullable, sliced or chunked native storage.
+Bool values remain bit-packed. Grouping accepts up to four Bool, Int32,
+Int64, UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
+string keys, with at most 65,536 groups.
+
+FIRST/LAST and ARG_MIN/MAX on native columns with optional DROP_NULLS can
+share a filtered scan with SUM, COUNT and MEAN on up to four direct Int32,
+Int64 or Float32 columns. COUNT also accepts Bool within that four-column
+limit. The mixed scan binds at most nine distinct input columns across the
+ordered values, numeric values and predicates. Automatic placement requires
+matching measurements for the projection's `ordered_reductions:v1:` or
+`mixed_ordered_numeric:v1:` key.
 
 ### Exact distinct counts
 
-`n_unique()` accepts native Int32, Int64, Float32 and Bool columns, globally
-or with the existing integer tuple keys and fused filters. Results are
-non-null Int64 counts. The default counts null as one distinct value;
-`ignore_nulls=True` and `drop_nulls().n_unique()` exclude it. All Float32 NaNs
-share one class and both signed zeros share one class. Int64 keys retain
-all their bits. An empty global input returns zero.
+`n_unique()` accepts native Int32, Int64, Float32, Float64 and Bool columns,
+globally or with the same native tuple or dictionary-backed string keys as
+ordered reductions. It supports fused filters. Results are
+non-null Int64 counts. The default counts null as one distinct value.
+`ignore_nulls=True` and `drop_nulls().n_unique()` exclude it. Float32 and
+Float64 each count all NaNs as one class and both signed zeros as one class.
+Int64 keys retain all their bits. An empty global input returns zero.
 
 Up to four distinct-count input columns share one scan. Different null modes on the same
 column share the exact hash state. The GPU stores original-row tickets and
-compares native values and tuple keys on collisions. It does not convert
-input payloads, construct a per-row group-ID array or estimate the result.
+compares native values on collisions. Segmented scans can use per-row group
+labels to combine distinct values across chunk boundaries.
 The host finishes only result rows.
 
 GPU resources are bounded to 65,536 groups and 1,048,576 distinct

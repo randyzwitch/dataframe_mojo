@@ -188,3 +188,88 @@ def test_metal_ordered_segments_preserve_ties_nulls_and_local_ranks() raises:
         by_key._plan._device_observation = key_observed
         assert_true(execute_ordered(by_key)[0].equals(key_cpu))
         assert_equal(key_observed[].completed_launches.load(), Int64(9))
+
+
+# requires: metal
+def test_fragmented_wide_key_narrow_ordered_and_distinct_keep_native_inputs() raises:
+    from .test_metal_float64_selection import _chunks
+    from dataframe_metal.distinct_reduce import execute_distinct
+    from dataframe_metal.handoff import region_key
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var hi = UInt64(1) << 63
+    var all_valid = List[Bool](length=10, fill=True)
+    var frame = DataFrame(
+        [
+            _chunks[DType.uint64](
+                "k",
+                [hi, 1, hi, 1, hi, 1, 0, 0, hi, 1],
+                [True, True, True, True, True, True, False, False, True, True],
+                4,
+            ),
+            _chunks[DType.int32](
+                "v",
+                [99, 0, 4, 0, -1, 4, 0, 2, -1, 4],
+                [True, False, True, True, True, True, False, True, True, True],
+                3,
+            ),
+            _chunks[DType.int32](
+                "keep", [0, 1, 1, 1, 1, 1, 1, 1, 1, 1], all_valid, 7
+            ),
+        ]
+    )
+    var grouped = (
+        frame.lazy().filter(col("keep") > 0).group_by("k", maintain_order=True)
+    )
+    var v = col("v")
+    for distinct in [False, True]:
+        var outputs = List[Expr]()
+        var columns = List[Series]()
+        columns.append(
+            Series("k", Column[UInt64]([1, hi, 0], [True, True, False]))
+        )
+        if distinct:
+            outputs.extend(
+                [
+                    v.n_unique().alias("all"),
+                    v.n_unique(ignore_nulls=True).alias("non_null"),
+                ]
+            )
+            columns.append(Series("all", Column[Int64]([3, 2, 2])))
+            columns.append(Series("non_null", Column[Int64]([2, 2, 1])))
+        else:
+            outputs.extend(
+                [
+                    v.first().alias("first"),
+                    v.last().alias("last"),
+                    v.arg_max().alias("rank"),
+                    v.drop_nulls().arg_max().alias("valid_rank"),
+                ]
+            )
+            columns.append(
+                Series("first", Column[Int32]([0, 4, 0], [False, True, False]))
+            )
+            columns.append(Series("last", Column[Int32]([4, -1, 2])))
+            columns.append(Series("rank", Column[UInt32]([2, 0, 1])))
+            columns.append(Series("valid_rank", Column[UInt32]([1, 0, 0])))
+        var q = grouped.agg(outputs)
+        var expected = DataFrame(columns^)
+        assert_true(q.collect(engine="cpu").equals(expected))
+        assert_true(
+            region_key(q).endswith(
+                ":segmented_classes:v1" if distinct else ":segmented_selection:v1"
+            )
+        )
+        for mapped in [True, False]:
+            var observed = ArcPointer(DeviceObservation())
+            q._plan._device_observation = observed
+            var actual = execute_distinct(
+                q, mapped
+            ) if distinct else execute_ordered(q, mapped)
+            assert_true(actual[0].equals(expected))
+            assert_true(observed[].completed_launches.load() > 0)
+            assert_equal(
+                observed[].launches.load(), observed[].completed_launches.load()
+            )
+            assert_equal(observed[].upload_bytes.load() == 0, mapped)

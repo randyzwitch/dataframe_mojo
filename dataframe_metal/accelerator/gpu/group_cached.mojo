@@ -4,7 +4,7 @@ from std.atomic import Atomic
 from max.gpu import global_idx, block_idx, thread_idx
 from .multi_reduce import Bytes
 from .compound_predicate import predicate_matches
-from .group_tuple_hash import tuple_equal, claim_tuple
+from .group_tuple_hash import tuple_equal, claim_general_tuple
 from .group_hash import NO_GROUP
 from .group_state import (
     GROUP_COUNT,
@@ -129,6 +129,7 @@ def cached_grouped_partials[
     simple_cases: Bool = False,
     global_state: Bool = True,
     value_types: Int = 7,
+    windowed: Bool = False,
 ](
     v0: Bytes,
     v1: Bytes,
@@ -174,7 +175,10 @@ def cached_grouped_partials[
     var min_cache = TicketCache()
     var max_cache = TicketCache()
     var row = global_idx.x
-    while row < Int(metadata[unsafe_offset=0]):
+    var row_word = metadata[unsafe_offset=0]
+    var base = UInt32(row_word >> 32) - 1 if windowed else UInt32(0)
+    var rows = Int(UInt32(row_word)) if windowed else Int(row_word)
+    while row < rows:
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
             return
         if predicate_matches(
@@ -216,9 +220,13 @@ def cached_grouped_partials[
             var slot = cached_slot
             if not same:
                 flush_rows[global_state](
-                    cached_slot, cached_rows, cached_first, layout, scratch
+                    cached_slot,
+                    cached_rows,
+                    base + cached_first,
+                    layout,
+                    scratch,
                 )
-                slot = claim_tuple(
+                slot = claim_general_tuple[windowed=windowed](
                     metadata,
                     row,
                     k0,
@@ -231,6 +239,8 @@ def cached_grouped_partials[
                     kb3,
                     table,
                     scratch,
+                    layout.words(),
+                    base,
                 )
                 if slot == NO_GROUP:
                     return
@@ -394,7 +404,7 @@ def cached_grouped_partials[
                                     )
         row += Int(metadata[unsafe_offset=1])
     flush_rows[global_state](
-        cached_slot, cached_rows, cached_first, layout, scratch
+        cached_slot, cached_rows, base + cached_first, layout, scratch
     )
     if thread_idx.x == 0:
         _ = Atomic[UInt32].fetch_add(scratch.unsafe_offset(2), UInt32(1))

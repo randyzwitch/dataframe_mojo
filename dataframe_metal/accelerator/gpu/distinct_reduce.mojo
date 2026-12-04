@@ -68,7 +68,9 @@ def initialize_distinct(
 
 
 @always_inline
-def insert_distinct(
+def insert_distinct[
+    translated_keys: Bool = False
+](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     scratch: Pointer[UInt32, MutUntrackedOrigin],
     field: Int,
@@ -137,9 +139,9 @@ def insert_distinct(
         var old = ordered_bits(values, tag, previous) if old_valid else UInt64(
             0
         )
-        if distinct_same(raw, valid, old, old_valid, tag) and tuple_equal(
-            metadata, row, previous, k0, k1, k2, k3, kb0, kb1, kb2, kb3
-        ):
+        if distinct_same(raw, valid, old, old_valid, tag) and tuple_equal[
+            translated_keys
+        ](metadata, row, previous, k0, k1, k2, k3, kb0, kb1, kb2, kb3):
             return
         slot = (slot + 1) & UInt32(layout.unique_capacity - 1)
         probes += 1
@@ -147,7 +149,7 @@ def insert_distinct(
 
 
 def distinct_partials[
-    mixed: Bool
+    mixed: Bool, translated_keys: Bool = False
 ](
     v0: Bytes,
     v1: Bytes,
@@ -209,7 +211,7 @@ def distinct_partials[
             var group = UInt32(0)
             var hash = UInt32(0x9E3779B9)
             if metadata[unsafe_offset=11]:
-                group = claim_tuple(
+                group = claim_tuple[translated_keys](
                     metadata,
                     row,
                     k0,
@@ -223,7 +225,7 @@ def distinct_partials[
                     scratch.unsafe_offset(layout.table_offset()),
                     scratch,
                 )
-                hash = tuple_hash(
+                hash = tuple_hash[translated_keys](
                     metadata, row, k0, k1, k2, k3, kb0, kb1, kb2, kb3
                 )
             if group != NO_GROUP:
@@ -268,7 +270,7 @@ def distinct_partials[
                 for field in range(layout.fields):
                     var at = 16 + field * 2
                     var input = Int(metadata[unsafe_offset=at])
-                    insert_distinct(
+                    insert_distinct[translated_keys](
                         metadata,
                         scratch,
                         field,

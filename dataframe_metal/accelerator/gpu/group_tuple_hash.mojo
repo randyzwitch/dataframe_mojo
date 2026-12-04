@@ -1,6 +1,7 @@
 """Collision-checked native tuple hashing with immutable original-row tickets."""
 from std.atomic import Atomic
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
+from ...group_key_format import EXTENDED_KEY, float_key_word
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
 from .group_hash import _key_hash, NO_GROUP
@@ -44,6 +45,31 @@ def _tuple_value[
     row: Int,
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
 ) -> Int64:
+    # Dictionary keys are always Int32 codes; their upper 30 bits form
+    # an unrestricted table pointer, even when the highest bit is set.
+    comptime if not translated:
+        if descriptor & EXTENDED_KEY:
+            var tag = UInt32((descriptor >> 34) & 15)
+            if tag == 2:
+                var bits = values.unsafe_bitcast[UInt32]()[unsafe_offset=row]
+                return Int64(float_key_word[32](UInt64(bits)))
+            if tag == 3:
+                return Int64(
+                    _valid(values, UInt32((descriptor >> 38) & 7), row)
+                )
+            if tag == 4:
+                var bits = values.unsafe_bitcast[UInt64]()[unsafe_offset=row]
+                return bitcast[DType.int64](float_key_word[64](bits))
+            if tag == 5:
+                return Int64(values[unsafe_offset=row])
+            if tag == 6:
+                return Int64(values.unsafe_bitcast[UInt16]()[unsafe_offset=row])
+            if tag == 7:
+                return Int64(values.unsafe_bitcast[UInt32]()[unsafe_offset=row])
+            if tag == 8:
+                return values.unsafe_bitcast[Int64]()[unsafe_offset=row]
+            var bits = values.unsafe_bitcast[UInt16]()[unsafe_offset=row]
+            return Int64(float_key_word[16](UInt64(bits)))
     var value = read_integer(values, UInt32(descriptor & 1), row)
     comptime if translated:
         var table = Int(descriptor >> 34)
@@ -196,3 +222,145 @@ def claim_tuple[
         probes += 1
     atomic_or(control.unsafe_offset(1), GROUP_CAPACITY_FAULT)
     return NO_GROUP
+
+
+@always_inline
+def claim_window_tuple[
+    translated_keys: Bool
+](
+    meta: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    records: Pointer[UInt32, MutUntrackedOrigin],
+    control: Pointer[UInt32, MutUntrackedOrigin],
+    base: UInt32,
+    capacity: UInt32,
+    row: Int,
+    k0: Bytes,
+    k1: Bytes,
+    k2: Bytes,
+    k3: Bytes,
+    b0: Bytes,
+    b1: Bytes,
+    b2: Bytes,
+    b3: Bytes,
+) -> UInt32:
+    var keys = Int(meta[unsafe_offset=11])
+    if not keys:
+        return 0
+    var slot = tuple_hash[translated_keys](
+        meta, row, k0, k1, k2, k3, b0, b1, b2, b3
+    ) & (capacity - 1)
+    for _ in range(Int(capacity)):
+        if Atomic[UInt32].load(control.unsafe_offset(1)):
+            return NO_GROUP
+        var record = records.unsafe_offset(Int(slot) * (2 + 2 * keys))
+        var owner = Atomic[UInt32].load(record)
+        while owner == 0:
+            if Atomic[UInt32].compare_exchange[weak=True](
+                record, owner, base + UInt32(row) + 1
+            ):
+                if Atomic[UInt32].fetch_add(control, UInt32(1)) >= UInt32(
+                    meta[unsafe_offset=4]
+                ):
+                    atomic_or(control.unsafe_offset(1), GROUP_CAPACITY_FAULT)
+                    return NO_GROUP
+                var valid = UInt32(0)
+                for field in range(keys):
+                    var desc = meta[unsafe_offset=12 + field]
+                    if _key_valid(
+                        _key_buffer(field, b0, b1, b2, b3), desc, row
+                    ):
+                        valid |= UInt32(1) << UInt32(field)
+                        var raw = bitcast[DType.uint64](
+                            _tuple_value[translated_keys](
+                                _key_buffer(field, k0, k1, k2, k3),
+                                desc,
+                                row,
+                                meta,
+                            )
+                        )
+                        record[unsafe_offset=2 + 2 * field] = UInt32(raw)
+                        record[unsafe_offset=3 + 2 * field] = UInt32(raw >> 32)
+                record[unsafe_offset=1] = valid
+                return slot
+        # Current-dispatch publishers may still be filling the record.
+        # Compare immutable native rows until the next ordered dispatch.
+        if owner - 1 >= base:
+            if tuple_equal[translated_keys](
+                meta, row, Int(owner - 1 - base), k0, k1, k2, k3, b0, b1, b2, b3
+            ):
+                return slot
+        else:
+            var equal = True
+            for field in range(keys):
+                var desc = meta[unsafe_offset=12 + field]
+                var valid = _key_valid(
+                    _key_buffer(field, b0, b1, b2, b3), desc, row
+                )
+                if valid != Bool(
+                    record[unsafe_offset=1] & (UInt32(1) << UInt32(field))
+                ):
+                    equal = False
+                    break
+                if valid:
+                    var raw = bitcast[DType.uint64](
+                        _tuple_value[translated_keys](
+                            _key_buffer(field, k0, k1, k2, k3), desc, row, meta
+                        )
+                    )
+                    if (
+                        UInt32(raw) != record[unsafe_offset=2 + 2 * field]
+                        or UInt32(raw >> 32)
+                        != record[unsafe_offset=3 + 2 * field]
+                    ):
+                        equal = False
+                        break
+            if equal:
+                return slot
+        slot = (slot + 1) & (capacity - 1)
+    atomic_or(control.unsafe_offset(1), GROUP_CAPACITY_FAULT)
+    return NO_GROUP
+
+
+@always_inline
+def claim_general_tuple[
+    translated: Bool = False, windowed: Bool = False
+](
+    metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    row: Int,
+    k0: Bytes,
+    k1: Bytes,
+    k2: Bytes,
+    k3: Bytes,
+    b0: Bytes,
+    b1: Bytes,
+    b2: Bytes,
+    b3: Bytes,
+    table: Pointer[UInt32, MutUntrackedOrigin],
+    control: Pointer[UInt32, MutUntrackedOrigin],
+    record_offset: Int,
+    window_base: UInt32,
+) -> UInt32:
+    # A segmented scan can encounter a winner from an earlier native
+    # window. Its canonical words remain available after that dispatch.
+    comptime if windowed:
+        comptime assert not translated
+        return claim_window_tuple[False](
+            metadata,
+            control.unsafe_offset(record_offset),
+            control,
+            window_base,
+            UInt32(metadata[unsafe_offset=3]),
+            row,
+            k0,
+            k1,
+            k2,
+            k3,
+            b0,
+            b1,
+            b2,
+            b3,
+        )
+    else:
+        return claim_tuple[translated](
+            metadata, row, k0, k1, k2, k3, b0, b1, b2, b3, table, control
+        )

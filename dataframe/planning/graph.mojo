@@ -1490,6 +1490,8 @@ def plan_subplan(self: QueryContext, root: Int) -> QueryContext:
     )
     sub._report = self._report
     sub._report_node_base = self._report_node_base
+    sub._device_memory_limit = self._device_memory_limit
+    sub._default_device_memory_limit = self._default_device_memory_limit
     sub._device_observation = self._device_observation
     sub._accelerator_settings = self._accelerator_settings.copy()
     sub._handoff = self._handoff

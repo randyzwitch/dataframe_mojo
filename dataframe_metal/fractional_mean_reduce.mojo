@@ -260,7 +260,9 @@ def execute_fractional_means(
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var timings = HandoffTimings()
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
     var result = scan_fractional_means(frame, plan, scope, zero_copy, timings)

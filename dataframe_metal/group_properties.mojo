@@ -10,6 +10,7 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 
 from std.memory import ArcPointer
 from .dictionary_domain import DictionaryCodeMap
+from .group_keys import sample_key_word
 
 
 def group_properties(region: LazyFrame, key: String) raises -> String:
@@ -34,10 +35,7 @@ def group_properties(region: LazyFrame, key: String) raises -> String:
         if item.is_null():
             nulls += 1
         else:
-            var value = (
-                Int64(item.int32()) if source.dtype()
-                == DataType.INT32 else item.int64()
-            )
+            var value = sample_key_word(item, source.dtype())
             if value in counts:
                 counts[value] += 1
             else:
@@ -161,6 +159,31 @@ def _extend_sample[
     return len(seen)
 
 
+def _extend_native_sample(
+    source: Series,
+    positions: List[Int],
+    mut codes: List[Int],
+    mut nulls: List[Bool],
+) raises -> Int:
+    var seen = Dict[Tuple[Int, Int64], Int]()
+    for i in range(len(positions)):
+        var item = source.get(positions[i])
+        var prefix = codes[i]
+        var word = Int64(0)
+        if item.is_null():
+            nulls[i] = True
+            prefix = ~prefix
+        else:
+            word = sample_key_word(item, source.dtype())
+        var key = (prefix, word)
+        var code = seen.get(key, -1)
+        if code < 0:
+            code = len(seen)
+            seen[key] = code
+        codes[i] = code
+    return len(seen)
+
+
 def sample_group_tuples(
     frame: DataFrame,
     keys: List[String],
@@ -245,7 +268,9 @@ def sample_group_tuples(
                     column, positions, codes, has_null
                 )
             else:
-                raise Error("Grouped Metal samples require integer keys")
+                distinct = _extend_native_sample(
+                    column, positions, codes, has_null
+                )
     var counts = List[Int](length=domain if domain else distinct, fill=0)
     var hottest = 0
     var nulls = 0
@@ -281,9 +306,9 @@ def sample_group_stride_reuse(
             var b = column.get(row + stride)
             if a.is_null() or b.is_null():
                 same = same and a.is_null() == b.is_null()
-            elif column.dtype() == DataType.INT32:
-                same = same and a.int32() == b.int32()
             else:
-                same = same and a.int64() == b.int64()
+                same = same and sample_key_word(
+                    a, column.dtype()
+                ) == sample_key_word(b, column.dtype())
         repeated += Int(same)
     return repeated >= 96

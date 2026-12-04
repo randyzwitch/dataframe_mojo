@@ -330,35 +330,21 @@ def execute_planned_grouped(
             timings^,
         )
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     var started = Int(perf_counter_ns())
     _ = scope.context()
     timings.context_ns = Int(perf_counter_ns()) - started
-    var partials: NumericGroupPartials
-    var blocks = min(128, max(1, (frame.height() + 255) // 256))
-    if native_numeric_layout(region, plan, frame):
-        partials = scan_chunked_numeric(plan, frame, scope, zero_copy, timings)
-    else:
-        var host: GroupedPartials
-        if sample_group_stride_reuse(frame, plan.keys.names, blocks * 256):
-            host = general_partials(
-                plan, frame, scope, zero_copy, timings, cached=True
-            )
-        elif len(plan.keys.names) == 1 and not needs_general_values(
-            plan.selected.bundle
-        ):
-            try:
-                host = _dispatch_grouped(plan, frame, scope, zero_copy, timings)
-            except error:
-                if String(error) != GROUP_CAPACITY_RETRY:
-                    raise error^
-                host = general_partials(
-                    plan, frame, scope, zero_copy, timings, force_global=True
-                )
-        else:
-            host = general_partials(plan, frame, scope, zero_copy, timings)
-        partials = NumericGroupPartials(host^)
+    var partials = _scan_grouped_numeric_partials(
+        plan,
+        frame,
+        scope,
+        zero_copy,
+        timings,
+        Bool(native_numeric_layout(region, plan, frame)),
+    )
     started = Int(perf_counter_ns())
     var result: DataFrame
     try:
@@ -381,6 +367,41 @@ def execute_planned_grouped(
     return (result^, timings^)
 
 
+def _scan_grouped_numeric_partials(
+    plan: GroupedComposition,
+    frame: DataFrame,
+    scope: Scope,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+    native_layout: Bool,
+) raises -> NumericGroupPartials:
+    var partials: NumericGroupPartials
+    var blocks = min(128, max(1, (frame.height() + 255) // 256))
+    if native_layout:
+        partials = scan_chunked_numeric(plan, frame, scope, zero_copy, timings)
+    else:
+        var host: GroupedPartials
+        if sample_group_stride_reuse(frame, plan.keys.names, blocks * 256):
+            host = general_partials(
+                plan, frame, scope, zero_copy, timings, cached=True
+            )
+        elif len(plan.keys.names) == 1 and not needs_general_values(
+            plan.selected.bundle
+        ):
+            try:
+                host = _dispatch_grouped(plan, frame, scope, zero_copy, timings)
+            except error:
+                if String(error) != GROUP_CAPACITY_RETRY:
+                    raise error^
+                host = general_partials(
+                    plan, frame, scope, zero_copy, timings, force_global=True
+                )
+        else:
+            host = general_partials(plan, frame, scope, zero_copy, timings)
+        partials = NumericGroupPartials(host^)
+    return partials^
+
+
 def _dispatch_grouped(
     plan: GroupedComposition,
     frame: DataFrame,
@@ -390,6 +411,7 @@ def _dispatch_grouped(
 ) raises -> GroupedPartials:
     if (
         len(plan.keys.names) != 1
+        or plan.key_dtype not in [DataType.INT32, DataType.INT64]
         or needs_general_values(plan.selected.bundle)
         or sample_group_tuples(frame, plan.keys.names).global_state()
     ):

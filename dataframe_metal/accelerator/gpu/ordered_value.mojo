@@ -6,9 +6,27 @@ from .multi_reduce import Bytes
 
 
 @always_inline
+def ordered_wide(tag: UInt32) -> Bool:
+    # Booleans use tag 3 plus their packed value offset in bits 2..4.
+    return tag == 1 or tag == 4
+
+
+@always_inline
+def float64_extreme_code(raw: UInt64, minimum: Bool) -> UInt64:
+    """Greater unsigned code wins. All NaNs tie below every number."""
+    var magnitude = raw & UInt64(0x7FFF_FFFF_FFFF_FFFF)
+    if magnitude > UInt64(0x7FF0_0000_0000_0000):
+        return 0
+    var bits = UInt64(0) if magnitude == 0 else raw
+    var sign = UInt64(1) << 63
+    var ordered = ~bits if bits & sign else bits ^ sign
+    return ~ordered if minimum else ordered
+
+
+@always_inline
 def ordered_bits(values: Bytes, tag: UInt32, row: Int) -> UInt64:
     var kind = tag & 3
-    if kind == 1:
+    if ordered_wide(tag):
         return values.unsafe_bitcast[UInt64]()[unsafe_offset=row]
     if kind == 3:
         var bit = row + Int((tag >> 2) & 7)
@@ -26,6 +44,10 @@ def ordered_better(
     minimum: Bool,
 ) -> Bool:
     """NaNs lose to numbers; numeric ties, all NaNs and signed zero use first row."""
+    if tag == 4:
+        var a = float64_extreme_code(candidate, minimum)
+        var b = float64_extreme_code(previous, minimum)
+        return candidate_row < previous_row if a == b else a > b
     var kind = tag & 3
     if kind == 2:
         var a = UInt32(candidate)

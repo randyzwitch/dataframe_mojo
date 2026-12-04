@@ -1,4 +1,5 @@
 """Checked native-view descriptors for ordered scans and tuple grouping."""
+from .group_keys import tuple_descriptor
 from dataframe import DataType
 from .ordered_plan import OrderedPlan, ordered_tag
 from .group_layout import GroupLayout
@@ -45,12 +46,15 @@ def ordered_metadata(
     words[11] = UInt64(len(keys))
     for i in range(len(keys)):
         ref key = keys[i]
-        if key.rows != rows or key.tag not in [0, 1] or key.bit_offset < 0:
-            raise Error("Metal ordered tuple key is not a native integer view")
-        words[12 + i] = (
-            UInt64(key.tag)
-            | (UInt64(key.nullable) << 1)
-            | (UInt64(key.bit_offset) << 2)
+        if key.rows != rows:
+            raise Error("Metal tuple key length differs from its inputs")
+        words[12 + i] = tuple_descriptor(
+            plan.keys.value().dtypes[i],
+            key.tag,
+            key.nullable,
+            key.bit_offset,
+            key.value_bit_offset,
+            key.rows,
         )
     for field in range(len(plan.fields)):
         ref value = plan.fields[field]

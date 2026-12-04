@@ -44,6 +44,7 @@ def combine_integrals(
     words: List[UInt64],
     fields: Int,
     observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int = -1,
 ) raises -> List[UInt64]:
     comptime if not METAL_TARGET:
         raise Error("Metal integral reductions require Apple silicon")
@@ -58,7 +59,9 @@ def combine_integrals(
             raise Error("Invalid integer aggregate state dimensions")
         var timings = HandoffTimings()
         var start = Int(perf_counter_ns())
-        var scope = Scope(service=shared_service(), observation=observation)
+        var scope = Scope(
+            budget=budget, service=shared_service(), observation=observation
+        )
         if observation:
             observation.value()[].begin()
         var ctx = scope.context()

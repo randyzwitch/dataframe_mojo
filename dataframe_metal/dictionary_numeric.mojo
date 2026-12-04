@@ -1,25 +1,24 @@
 """Apply numeric group programs to dictionary-backed string keys."""
 from std.memory import ArcPointer
 from std.time import perf_counter_ns
-from dataframe import Column, DataFrame, DataType, Expr, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, COUNT, LEN, MEAN, SUM
-from dataframe.lazy import AGG, FILTER, SCAN_FRAME
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .accelerator.faults import data_fault
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .chunked_numeric_reduce import native_numeric_layout
-from .dictionary_domain import group_dictionary_domain, map_storage_bytes
-from .dictionary_numeric_metadata import (
-    DICTIONARY_MAP_STORAGE_BYTES,
-    dictionary_map_words,
-)
+from .dictionary_numeric_metadata import dictionary_map_words
 from .group_general_reduce import scan_general_groups
 from .group_layout import GROUP_CAPACITY_RETRY, GENERAL_TABLE_LIMIT
 from .group_output import group_order_words
 from .group_finish import append_group_values, gather_group_keys
 from .group_partials import GroupedPartials
 from .accelerator.gpu.query_scope import Scope, shared_service
-from .dictionary_group import _signed_group_codes
+from .dictionary_key_input import (
+    _uses_string_key,
+    supports_dictionary_keys,
+    lower_dictionary_keys,
+)
 from .group_plan import GroupedComposition, grouped_key, plan_grouped
 from .group_properties import sample_group_tuples
 from .group_reduce import execute_planned_grouped
@@ -71,56 +70,14 @@ struct DictionaryNumeric(Copyable, Movable):
         )
 
 
-def _uses_string_key(expr: Expr, keys: List[String]) -> Bool:
-    for node in expr._nodes:
-        if node.op == COL and node.text in keys:
-            return True
-    return False
-
-
-def _lower(region: LazyFrame, source: DataFrame) raises -> LazyFrame:
-    var last = len(region._plan._nodes) - 1
-    var lowered = source.lazy()
-    for i in range(1, last):
-        lowered = lowered.filter(region._plan._nodes[i].exprs[0])
-    ref root = region._plan._nodes[last]
-    lowered = lowered.group_by(
-        root.group_keys(), maintain_order=root.maintain_order
-    ).agg(root.exprs)
-    lowered._plan._device_observation = region._plan._device_observation
-    return lowered^
-
-
 def plan_dictionary_numeric(
     region: LazyFrame,
 ) raises -> Optional[DictionaryNumeric]:
-    var last = len(region._plan._nodes) - 1
-    if last < 1 or region._plan._nodes[0].kind != SCAN_FRAME:
-        return None
-    ref root = region._plan._nodes[last]
-    if root.kind != AGG or root.left != last - 1:
-        return None
-    ref keys = root.group_keys()
-    if not keys or len(keys) > 2 or (len(keys) == 2 and keys[0] == keys[1]):
+    if not supports_dictionary_keys(region):
         return None
     ref source = region._plan._frames[region._plan._nodes[0].source_slot()]
-    if source.height() >= Int(Int32.max):
-        return None
-    for key in keys:
-        if (
-            key not in source.columns()
-            or source.column(key).dtype() != DataType.STRING
-        ):
-            return None
-    for i in range(1, last):
-        ref node = region._plan._nodes[i]
-        if (
-            node.kind != FILTER
-            or node.left != i - 1
-            or len(node.exprs) != 1
-            or _uses_string_key(node.exprs[0], keys)
-        ):
-            return None
+    ref root = region._plan._nodes[len(region._plan._nodes) - 1]
+    ref keys = root.group_keys()
     var extended = False
     for expr in root.exprs:
         var n = len(expr._nodes)
@@ -146,40 +103,21 @@ def plan_dictionary_numeric(
             extended = True
     if not extended:
         return None
-    var frame = source.copy()
-    var labels = List[DataType]()
-    var mappings = List[ArcPointer[DictionaryCodeMap]]()
-    var mixed = False
-    var remaining = DICTIONARY_MAP_STORAGE_BYTES
-    for key in keys:
-        var source_key = source.column(key)
-        var domain = group_dictionary_domain(source_key, map_budget=remaining)
-        if not domain:
-            return None
-        var binding = domain.take()
-        labels.append(binding[0])
-        if binding[1]:
-            remaining -= map_storage_bytes(binding[1].value()[])
-        mixed = mixed or Bool(binding[1])
-        mappings.append(
-            binding[1].value() if binding[1] else ArcPointer(
-                DictionaryCodeMap()
-            )
-        )
-        # Matching and sampling only borrow local code windows. Defer any
-        # required per-page translation until the GPU placement executes.
-        frame = frame.with_column(_signed_group_codes(source_key))
-    var map_words = dictionary_map_words(mappings)
-    if map_words < 0:
+    var binding = lower_dictionary_keys(region, source, keys)
+    if not binding:
         return None
-    if not mixed or not map_words:
-        mappings.clear()
-    var lowered = _lower(region, frame)
-    var composed = plan_grouped(lowered)
+    var input = binding.take()
+    if not dictionary_map_words(input.mappings):
+        input.mappings.clear()
+    var composed = plan_grouped(input.lowered)
     if not composed:
         return None
     return DictionaryNumeric(
-        keys.copy(), labels^, mappings^, lowered^, composed.take()
+        keys.copy(),
+        input.labels.copy(),
+        input.mappings.copy(),
+        input.lowered.copy(),
+        composed.take(),
     )
 
 
@@ -191,7 +129,9 @@ def _mapped_groups(
     ref source = plan.lowered._plan._frames[0]
     var timings = HandoffTimings()
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     var started = Int(perf_counter_ns())
     _ = scope.context()
@@ -280,6 +220,7 @@ def execute_dictionary_numeric(
         reduced = _mapped_groups(region, plan, zero_copy)
     else:
         var lowered = plan.lowered.copy()
+        lowered._plan._device_memory_limit = region._plan._device_memory_limit
         lowered._plan._device_observation = region._plan._device_observation
         # Adjudicate the original string query when an exact Float32 sum cannot
         # be proven; numeric-key CPU grouping may use a different order.

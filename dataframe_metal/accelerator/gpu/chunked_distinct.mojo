@@ -8,7 +8,7 @@ from .distinct_value import distinct_canonical, distinct_hash
 from .group_hash import NO_GROUP, atomic_add_96_words
 from .group_state import atomic_or
 from .multi_reduce import Bytes
-from .ordered_value import ordered_bits
+from .ordered_value import ordered_bits, ordered_wide
 from .word_group import claim_word_group
 from ...group_layout import GROUP_CAPACITY_FAULT
 from ...distinct_layout import DISTINCT_CAPACITY_FAULT, MAX_DISTINCT_PROBES
@@ -105,7 +105,7 @@ def scan_distinct[
         scratch,
     )
     comptime if mixed:
-        var wide = (UInt32(value_descriptor >> 33) & 3) == 1
+        var wide = ordered_wide(UInt32(value_descriptor >> 33))
         var states = scratch.unsafe_offset(
             4 + 4 * Int(groups) + (3 + Int(wide)) * Int(capacity)
         )
@@ -233,10 +233,17 @@ def _scan_distinct_row[
     if row == 0:
         _ = Atomic[UInt32].fetch_add(scratch.unsafe_offset(2), UInt32(1))
     var group_table = scratch.unsafe_offset(4 + 3 * Int(groups))
-    var key_valid = distinct_valid(key_bits, key_descriptor, row)
+    # A global scan has one group at slot zero and no key payload.
+    var global_group = Bool(key_descriptor >> 63)
+    var key_valid = not global_group and distinct_valid(
+        key_bits, key_descriptor, row
+    )
     var key = keys.unsafe_bitcast[UInt32]()[
         unsafe_offset=row
     ] if key_valid else UInt32(0)
+    var labelled = Bool((key_descriptor >> 62) & 1)
+    if labelled and key == NO_GROUP:
+        return NO_GROUP
     var value_valid = distinct_valid(value_bits, value_descriptor, row)
     var tag = UInt32(value_descriptor >> 33)
     var value = distinct_canonical(
@@ -248,11 +255,13 @@ def _scan_distinct_row[
     var same_key = False
     if row > 0:
         var prev = row - 1
-        same_key = distinct_valid(
-            key_bits, key_descriptor, prev
-        ) == key_valid and (
-            not key_valid
-            or keys.unsafe_bitcast[UInt32]()[unsafe_offset=prev] == key
+        same_key = (
+            global_group
+            or distinct_valid(key_bits, key_descriptor, prev) == key_valid
+            and (
+                not key_valid
+                or keys.unsafe_bitcast[UInt32]()[unsafe_offset=prev] == key
+            )
         )
         if (
             same_key
@@ -270,9 +279,13 @@ def _scan_distinct_row[
                     return NO_GROUP
     # Finish discovering groups even if the value table filled earlier.
     # The host can then retain the original group table on a value-only retry.
-    var group = claim_word_group[GROUP_CAPACITY_FAULT](
-        key, key_valid, group_table, groups, scratch
-    )
+    var group = UInt32(0)
+    if labelled:
+        group = key
+    elif not global_group:
+        group = claim_word_group[GROUP_CAPACITY_FAULT](
+            key, key_valid, group_table, groups, scratch
+        )
     if group == NO_GROUP or repeated:
         return group
     var ticket = base + UInt32(row) + 1
@@ -295,7 +308,7 @@ def _scan_distinct_row[
                 break
         return group
 
-    var wide = (tag & 3) == 1
+    var wide = ordered_wide(tag)
     var record_words = 3 + Int(wide)
     var slot = distinct_hash(value, True, tag, group) & (capacity - 1)
     var records = group_table.unsafe_offset(Int(groups))
@@ -332,14 +345,18 @@ def _scan_distinct_row[
         else:
             var local = Int(previous - base)
             if (
-                distinct_valid(key_bits, key_descriptor, local) == key_valid
-                and (
-                    not key_valid
-                    or keys.unsafe_bitcast[UInt32]()[unsafe_offset=local] == key
+                global_group
+                or (
+                    distinct_valid(key_bits, key_descriptor, local) == key_valid
+                    and (
+                        not key_valid
+                        or keys.unsafe_bitcast[UInt32]()[unsafe_offset=local]
+                        == key
+                    )
                 )
-                and distinct_canonical(ordered_bits(values, tag, local), tag)
-                == value
-            ):
+            ) and distinct_canonical(
+                ordered_bits(values, tag, local), tag
+            ) == value:
                 return group
         slot = (slot + 1) & (capacity - 1)
         probes += 1

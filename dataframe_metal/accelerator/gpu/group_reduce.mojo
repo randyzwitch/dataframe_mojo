@@ -123,6 +123,8 @@ def group_value[
         )
     if not valid:
         return (UInt64(0), False, UInt32(0))
+    if not want and op == UInt32(COL):
+        return (UInt64(0), True, UInt32(0))
     comptime if floating:
         if not want:
             return (UInt64(0), True, UInt32(0))

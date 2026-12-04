@@ -3079,6 +3079,7 @@ def _probe_start(
         and plan_computed_slot(self, source.source_slot()),
     )
     if self._integral_node == index and run.ungrouped:
+        run.ungrouped[0][].device_memory_limit = self.device_memory_limit()
         run.ungrouped[0][].integral_combine = self._integral_combine
         run.ungrouped[0][].combine_observation = plan_observe(self, index)
     return _ProbeStart(

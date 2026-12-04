@@ -1,4 +1,5 @@
 """Pack exact native distinct descriptors without copying input payloads."""
+from .group_keys import tuple_descriptor
 from .distinct_plan import DistinctPlan, DistinctField
 from .distinct_layout import DistinctLayout
 from .ordered_plan import ordered_tag
@@ -65,19 +66,15 @@ def distinct_metadata(
             raise Error("Metal distinct bitmap span exceeds its index range")
     for i in range(len(keys)):
         ref key = keys[i]
-        if (
-            key.rows != rows
-            or key.tag not in [0, 1]
-            or key.bit_offset < 0
-            or key.bit_offset + rows > Int(UInt32.max)
-        ):
-            raise Error(
-                "Metal distinct tuple key is not a matching native view"
-            )
-        words[12 + i] = (
-            UInt64(key.tag)
-            | (UInt64(key.nullable) << 1)
-            | (UInt64(key.bit_offset) << 2)
+        if key.rows != rows:
+            raise Error("Metal tuple key length differs from its inputs")
+        words[12 + i] = tuple_descriptor(
+            plan.keys.value().dtypes[i],
+            key.tag,
+            key.nullable,
+            key.bit_offset,
+            key.value_bit_offset,
+            key.rows,
         )
     for i in range(len(plan.fields)):
         _write_field(words, i, plan.fields[i], plan.inputs, inputs)
