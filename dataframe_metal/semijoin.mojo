@@ -3,7 +3,7 @@
 from std.bit import next_power_of_two
 from std.collections import Dict
 from std.time import perf_counter_ns
-from dataframe import DataFrame, DataType, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.join_type import (
     JOIN_ANTI,
     JOIN_RIGHT_ANTI,
@@ -12,7 +12,7 @@ from dataframe.join_type import (
 )
 from dataframe.planning.model import JOIN, SCAN_FRAME
 from .accelerator.faults import data_fault
-from .accelerator.gpu.erased_input import numeric_views
+from .accelerator.gpu.erased_input import NumericView, numeric_views
 from .accelerator.gpu.query_scope import (
     Scope,
     checked_add,
@@ -40,6 +40,28 @@ struct SemiJoinPlan(Copyable, Movable):
     var dtype: DataType
     var anti: Bool
     var flipped: Bool
+
+
+def _native_key(series: Series) -> Bool:
+    # Obtaining a pointer to a repeating buffer expands its whole logical
+    # owner. Check both buffers before sampling or binding any input.
+    comptime for D in [DType.int32, DType.int64]:
+        if series.dtype() == DataType.of(D):
+            for chunk in series.chunks():
+                if not chunk._data.isa[Column[Scalar[D]]]():
+                    return False
+                ref column = chunk._data[Column[Scalar[D]]]
+                if column._data.repeats() or column._bits.repeats():
+                    return False
+            return True
+    return False
+
+
+def _check_bitmap(part: NumericView) raises:
+    if part.nullable and (
+        part.bit_offset < 0 or part.rows > Int(UInt32.max) - part.bit_offset
+    ):
+        raise Error("Metal membership join validity offset exceeds UInt32")
 
 
 def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
@@ -85,6 +107,10 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
     if (
         dtype != DataType.INT32 and dtype != DataType.INT64
     ) or dtype != build.column(build_name).dtype():
+        return None
+    if not _native_key(build.column(build_name)) or not _native_key(
+        probe.column(probe_name)
+    ):
         return None
     return SemiJoinPlan(
         build_slot,
@@ -145,6 +171,10 @@ def semijoin_layout_keys(
 ) raises -> Tuple[String, String]:
     ref build = region._plan._frames[plan.build_slot]
     ref probe = region._plan._frames[plan.probe_slot]
+    if not _native_key(build.column(plan.build_name)) or not _native_key(
+        probe.column(plan.probe_name)
+    ):
+        return (String(), String())
     var selectivity = _sample_kept(
         build.column(plan.build_name), probe.column(plan.probe_name), plan
     )
@@ -236,6 +266,7 @@ def execute_semijoin(
             ctx.enqueue_memset(control, UInt32(0))
             var base = 0
             for part in right:
+                _check_bitmap(part)
                 var grid = (part.rows + 255) // 256
                 ctx.enqueue_function[build_membership](
                     part.values,
@@ -259,6 +290,7 @@ def execute_semijoin(
                 raise Error("Metal join build windows do not cover their input")
             base = 0
             for part in left:
+                _check_bitmap(part)
                 var grid = (part.rows + 255) // 256
                 ctx.enqueue_function[probe_membership](
                     part.values,

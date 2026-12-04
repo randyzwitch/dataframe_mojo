@@ -178,3 +178,90 @@ def test_metal_membership_plan_declines_other_join_contracts() raises:
     assert_true(
         not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
     )
+
+
+def _repeat_fixture(bitmap: Bool) raises -> DataFrame:
+    from dataframe.storage.buffer import _Buffer
+
+    # One ordinary leading chunk prevents a schema-only check of its first
+    # chunk from detecting the encoded second chunk.
+    var tail = Column[Int32]([7, 7, 7, 7], [True, False, True, True])
+    if bitmap:
+        tail._bits = _Buffer[UInt8].repeating(UInt8(0), 1)
+    else:
+        tail._data = _Buffer[Int32].repeating(Int32(7), 4)
+    return DataFrame(
+        [
+            Series._from_chunks(
+                [Series("k", Column[Int32]([-1, 2])), Series("k", tail^)]
+            )
+        ]
+    )
+
+
+def _was_filled(frame: DataFrame, bitmap: Bool) raises -> Bool:
+    var chunks = frame.column("k").chunks()
+    ref tail = chunks[1]._data[Column[Int32]]
+    if bitmap:
+        return tail._bits[].repeat.value()[].is_filled()
+    return tail._data[].repeat.value()[].is_filled()
+
+
+# requires: metal
+def test_metal_membership_declines_repeat_storage_on_either_key_before_mapping() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var regular = DataFrame([Series("k", Column[Int32]([-1, 7, 4]))])
+    var plain = regular.lazy().join(
+        regular.slice(0, 2).lazy(), on=["k"], how="semi"
+    )
+    var bound = plan_semijoin(plain)
+    assert_true(Bool(bound))
+    for bitmap in [False, True]:
+        for preserved in [False, True]:
+            var repeated = _repeat_fixture(bitmap)
+            var reference = _repeat_fixture(bitmap)
+            var query = (
+                repeated.lazy()
+                .join(
+                    regular.lazy(), on=["k"], how="semi"
+                ) if preserved else regular.lazy()
+                .join(repeated.lazy(), on=["k"], how="semi")
+            )
+            var cpu_query = (
+                reference.lazy()
+                .join(
+                    regular.lazy(), on=["k"], how="semi"
+                ) if preserved else regular.lazy()
+                .join(reference.lazy(), on=["k"], how="semi")
+            )
+            assert_true(not _was_filled(repeated, bitmap))
+            assert_true(not plan_semijoin(query))
+            # Even a caller reusing a prior plan cannot sample this buffer.
+            assert_true(not semijoin_layout_keys(query, bound.value())[0])
+            with assert_raises(contains="Unsupported Metal semi/anti join"):
+                _ = execute_semijoin(query)
+            assert_true(not _was_filled(repeated, bitmap))
+            var expected = cpu_query.collect(engine="cpu")
+            var result = query.profile(accelerator=runtime)
+            for row in range(result[1].height()):
+                assert_equal(
+                    result[1].item(row, "gpu_completed_launches").int64(),
+                    Int64(0),
+                )
+            # The CPU executor may legitimately materialize a key for its
+            # hash table. Offering that join to Metal must add no expansion.
+            assert_equal(
+                _was_filled(repeated, bitmap), _was_filled(reference, bitmap)
+            )
+            var wanted: List[Int32] = [-1]
+            if not bitmap:
+                for _ in range(3 if preserved else 1):
+                    wanted.append(7)
+            assert_true(
+                result[0].equals(
+                    DataFrame([Series("k", Column[Int32](wanted^))])
+                )
+            )
+            assert_true(result[0].equals(expected))
