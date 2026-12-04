@@ -304,10 +304,12 @@ from dataframe.query_execution.pipeline import (
     plan_run_shared,
     plan_stream_execute,
 )
-from dataframe.query_execution.placement import (
+from dataframe.query_execution.handoff_plan import (
     plan_handoff_input,
-    plan_handoff_nodes,
     plan_handoff_plan,
+)
+from dataframe.query_execution.placement import (
+    plan_handoff_nodes,
     plan_handoff_region,
     plan_placement_lines,
 )

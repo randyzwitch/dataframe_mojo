@@ -2,7 +2,7 @@
 # contract-group: execution.lifecycle
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_true
-from dataframe import Column, DataFrame, Series
+from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe.execution_report import ExecutionReport
 from dataframe.execution_settings import (
     DEVICE_MEMORY_BUDGET_ERROR,
@@ -12,9 +12,12 @@ from dataframe.planning.context import QueryContext
 from dataframe.planning.model import (
     HANDOFF_AUTO,
     HANDOFF_FORCED,
+    HANDOFF_OFF,
     JOIN,
     SCAN_FRAME,
+    SORT,
 )
+from dataframe.query_execution.pipeline import _stream_head
 from dataframe.query_execution.placement import plan_handoff_region
 from tests.support.group_strategy_reference import ScopedEnvironment
 
@@ -138,3 +141,58 @@ def test_handoff_join_schema_and_layout_and_budget_reuse_both_inputs() raises:
             assert_equal(counts[0][], 1)
             assert_equal(counts[1][], 1)
     _ = configured^
+
+
+def _bounded_integer_sort_schema(region: QueryContext) -> Bool:
+    if len(region._nodes) != 2 or len(region._frames) != 1:
+        return False
+    ref sort = region._nodes[1]
+    ref frame = region._frames[0]
+    if (
+        frame.height() != 0
+        or sort.kind != SORT
+        or sort.sort_limit() != 10
+        or len(sort.sort_keys()) != 1
+    ):
+        return False
+    for column in frame._columns:
+        if column.name() == sort.sort_keys()[0]:
+            return column.dtype() == DataType.INT64
+    return False
+
+
+def test_stream_topn_defers_only_a_forced_supported_sort_to_handoff() raises:
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int64]([4, -1, 7, 0, 9])),
+            Series("f", Column[Float64]([9, 6, 2, 5, 1])),
+        ]
+    )
+    for shape in range(4):
+        var source = frame.lazy()
+        var keys: List[String] = ["k"]
+        if shape == 1:
+            keys.append("f")
+        elif shape == 2:
+            keys = ["f"]
+        elif shape == 3:
+            source = source.filter(col("k") > 0)
+        var query = source.sort(keys).slice(4, 6)._optimized()
+        for mode in [HANDOFF_OFF, HANDOFF_AUTO, HANDOFF_FORCED]:
+            var plan = query._with_handoff(mode)
+            var scans = ArcPointer(Int(0))
+            plan._plan._nodes[0]._executions = scans.copy()
+            plan._plan._supports = _bounded_integer_sort_schema
+            plan._plan._handoff_execute = _unexpected_submission
+            var terminal = len(plan._plan._nodes) - 1
+            var head = _stream_head(plan._plan, terminal, 128, 0)
+            assert_equal(len(head.plan), 0)
+            if mode == HANDOFF_FORCED and shape == 0:
+                assert_equal(len(head.head), 0)
+            else:
+                assert_equal(len(head.head), 1)
+                assert_equal(head.head[0].top, 10)
+                assert_equal(
+                    head.head[0].top_node, plan._plan._nodes[terminal].left
+                )
+            assert_equal(scans[], 0)
