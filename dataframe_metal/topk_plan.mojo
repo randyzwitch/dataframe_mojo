@@ -1,0 +1,91 @@
+"""A stable, bounded single-key selection over an in-memory scan."""
+
+from dataframe import DataFrame, DataType, LazyFrame
+from dataframe.planning.model import SCAN_FRAME, SORT
+from .row_selection_layout import gather_layout, gather_supported
+
+comptime MAX_TOPK = 1024
+
+
+@fieldwise_init
+struct TopKPlan(Copyable, Movable):
+    var key: String
+    var dtype: DataType
+    var limit: Int
+    var descending: Bool
+    var nulls_last: Bool
+
+
+def topk_frame(region: LazyFrame) raises -> DataFrame:
+    ref scan = region._plan._nodes[0]
+    ref frame = region._plan._frames[scan.source_slot()]
+    if scan.scan_projection():
+        return frame.select(scan.scan_projection())
+    return frame.copy()
+
+
+def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref sort = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or sort.kind != SORT
+        or sort.left != 0
+        or len(sort.sort_keys()) != 1
+        or len(sort.sort_options()) != 2
+        or not sort.maintain_order
+        or sort.sort_limit() < 1
+        or sort.sort_limit() > MAX_TOPK
+    ):
+        return None
+    var frame = topk_frame(region)
+    ref key = sort.sort_keys()[0]
+    if (
+        frame.height() >= Int(Int32.max)
+        or key not in frame.columns()
+        or not gather_supported(frame, frame.columns())
+    ):
+        return None
+    var dtype = frame.column(key).dtype()
+    if dtype != DataType.INT32 and dtype != DataType.INT64:
+        return None
+    return TopKPlan(
+        key.copy(),
+        dtype,
+        sort.sort_limit(),
+        sort.sort_descending(0),
+        sort.sort_nulls_last(0),
+    )
+
+
+def topk_key(region: LazyFrame, plan: TopKPlan) raises -> String:
+    var frame = topk_frame(region)
+    return (
+        "stable_topk:v1:key="
+        + String(frame._index(plan.key))
+        + ":"
+        + plan.dtype.name()
+        + ":k="
+        + String(plan.limit)
+        + ":desc="
+        + String(Int(plan.descending))
+        + ":nulls_last="
+        + String(Int(plan.nulls_last))
+    )
+
+
+def topk_layout_keys(
+    region: LazyFrame, plan: TopKPlan
+) raises -> Tuple[String, String]:
+    var frame = topk_frame(region)
+    var layout = gather_layout(frame, frame.columns())
+    if not layout[0] or not layout[1]:
+        return (String(), String())
+    var prefix = topk_key(region, plan)
+    return (
+        prefix + ":ranked_gather:" + layout[0],
+        prefix + ":ranked_gather:" + layout[1],
+    )
