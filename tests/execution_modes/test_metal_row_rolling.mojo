@@ -1,6 +1,7 @@
 """Native fixed-row prefix scans over independent integer and validity owners."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
+from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col
 from dataframe.execution_observation import DeviceObservation
@@ -138,7 +139,7 @@ def test_metal_row_rolling_integer_geometry_and_rejections() raises:
         )
         var wide_mean = signed.lazy().select(col("v").rolling_mean(2))
         _assert_device(wide_mean, wide_mean.collect(engine="cpu"), True)
-        with assert_raises(contains="outside result dtype"):
+        with assert_raises(contains="Int64 expression sum overflow"):
             _ = execute_row_rolling(
                 signed.lazy().select(col("v").rolling_sum(2))
             )
@@ -169,7 +170,8 @@ def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
             ]
         )
         var out = q.collect(engine="cpu")
-        assert_equal(out.item(1, "s").int64(), Int64(15))
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+        assert_equal(out.item(1, "s").numeric[R](), Scalar[R](15))
         assert_equal(out.item(1, "m").float64(), Float64(7.5))
         _assert_device(q, out, True)
     var masked = DataFrame(
@@ -217,3 +219,45 @@ def test_metal_row_rolling_public_projection_completes_on_device() raises:
             assert_equal(stages.item(row, "fallback_reason").string(), "")
             found = True
     assert_true(found)
+
+
+def test_metal_row_rolling_rejects_repeating_storage_without_expansion() raises:
+    var n = 8193
+    var compact = Column[Int64]._repeated(Int64(17), n, False)
+    var f = DataFrame([Series("x", compact.copy())])
+    var q = f.lazy().select(col("x").rolling_sum(2))
+    var one = DataFrame([_part(0, n)]).lazy().select(col("x").rolling_sum(2))
+    var many = (
+        DataFrame([Series._from_chunks([_part(0, 17), _part(17, n - 17)])])
+        .lazy()
+        .select(col("x").rolling_sum(2))
+    )
+    var plain_plan = plan_row_rolling(one)
+    var multi_plan = plan_row_rolling(many)
+    assert_true(Bool(plain_plan))
+    assert_true(Bool(multi_plan))
+    assert_false(
+        row_rolling_layout_keys(one, plain_plan.value())[1]
+        == row_rolling_layout_keys(many, multi_plan.value())[1]
+    )
+    assert_false(Bool(plan_row_rolling(q)))
+    assert_equal(row_rolling_layout_keys(q, plain_plan.value())[0], "")
+    assert_false(compact._data[].repeat.value()[].is_filled())
+    assert_false(compact._bits[].repeat.value()[].is_filled())
+
+
+def test_metal_row_rolling_scan_projection_and_failure() raises:
+    var f = DataFrame(
+        [_part(0, 7), Series("hidden", Column[Int32]([9, 9, 9, 9, 9, 9, 9]))]
+    )
+    var q = f.lazy().with_columns(col("x").rolling_sum(2, 1).alias("s"))
+    q._plan._nodes[0].set_scan_projection(["x"])
+    var expected = (
+        f.select(["x"])
+        .lazy()
+        .with_columns(col("x").rolling_sum(2, 1).alias("s"))
+        .collect(engine="cpu")
+    )
+    _assert_device(q, expected, True)
+    q._plan._nodes[0].source_failure = "failed test source"
+    assert_false(Bool(plan_row_rolling(q)))

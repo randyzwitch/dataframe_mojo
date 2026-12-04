@@ -28,6 +28,7 @@ from .row_rolling_plan import (
     RowRolling,
     RowWindow,
     plan_row_rolling,
+    row_rolling_frame,
 )
 
 
@@ -57,14 +58,23 @@ def _finish_integer_window[
         comptime if mean:
             # Identical order to CPU _sliding_int_frames: round the Int128
             # total to binary64 once, then divide by the binary64 count.
-            values.append(total.cast[DType.float64]() / Float64(count))
+            values.append(
+                (total.cast[DType.float64]() / Float64(count)).cast[R]()
+            )
         else:
             if (
                 total < Scalar[D].min.cast[DType.int128]()
                 or total > Scalar[D].max.cast[DType.int128]()
             ):
-                raise data_fault("integer rolling sum outside result dtype")
-            values.append(total.cast[D]())
+                comptime if D == DType.int64:
+                    raise data_fault("Int64 expression sum overflow")
+                elif D == DType.uint64:
+                    raise data_fault("uint64 expression sum overflow")
+                else:
+                    raise data_fault(
+                        DataType.of(D).name() + " window sum overflow"
+                    )
+            values.append(total.cast[R]())
     if nulls:
         return Series(o.name.copy(), Column[Scalar[R]](values^, valid))
     return Series(o.name.copy(), Column[Scalar[R]](values^))
@@ -201,7 +211,7 @@ def execute_row_rolling(
                 "Metal unsupported [handoff]: expected native integer row rolling"
             )
         var plan = matched.take()
-        ref src = region._plan._frames[region._plan._nodes[0].source_slot()]
+        var src = row_rolling_frame(region)
         var started = Int(perf_counter_ns())
         var scope = Scope(
             budget=region._plan.device_memory_limit(),

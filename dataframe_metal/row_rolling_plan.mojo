@@ -1,5 +1,5 @@
 """Unweighted fixed-row windows on native integer columns."""
-from dataframe import Column, DataType, LazyFrame
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, ROLLING_SUM, ROLLING_MEAN, rolling_options
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.typed_storage import coalesced_native_chunks
@@ -35,6 +35,27 @@ struct RowRolling(Copyable, Movable):
     var with_columns: Bool
 
 
+def row_rolling_frame(region: LazyFrame) raises -> DataFrame:
+    ref scan = region._plan._nodes[0]
+    ref frame = region._plan._frames[scan.source_slot()]
+    if scan.scan_projection():
+        return frame.select(scan.scan_projection())
+    return frame.copy()
+
+
+def _native_input[D: DType](source: Series) raises -> Bool:
+    for chunk in source.chunks():
+        if len(chunk):
+            if not chunk._data.isa[Column[Scalar[D]]]():
+                return False
+            ref data = chunk._data[Column[Scalar[D]]]
+            # Wrapping a repeating value or validity buffer via its pointer
+            # would first expand the entire logical owner on the host.
+            if data._data.repeats() or data._bits.repeats():
+                return False
+    return True
+
+
 def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
     if len(region._plan._nodes) != 2:
         return None
@@ -42,11 +63,12 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
     ref root = region._plan._nodes[1]
     if (
         scan.kind != SCAN_FRAME
+        or scan.source_failure
         or root.left != 0
         or root.kind not in [SELECT, WITH_COLUMNS]
     ):
         return None
-    ref frame = region._plan._frames[scan.source_slot()]
+    var frame = row_rolling_frame(region)
     if frame.height() > Int(Int32.max):
         return None
     var columns = frame.columns()
@@ -89,13 +111,8 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
             var source = frame.column(leaf.text)
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
-                if dtype == DataType.of(D):
-                    for chunk in source.chunks():
-                        if (
-                            len(chunk)
-                            and not chunk._data.isa[Column[Scalar[D]]]()
-                        ):
-                            return None
+                if dtype == DataType.of(D) and not _native_input[D](source):
+                    return None
             fields.append(leaf.text.copy())
             types.append(dtype)
         var size = Int(node.integer)
@@ -139,7 +156,9 @@ def row_rolling_key(plan: RowRolling) -> String:
 def row_rolling_layout_keys(
     region: LazyFrame, plan: RowRolling
 ) raises -> Tuple[String, String]:
-    ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+    if region._plan._nodes[0].source_failure:
+        return (String(), String())
+    var frame = row_rolling_frame(region)
     var key = row_rolling_key(plan)
     var family = key.copy()
     for field in plan.fields:
@@ -147,6 +166,8 @@ def row_rolling_layout_keys(
         comptime for i in range(len(ROW_INTEGER_TYPES)):
             comptime D = ROW_INTEGER_TYPES[i]
             if s.dtype() == DataType.of(D):
+                if not _native_input[D](s):
+                    return (String(), String())
                 var spans = coalesced_native_chunks[D](s)
                 key += (
                     ":chunks="
@@ -167,7 +188,14 @@ def row_rolling_layout_keys(
                         + "."
                         + String(data._offset % 8)
                     )
-                family += ":bitmap=" + String(kinds)
+                family += (
+                    ":chunks="
+                    + String(s.n_chunks())
+                    + ":spans="
+                    + String(len(spans))
+                    + ":bitmap="
+                    + String(kinds)
+                )
     # Passthrough keeps immutable Series handles. Output placement (replace
     # versus append), dtype and chunk topology describe the host assembly.
     var cols = frame.columns()
