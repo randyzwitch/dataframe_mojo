@@ -683,6 +683,14 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         if t.text(t.kid(i, 3)) == "mean":
             return ea(t, i, 1).ewm_mean_by(ea(t, i, 2), t.text(t.kid(i, 4)))
         return ea(t, i, 1).ewm_sum_by(ea(t, i, 2), t.text(t.kid(i, 4)))
+    if op == "rolling_window":
+        # (rolling_window AGG INDEX PERIOD OFFSET CLOSED)
+        return ea(t, i, 1).rolling(
+            ea(t, i, 2),
+            t.text(t.kid(i, 3)),
+            t.text(t.kid(i, 4)),
+            t.text(t.kid(i, 5)),
+        )
     if op == "rolling_agg_by":
         # (rolling_agg_by EXPR BY FN PERIOD CLOSED MIN_SAMPLES)
         var kind = t.text(t.kid(i, 3))

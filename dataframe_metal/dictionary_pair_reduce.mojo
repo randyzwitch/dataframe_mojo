@@ -415,6 +415,8 @@ def execute_dictionary_sum[
         ArcPointer[DictionaryCodeMap]
     ](),
     predicate: Optional[FilterSum] = None,
+    *,
+    budget: Int = -1,
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error(
@@ -425,6 +427,7 @@ def execute_dictionary_sum[
         var started = Int(perf_counter_ns())
         var scope = Scope(
             service=shared_service(),
+            budget=budget,
             observation=observation,
         )
         var ctx = scope.context()

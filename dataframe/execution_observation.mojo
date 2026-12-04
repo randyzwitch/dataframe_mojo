@@ -82,5 +82,5 @@ struct DeviceObservation(Movable):
 # Worker-major (low sum word, high sum word, valid count) triples. A
 # provider combines the workers for each field and returns one state row.
 comptime IntegralCombine = def(
-    List[UInt64], Int, Optional[ArcPointer[DeviceObservation]]
+    List[UInt64], Int, Optional[ArcPointer[DeviceObservation]], Int
 ) raises thin -> List[UInt64]

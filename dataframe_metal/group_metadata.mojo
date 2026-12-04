@@ -1,4 +1,5 @@
 """Scalar metadata for one contiguous bounded hash aggregation scan."""
+from .group_keys import tuple_descriptor
 from std.memory import bitcast
 from dataframe import DataType
 from dataframe.expr import COL, MIN, MAX
@@ -100,16 +101,13 @@ def general_group_metadata(
     for i in range(len(keys)):
         if keys[i].rows != keys[0].rows:
             raise Error("Metal general group key lengths do not match")
-        var expected_tag = 0 if plan.keys.dtypes[i] == DataType.INT32 else 1
-        if (
-            keys[i].tag != expected_tag
-            or keys[i].bit_offset < 0
-            or keys[i].bit_offset > Int(UInt32.max)
-        ):
-            raise Error("Metal general group key has invalid native metadata")
-        words[12 + i] = (
-            UInt64(keys[i].tag)
-            | (UInt64(keys[i].nullable) << 1)
-            | (UInt64(keys[i].bit_offset) << 2)
+        ref key = keys[i]
+        words[12 + i] = tuple_descriptor(
+            plan.keys.dtypes[i],
+            key.tag,
+            key.nullable,
+            key.bit_offset,
+            key.value_bit_offset,
+            key.rows,
         )
     return words^

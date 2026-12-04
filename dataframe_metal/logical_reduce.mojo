@@ -97,6 +97,7 @@ def execute_packed_logical(
         var timings = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(
+            budget=region._plan.device_memory_limit(),
             service=shared_service(),
             observation=region._plan._device_observation,
         )

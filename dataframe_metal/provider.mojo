@@ -14,11 +14,20 @@ from dataframe.devices import (
     PipelineFeatures,
     TransferModel,
 )
+from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
+    is_device_memory_budget_error,
+)
 from dataframe.frame import DataFrame
 from dataframe.planning.graph import plan_resident_probe
 from dataframe.placement import calibration_path
 from dataframe.lazy import LazyFrame
-from .metal import MetalRuntime, default_runtime, metal_installed
+from .metal import (
+    MetalRuntime,
+    default_runtime,
+    metal_installed,
+    configured_device_memory_limit,
+)
 from . import handoff
 from .calibration import (
     measured_costs,
@@ -77,8 +86,29 @@ def handoff_supports(region: LazyFrame) -> Bool:
     return handoff.supports(region)
 
 
+def _bind_default_memory_limit(mut region: LazyFrame) raises:
+    if region._plan._device_memory_limit:
+        return
+    if region._plan._default_device_memory_limit:
+        ref value = region._plan._default_device_memory_limit.value()[].value
+        var current = value.load()
+        if current == -2:
+            var configured = Int64(configured_device_memory_limit())
+            if value.compare_exchange(current, configured):
+                current = configured
+            else:
+                current = value.load()
+        region._plan._device_memory_limit = Int(current)
+    else:
+        region._plan._device_memory_limit = configured_device_memory_limit()
+
+
 def handoff_execute(region: LazyFrame) raises -> DataFrame:
-    return _execute_region(region, automatic=False)
+    if region._plan._device_memory_limit:
+        return _execute_region(region, automatic=False)
+    var bound = region.copy()
+    _bind_default_memory_limit(bound)
+    return _execute_region(bound, automatic=False)
 
 
 def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
@@ -86,13 +116,13 @@ def _execute_region(region: LazyFrame, *, automatic: Bool) raises -> DataFrame:
     var start = Int(perf_counter_ns()) if automatic else 0
     var path = calibration_path()
     if not path:
-        return handoff.execute(region)
+        return handoff.execute(region, allow_budget_fallback=automatic)
     var measured = region.copy()
     if not measured._plan._device_observation:
         measured._plan._device_observation = ArcPointer(DeviceObservation())
     ref observation = measured._plan._device_observation.value()[]
     var previous = observation.completed_launches.load()
-    var result = handoff.execute(measured)
+    var result = handoff.execute(measured, allow_budget_fallback=automatic)
     var generation = observation.context_generation.load()
     if (
         generation > 0
@@ -227,6 +257,7 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
     if device != 0:
         raise Error("Metal runs pipelines on device 0 only")
     var observed_pipeline = pipeline.copy()
+    _bind_default_memory_limit(observed_pipeline)
     if not observed_pipeline._plan._device_observation and getenv(
         "DATAFRAME_METAL_PLACEMENT_TRACE"
     ):
@@ -239,17 +270,30 @@ def run_pipeline(pipeline: LazyFrame, device: Int) raises -> DataFrame:
         var result = _execute_region(observed_pipeline, automatic=True)
         if observed:
             observed.value()[].complete()
-        _trace_placement(observed_pipeline, "metal")
+        var used_cpu = (
+            observed
+            and observed.value()[].reason == DEVICE_MEMORY_BUDGET_REASON
+        )
+        _trace_placement(
+            observed_pipeline, "cpu-budget" if used_cpu else "metal"
+        )
         return result^
     except error:
-        if not is_data_fault(error) or pipeline._plan._retained_reduction:
+        var budget = is_device_memory_budget_error(error)
+        if (
+            not budget and not is_data_fault(error)
+        ) or pipeline._plan._retained_reduction:
             if observed:
                 observed.value()[].failed(String(error))
             raise error^
         if observed:
-            observed.value()[].cpu("data_fault_adjudication")
+            observed.value()[].cpu(
+                DEVICE_MEMORY_BUDGET_REASON if budget else "data_fault_adjudication"
+            )
         var result = observed_pipeline.collect(engine="cpu")
-        _trace_placement(observed_pipeline, "cpu-adjudication")
+        _trace_placement(
+            observed_pipeline, "cpu-budget" if budget else "cpu-adjudication"
+        )
         return result^
 
 

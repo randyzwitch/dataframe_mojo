@@ -319,6 +319,7 @@ comptime NativeStorage = Variant[
     NativeColumn[DType.uint16],
     NativeColumn[DType.uint32],
     NativeColumn[DType.uint64],
+    NativeColumn[DType.float16],
     NativeColumn[DType.float32],
 ]
 
@@ -399,6 +400,10 @@ struct NativeColumnAny(Copyable):
             return Self(
                 self._storage[NativeColumn[DType.uint64]].view(offset, length)
             )
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return Self(
+                self._storage[NativeColumn[DType.float16]].view(offset, length)
+            )
         return Self(
             self._storage[NativeColumn[DType.float32]].view(offset, length)
         )
@@ -424,6 +429,8 @@ struct NativeColumnAny(Copyable):
             return self._storage[NativeColumn[DType.uint32]].scope()
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return self._storage[NativeColumn[DType.uint64]].scope()
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return self._storage[NativeColumn[DType.float16]].scope()
         return self._storage[NativeColumn[DType.float32]].scope()
 
     def has_validity(self) -> Bool:
@@ -447,6 +454,8 @@ struct NativeColumnAny(Copyable):
             return self._storage[NativeColumn[DType.uint32]].has_validity()
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return self._storage[NativeColumn[DType.uint64]].has_validity()
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return self._storage[NativeColumn[DType.float16]].has_validity()
         return self._storage[NativeColumn[DType.float32]].has_validity()
 
     def has_errors(self) -> Bool:
@@ -470,6 +479,8 @@ struct NativeColumnAny(Copyable):
             return self._storage[NativeColumn[DType.uint32]].has_errors()
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return self._storage[NativeColumn[DType.uint64]].has_errors()
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return self._storage[NativeColumn[DType.float16]].has_errors()
         return self._storage[NativeColumn[DType.float32]].has_errors()
 
     def read_error_codes(self) raises -> List[UInt32]:
@@ -493,6 +504,8 @@ struct NativeColumnAny(Copyable):
             return self._storage[NativeColumn[DType.uint32]].read_error_codes()
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return self._storage[NativeColumn[DType.uint64]].read_error_codes()
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return self._storage[NativeColumn[DType.float16]].read_error_codes()
         return self._storage[NativeColumn[DType.float32]].read_error_codes()
 
     def retained_bytes(self) -> Int:
@@ -516,6 +529,8 @@ struct NativeColumnAny(Copyable):
             return self._storage[NativeColumn[DType.uint32]].retained_bytes()
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return self._storage[NativeColumn[DType.uint64]].retained_bytes()
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return self._storage[NativeColumn[DType.float16]].retained_bytes()
         return self._storage[NativeColumn[DType.float32]].retained_bytes()
 
     def readback_bytes(self) raises -> Int:
@@ -559,6 +574,10 @@ struct NativeColumnAny(Copyable):
             return _native_readback_bytes[DType.uint64](
                 self._storage[NativeColumn[DType.uint64]]
             )
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return _native_readback_bytes[DType.float16](
+                self._storage[NativeColumn[DType.float16]]
+            )
         return _native_readback_bytes[DType.float32](
             self._storage[NativeColumn[DType.float32]]
         )
@@ -592,6 +611,10 @@ struct NativeColumnAny(Copyable):
             )
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return _native_gather_bytes[DType.uint64](
+                rows, nullable, error_rows
+            )
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return _native_gather_bytes[DType.float16](
                 rows, nullable, error_rows
             )
         return _native_gather_bytes[DType.float32](rows, nullable, error_rows)
@@ -636,6 +659,10 @@ struct NativeColumnAny(Copyable):
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return Int(
                 Pointer(to=self._storage[NativeColumn[DType.uint64]]._owner[])
+            )
+        if self._storage.isa[NativeColumn[DType.float16]]():
+            return Int(
+                Pointer(to=self._storage[NativeColumn[DType.float16]]._owner[])
             )
         return Int(
             Pointer(to=self._storage[NativeColumn[DType.float32]]._owner[])
@@ -686,6 +713,10 @@ struct NativeColumnAny(Copyable):
         elif self._storage.isa[NativeColumn[DType.uint64]]():
             result = _readback_series[DType.uint64](
                 field, self._storage[NativeColumn[DType.uint64]]
+            )
+        elif self._storage.isa[NativeColumn[DType.float16]]():
+            result = _readback_series[DType.float16](
+                field, self._storage[NativeColumn[DType.float16]]
             )
         else:
             result = _readback_series[DType.float32](

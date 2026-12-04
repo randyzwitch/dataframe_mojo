@@ -53,7 +53,7 @@ copied.
 from std.atomic import Atomic
 from std.bit import count_trailing_zeros
 from std.collections import Optional
-from std.math import log
+from std.math import copysign, log
 from std.ffi import external_call
 from std.memory import (
     Allocation,
@@ -1502,6 +1502,10 @@ struct AggregateSink(Movable):
     # grouping do not copy the string payload. The finished key
     # columns are views into the same buffers (`_HeldBuffers`).
     var held: List[Series]
+    # Per key column, the source rows whose float key was -0.0 and started
+    # a group row here. The key words hold 0.0 for both zeros; a group whose
+    # first row is among these shows -0.0 (`_restore_zeros`).
+    var negative_zeros: List[List[Int]]
     # A group row's worth of words the state updates may write for rows
     # that join no group: read by nothing.
     var discard: List[UInt64]
@@ -1611,6 +1615,9 @@ struct AggregateSink(Movable):
             self.dictionaries.append(_DictionaryKeys())
         self.dictionary_groups = _DictionaryGroups()
         self.held = List[Series]()
+        self.negative_zeros = List[List[Int]]()
+        for _ in range(len(layout.key_templates)):
+            self.negative_zeros.append(List[Int]())
         self.discard = List[UInt64](length=self.parts.stride + 8, fill=0)
         self.values = _ValueArena()
         self.scratch = List[UInt64](length=3 * _BATCH, fill=0)
@@ -2295,6 +2302,35 @@ struct AggregateSink(Movable):
             0,
             Int(self.offsets.unsafe_ptr()) if self.clustered.ready else 0,
         )
+        w = 0
+        for c in range(len(keys)):
+            if keys[c].format.physical == physical_of[DType.float64]():
+                self._note_zeros[DType.float64](keys[c], c, w, first, count)
+            elif keys[c].format.physical == physical_of[DType.float32]():
+                self._note_zeros[DType.float32](keys[c], c, w, first, count)
+            elif keys[c].format.physical == physical_of[DType.float16]():
+                self._note_zeros[DType.float16](keys[c], c, w, first, count)
+            w += keys[c].width()
+
+    def _note_zeros[
+        D: DType
+    ](mut self, key: KeyVector, c: Int, w: Int, first: Int, count: Int):
+        """Note the rows just sunk whose key in column `c` (key word `w`) is
+        -0.0 and that started a group row."""
+        var words = self.word_rows[w].unsafe_ptr()
+        var data = key.format.values[D]()
+        for k in range(count):
+            if words[unsafe_offset=k] != 0:
+                continue
+            # A zero, or a null row, whose value means nothing.
+            var value = data[unsafe_offset=key.format.sel.get_index(k)]
+            if (
+                value == 0
+                and copysign(Scalar[D](1), value) < 0
+                and _words_at(self.groups[k])[unsafe_offset=2]
+                == UInt64(first + k)
+            ):
+                self.negative_zeros[c].append(first + k)
 
     def _constant_groups(
         mut self, keys: List[KeyVector], first: Int, count: Int
@@ -2488,7 +2524,7 @@ struct AggregateSink(Movable):
         for w in range(width):
             word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
         var sources = List[Int](length=_BATCH, fill=0)
-        var firsts = List[UInt64](length=_BATCH, fill=0)
+        var firsts = List[Int](length=_BATCH, fill=0)
         var source_at = sources.unsafe_ptr()
         var first_at = firsts.unsafe_ptr()
         var stride = source.parts.stride
@@ -2548,7 +2584,7 @@ struct AggregateSink(Movable):
                     self.hashes[count] = hash
                     self.nulls[count] = null
                     source_at[unsafe_offset=count] = address
-                    first_at[unsafe_offset=count] = row[unsafe_offset=2]
+                    first_at[unsafe_offset=count] = Int(row[unsafe_offset=2])
                     count += 1
                     if count == _BATCH:
                         self._merge_group_rows(
@@ -2561,6 +2597,10 @@ struct AggregateSink(Movable):
             )
         for held in source.held:
             self.held.append(held.copy())
+        for j in range(len(columns)):
+            self.negative_zeros[j].extend(
+                Span(source.negative_zeros[columns[j]])
+            )
 
     def count_group_rows(
         mut self,
@@ -2697,7 +2737,7 @@ struct AggregateSink(Movable):
         count: Int,
         source_states_at: Int,
         sources: List[Int],
-        firsts: List[UInt64],
+        firsts: List[Int],
     ) raises:
         """A batch of source group rows, their keys and hashes in this
         sink's batch buffers: each into its group (made when new), the
@@ -2705,16 +2745,16 @@ struct AggregateSink(Movable):
         var word_ptrs = List[Int](capacity=len(self.addressed))
         for w in range(len(self.addressed)):
             word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
-        # A new group's first row starts past any real row, so the earlier
-        # of it and the source's wins.
-        self._insert[False](
+        # Initialize each new group with the source group's actual first row,
+        # which can be a packed morsel ordinal.
+        self._insert[True](
             count,
-            1 << 50,
+            0,
             Int(self.hashes.unsafe_ptr()),
             Int(self.nulls.unsafe_ptr()),
             word_ptrs,
             Int(self.groups.unsafe_ptr()),
-            0,
+            Int(firsts.unsafe_ptr()),
         )
         var into_states = 8 * self.parts.states_at
         var from_states = 8 * source_states_at
@@ -2722,8 +2762,9 @@ struct AggregateSink(Movable):
             var group = self.groups[k]
             combine(self.slots, group + into_states, sources[k] + from_states)
             var head = _words_at(group)
-            if firsts[k] < head[unsafe_offset=2]:
-                head[unsafe_offset=2] = firsts[k]
+            var first = UInt64(firsts[k])
+            if first < head[unsafe_offset=2]:
+                head[unsafe_offset=2] = first
         self.sunk += count
 
     def _reinsert(mut self):
@@ -3162,6 +3203,26 @@ struct _FinishJob(Job):
         )
 
 
+def _restore_zeros(mut final: _Groups, rows: List[Int], w: Int, bit: UInt64):
+    """-0.0 in key word `w` of the groups whose key is zero and whose first
+    row is in `rows` (ascending). `bit` is the key's null bit."""
+    for g in range(final.count()):
+        var row = _words_at(final.at(g))
+        if row[unsafe_offset=_HEAD + w] != 0 or row[unsafe_offset=1] & bit != 0:
+            continue
+        var first = final.first(g)
+        var lo = 0
+        var hi = len(rows)
+        while lo < hi:
+            var mid = (lo + hi) // 2
+            if rows[mid] < first:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo < len(rows) and rows[lo] == first:
+            row[unsafe_offset=_HEAD + w] = UInt64(1) << 63
+
+
 def _scan_groups(
     mut final: _Groups,
     slots: List[AggregateFunction],
@@ -3222,6 +3283,10 @@ def _scan_groups(
     var key_columns = List[_KeyColumn](capacity=len(key_templates))
     var w = 0
     for c in range(len(key_templates)):
+        if c < len(held.negative_zeros) and len(held.negative_zeros[c]) > 0:
+            _restore_zeros(
+                final, held.negative_zeros[c], w, UInt64(1) << UInt64(c)
+            )
         key_columns.append(
             _KeyColumn(
                 key_templates[c],
@@ -3632,7 +3697,14 @@ struct _TableFinish(Movable):
         var columns = List[List[Series]](capacity=len(self.sinks))
         for j in range(len(self.sinks)):
             columns.append(self.sinks[j].held.copy())
-        self.held.append(_HeldBuffers(columns))
+        var held = _HeldBuffers(columns)
+        for c in range(len(self.layout.key_templates)):
+            var rows = List[Int]()
+            for j in range(len(self.sinks)):
+                rows.extend(Span(self.sinks[j].negative_zeros[c]))
+            sort(rows)
+            held.negative_zeros.append(rows^)
+        self.held.append(held^)
 
     def next_round(mut self) raises -> Int:
         while True:
@@ -3860,6 +3932,12 @@ struct AggregateFinish(Movable, Rounds):
                 var sink = self.counts[j].sinks.pop()
                 for column in held:
                     sink.held.append(column.copy())
+                if j == 0:
+                    for t in range(len(self.tables)):
+                        for c in range(len(sink.negative_zeros)):
+                            sink.negative_zeros[c].extend(
+                                Span(self.tables[t].negative_zeros[c])
+                            )
                 self.sinks.append(sink^)
         self.counts = List[_DistinctJob]()
         self.pairs = AggregateResult()

@@ -1,4 +1,4 @@
-"""Bounded grouped reductions accept native integer keys without scanning."""
+"""Bounded grouped reductions accept native tuple keys without scanning."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_true, assert_false
 from dataframe import Column, DataFrame, Series, Expr, col
@@ -64,7 +64,7 @@ def test_metal_grouped_reduction_schema_and_predicate_programs() raises:
     var counted = plan_grouped(frame.lazy().group_by("k").len())
     assert_true(Bool(counted))
     assert_equal(counted.value().row_counts[0], "len")
-    assert_false(Bool(plan_grouped(frame.lazy().group_by("v").agg(outputs))))
+    assert_true(Bool(plan_grouped(frame.lazy().group_by("v").agg(outputs))))
     assert_false(Bool(plan_grouped(frame.lazy().group_by("s").agg(outputs))))
     assert_true(
         Bool(plan_grouped(frame.lazy().group_by(["k", "p"]).agg(outputs)))

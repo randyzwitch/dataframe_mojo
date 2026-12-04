@@ -330,6 +330,67 @@ def _merge_ascending_runs(values: List[Int], runs: List[Int]) -> List[Int]:
     return order^
 
 
+struct _RunsMerge(Movable):
+    """`_merge_ascending_runs` in tasks that share nothing: each takes the
+    values between two splitters from every run, whose place in the result
+    is the count of smaller values."""
+
+    var values: List[Int]
+    var order: List[Int]
+    # Per task and one past the last, where its values start in each run.
+    var cuts: List[List[Int]]
+
+    def __init__(out self, var values: List[Int], runs: List[Int], tasks: Int):
+        self.order = List[Int](unsafe_uninit_length=len(values))
+        # Evenly spaced values of every run, sorted, split the values into
+        # about equal shares.
+        var sample = List[Int]()
+        for r in range(len(runs) - 1):
+            var size = runs[r + 1] - runs[r]
+            var taken = min(size, 16 * tasks)
+            for k in range(taken):
+                sample.append(values[runs[r] + k * size // taken])
+        sort(sample)
+        self.cuts = List[List[Int]](capacity=tasks + 1)
+        self.cuts.append(List[Int](runs[: len(runs) - 1]))
+        for t in range(1, tasks):
+            var least = sample[t * len(sample) // tasks]
+            var cut = List[Int](capacity=len(runs) - 1)
+            for r in range(len(runs) - 1):
+                var lo = runs[r]
+                var hi = runs[r + 1]
+                while lo < hi:
+                    var mid = (lo + hi) // 2
+                    if values[mid] < least:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                cut.append(lo)
+            self.cuts.append(cut^)
+        self.cuts.append(List[Int](runs[1:]))
+        self.values = values^
+
+    def run(mut self, task: Int):
+        ref starts = self.cuts[task]
+        ref ends = self.cuts[task + 1]
+        var at = 0
+        var runs: List[Int] = [0]
+        var values = List[Int]()
+        var places = List[Int]()
+        for r in range(len(starts)):
+            at += starts[r] - self.cuts[0][r]
+            for i in range(starts[r], ends[r]):
+                values.append(self.values[i])
+                places.append(i)
+            runs.append(len(values))
+        if len(values) == 0:
+            return
+        var merged = _merge_ascending_runs(values, runs)
+        var out = self.order.unsafe_ptr()
+        for k in range(len(merged)):
+            out[unsafe_offset=at + k] = places[merged[k]]
+
+
 struct PartsFinish(Movable, Rounds):
     """Hash parts finished into one frame as a round of tasks
     (`next_round`, `round_task`): each part's states finished into its
@@ -337,14 +398,17 @@ struct PartsFinish(Movable, Rounds):
     chunks of one frame, or, when `ordered`, their groups interleaved by
     first occurrence, the order a single state would have produced: the
     task that finishes a part puts its groups in first-occurrence order
-    first, so the interleave is a merge of ascending runs of `firsts`. `frame` is the result once `next_round` returns 0."""
+    first, so the interleave is a merge of ascending runs of `firsts`, a round
+    of its own. `frame` is the result once `next_round` returns 0."""
 
     var jobs: List[_FinishJob]
     # Each part's first-occurrence rows, when `ordered`.
     var firsts: List[List[Int]]
     var ordered: Bool
     var width: Int
-    # Whether the round has run, and whether the frame is made.
+    # The merge of `firsts`, while its round runs.
+    var merge: List[_RunsMerge]
+    # Whether the parts' round has run, and whether the frame is made.
     var ran: Bool
     var done: Bool
     var frame: DataFrame
@@ -356,6 +420,7 @@ struct PartsFinish(Movable, Rounds):
         self.firsts = List[List[Int]]()
         self.ordered = ordered
         self.width = 0
+        self.merge = List[_RunsMerge]()
         self.ran = False
         self.done = False
         self.frame = DataFrame(List[Series](), height=0)
@@ -386,13 +451,29 @@ struct PartsFinish(Movable, Rounds):
             self.width = round_width(len(self.jobs))
             if self.width > 0:
                 return self.width
-        self.done = True
-        if self.ordered:
+        if self.ordered and len(self.merge) == 0:
             for j in range(len(self.jobs)):
                 var firsts = List[Int]()
                 swap(firsts, self.jobs[j].firsts)
                 self.firsts.append(firsts^)
+            var total = 0
+            for p in range(len(self.firsts)):
+                total += len(self.firsts[p])
+            if total > 0:
+                # Each part's first rows ascend.
+                var values = List[Int](capacity=total)
+                var runs = List[Int](capacity=len(self.firsts) + 1)
+                runs.append(0)
+                for p in range(len(self.firsts)):
+                    values.extend(Span(self.firsts[p]))
+                    runs.append(len(values))
+                self.width = worker_count(total)
+                self.merge.append(_RunsMerge(values^, runs, self.width))
+                return self.width
+        self.done = True
+        if self.ordered:
             self.frame = self._interleaved()
+            self.merge = List[_RunsMerge]()
         elif len(self.jobs) == 1:
             self.frame = self.jobs[0].frame.copy()
         else:
@@ -404,6 +485,9 @@ struct PartsFinish(Movable, Rounds):
         return 0
 
     def round_task(mut self, task: Int) raises:
+        if len(self.merge) > 0:
+            self.merge[0].run(task)
+            return
         var j = task
         while j < len(self.jobs):
             self.jobs[j].run()
@@ -411,24 +495,12 @@ struct PartsFinish(Movable, Rounds):
 
     def _interleaved(self) raises -> DataFrame:
         """The parts' frames merged into first-occurrence order."""
-        var total = 0
-        for p in range(len(self.firsts)):
-            total += len(self.firsts[p])
-        ref firsts = self.firsts
         var frames = List[DataFrame](capacity=len(self.jobs))
         for j in range(len(self.jobs)):
             frames.append(self.jobs[j].frame.copy())
-        if total == 0:
+        if len(self.merge) == 0:
             return concat(frames)
-        # Each part's first rows ascend: merged pairwise, run by run.
-        var values = List[Int](capacity=total)
-        var runs = List[Int](capacity=len(firsts) + 1)
-        runs.append(0)
-        for p in range(len(firsts)):
-            values.extend(Span(firsts[p]))
-            runs.append(len(values))
-        var order = _merge_ascending_runs(values, runs)
-        return concat(frames).rechunk().take(order)
+        return concat(frames).rechunk().take(self.merge[0].order)
 
 
 def _finish_parts(var parts: List[_StreamReduction]) raises -> DataFrame:

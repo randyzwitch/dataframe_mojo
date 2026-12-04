@@ -83,7 +83,9 @@ from dataframe.execution_report import (
     trace_execution,
 )
 from std.time import perf_counter_ns
+from dataframe.execution_observation import DeviceObservation
 from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
     ExecutionSettings,
 )
 from dataframe.expr import (
@@ -136,6 +138,7 @@ from dataframe.optimizer.expressions import (
 from dataframe.optimizer.partial_aggregates import (
     plan_push_partial_aggregates,
 )
+from dataframe.optimizer.enum_order import plan_order_enums
 from dataframe.optimizer.join_where import plan_lower_join_where
 from dataframe.optimizer.passes import (
     plan_align_join_keys,
@@ -1906,6 +1909,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var plan = self._optimized() if optimize else self.copy()
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -2022,6 +2026,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 cpu_streaming,
                 batch_size,
                 optimized,
+                registered_provider=True,
             )
             if placed:
                 return placed.take()
@@ -2040,7 +2045,9 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                     optimized=True,
                 )
             elif engine == "auto" and _automatic_handoff():
-                result = self._with_handoff(HANDOFF_AUTO)._collect(
+                var handoff = self._with_handoff(HANDOFF_AUTO)
+                handoff._plan.prepare_default_device_memory_limit()
+                result = handoff._collect(
                     optimize=optimize,
                     streaming=streaming,
                     batch_size=batch_size,
@@ -2319,6 +2326,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var plan = self._optimized() if optimize else self.copy()
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -2402,6 +2410,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         )
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -3339,6 +3348,8 @@ def _collect_placed[
     mut streaming: Bool,
     batch_size: Int,
     mut optimized: Optional[LazyFrame],
+    *,
+    registered_provider: Bool = False,
 ) raises -> Optional[DataFrame]:
     """Collect with the units placement puts on a device run there; None
     when the backend reports no devices or every unit stays on the CPU. In
@@ -3369,6 +3380,7 @@ def _collect_placed[
         return None
     var plan = query._optimized() if optimize else query.copy()
     if not optimize:
+        plan_order_enums(plan._plan)
         plan_unique_as_aggregate(plan._plan)
         plan_lower_whole_input_filters(plan._plan)
         plan_lower_right_joins(plan._plan)
@@ -3450,6 +3462,8 @@ def _collect_placed[
         for c in units[p].children:
             parent[c] = p
     var context = plan._plan.copy()
+    if registered_provider:
+        context.prepare_default_device_memory_limit()
     var crew = Crew.start()
     try:
         for p in range(len(units)):
@@ -3471,6 +3485,10 @@ def _collect_placed[
                 .height()
             )
             var observed = plan_observe(context, units[p].top)
+            region._device_memory_limit = context._device_memory_limit
+            region._default_device_memory_limit = (
+                context._default_device_memory_limit
+            )
             region._device_observation = observed
             # Its inputs have run: decide again from exact rows, bytes and
             # where they live, with finished units' costs spent and
@@ -3522,9 +3540,15 @@ def _collect_placed[
                         region._frames[1].copy(),
                     )
                 continue
-            for d in range(1, problem.devices()):
-                if d == device:
-                    problem.startup_ns[d] = 0
+            # An attempted region that declines its resource reservation may
+            # discard its context. Keep the startup price for the next unit.
+            if (
+                not observed
+                and registered_provider
+                and solved.problem.startup_ns[device] > 0
+            ):
+                observed = ArcPointer(DeviceObservation())
+                region._device_observation = observed
             if observed:
                 observed.value()[].begin()
             var algorithm = String(
@@ -3550,12 +3574,20 @@ def _collect_placed[
                     wall_ns=Int(perf_counter_ns()) - began,
                 )
                 raise error^
+            var executor = String("accel")
+            problem.startup_ns[device] = 0
             if observed:
                 observed.value()[].complete()
+                if observed.value()[].reason == DEVICE_MEMORY_BUDGET_REASON:
+                    executor = "eager"
+                    algorithm = "placed cpu (device memory budget)"
+                    problem.startup_ns[device] = solved.problem.startup_ns[
+                        device
+                    ]
             plan_record(
                 context,
                 units[p].top,
-                "accel",
+                executor,
                 input_rows,
                 result.height(),
                 algorithm=algorithm,

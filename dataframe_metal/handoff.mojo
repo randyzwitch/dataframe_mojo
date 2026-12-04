@@ -26,7 +26,9 @@ from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .region_plan import normalize_region
 from .logical_plan import plan_logical, logical_key, finish_logical
+from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
+from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
 from .ordered_reduce import execute_ordered
 from .distinct_plan import plan_distinct, distinct_key, chunked_distinct
@@ -43,6 +45,10 @@ from .extrema_plan import plan_extrema, extrema_key
 from .extrema_reduce import execute_extrema
 from .predicate_plan import plan_predicates, predicate_key
 from .dictionary_group import plan_dictionary_group, execute_dictionary_group
+from .dictionary_selection import (
+    plan_dictionary_selection,
+    execute_dictionary_selection,
+)
 from .dictionary_numeric import (
     plan_dictionary_numeric,
     execute_dictionary_numeric,
@@ -95,7 +101,13 @@ def supports(region: LazyFrame) -> Bool:
     comptime if not METAL_TARGET:
         return False
     try:
-        if Bool(plan_distinct(region)) or Bool(plan_ordered(region)):
+        if (
+            Bool(plan_distinct(region))
+            or Bool(plan_ordered(region))
+            or Bool(plan_mixed_ordered(region))
+        ):
+            return True
+        if plan_dictionary_selection(region):
             return True
         var logical = plan_logical(region)
         if logical:
@@ -161,20 +173,42 @@ def region_key(region: LazyFrame) raises -> String:
             ).key()
         if chunked_distinct(distinct.value(), frame):
             key += ":chunk-native:v1"
+        elif has_fragmented_selection_inputs(
+            frame, distinct.value().inputs, distinct.value().keys
+        ):
+            key += ":segmented_classes:v1"
         return key^
     var ordered = plan_ordered(region)
     if ordered:
         var key = ordered_key(ordered.value())
+        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
         if ordered.value().keys:
-            ref frame = region._plan._frames[
-                region._plan._nodes[0].source_slot()
-            ]
             key += sample_group_tuples(
                 frame, ordered.value().keys.value().names
             ).key()
         if segmented_ordered_supported(region, ordered.value()):
             key += ":segmented_i32:v1"
+        elif has_fragmented_selection_inputs(
+            frame, ordered.value().inputs, ordered.value().keys
+        ):
+            key += ":segmented_selection:v1"
         return key^
+    var mixed = plan_mixed_ordered(region)
+    if mixed:
+        var key = mixed_ordered_key(mixed.value())
+        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+        if mixed.value().ordered.keys:
+            key += sample_group_tuples(
+                frame, mixed.value().ordered.keys.value().names
+            ).key()
+        if has_fragmented_selection_inputs(
+            frame, mixed.value().ordered.inputs, mixed.value().ordered.keys
+        ):
+            key += ":segmented_mixed:v1"
+        return key^
+    var selected_dictionary = plan_dictionary_selection(region)
+    if selected_dictionary:
+        return selected_dictionary.value().identity()
     var logical = plan_logical(region)
     if logical:
         var underlying = region_key(logical.value().region)
@@ -705,8 +739,13 @@ def execute_timed(
     else:
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
-        if plan_ordered(region):
+        if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        var selected_dictionary = plan_dictionary_selection(region)
+        if selected_dictionary:
+            return execute_dictionary_selection(
+                region, selected_dictionary.value(), zero_copy
+            )
         var logical = plan_logical(region)
         if logical:
             var packed = plan_packed_logical(region)
@@ -734,6 +773,9 @@ def execute_timed(
                 )
                 return (merged^, timings^)
             var lowered = logical.value().region.copy()
+            lowered._plan._device_memory_limit = (
+                region._plan._device_memory_limit
+            )
             lowered._plan._device_observation = region._plan._device_observation
             var result = execute_timed(lowered, zero_copy)
             var started = Int(perf_counter_ns())
@@ -752,6 +794,7 @@ def execute_timed(
                 "Metal unsupported [handoff]: row expressions cannot be fused"
             )
         var selected = normalized.take()
+        selected._plan._device_memory_limit = region._plan._device_memory_limit
         selected._plan._device_observation = region._plan._device_observation
         var result = _execute_on_device(selected, zero_copy)
         _ = selected^
@@ -800,7 +843,9 @@ def _execute_on_device(
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var started = Int(perf_counter_ns())
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     _ = scope.context()
     timings.context_ns = Int(perf_counter_ns()) - started
@@ -851,12 +896,16 @@ def _execute_on_device(
     return (DataFrame([output^]), timings^)
 
 
-def execute(region: LazyFrame) raises -> DataFrame:
+def execute(
+    region: LazyFrame, *, allow_budget_fallback: Bool = False
+) raises -> DataFrame:
     """Run an accepted region on Metal; its columns."""
     from .retained_placement import execute_retained
 
     if region._plan._retained_reduction:
-        return execute_retained(region)
+        return execute_retained(
+            region, allow_budget_fallback=allow_budget_fallback
+        )
     if region._plan._device_observation:
         region._plan._device_observation.value()[].provider = "metal"
     var result = execute_timed(region)

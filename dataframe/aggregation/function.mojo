@@ -3124,9 +3124,13 @@ struct _HeldBuffers(Movable):
     var starts: List[Int]
     var ends: List[Int]
     var index: List[Int]
+    # Per key column, in order, the source rows whose -0.0 started a group
+    # row (`AggregateSink.negative_zeros`).
+    var negative_zeros: List[List[Int]]
 
     def __init__(out self):
         """No buffers held."""
+        self.negative_zeros = List[List[Int]]()
         self.buffers = List[_Buffer[UInt8]]()
         self.starts = List[Int]()
         self.ends = List[Int]()
@@ -3134,6 +3138,7 @@ struct _HeldBuffers(Movable):
 
     def __init__(out self, held: List[List[Series]]):
         """The buffers of every sink's held string columns."""
+        self.negative_zeros = List[List[Int]]()
         self.buffers = List[_Buffer[UInt8]]()
         self.starts = List[Int]()
         self.ends = List[Int]()

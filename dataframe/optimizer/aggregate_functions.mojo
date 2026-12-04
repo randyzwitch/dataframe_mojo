@@ -27,14 +27,13 @@ from dataframe.optimizer.expressions import _emit_replaced
 from dataframe.planning.context import QueryContext
 from dataframe.planning.graph import plan_forget_schema, plan_reorder
 from dataframe.planning.model import AGG
-from dataframe.planning.node_builders import _select_node, _with_columns_node
+from dataframe.planning.node_builders import _with_columns_node
 from dataframe.selectors import expand_all
 from dataframe.trace import trace_path
 from dataframe.udf import UDF_SCHEMA_ONLY
 from std.collections import Dict, Optional
 
 comptime _CALL_PREFIX = "__elementwise_call_"
-comptime _FIRST_PREFIX = "__elementwise_key_"
 
 
 def plan_compute_elementwise_calls(mut self: QueryContext) raises:
@@ -64,12 +63,6 @@ def plan_compute_elementwise_calls(mut self: QueryContext) raises:
         )
         self._nodes[i].exprs = split.value()[1].copy()
         self._nodes[i].left = len(self._nodes) - 1
-        ref shown = split.value()[2]
-        if len(shown) > 0:
-            self._nodes.append(self._nodes[i].copy())
-            self._nodes[i] = _select_node(
-                left=len(self._nodes) - 1, exprs=shown.copy()
-            )
         plan_forget_schema(self, i)
         changed = True
     if changed:
@@ -98,12 +91,10 @@ def _calls_elementwise(exprs: List[Expr]) -> Bool:
 
 def _split_calls(
     self: QueryContext, index: Int
-) raises -> Optional[Tuple[List[Expr], List[Expr], List[Expr]]]:
-    """The calls of aggregation `index` as columns of its input, its
-    expressions reading those columns, and, with a float key, the projection
-    that then makes its output. None when the aggregate table would not take
-    the result, or when the aggregation does not bind, which its own run then
-    reports."""
+) raises -> Optional[Tuple[List[Expr], List[Expr]]]:
+    """The calls of aggregation `index` as input columns and the rewritten
+    expressions that read them. Return None when the table cannot take the
+    result or the aggregation fails to bind, which its own run then reports."""
     var keys = self._nodes[index].names.copy()
     try:
         # A schema run can hold a row (a select of reductions gives one),
@@ -140,34 +131,9 @@ def _split_calls(
             input._with_columns(calls), keys, rewritten
         ):
             return None
-        # The table's float keys are canonical (-0.0 and 0.0 are one group):
-        # the output shows the value of the group's first row.
-        var shown = List[Expr]()
-        var firsts = List[Expr]()
-        for key in keys:
-            if not input.column(key).dtype().is_float():
-                shown.append(col(key))
-                continue
-            var name = _FIRST_PREFIX + String(len(firsts))
-            while name in taken or _names(rewritten, name):
-                name = "_" + name
-            firsts.append(col(key).first().alias(name))
-            shown.append(col(name).alias(key))
-        if len(firsts) == 0:
-            return (calls^, rewritten^, List[Expr]())
-        for e in rewritten:
-            shown.append(col(e._name))
-        rewritten.extend(firsts^)
-        return (calls^, rewritten^, shown^)
+        return (calls^, rewritten^)
     except:
         return None
-
-
-def _names(exprs: List[Expr], name: String) -> Bool:
-    for e in exprs:
-        if e._name == name:
-            return True
-    return False
 
 
 def _outer_calls(expr: Expr) -> List[Int]:

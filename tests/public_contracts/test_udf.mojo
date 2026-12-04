@@ -2,6 +2,7 @@
 groups, map_elements per value, the same eager and lazy, with filters and
 slices kept on their own side of the call."""
 # contract-group: expr.udf
+from std.memory import bitcast
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Expr, Series, col, lit
 from dataframe.row_expressions import len as row_len
@@ -503,6 +504,25 @@ def test_grouped_calls_keep_their_rows() raises:
     _check(_ints(below, "x"), [1, 8])
 
 
+def _check_grouped_call_nan_key[
+    D: DType, U: DType
+](first: Scalar[U], later: Scalar[U], canonical: Scalar[U]) raises:
+    var keys = Column[Scalar[D]]([bitcast[D](first), 1, bitcast[D](later)])
+    var frame = DataFrame(
+        [Series("g", keys^), Series("x", Column[Int64]([1, 2, 4]))]
+    )
+    for lazy in [False, True]:
+        var result = _grouped(
+            frame, [col("x").map_elements(_times_ten).sum()], lazy
+        )
+        assert_true(result[1], "the aggregate table was not used")
+        assert_equal(result[0].columns(), ["g", "x"])
+        var grouped_keys = result[0].column("g").numeric[D]()
+        assert_equal(bitcast[U](grouped_keys._get(0)), canonical)
+        assert_equal(grouped_keys._get(1), Scalar[D](1))
+        _check(_ints(result[0], "x"), [50, 20])
+
+
 def test_grouped_calls_show_a_float_key_as_its_first_row() raises:
     var frame = DataFrame(
         [
@@ -518,3 +538,14 @@ def test_grouped_calls_show_a_float_key_as_its_first_row() raises:
         assert_equal(result[0].columns(), ["g", "x"])
         assert_equal(String(result[0].item(0, "g").float64()), "-0.0")
         _check(_ints(result[0], "x"), [30, 30])
+    # A signaling NaN and a later quiet NaN with a different sign and payload
+    # produce one canonical group key at the source width.
+    _check_grouped_call_nan_key[DType.float16, DType.uint16](
+        0x7C03, 0xFE12, 0x7E00
+    )
+    _check_grouped_call_nan_key[DType.float32, DType.uint32](
+        0x7F800123, 0xFFC00009, 0x7FC00000
+    )
+    _check_grouped_call_nan_key[DType.float64, DType.uint64](
+        0x7FF0000000000123, 0xFFF8000000000009, 0x7FF8000000000000
+    )

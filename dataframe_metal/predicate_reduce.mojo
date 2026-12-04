@@ -54,7 +54,9 @@ def execute_predicates(
     if frame.height() >= Int(Int32.max):
         raise Error("Metal unsupported [handoff]: 2**31 or more rows")
     var scope = Scope(
-        service=shared_service(), observation=region._plan._device_observation
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
     )
     var timings = HandoffTimings()
     var started = Int(perf_counter_ns())

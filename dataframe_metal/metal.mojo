@@ -30,21 +30,27 @@ from .accelerator.gpu.target import METAL_TARGET
 comptime UNSUPPORTED = "Metal unsupported [rebuild]: "
 
 
+def configured_device_memory_limit() raises -> Int:
+    var setting = getenv("DATAFRAME_ACCEL_MEMORY_LIMIT")
+    if not setting:
+        return -1
+    var limit = Int(setting)
+    if limit < 0:
+        raise Error("DATAFRAME_ACCEL_MEMORY_LIMIT must be nonnegative")
+    return limit
+
+
 def default_runtime() raises -> MetalRuntime:
     """The runtime the default provider uses, configured from the environment."""
     var device = 0
-    var limit = -1
     var configured_device = getenv("DATAFRAME_ACCEL_DEVICE")
-    var configured_limit = getenv("DATAFRAME_ACCEL_MEMORY_LIMIT")
     if configured_device:
         device = Int(configured_device)
         if device < 0:
             raise Error("DATAFRAME_ACCEL_DEVICE must be nonnegative")
-    if configured_limit:
-        limit = Int(configured_limit)
-        if limit < 0:
-            raise Error("DATAFRAME_ACCEL_MEMORY_LIMIT must be nonnegative")
-    return MetalRuntime(device, memory_limit_bytes=limit)
+    return MetalRuntime(
+        device, memory_limit_bytes=configured_device_memory_limit()
+    )
 
 
 def metal_installed() -> Bool:
@@ -197,6 +203,7 @@ struct MetalRuntime(AcceleratorBackend):
         plan._plan._integral_combine = combine_integrals
         plan._plan._selection_supports = selection_supports
         plan._plan._selection_execute = selection_execute
+        plan._plan._device_memory_limit = self._budget
         plan._plan._report = report
         var result = plan.collect(
             engine="cpu",

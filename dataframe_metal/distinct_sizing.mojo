@@ -118,6 +118,7 @@ def chunked_distinct_capacities(
     *,
     aggregate_stride: Int = 0,
     available: Int = -1,
+    keyed: Bool = True,
 ) raises -> Tuple[Int, Int, Int]:
     var keys = _RowSample(frame.column(key))
     var vals = _RowSample(frame.column(field))
@@ -138,11 +139,12 @@ def chunked_distinct_capacities(
             var start = i * rows // samples
             var stop = (i + 1) * rows // samples
             row = start + Int(word % UInt64(stop - start))
-        var k = keys.get(row)
         # 2^32 is distinct from every valid unsigned 32-bit key.
         var key_id = Int64(1) << 32
-        if not k.is_null():
-            key_id = Int64(bitcast[DType.uint32](k.int32()))
+        if keyed:
+            var k = keys.get(row)
+            if not k.is_null():
+                key_id = Int64(bitcast[DType.uint32](k.int32()))
         ref key_seen = groups.setdefault(key_id, UInt8(0))
         key_frequencies.observe(key_seen)
         var v = vals.get(row)
@@ -154,6 +156,10 @@ def chunked_distinct_capacities(
                 value = bitcast[DType.uint64](v.int64())
             elif dtype == DataType.INT32:
                 value = UInt64(bitcast[DType.uint32](v.int32()))
+            elif dtype == DataType.FLOAT64:
+                value = distinct_canonical(
+                    bitcast[DType.uint64](v.float64()), UInt32(4)
+                )
             elif dtype == DataType.FLOAT32:
                 value = distinct_canonical(
                     UInt64(bitcast[DType.uint32](v.float32())), UInt32(2)
@@ -178,8 +184,9 @@ def chunked_distinct_capacities(
     ngroups = _group_capacity_for_sample(
         ngroups,
         wanted,
-        (3 + Int(dtype == DataType.INT64)) * nvalues,
+        (3 + Int(dtype == DataType.INT64 or dtype == DataType.FLOAT64))
+        * nvalues,
         aggregate_stride,
         available,
     )
-    return (ngroups, nvalues, len(groups))
+    return (ngroups if keyed else 1, nvalues, len(groups))

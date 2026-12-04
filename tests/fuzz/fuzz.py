@@ -751,6 +751,9 @@ def to_pl_expr(e, types):
     if op == "ewm_by":
         # (ewm_by EXPR BY FN HALF_LIFE)
         return getattr(E(1), "ewm_" + e[3] + "_by")(E(2), half_life=e[4])
+    if op == "rolling_window":
+        # (rolling_window AGG INDEX PERIOD OFFSET CLOSED)
+        return E(1).rolling(E(2), period=e[3], offset=e[4], closed=e[5])
     if op == "rolling_agg_by":
         # (rolling_agg_by EXPR BY FN PERIOD CLOSED MIN_SAMPLES)
         return getattr(E(1), "rolling_" + e[3] + "_by")(
@@ -858,7 +861,8 @@ def expr_type(e, types):
         return e[2]
     if op in ("alias", "fill_null", "fill_nan", "clip", "abs", "neg", "floor",
               "ceil", "round", "sign", "min", "max", "first", "last",
-              "shift", "cum_max", "cum_min", "over"):
+              "shift", "cum_max", "cum_min", "over",
+              "rolling_window"):
         t = expr_type(e[1], types)
         if t in ("int_lit", "float_lit") and op == "fill_null":
             return t
@@ -1928,6 +1932,20 @@ class PlanGen:
                     e = ("over", e, ("list", r.choice(keys)), ("list",), False, False)
             else:
                 axis = ("cast", ("col", "i_ri"), "int64", False)
+                if plain and r.random() < 0.25:
+                    # An aggregation of each window, alone or beside the
+                    # row's value; its index must be in order.
+                    axis = ("cast", ("mul", axis, 60000000), "datetime", False)
+                    period = r.choice(["1m", "2m", "5m", "30m", "1h"])
+                    agg = r.choice(["sum", "mean", "min", "max", "median",
+                                    "first", "last"])
+                    offset = r.choice(["-" + period, "-3m", "0m", "1m"])
+                    e = ("rolling_window", (agg, c), axis, period, offset,
+                         r.choice(["right", "left", "both", "none"]))
+                    if r.random() < 0.4:
+                        e = ("sub", c, e)
+                    es.append(("alias", e, g.name("r")))
+                    continue
                 if r.random() < 0.6:
                     # A shuffled order of the rows.
                     axis = ("mod", ("mul", axis, 7919), 1000003)
@@ -2788,7 +2806,7 @@ def uses_order(node):
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
                        "rolling_agg", "rolling_quantile", "rolling_median",
                        "rolling_moment", "rolling_rank", "rolling_pair",
-                       "ewm"):
+                       "rolling_window", "ewm"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))
     return False

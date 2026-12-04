@@ -133,6 +133,7 @@ from .expr import (
     ROLLING_KURTOSIS,
     ROLLING_RANK,
     ROLLING_RANK_BY,
+    ROLLING_AGG,
     ROLLING_CORR,
     ROLLING_COV,
     rolling_pair_float32,
@@ -198,6 +199,7 @@ from .expr import (
     STR_REPLACE,
     STR_IS_IN,
     INT_IS_IN,
+    CAT_LABELS,
     CAT_PHYSICAL,
     STR_LIKE,
     STR_SLICE,
@@ -475,6 +477,8 @@ def op_name(op: Int) -> String:
         return "rolling_kurtosis"
     if op == ROLLING_RANK:
         return "rolling_rank"
+    if op == ROLLING_AGG:
+        return "rolling"
     if op == ROLLING_CORR:
         return "rolling_corr"
     if op == ROLLING_COV:
@@ -728,6 +732,62 @@ def _rolling_pair_type(node: Node, input: DataType) raises -> DataType:
     if rolling_pair_float32(fields[0], fields[1]):
         return DataType.FLOAT32
     return DataType.FLOAT64
+
+
+def _rolling_agg_type(
+    nodes: List[Node],
+    sources: List[Int],
+    types: List[DataType],
+    columns: List[Series],
+    node: Node,
+) raises -> DataType:
+    """Check a rolling aggregation's window and bind the aggregation over
+    the fields of its input struct: its result type."""
+    from dataframe.time.temporal import parse_interval
+    from dataframe.time.windows import closed_sides, positive_period
+
+    if node.integer == 1:
+        raise Error(
+            "rolling does not support an expression that holds over(); apply"
+            " over() to the rolling result instead"
+        )
+    if node.integer == 2:
+        raise Error(
+            "rolling does not support a selector inside a horizontal"
+            " reduction; name the columns instead"
+        )
+    var window = split_names(node.text2)
+    positive_period(window[0])
+    _ = parse_interval(window[1])
+    _ = closed_sides(window[2])
+    var input = types[node.left]
+    var names = input.field_names()
+    var dtypes = input.field_dtypes()
+    if not (dtypes[0].is_date() or dtypes[0].is_datetime()):
+        raise Error(
+            "rolling requires a Date or Datetime index, found "
+            + dtypes[0].name()
+        )
+    # The columns packed, where the struct is not computed already: an enum
+    # column binds as an enum, so operations that cannot order its labels
+    # are refused.
+    var packed = List[Int]()
+    if nodes[node.left].op == STRUCT_PACK:
+        packed = node_children(nodes[node.left])
+    var fields = List[Series](capacity=len(names))
+    for k in range(len(names)):
+        var source = sources[packed[k]] if k < len(packed) else -1
+        if source >= 0:
+            fields.append(columns[source].slice(0, 0).renamed(names[k]))
+        else:
+            fields.append(Series.full_null(names[k], dtypes[k], 0))
+    var body = bind(Expr(decode_nodes(node.text), "rolling"), fields)
+    if body.shape() != AGGREGATE:
+        raise Error(
+            "rolling requires an expression that reduces each window to one"
+            " value, such as sum() or implode()"
+        )
+    return body.dtypes[len(body.dtypes) - 1]
 
 
 def _check_rolling_rank(node: Node, input: DataType) raises:
@@ -1903,9 +1963,10 @@ def _bind(
     var regexes = Dict[Int, Regex]()
     var casts = List[_Cast]()
     # Nodes that read an enum column. Inside an expression an enum, like any
-    # categorical, is carried as its labels, which order alphabetically, so
-    # operations that order its values are refused rather than answered in
-    # the wrong order.
+    # categorical, is carried as its labels, which order alphabetically.
+    # Operations that order its values read the codes instead
+    # (`order_enums`); one left over labels is refused rather than answered
+    # in the wrong order.
     var enum_labels = List[Bool]()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
@@ -2196,10 +2257,15 @@ def _bind(
                 and not is_drop(node.op)
                 and node.op != FORWARD_FILL
                 and node.op != BACKWARD_FILL
-                # The struct of a rolling correlation's two inputs.
+                # The struct of a rolling correlation's two inputs, or of
+                # what a rolling aggregation reads.
                 and not (
                     input.is_struct()
-                    and (node.op == ROLLING_CORR or node.op == ROLLING_COV)
+                    and (
+                        node.op == ROLLING_CORR
+                        or node.op == ROLLING_COV
+                        or node.op == ROLLING_AGG
+                    )
                 )
             ):
                 raise Error(
@@ -2319,6 +2385,8 @@ def _bind(
                 dtype = DataType.FLOAT64
             elif node.op == ROLLING_QUANTILE:
                 dtype = _rolling_quantile_type(node, input)
+            elif node.op == ROLLING_AGG:
+                dtype = _rolling_agg_type(nodes, sources, types, columns, node)
             elif node.op == ROLLING_CORR or node.op == ROLLING_COV:
                 dtype = _rolling_pair_type(node, input)
             elif node.op == ROLLING_RANK:
@@ -2464,7 +2532,16 @@ def _bind(
                 and sources[node.left] >= 0
                 and columns[sources[node.left]].dtype().is_categorical()
             )
-            if not types[node.left].is_categorical() and not codes:
+            # A route that decoded the column binds again what was bound over
+            # its codes: the node holds the categorical it read.
+            var decoded = (
+                types[node.left] == DataType.STRING and len(node.dtypes) > 0
+            )
+            if (
+                not types[node.left].is_categorical()
+                and not codes
+                and not decoded
+            ):
                 raise Error(
                     "cat.physical requires a categorical or enum expression,"
                     " found " + types[node.left].name()
@@ -2474,10 +2551,23 @@ def _bind(
             var categorical = types[node.left]
             if codes:
                 categorical = columns[sources[node.left]].dtype()
+            elif decoded:
+                categorical = node.dtypes[0].value()
             dtype = categorical.code_type()
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
             nodes[i].dtypes = [Optional(categorical^)]
+        elif node.op == CAT_LABELS:
+            if not types[node.left].is_integer():
+                raise Error("enum codes must be integers")
+            # Carried as labels inside an expression; the result is encoded
+            # again when it is the expression's value.
+            dtype = (
+                node.dtypes[0].value() if i
+                == len(nodes) - 1 else DataType.STRING
+            )
+            shape = shapes[node.left]
+            has_aggregate = aggregated[node.left]
         elif node.op == INT_IS_IN:
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid is_in input")
@@ -3097,7 +3187,7 @@ def _bind(
         ):
             raise Error(
                 op_name(node.op)
-                + " on an enum is not supported yet; use cat().physical(),"
+                + " on an enum is not supported here; use cat().physical(),"
                 " whose codes follow the declared order"
             )
         enum_labels.append(reads_enum)

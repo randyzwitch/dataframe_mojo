@@ -55,6 +55,7 @@ def group_dictionary_domain(
     source: Series,
     *,
     map_budget: Int = -1,
+    allow_aliases: Bool = False,
 ) raises -> Optional[Tuple[DataType, Optional[ArcPointer[DictionaryCodeMap]]]]:
     if source.dtype() != DataType.STRING:
         return None
@@ -69,6 +70,7 @@ def group_dictionary_domain(
             return (saved.value()[].dtype, Optional(saved.value()[].mapping))
     var shared = Optional[DataType]()
     var mixed = False
+    var aliases = False
     for chunk in source.chunks():
         if not chunk._data.isa[StringColumn]():
             return None
@@ -81,17 +83,18 @@ def group_dictionary_domain(
         var labels = stored.dtype.dictionary()
         if (
             labels[].grows
-            or labels[].canonical
+            or (labels[].canonical and not allow_aliases)
             or len(labels[]) >= GENERAL_GROUP_LIMIT
         ):
             return None
+        aliases = aliases or Bool(labels[].canonical)
         if shared and not mixed:
             mixed = shared.value() != stored.dtype
         if not mixed:
             shared = stored.dtype
     if not shared:
         return None
-    if not mixed:
+    if not mixed and (not aliases or not len(source)):
         return (shared.take(), Optional[ArcPointer[DictionaryCodeMap]]())
     # The device's first-occurrence ticket and dense/sparse encodings have
     # fixed limits. Other physical plans may handle inputs outside them.
@@ -159,8 +162,11 @@ def group_dictionary_domain(
     # The common dtype can also escape through the grouped output.
     snapshots.append(DictionarySnapshot(dtype.dictionary()))
     var mapping = ArcPointer(maps^)
-    var translation = ArcPointer(
-        ChunkDictionaryTranslation(dtype, mapping, snapshots^)
-    )
-    source._chunked.value()[].cache[].publish_translation(translation)
+    # Alias-aware plans may need a map even for a single owner. Keep those
+    # maps private to this plan: older consumers assume unique local labels.
+    if source.is_chunked() and not aliases:
+        var translation = ArcPointer(
+            ChunkDictionaryTranslation(dtype, mapping, snapshots^)
+        )
+        source._chunked.value()[].cache[].publish_translation(translation)
     return (dtype, Optional(mapping))

@@ -1,4 +1,4 @@
-"""Schema-only matching for bounded native integer-key grouped reductions."""
+"""Schema-only matching for bounded native tuple-key grouped reductions."""
 from dataframe import DataType, Expr, LazyFrame, col
 from dataframe.expr import COL, LEN, COUNT
 from dataframe.lazy import AGG, SCAN_FRAME, FILTER
@@ -75,7 +75,9 @@ def plan_grouped(
         # and dispatch machinery; its non-null count is never the row result.
         expressions.append(col(key).count().alias(counts[0]))
     var matched = plan_predicates(
-        offered.select_exprs(expressions), allow_simple=True
+        offered.select_exprs(expressions),
+        allow_simple=True,
+        validity_count_keys=compiled_keys.value().names,
     )
     if not matched:
         return None

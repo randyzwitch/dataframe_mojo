@@ -18,7 +18,14 @@ from .ordered_plan import OrderedPlan
 def segmented_ordered_supported(
     region: LazyFrame, plan: OrderedPlan
 ) raises -> Bool:
-    if not plan.keys or len(region._plan._nodes) != 2 or len(plan.inputs) != 1:
+    if not _segmented_ordered_shape(plan, len(region._plan._nodes) == 2):
+        return False
+    ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+    return _segmented_ordered_input(plan, frame)
+
+
+def _segmented_ordered_shape(plan: OrderedPlan, two_node_region: Bool) -> Bool:
+    if not plan.keys or not two_node_region or len(plan.inputs) != 1:
         return False
     ref keys = plan.keys.value()
     if (
@@ -27,7 +34,13 @@ def segmented_ordered_supported(
         or plan.fields[0].dtype != DataType.INT32
     ):
         return False
-    ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+    return True
+
+
+def _segmented_ordered_input(
+    plan: OrderedPlan, frame: DataFrame
+) raises -> Bool:
+    ref keys = plan.keys.value()
     if frame.height() == 0:
         return False
     for name in [keys.names[0], plan.inputs[0]]:

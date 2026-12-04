@@ -1,4 +1,8 @@
 """CPU/accelerator region placement through provider-neutral runtime ports."""
+from dataframe.execution_settings import (
+    DEVICE_MEMORY_BUDGET_REASON,
+    is_device_memory_budget_error,
+)
 from dataframe.dtype import DataType
 from dataframe.expr import COL, SUM, COUNT
 from dataframe.frame import (
@@ -237,6 +241,24 @@ def plan_handoff_region(
     try:
         result = _context_handoff(region)
     except error:
+        if self._handoff == HANDOFF_AUTO and is_device_memory_budget_error(
+            error
+        ):
+            if observation:
+                observation.value()[].cpu(DEVICE_MEMORY_BUDGET_REASON)
+            result = region._execute(
+                len(region._nodes) - 1, False, streaming, batch_size
+            )
+            plan_record(
+                self,
+                index,
+                "eager",
+                rows,
+                result.height(),
+                algorithm="placed cpu (device memory budget)",
+                wall_ns=Int(perf_counter_ns()) - began,
+            )
+            return result^
         if observation:
             observation.value()[].failed(String(error))
         plan_record(

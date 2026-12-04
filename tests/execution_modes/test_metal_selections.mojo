@@ -569,6 +569,35 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
                 launches > 0, choose_device, query.explain(engine="auto")
             )
             if choose_device and joined:
+                # A budget decline consumes the producer's existing selections
+                # on CPU, including the repeated probe rows from the join.
+                var limited = ScopedEnvironment(
+                    "DATAFRAME_ACCEL_MEMORY_LIMIT", "1"
+                )
+                assert_true(query.collect(engine="auto").equals(expected))
+                var declined = query.profile(engine="auto")
+                assert_true(declined[0].equals(expected))
+                var declines = 0
+                for row in range(declined[1].height()):
+                    if (
+                        declined[1].item(row, "fallback_reason").string()
+                        == "device_memory_budget"
+                    ):
+                        assert_true(declined[1].item(row, "result_used").bool())
+                        assert_equal(
+                            declined[1].item(row, "result_device").string(),
+                            "cpu",
+                        )
+                        assert_equal(
+                            declined[1].item(row, "device_status").string(),
+                            "cpu_fallback",
+                        )
+                        assert_equal(
+                            declined[1].item(row, "gpu_launches").int64(), 0
+                        )
+                        declines += 1
+                assert_equal(declines, 1)
+                _ = limited^
                 # A physical subplan stores its build input first after
                 # compaction. Profile the same rows used to price the probe.
                 var physical = optimized.copy()
