@@ -1903,6 +1903,16 @@ struct _ChunkRunner(Movable):
                 origin = -1
                 at += 1
                 continue
+            # Columns held whole stay whole through a step that only picks
+            # and renames them. The source's own steps run chunk by chunk,
+            # where the scan's filters skip vectors.
+            var picked = self._picked_columns(at) if at > 0 else None
+            if picked:
+                self.counts[2 * at + 1] += columns.height
+                columns = columns.picked(picked.value())
+                self.counts[2 * at + 2] += columns.height
+                at += 1
+                continue
             var end = at
             while end < stop and not _frame_step(self.steps[][end].kind):
                 end += 1
@@ -1941,6 +1951,25 @@ struct _ChunkRunner(Movable):
             # chunks for the sink.
             columns = self._vector_steps(columns, n, n, origin)
         return columns^
+
+    def _picked_columns(self, s: Int) raises -> Optional[List[Int]]:
+        """The input columns step `s` outputs, in order, when it computes
+        nothing: a drop, or a select of bare columns under any names."""
+        ref step = self.steps[][s]
+        ref schema = self.schemas[][s]
+        var picked = List[Int]()
+        if step.kind == STEP_SELECT:
+            for e in step.exprs:
+                if len(e._nodes) != 1 or e._nodes[0].op != COL:
+                    return None
+                picked.append(schema._index(e._nodes[0].text))
+            return picked^
+        if step.kind == STEP_DROP:
+            for c in range(schema.width()):
+                if schema._columns[c].name() not in step.names:
+                    picked.append(c)
+            return picked^
+        return None
 
     def _reshape(
         mut self, columns: _Columns, s: Int, origin: Int
@@ -2478,6 +2507,8 @@ struct _ChunkRunner(Movable):
         for i in range(right.width()):
             if step.coalesce and i in right_keys:
                 continue
+            if self._reuses_probe_key(result, s, i, right_keys):
+                continue
             ref column = right._columns[i]
             var t = table.output_index(column.name())
             if t < 0:
@@ -2502,6 +2533,39 @@ struct _ChunkRunner(Movable):
         if result.width() != output.width():
             raise Error("pipeline join: output columns differ from its schema")
         return result^
+
+    def _reuses_probe_key(
+        self, mut result: _Columns, s: Int, column: Int, right_keys: List[Int]
+    ) raises -> Bool:
+        """Add build column `column` of join step `s` to `result` as the
+        probe key it matched, when it is a key whose matched values are the
+        same on both sides: nothing is gathered for it. Only where every
+        row has a match; equal floats may differ in sign, and a
+        categorical's codes belong to its own dictionary."""
+        ref step = self.steps[][s]
+        if step.how != JOIN_INNER and step.how != JOIN_RIGHT:
+            return False
+        ref build = self.joins[][step.join]._columns[column]
+        var dtype = build.dtype()
+        if dtype.is_float() or dtype.is_categorical() or dtype.is_nested():
+            return False
+        for k in range(len(right_keys)):
+            if right_keys[k] != column:
+                continue
+            ref input = self.schemas[][s]
+            var c = input._index(step.names[k])
+            ref probe = self.arena.columns[result.handles[c]]
+            if (
+                probe.dtype() != dtype
+                or build._field_metadata
+                or probe._field_metadata
+            ):
+                return False
+            result.handles.append(result.handles[c])
+            result.starts.append(result.starts[c])
+            result.lists.append(result.lists[c])
+            return True
+        return False
 
     def _source_columns(
         mut self,
@@ -2536,6 +2600,8 @@ struct _ChunkRunner(Movable):
         var list = -1
         for i in range(right.width()):
             if step.coalesce and i in right_keys:
+                continue
+            if self._reuses_probe_key(result, s, i, right_keys):
                 continue
             if not missing:
                 if list < 0:

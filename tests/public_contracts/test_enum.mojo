@@ -526,37 +526,51 @@ def test_enum_filter_over_a_parquet_scan() raises:
         assert_equal(_values(top, "s"), "L")
 
 
-def test_enum_order_left_to_codes() raises:
-    # A pivot's cells and expressions over list elements do not read the
-    # codes: ordering there raises rather than answering alphabetically.
+def test_enum_order_in_pivots_and_lists() raises:
+    # Polars 2.1 gives every answer here.
+    var e = _sizes()
     var f = _ordered()
     for lazy in [False, True]:
-        with assert_raises(contains="max on an enum"):
-            if lazy:
-                _ = (
-                    f.lazy()
-                    .pivot(
-                        "v",
-                        ["1", "2"],
-                        index=["g"],
-                        values="s",
-                        aggregate_function="max",
-                    )
-                    .collect()
+        for function in ["max", "min"]:
+            var wide = (
+                f.lazy()
+                .pivot(
+                    "g",
+                    on_columns=["1", "2"],
+                    index=["small"],
+                    values="s",
+                    aggregate_function=function,
                 )
-            else:
-                _ = f.pivot(
-                    "v", index=["g"], values="s", aggregate_function="max"
+                .collect() if lazy else f.pivot(
+                    "g",
+                    index=["small"],
+                    values="s",
+                    aggregate_function=function,
                 )
-        with assert_raises(contains="max on an enum"):
-            _ = _run(
-                f,
-                [
-                    col("s")
-                    .implode()
-                    .cast(DataType.list(_sizes()))
-                    .list()
-                    .eval(element().max())
-                ],
-                lazy,
             )
+            assert_true(wide.column("1").dtype() == e)
+            var largest = function == "max"
+            assert_equal(_values(wide, "1"), "XL -" if largest else "M -")
+            assert_equal(_values(wide, "2"), "M L" if largest else "S L")
+    var lists = f.group_by("g", maintain_order=True).agg(
+        [col("s").cast(DataType.STRING).implode().alias("l")]
+    )
+    lists = lists.with_columns([col("l").cast(DataType.list(e))])
+    var l = col("l").list()
+    _check(lists, l.max(), "XL L", e)
+    _check(lists, l.min(), "M S", e)
+    _check(lists, l.agg(element().max()), "XL L", e)
+    _check(lists, l.eval(element().min()).list().get(0), "M S", e)
+    _check(
+        lists, l.eval(element() < "L").list().get(0), "true true", DataType.BOOL
+    )
+    _check(lists, l.get(0) < "L", "true true", DataType.BOOL)
+    _check(f, col("s").implode().list().max(), "XL", e)
+    _check(f, col("s").implode().list().min(), "S", e)
+    # Lists of strings order alphabetically.
+    _check(
+        lists,
+        col("l").cast(DataType.list(DataType.STRING)).list().min(),
+        "M L",
+        DataType.STRING,
+    )

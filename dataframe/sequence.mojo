@@ -29,6 +29,7 @@ from dataframe.udf import (
     call_elements,
 )
 from dataframe.dtype import DataType
+from dataframe.kernels.gather import take_rows
 from dataframe.kernels.list_transforms import explode
 from dataframe.series import Series, sort_indices
 from dataframe.categorical import sort_ranks as categorical_sort_ranks
@@ -173,7 +174,10 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
         end = max(min(end, n), start)
         return input.slice(start, end - start)
     if node.op == EXPR_REVERSE:
-        return input.reverse()
+        var rows = List[Int](unsafe_uninit_length=n)
+        for row in range(n):
+            rows[row] = n - 1 - row
+        return take_rows(input, rows^)
     if node.op == EXPR_EXPLODE:
         # Each chunk explodes on its own, so a chunked input (batches of
         # rows onto one child) is never merged first.
@@ -208,7 +212,7 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
             for row in order:
                 values.append(Int64(row))
             return Series("", Column[Int64](values^))
-        return input.take(order)
+        return take_rows(input, order^)
     if node.op in [
         EXPR_SORT_BY,
         EXPR_TOP_K_BY,
@@ -232,17 +236,17 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
         var nulls_last = node.integer != 0 if node.op == EXPR_SORT_BY else True
         var order = _order(keys, descending, nulls_last)
         if node.op == EXPR_SORT_BY:
-            return input.take(order)
+            return take_rows(input, order^)
         var picks = List[Int](capacity=min(n, Int(node.integer)))
         for k in range(min(n, Int(node.integer))):
             picks.append(order[k])
-        return input.take(picks)
+        return take_rows(input, picks^)
     if node.op == EXPR_TOP_K or node.op == EXPR_BOTTOM_K:
         var order = _order([input.copy()], node.op == EXPR_TOP_K, True)
         var picks = List[Int](capacity=min(n, Int(node.integer)))
         for k in range(min(n, Int(node.integer))):
             picks.append(order[k])
-        return input.take(picks)
+        return take_rows(input, picks^)
     var picks = List[Int]()
     if node.op == EXPR_FILTER:
         var mask = _aligned(other, n)
@@ -264,10 +268,10 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
                         row
                     ) else -1
                 )
-            return input.take_or_null(picks)
+            return take_rows(input, picks^, True)
         if node.min_count > 0:
             for index in split_names(node.text):
                 picks.append(_position(Int(index), n))
     else:
         raise Error("Unknown expression sequence operation")
-    return input.take(picks)
+    return take_rows(input, picks^)
