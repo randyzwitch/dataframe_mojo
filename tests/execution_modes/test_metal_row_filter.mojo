@@ -61,6 +61,13 @@ def test_metal_row_filter_admission_and_result_work() raises:
     assert_false(Bool(plan_row_filter(q.select(col("v") + 1))))
     assert_false(Bool(plan_row_filter(first.lazy().select(["s"]))))
     assert_false(Bool(plan_row_filter(first.lazy().filter(col("s").is_null()))))
+    # Direct handoff cannot bypass scan semantics by reading backing columns.
+    var projected = q.copy()
+    projected._plan._nodes[0].set_scan_projection(["s"])
+    assert_false(Bool(plan_row_filter(projected)))
+    var failed = q.copy()
+    failed._plan._nodes[0].source_failure = "failed test source"
+    assert_false(Bool(plan_row_filter(failed)))
 
 
 def test_metal_row_filter_declines_repeating_predicate_validity() raises:

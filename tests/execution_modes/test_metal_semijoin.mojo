@@ -184,6 +184,15 @@ def test_metal_membership_plan_declines_other_join_contracts() raises:
     assert_true(
         not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
     )
+    var plain = lhs.lazy().join(lhs.lazy(), on=["a"], how="semi")
+    assert_true(Bool(plan_semijoin(plain)))
+    for side in range(2):
+        var projected = plain.copy()
+        projected._plan._nodes[side].set_scan_projection(["b"])
+        assert_true(not plan_semijoin(projected))
+        var failed = plain.copy()
+        failed._plan._nodes[side].source_failure = "failed test source"
+        assert_true(not plan_semijoin(failed))
 
 
 def _repeat_fixture(bitmap: Bool) raises -> DataFrame:

@@ -40,7 +40,12 @@ def _physical_predicate_buffers(part: Series) -> Bool:
 def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     ref plan = region._plan
     var n = len(plan._nodes)
-    if n < 2 or plan._nodes[0].kind != SCAN_FRAME:
+    if (
+        n < 2
+        or plan._nodes[0].kind != SCAN_FRAME
+        or plan._nodes[0].source_failure
+        or plan._nodes[0].scan_projection()
+    ):
         return None
     var terminal = n - 1
     ref root = plan._nodes[terminal]

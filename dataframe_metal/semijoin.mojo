@@ -70,6 +70,10 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
         len(nodes) != 3
         or nodes[0].kind != SCAN_FRAME
         or nodes[1].kind != SCAN_FRAME
+        or nodes[0].source_failure
+        or nodes[1].source_failure
+        or nodes[0].scan_projection()
+        or nodes[1].scan_projection()
     ):
         return None
     ref node = nodes[2]
