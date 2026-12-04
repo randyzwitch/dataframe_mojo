@@ -2524,7 +2524,7 @@ struct AggregateSink(Movable):
         for w in range(width):
             word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
         var sources = List[Int](length=_BATCH, fill=0)
-        var firsts = List[UInt64](length=_BATCH, fill=0)
+        var firsts = List[Int](length=_BATCH, fill=0)
         var source_at = sources.unsafe_ptr()
         var first_at = firsts.unsafe_ptr()
         var stride = source.parts.stride
@@ -2584,7 +2584,7 @@ struct AggregateSink(Movable):
                     self.hashes[count] = hash
                     self.nulls[count] = null
                     source_at[unsafe_offset=count] = address
-                    first_at[unsafe_offset=count] = row[unsafe_offset=2]
+                    first_at[unsafe_offset=count] = Int(row[unsafe_offset=2])
                     count += 1
                     if count == _BATCH:
                         self._merge_group_rows(
@@ -2737,7 +2737,7 @@ struct AggregateSink(Movable):
         count: Int,
         source_states_at: Int,
         sources: List[Int],
-        firsts: List[UInt64],
+        firsts: List[Int],
     ) raises:
         """A batch of source group rows, their keys and hashes in this
         sink's batch buffers: each into its group (made when new), the
@@ -2745,16 +2745,16 @@ struct AggregateSink(Movable):
         var word_ptrs = List[Int](capacity=len(self.addressed))
         for w in range(len(self.addressed)):
             word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
-        # A new group's first row starts past any real row, so the earlier
-        # of it and the source's wins.
-        self._insert[False](
+        # Initialize each new group with the source group's actual first row,
+        # which can be a packed morsel ordinal.
+        self._insert[True](
             count,
-            1 << 50,
+            0,
             Int(self.hashes.unsafe_ptr()),
             Int(self.nulls.unsafe_ptr()),
             word_ptrs,
             Int(self.groups.unsafe_ptr()),
-            0,
+            Int(firsts.unsafe_ptr()),
         )
         var into_states = 8 * self.parts.states_at
         var from_states = 8 * source_states_at
@@ -2762,8 +2762,9 @@ struct AggregateSink(Movable):
             var group = self.groups[k]
             combine(self.slots, group + into_states, sources[k] + from_states)
             var head = _words_at(group)
-            if firsts[k] < head[unsafe_offset=2]:
-                head[unsafe_offset=2] = firsts[k]
+            var first = UInt64(firsts[k])
+            if first < head[unsafe_offset=2]:
+                head[unsafe_offset=2] = first
         self.sunk += count
 
     def _reinsert(mut self):
