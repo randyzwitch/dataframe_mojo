@@ -348,9 +348,21 @@ def test_metal_membership_declines_repeat_storage_on_either_key_before_mapping()
             if not bitmap:
                 for _ in range(3 if preserved else 1):
                     wanted.append(7)
+            var wanted_frame = DataFrame([Series("k", Column[Int32](wanted^))])
+            # CPU fallback may build either input and reorder the rows;
+            # compare the complete relation, including duplicate keys.
+            var actual = result[0].sort(["k"])
             assert_true(
-                result[0].equals(
-                    DataFrame([Series("k", Column[Int32](wanted^))])
-                )
+                actual.equals(wanted_frame.sort(["k"])),
+                String(
+                    "bitmap=",
+                    bitmap,
+                    " preserved=",
+                    preserved,
+                    " actual=",
+                    result[0],
+                    " expected=",
+                    wanted_frame,
+                ),
             )
-            assert_true(result[0].equals(expected))
+            assert_true(actual.equals(expected.sort(["k"])))
