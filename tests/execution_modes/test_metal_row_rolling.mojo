@@ -1,0 +1,219 @@
+"""Native fixed-row prefix scans over independent integer and validity owners."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
+from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.accelerator.gpu.target import METAL_TARGET
+from dataframe_metal.row_rolling_plan import (
+    plan_row_rolling,
+    row_rolling_layout_keys,
+)
+from dataframe_metal.row_rolling_reduce import execute_row_rolling
+
+
+def _part(start: Int, rows: Int) raises -> Series:
+    var vals = List[Int64]()
+    var valid = List[Bool]()
+    vals.append(0)
+    valid.append(False)
+    for i in range(start, start + rows):
+        vals.append(Int64(i % 19) - 9)
+        valid.append(i % 17 != 0)
+    return Series("x", Column[Int64](vals^, valid)).slice(1, rows)
+
+
+def _assert_device(
+    q: LazyFrame, expected: DataFrame, copied_bytes: Bool
+) raises:
+    var plan = plan_row_rolling(q)
+    assert_true(Bool(plan))
+    comptime if METAL_TARGET:
+        for mapped in [True, False]:
+            var stats = ArcPointer(DeviceObservation())
+            var observed = q.copy()
+            observed._plan._device_observation = stats
+            var out = execute_row_rolling(observed, mapped)
+            assert_true(out[0].equals(expected))
+            if expected.height():
+                assert_true(stats[].launches.load() > 0)
+                assert_equal(
+                    stats[].launches.load(), stats[].completed_launches.load()
+                )
+                assert_equal(
+                    stats[].upload_bytes.load() > 0, not mapped and copied_bytes
+                )
+                assert_true(stats[].download_bytes.load() > 0)
+            else:
+                assert_equal(stats[].launches.load(), Int64(0))
+
+
+def test_metal_row_rolling_tiles_owners_aliases_and_untouched_payload() raises:
+    # More than 128^2 rows needs carries from two levels of prefix tiles.
+    var n = 16413
+    var x = Series._from_chunks(
+        [_part(0, 125), _part(125, 329), _part(454, n - 454)]
+    )
+    var f = DataFrame(
+        [x.copy(), Series("id", Column[Int32](List[Int32](length=n, fill=7)))]
+    )
+    var outputs: List[Expr] = [
+        col("x").rolling_sum(260, 0).alias("x"),
+        col("x").rolling_mean(130, 63, center=True).alias("m"),
+    ]
+    var q = f.lazy().with_columns(outputs)
+    var expected = q.collect(engine="cpu")
+    assert_true(expected.column("x").dtype() == f.column("x").dtype())
+    assert_equal(expected.item(136, "id").int32(), Int32(7))
+    for row in [0, 1, 63, 125, 126, 128, 453, 454, 16383, 16384, n - 1]:
+        var total = Int64(0)
+        var count = 0
+        for j in range(max(0, row - 259), row + 1):
+            if j % 17 != 0:
+                total += Int64(j % 19) - 9
+                count += 1
+        assert_equal(expected.item(row, "x").is_null(), count == 0)
+        if count:
+            assert_equal(expected.item(row, "x").int64(), total)
+        total = 0
+        count = 0
+        for j in range(max(0, row - 65), min(n, row + 65)):
+            if j % 17 != 0:
+                total += Int64(j % 19) - 9
+                count += 1
+        assert_equal(expected.item(row, "m").is_null(), count < 63)
+        if count >= 63:
+            assert_equal(
+                expected.item(row, "m").float64(),
+                Float64(total) / Float64(count),
+            )
+    _assert_device(q, expected, True)
+    var empty = f.slice(0, 0).lazy().with_columns(outputs)
+    _assert_device(empty, empty.collect(engine="cpu"), False)
+
+
+def test_metal_row_rolling_integer_geometry_and_rejections() raises:
+    var big = Int64(1) << 60
+    var frame = DataFrame([Series("x", Column[Int64]([big, 1, -big]))])
+    var q = frame.lazy().select_exprs(
+        [
+            col("x").alias("source"),
+            col("x").rolling_mean(3).alias("m"),
+        ]
+    )
+    var out = q.collect(engine="cpu")
+    assert_equal(out.item(2, "m").float64(), Float64(1) / Float64(3))
+    _assert_device(q, out, True)
+    var centered = frame.lazy().select(col("x").rolling_mean(3, center=True))
+    var trailing = frame.lazy().select(col("x").rolling_mean(3))
+    assert_false(
+        row_rolling_layout_keys(centered, plan_row_rolling(centered).value())[0]
+        == row_rolling_layout_keys(
+            trailing, plan_row_rolling(trailing).value()
+        )[0]
+    )
+    assert_false(
+        Bool(
+            plan_row_rolling(
+                frame.lazy().select(col("x").rolling_mean(2, weights=[1, 2]))
+            )
+        )
+    )
+    assert_false(
+        Bool(
+            plan_row_rolling(
+                frame.lazy().select(col("x").rolling_sum(2).over("x"))
+            )
+        )
+    )
+    var unsigned = DataFrame([Series("u", Column[UInt64]([UInt64.max, 0]))])
+    var sum = unsigned.lazy().select(col("u").rolling_sum(2, 1))
+    _assert_device(sum, sum.collect(engine="cpu"), True)
+    comptime if METAL_TARGET:
+        var fail = unsigned.lazy().select(col("u").rolling_mean(8, 8))
+        with assert_raises(contains="uint64 window sum overflow"):
+            _ = execute_row_rolling(fail)
+        var signed = DataFrame(
+            [Series("v", Column[Int64]([Int64.max, Int64.max]))]
+        )
+        var wide_mean = signed.lazy().select(col("v").rolling_mean(2))
+        _assert_device(wide_mean, wide_mean.collect(engine="cpu"), True)
+        with assert_raises(contains="outside result dtype"):
+            _ = execute_row_rolling(
+                signed.lazy().select(col("v").rolling_sum(2))
+            )
+
+
+def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
+    from dataframe_metal.row_rolling_plan import ROW_INTEGER_TYPES
+
+    comptime for k in range(len(ROW_INTEGER_TYPES)):
+        comptime D = ROW_INTEGER_TYPES[k]
+        var f = DataFrame(
+            [
+                Series._from_chunks(
+                    [
+                        Series("v", Column[Scalar[D]]([9, 3, 12])).slice(1, 2),
+                        Series(
+                            "v",
+                            Column[Scalar[D]]([9, 15, 6], [True, False, True]),
+                        ).slice(1, 2),
+                    ]
+                )
+            ]
+        )
+        var q = f.lazy().select_exprs(
+            [
+                col("v").rolling_sum(2, 1).alias("s"),
+                col("v").rolling_mean(2, 1).alias("m"),
+            ]
+        )
+        var out = q.collect(engine="cpu")
+        assert_equal(out.item(1, "s").int64(), Int64(15))
+        assert_equal(out.item(1, "m").float64(), Float64(7.5))
+        _assert_device(q, out, True)
+    var masked = DataFrame(
+        [Series("v", Column[UInt64]([UInt64.max, 4, 8], [False, True, True]))]
+    )
+    var q = masked.lazy().select(col("v").rolling_mean(3, 1))
+    var expected = DataFrame(
+        [Series("v", Column[Float64]([0, 4, 6], [False, True, True]))]
+    )
+    assert_true(q.collect(engine="cpu").equals(expected))
+    _assert_device(q, expected, True)
+
+
+# requires: metal
+def test_metal_row_rolling_public_projection_completes_on_device() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame([Series._from_chunks([_part(0, 15), _part(15, 25)])])
+    var q = frame.lazy().select_exprs(
+        [
+            col("x").rolling_mean(8, 2, center=True).alias("m"),
+            col("x").rolling_sum(5, 1).alias("s"),
+        ]
+    )
+    var expected = q.collect(engine="cpu")
+    assert_true(q.collect(accelerator=runtime).equals(expected))
+    var profile = q.profile(accelerator=runtime)
+    assert_true(profile[0].equals(expected))
+    var found = False
+    ref stages = profile[1]
+    for row in range(stages.height()):
+        if (
+            stages.item(row, "result_used").bool()
+            and stages.item(row, "gpu_launches").int64() > 0
+        ):
+            assert_equal(stages.item(row, "result_device").string(), "metal")
+            assert_equal(
+                stages.item(row, "device_status").string(), "completed"
+            )
+            assert_equal(
+                stages.item(row, "gpu_launches").int64(),
+                stages.item(row, "gpu_completed_launches").int64(),
+            )
+            assert_equal(stages.item(row, "fallback_reason").string(), "")
+            found = True
+    assert_true(found)
