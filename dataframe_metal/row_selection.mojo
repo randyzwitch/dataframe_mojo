@@ -1,10 +1,14 @@
 """Stable row-ticket compaction and final materialization of selected rows."""
 from max.gpu.host import DeviceBuffer, DeviceContext
-from dataframe import DataFrame
+from dataframe import DataFrame, Series
 from dataframe.kernels.gather import take_sorted_chunked
 from dataframe.parallel import configured_workers
 from .accelerator.gpu.query_scope import Scope, checked_mul
-from .accelerator.gpu.row_selection import TICKET_BLOCK, row_flag_counts, scatter_row_flags
+from .accelerator.gpu.row_selection import (
+    TICKET_BLOCK,
+    row_flag_counts,
+    scatter_row_flags,
+)
 from .accelerator.gpu.typed_storage import _NativeReservation
 
 
@@ -19,19 +23,33 @@ def gather_row_tickets(
     for ticket in tickets:
         var row = Int(ticket)
         if row >= frame.height() or (ordered and row <= previous):
-            raise Error("Metal output row ticket is outside its bounds or order")
+            raise Error(
+                "Metal output row ticket is outside its bounds or order"
+            )
         indices.append(row)
         previous = row
     if not ordered:
-        return frame.take(indices)
+        var ranked = List[Series](capacity=frame.width())
+        for column in frame._columns:
+            if column.is_chunked() and not column.is_constant():
+                # Take within each owner, then permute only the selected rows.
+                ranked.append(column._take_from_chunks(indices))
+            else:
+                ranked.append(column.take(indices))
+        return DataFrame(ranked^, height=len(tickets))
     if len(indices) == frame.height():
         return frame.copy()
-    var columns = take_sorted_chunked(frame._columns, indices^, configured_workers())
+    var columns = take_sorted_chunked(
+        frame._columns, indices^, configured_workers()
+    )
     return DataFrame(columns^, height=len(tickets))
 
 
 def compact_row_flags(
-    ctx: DeviceContext, scope: Scope, flags: DeviceBuffer[DType.uint32], rows: Int
+    ctx: DeviceContext,
+    scope: Scope,
+    flags: DeviceBuffer[DType.uint32],
+    rows: Int,
 ) raises -> List[UInt32]:
     """Compact nonzero input flags; only block counts and selected tickets are downloaded."""
     if rows < 0 or rows > Int(UInt32.max) or rows > len(flags):
@@ -44,7 +62,9 @@ def compact_row_flags(
     var counts = ctx.enqueue_create_buffer[DType.uint32](blocks)
     var starts = List[UInt32](length=blocks, fill=0)
     try:
-        ctx.enqueue_function[row_flag_counts](flags, counts, UInt32(rows), grid_dim=blocks, block_dim=TICKET_BLOCK)
+        ctx.enqueue_function[row_flag_counts](
+            flags, counts, UInt32(rows), grid_dim=blocks, block_dim=TICKET_BLOCK
+        )
         scope.record_launches(1)
         ctx.enqueue_copy(starts.unsafe_ptr(), counts)
         scope.synchronize()
@@ -71,7 +91,15 @@ def compact_row_flags(
     var tickets = List[UInt32](length=total, fill=0)
     try:
         ctx.enqueue_copy(counts, starts.unsafe_ptr())
-        ctx.enqueue_function[scatter_row_flags](flags, counts, output, UInt32(rows), grid_dim=blocks, block_dim=TICKET_BLOCK)
+        scope.record_upload(block_bytes)
+        ctx.enqueue_function[scatter_row_flags](
+            flags,
+            counts,
+            output,
+            UInt32(rows),
+            grid_dim=blocks,
+            block_dim=TICKET_BLOCK,
+        )
         scope.record_launches(1)
         ctx.enqueue_copy(tickets.unsafe_ptr(), output)
         scope.synchronize()
@@ -81,7 +109,14 @@ def compact_row_flags(
             scope.synchronize()
         except:
             pass
-        _ = (counts^, block_reservation^, starts^, output^, ticket_reservation^, tickets^)
+        _ = (
+            counts^,
+            block_reservation^,
+            starts^,
+            output^,
+            ticket_reservation^,
+            tickets^,
+        )
         raise error^
     _ = (counts^, block_reservation^, starts^, output^, ticket_reservation^)
     return tickets^

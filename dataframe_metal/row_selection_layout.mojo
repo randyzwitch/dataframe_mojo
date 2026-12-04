@@ -8,7 +8,10 @@ from .accelerator.gpu.erased_input import single_native_span
 
 def gather_supported(frame: DataFrame, names: List[String]) raises -> Bool:
     for name in names:
-        if name not in frame.columns() or frame.column(name).dtype().is_nested():
+        if (
+            name not in frame.columns()
+            or frame.column(name).dtype().is_nested()
+        ):
             return False
     return True
 
@@ -21,7 +24,9 @@ def _payload_kind(chunk: Series) -> Tuple[String, Int, Bool]:
         ref s = chunk._data[StringColumn]
         var width = 0
         if len(chunk):
-            if s._is_view_storage() or s.is_constant():
+            if s.is_constant():
+                width = len(s.constant_bytes()) if s.constant_valid() else 0
+            elif s._is_view_storage():
                 # Variable-length views may come from many nonadjacent buffers.
                 # Inspect a bounded, deterministic cross-section per chunk.
                 var n = min(len(chunk), 32)
@@ -36,7 +41,9 @@ def _payload_kind(chunk: Series) -> Tuple[String, Int, Bool]:
             bucket += 1
             width >>= 1
         var kind = String("view" if s._is_view_storage() else "bytes")
-        kind += ":codes=" + String(Int(Bool(s._codes))) + ":width=" + String(bucket)
+        kind += (
+            ":codes=" + String(Int(Bool(s._codes))) + ":width=" + String(bucket)
+        )
         return (kind^, s._offset % 8, len(s._bits[]) > 0)
     comptime for i in range(len(SCALAR_DTYPES)):
         comptime D = SCALAR_DTYPES[i]
@@ -46,7 +53,9 @@ def _payload_kind(chunk: Series) -> Tuple[String, Int, Bool]:
     return ("", 0, False)
 
 
-def gather_layout(frame: DataFrame, names: List[String]) raises -> Tuple[String,String]:
+def gather_layout(
+    frame: DataFrame, names: List[String]
+) raises -> Tuple[String, String]:
     """Name-free GPU and CPU signatures of the payload columns in output order."""
     if not gather_supported(frame, names):
         return (String(), String())
@@ -55,16 +64,35 @@ def gather_layout(frame: DataFrame, names: List[String]) raises -> Tuple[String,
     for name in names:
         var col = frame.column(name)
         var dtype = ":" + col.dtype().name()
-        device += dtype + ":chunks=" + String(col.n_chunks()) + ":span=" + String(Int(single_native_span(col)))
+        device += (
+            dtype
+            + ":chunks="
+            + String(col.n_chunks())
+            + ":span="
+            + String(Int(single_native_span(col)))
+        )
         family += dtype
         var seen = List[String]()
         for chunk in col.chunks():
             var info = _payload_kind(chunk)
             if not info[0]:
                 return (String(), String())
-            var shape = info[0] + "/bitmap=" + String(Int(info[2])) + "/constant=" + String(Int(chunk.is_constant()))
+            var shape = (
+                info[0]
+                + "/bitmap="
+                + String(Int(info[2]))
+                + "/constant="
+                + String(Int(chunk.is_constant()))
+            )
             if shape not in seen:
                 seen.append(shape.copy())
                 family += "/" + shape
-            device += "/" + shape + "/offset=" + String(info[1]) + "/fraction=" + String((len(chunk) * 16 + len(col) // 2) // max(1,len(col)))
+            device += (
+                "/"
+                + shape
+                + "/offset="
+                + String(info[1])
+                + "/fraction="
+                + String((len(chunk) * 16 + len(col) // 2) // max(1, len(col)))
+            )
     return (device^, family^)

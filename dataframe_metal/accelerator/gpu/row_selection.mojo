@@ -25,6 +25,10 @@ def scatter_row_flags(
     var selected = UInt32(0)
     if row < Int(rows):
         selected = UInt32(flags[unsafe_offset=row] != 0)
-    var index = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=True](selected)
+    var index = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=True](
+        selected
+    )
     if selected != 0:
-        tickets[unsafe_offset=Int(starts[unsafe_offset=block_idx.x] + index)] = UInt32(row)
+        tickets[
+            unsafe_offset=Int(starts[unsafe_offset=block_idx.x] + index)
+        ] = UInt32(row)
