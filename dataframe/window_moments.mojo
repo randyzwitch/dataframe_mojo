@@ -224,8 +224,9 @@ def comoment_frames(
     needs two pairs. A covariance divides the co-moment by pairs - ddof
     whatever its sign (zero over zero is NaN). A frame holding NaN or
     infinity is NaN."""
-    var xf = x.cast(DataType.FLOAT64)
-    var yf = y.cast(DataType.FLOAT64)
+    # The two sides are fields of one struct, and each keeps its own chunks.
+    var xf = x.rechunk().cast(DataType.FLOAT64)
+    var yf = y.rechunk().cast(DataType.FLOAT64)
     ref xc = xf._data[Column[Float64]]
     ref yc = yf._data[Column[Float64]]
     var xs = xc._ptr()

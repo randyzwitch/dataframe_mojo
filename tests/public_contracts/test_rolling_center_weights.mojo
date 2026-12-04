@@ -593,9 +593,11 @@ def test_rolling_skew_and_kurtosis_match_polars() raises:
     ]
     var eager = frame.select_exprs(exprs)
     var lazy = frame.lazy().select_exprs(exprs).collect()
+    # Each column in chunks of its own.
+    var chunked = chunk_layout(frame).select_exprs(exprs)
     for k in range(len(names)):
         var expected = _expected(answers[k])
-        for result in [eager.copy(), lazy.copy()]:
+        for result in [eager.copy(), lazy.copy(), chunked.copy()]:
             var column = result.column(names[k])
             assert_true(column.dtype() == DataType.FLOAT64)
             _assert_values(column, expected[0], expected[1], names[k])
