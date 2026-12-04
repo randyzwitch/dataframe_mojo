@@ -3849,7 +3849,7 @@ def _full[
     return result^
 
 
-from dataframe.kernels.gather import GatherRounds, take_parallel
+from dataframe.kernels.gather import GatherRounds, take_parallel, take_rows
 from .parallel import (
     Rounds,
     configured_workers,
@@ -4974,7 +4974,7 @@ def _sequence_value[
                 for row in range(len(input)):
                     if not valid[row] or not isnan(values._get(row)):
                         picks.append(row)
-        return input.take(picks).renamed(bound.expr._name)
+        return take_rows(input, picks^).renamed(bound.expr._name)
     var prepared = columns.copy()
     var nodes = List[Node]()
     _ = _sequence_emit[width](
