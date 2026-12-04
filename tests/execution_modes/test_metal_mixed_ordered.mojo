@@ -367,15 +367,17 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
     var n = 6144
     var sampled = List[Bool](length=n, fill=False)
     var rng = Random(seed=0x9E3779B97F4A7C15)
-    for i in range(4096):
+    for _ in range(4096):
         var random = rng.step()
         var draw = (UInt64(random[0]) << 32) | UInt64(random[1])
-        var lo = i * n // 4096
-        var hi = (i + 1) * n // 4096
-        sampled[lo + Int(draw % UInt64(hi - lo))] = True
+        sampled[Int(draw % UInt64(n))] = True
+    # Make the hot key the first group even if row zero was never drawn.
+    sampled[0] = True
     var key = List[Int32]()
     var value = List[Int32]()
+    var hot_count = 0
     for i in range(n):
+        hot_count += Int(sampled[i])
         key.append(0 if sampled[i] else Int32(i + 1))
         value.append(2)
     var valid = List[Bool](length=n, fill=True)
@@ -386,7 +388,11 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
         ]
     )
     var names: List[String] = ["k"]
-    assert_equal(sample_group_tuples(frame, names).capacity(), 512)
+    var sample = sample_group_tuples(frame, names)
+    var actual_groups = n - hot_count + 1
+    assert_equal(sample.distinct, 1)
+    assert_equal(sample.capacity(), 512)
+    assert_true(actual_groups > sample.capacity())
     var outputs: List[Expr] = [
         col("v").sum().alias("total"),
         col("v").first().alias("first"),
@@ -395,5 +401,6 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
     var execution = execute_ordered(q)
     ref result = execution[0]
     assert_true(result.equals(q.collect(engine="cpu")))
-    assert_equal(result.height(), n - 4096 + 1)
-    assert_equal(result.item(0, "total").int32(), Int32(8192))
+    assert_equal(result.height(), actual_groups)
+    assert_equal(result.item(0, "k").int32(), Int32(0))
+    assert_equal(result.item(0, "total").int32(), Int32(2 * hot_count))
