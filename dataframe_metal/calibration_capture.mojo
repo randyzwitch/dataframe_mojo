@@ -7,8 +7,11 @@ as a GPU win. Failed/unsupported cases remain explicit capture records.
 """
 from std.math import isfinite, isinf
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
 from dataframe import DataFrame, DataType, LazyFrame
 from dataframe.devices import RETAINED_REDUCTION
+from dataframe.execution_observation import DeviceObservation
+from dataframe.planning.model import JOIN, SCAN_FRAME
 from dataframe.planning.graph import plan_resident_probe
 from .retained_placement import (
     retained_key,
@@ -90,7 +93,21 @@ def _cpu_sample(
 def _direct_sample(region: LazyFrame, retained: Bool) raises -> DataFrame:
     if retained:
         return execute_retained(region._optimized(), require_native=True)
-    return execute_timed(region)[0].copy()
+    var observed = region.copy()
+    var observation = ArcPointer(DeviceObservation())
+    observed._plan._device_observation = observation.copy()
+    observation[].begin()
+    var result = execute_timed(observed)
+    observation[].complete()
+    if (
+        observation[].result_device != "metal"
+        or observation[].status != "completed"
+        or observation[].completed_launches.load() <= 0
+        or observation[].completed_launches.load()
+        != observation[].launches.load()
+    ):
+        raise Error("No completed native Metal calibration work")
+    return result[0].copy()
 
 
 def capture(
@@ -132,9 +149,20 @@ def capture(
         cpu_pipeline = RETAINED_REDUCTION
     else:
         keys = layout_keys(region)
+        if not keys[0] or not keys[1]:
+            return (
+                prefix + ',"status":"skipped","reason":"unknown input layout"}'
+            )
         cpu_pipeline = pipeline_key(region)
+        # Join cost models use the physical left input as their row axis.
+        # The layout key fixes the right input size and records both roles.
+        var probe = 0
+        ref terminal = region._plan._nodes[len(region._plan._nodes) - 1]
+        if terminal.kind == JOIN and terminal.left >= 0:
+            if region._plan._nodes[terminal.left].kind == SCAN_FRAME:
+                probe = terminal.left
         rows = region._plan._frames[
-            region._plan._nodes[0].source_slot()
+            region._plan._nodes[probe].source_slot()
         ].height()
     prefix += (
         ',"pipeline_key":'

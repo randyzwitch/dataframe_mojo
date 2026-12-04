@@ -21,6 +21,7 @@ from dataframe.lazy import AGG
 from dataframe.json.value import JsonValue, json_quote
 from dataframe.parallel import configured_workers
 from dataframe.planning.device_placement import plan_pipeline_cuts
+from dataframe.planning.model import JOIN, SCAN_FRAME
 from dataframe.placement import calibration_path, load_costs, LinearCost
 from .accelerator.gpu.identity import hardware, runtime_build_id
 from .accelerator.gpu.erased_input import single_native_span
@@ -190,9 +191,31 @@ def validate_identity(profile: JsonValue, current: JsonValue) raises -> String:
 def pipeline_key(region: LazyFrame) raises -> String:
     var optimized = region._optimized()
     var units = plan_pipeline_cuts(optimized._plan)
-    if len(units) != 1:
-        raise Error("Metal calibration requires one supported pipeline")
-    return units[0].key.copy()
+    if len(units) == 1:
+        return units[0].key.copy()
+    # A two-frame join has one bookkeeping cut for the resident build
+    # scan. The captured full collect includes that scan; selecting the sink
+    # key does not remove or price any cut in the automatic planner.
+    if len(units) == 2:
+        ref sink = units[1]
+        ref build = units[0]
+        ref terminal = optimized._plan._nodes[len(optimized._plan._nodes) - 1]
+        if (
+            terminal.kind == JOIN
+            and terminal.left >= 0
+            and terminal.right >= 0
+            and optimized._plan._nodes[terminal.left].kind == SCAN_FRAME
+            and optimized._plan._nodes[terminal.right].kind == SCAN_FRAME
+            and sink.source == terminal.left
+            and sink.sink == sink.top
+            and build.source == terminal.right
+            and build.top == build.source
+            and len(build.children) == 0
+            and len(sink.children) == 1
+            and sink.children[0] == 0
+        ):
+            return sink.key.copy()
+    raise Error("Metal calibration requires one supported pipeline")
 
 
 struct _SustainedCost(Copyable, Movable):
