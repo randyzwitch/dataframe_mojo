@@ -1996,7 +1996,7 @@ struct Reducer(Movable):
             op in [STD, VAR, SKEW, KURTOSIS, MEDIAN, QUANTILE]
             or (op == PRODUCT and (floating or dtype.is_decimal()))
             or ((op == SUM or op == MEAN) and floating)
-            or ((op == MIN or op == MAX or op == MODE) and floating)
+            or (op in [MIN, MAX, MODE, VALUE_COUNTS] and floating)
         ):
             var values = _vector_floats(format, count, dtype)
             self._update_vector_floats(values, valid, count, groups)
