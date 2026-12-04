@@ -1360,7 +1360,10 @@ def _check_adoption(node: Node, target: DataType) raises:
             comptime if D.is_integral():
                 if target == DataType.of(D) and (
                     value < Scalar[D].min.cast[DType.int128]()
-                    or value > Scalar[D].max.cast[DType.int128]()
+                    or (
+                        D != DType.uint128
+                        and value > Scalar[D].max.cast[DType.int128]()
+                    )
                 ):
                     raise Error(
                         "integer literal "
@@ -1695,7 +1698,10 @@ def _values_within(text: String, dtype: DataType) -> Optional[String]:
         comptime if D.is_integral():
             if dtype == DataType.of(D):
                 low = Scalar[D].min.cast[DType.int128]()
-                high = Scalar[D].max.cast[DType.int128]()
+                # The listed values are Int128, all below UInt128's bound.
+                high = Int128.max if D == DType.uint128 else (
+                    Scalar[D].max.cast[DType.int128]()
+                )
     var kept = String()
     for part in text.split(","):
         var value: Int128
@@ -2439,6 +2445,10 @@ def _bind(
                     # equal a row, so the rest are tested at the input's
                     # own type and the input is read as it is.
                     nodes[i].text = kept.value()
+                    nodes[i].dtypes = [Optional(input)]
+                elif input == DataType.UINT128:
+                    # Only negative values, which no row equals.
+                    nodes[i].text = ""
                     nodes[i].dtypes = [Optional(input)]
                 else:
                     # No listed value fits the input's type: widen the

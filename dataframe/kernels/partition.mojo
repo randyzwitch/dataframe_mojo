@@ -25,7 +25,7 @@ from std.collections import Dict
 from dataframe.aggregation.reducer import float_key
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, _validity_at
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import DataType, NUMERIC_DTYPES, is_wide
 from dataframe.storage.allocation import (
     huge_list,
     huge_uninit,
@@ -34,6 +34,7 @@ from dataframe.storage.allocation import (
 from dataframe.kernels.gather import take_parallel
 from dataframe.kernels.hashing import RowKeys, encode_rows
 from dataframe.kernels.nested_keys import encode_nested_keys
+from dataframe.kernels.wide_bits import signed_bits
 from dataframe.parallel import Job, partitions, run_jobs
 from dataframe.series import Series
 from dataframe.storage.string import StringColumn
@@ -138,7 +139,7 @@ def _hash_column[
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         # 128-bit integers fold both halves (below), not a 64-bit word.
-        if D != DType.int128 and series._data.isa[Column[Scalar[D]]]():
+        if not is_wide(D) and series._data.isa[Column[Scalar[D]]]():
             ref column = series._data[Column[Scalar[D]]]
             comptime if not D.is_floating_point():
                 var values = column._ptr()
@@ -198,6 +199,17 @@ def _hash_column[
                     key = _NULL_KEY
                 write(i, key)
             return
+    if series.dtype() == DataType.UINT128:
+        _hash_column[selected](
+            signed_bits(series),
+            start,
+            end,
+            out_address,
+            first,
+            output_offset,
+            selection,
+        )
+        return
     if series._data.isa[Column[Int128]]():
         ref column = series._data[Column[Int128]]
         for i in range(start, end):
@@ -704,11 +716,11 @@ def _same_value(series: Series, a: Int, b: Int) -> Bool:
 
 def _numeric_key(key: Series) -> Bool:
     """A fixed-width number whose 64-bit hash key `_hash_column` writes
-    without folding (every numeric dtype; not Int128 decimals)."""
+    without folding (every numeric dtype; not 128-bit values)."""
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         if key._data.isa[Column[Scalar[D]]]():
-            return True
+            return not is_wide(D)
     return False
 
 

@@ -54,7 +54,7 @@ counts are asserted. Native IPC tests require the IPC-enabled shared library
 from the preceding I/O changes.
 
 Mapped projections use Arrow's cached range reader after prebuffering only
-the requested batch's metadata. In the pinned Arrow 24 library, the ordinary
+the requested batch's metadata. In the pinned Arrow library, the ordinary
 synchronous selective path assembles a copied body even for mapped input.
 The cached path retains mapped buffer ranges and still skips decoding
 excluded fields. The bridge separately validates the message/footer body

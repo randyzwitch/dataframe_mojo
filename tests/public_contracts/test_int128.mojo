@@ -487,3 +487,52 @@ def test_int128_keys_differing_only_above_64_bits_stay_apart() raises:
             .collect() if lazy else frame.unique(["k"])
         )
         assert_equal(unique.height(), 3)
+
+
+def test_int128_words_are_never_read_at_64_bits() raises:
+    # 1 and 2^64 fold to one 64-bit hash word; enough rows to group in
+    # parallel.
+    var n = 200_000
+    var keys = List[Int128](capacity=n)
+    var wide = List[UInt128](capacity=n)
+    for i in range(n):
+        keys.append(Int128(1) if i % 2 == 0 else Int128(1) << 64)
+        wide.append(UInt128(1) if i % 2 == 0 else UInt128(1) << 64)
+    var many = DataFrame(
+        [
+            Series("k", Column[Int128](keys^)),
+            Series("u", Column[UInt128](wide^)),
+        ]
+    )
+    var few = DataFrame(
+        [
+            Series("h", Column[Int128]([_big(), 2, 3])),
+            Series("i", Column[Int64]([-1, 2, 3])),
+        ]
+    )
+    for lazy in [False, True]:
+        for name in ["k", "u"]:
+            var firsts = _run(
+                many, [col(name).is_first_distinct().sum().alias("n")], lazy
+            )
+            assert_equal(String(firsts.item(0, "n")), "2")
+        var out = _run(
+            few,
+            [
+                col("h").cum_prod().alias("product"),
+                col("h").replace([lit(_big())], [lit(_big() + 1)]).alias("new"),
+                # The bits of -1, but another value.
+                col("i").is_in([lit(UInt64.max)]).alias("in"),
+            ],
+            lazy,
+        )
+        assert_equal(_int128(out, 2, "product"), _big() * 6)
+        assert_equal(_int128(out, 0, "new"), _big() + 1)
+        assert_true(not out.item(0, "in").bool())
+        with assert_raises(contains="precision"):
+            # 10^37 * 10^3 wraps past 128 bits.
+            _ = _run(
+                few,
+                [(col("h") * 0 + lit(Int128(10) ** 37)).cast("decimal[38,3]")],
+                lazy,
+            )

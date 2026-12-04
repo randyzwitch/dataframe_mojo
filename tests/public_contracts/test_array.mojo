@@ -35,6 +35,7 @@ from dataframe import (
     scan_ndjson,
     write_ndjson,
     read_parquet,
+    scan_parquet,
     write_ipc,
     write_parquet,
 )
@@ -360,15 +361,56 @@ def test_array_round_trips_through_arrow_ipc_and_parquet() raises:
         else:
             write_ipc(frame, path)
         var back = read_parquet(path) if parquet else read_ipc(path)
-        if parquet:
-            # The Parquet backend (Arrow 24) cannot write a null
-            # fixed-size row between valid ones, so arrays go as lists.
-            var lists = frame.column("a").cast(DataType.list(DataType.INT64))
-            assert_true(back.column("a").equals(lists))
-            back = back.with_columns([col("a").list().to_array(3).alias("a")])
         assert_true(back.column("a").dtype() == dtype)
         assert_true(back.column("a").equals(frame.column("a")))
         _assert_ints(back.column("a").get(1).list(), [4, NA, 6])
+        assert_true(back.column("a").get(2).is_null())
+    # A list column whose null row still spans elements.
+    var lists = DataFrame([_int_lists()])
+    write_parquet(lists, base + "/lists.parquet")
+    var back = read_parquet(base + "/lists.parquet")
+    assert_true(back.column("a").equals(lists.column("a")))
+
+
+def _assert_polars_arrays(frame: DataFrame) raises:
+    """The rows tests/support/parquet_oracle.py gives Polars to write."""
+    var pair = DataType.array(DataType.INT64, 2)
+    var a = frame.column("a")
+    assert_true(a.dtype() == DataType.array(DataType.INT64, 3))
+    _assert_ints(a.get(0).list(), [1, 2, 3])
+    assert_true(a.get(1).is_null())
+    _assert_ints(a.get(2).list(), [4, NA, 6])
+    _assert_ints(a.get(3).list(), [NA, NA, NA])
+    var s = frame.column("s")
+    _assert_ints(s.get(0).struct_field("v").list(), [1, 2])
+    assert_false(s.get(1).is_null())
+    assert_true(s.get(1).struct_field("v").is_null())
+    assert_true(s.get(2).is_null())
+    _assert_ints(s.get(3).struct_field("v").list(), [3, NA])
+    var l = frame.column("l")
+    assert_true(l.dtype() == DataType.list(pair))
+    var first = l.get(0).list()
+    assert_equal(len(first), 2)
+    _assert_ints(first.get(0).list(), [1, 2])
+    assert_true(first.get(1).is_null())
+    assert_true(l.get(1).is_null())
+    assert_equal(len(l.get(2).list()), 0)
+    _assert_ints(l.get(3).list().get(0).list(), [NA, 3])
+
+
+def test_null_arrays_from_polars_round_trip_through_parquet() raises:
+    var fixture = "tests/fixtures/parquet/polars-arrays.parquet"
+    var frame = read_parquet(fixture)
+    _assert_polars_arrays(frame)
+    _assert_polars_arrays(scan_parquet(fixture).collect())
+    var base = getenv("COVERAGE_TEST_TMP")
+    write_parquet(frame, base + "/nested.parquet")
+    _assert_polars_arrays(read_parquet(base + "/nested.parquet"))
+    frame.lazy().sink_parquet(base + "/sunk.parquet")
+    _assert_polars_arrays(read_parquet(base + "/sunk.parquet"))
+    # One row per group, so null rows also start and end a group.
+    write_parquet(frame, base + "/groups.parquet", row_group_size=1)
+    _assert_polars_arrays(read_parquet(base + "/groups.parquet"))
 
 
 def _sorted_frame() raises -> DataFrame:

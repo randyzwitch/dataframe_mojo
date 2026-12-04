@@ -90,7 +90,11 @@ sees the same types):
   `decimal[22,2]`. A decimal with a float computes in the float type.
 - UInt64 beside a signed integer computes in Int128, the type that holds
   both (`Int64 + UInt64` is Int128), for arithmetic and comparisons alike.
-  Int128 beside any other integer is Int128.
+  Int128 beside any other integer but UInt128 is Int128.
+- UInt128 beside an unsigned integer is UInt128. Beside a signed integer no
+  integer type holds both, so it computes in Float64, for arithmetic and
+  comparisons alike; that is inexact above 2^53, so cast one operand to keep
+  every digit. A bare literal takes UInt128 (`col("u128") > 5` is exact).
 - Strings, booleans, temporal types and categoricals never promote: mixing
   them with another type raises.
 
@@ -835,6 +839,11 @@ the same time. A function is never called on zero rows: plans learn their
 schemas by running on empty inputs, so an empty input gives an empty result of
 the declared type (one null with `returns_scalar=True`), where Polars would
 call the function on the empty Series.
+
+A grouped reduction of an elementwise call, such as
+`col("x").map_elements(f).sum()` in `agg()`, makes the function's results as a
+column of the group_by's input first, then reduces that column as it would any
+other.
 
 Functions are stored in the expression as thin function pointers: a plain
 `def` with no captured state. A function with state it needs to read can keep

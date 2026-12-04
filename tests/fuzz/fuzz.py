@@ -228,9 +228,7 @@ def gen_values(rng, spec, n, card):
     null_p = rng.choice([0.0, 0.0, 0.1, 0.3, 1.0 if rng.random() < 0.03 else 0.2])
 
     def one():
-        # No null array rows: the Parquet backend (Arrow 24) cannot read a
-        # fixed-size list with a null row (#1600). Null elements still occur.
-        if rng.random() < null_p and spec != "array[int64,3]":
+        if rng.random() < null_p:
             return None
         if spec in ("int8", "int16", "int32", "int64"):
             lim = {"int8": 20, "int16": 300, "int32": 5000, "int64": 100000}[spec]

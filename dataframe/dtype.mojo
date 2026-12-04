@@ -53,7 +53,7 @@ comptime _UNTYPED_FLOAT = 101
 # Numeric storage types. Dispatch loops over this list at compile time, so
 # each iteration sees a concrete Scalar[D] with arithmetic, ordering, and
 # hashing; adding a numeric type means extending this list and DataType.
-comptime NUMERIC_DTYPES: Array[DType, 12] = [
+comptime NUMERIC_DTYPES: Array[DType, 13] = [
     DType.int64,
     DType.float64,
     DType.int8,
@@ -66,7 +66,20 @@ comptime NUMERIC_DTYPES: Array[DType, 12] = [
     DType.float32,
     DType.int128,
     DType.float16,
+    DType.uint128,
 ]
+
+# How many of NUMERIC_DTYPES Int128 holds every value of, or a float does:
+# all but the last, UInt128. Kernels that read integers through Int128 loop
+# over these.
+comptime BELOW_UINT128 = len(NUMERIC_DTYPES) - 1
+
+
+def is_wide(D: DType) -> Bool:
+    """Whether a value takes 128 bits. Kernels that keep values, keys or
+    totals in 64-bit words leave these types to a 128-bit path."""
+    return D == DType.int128 or D == DType.uint128
+
 
 # Time units for datetime and duration, kept in DataType._unit.
 comptime NS = 1
@@ -211,7 +224,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     """A logical column type.
 
     Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
-    UINT64, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+    UINT64, UINT128, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
     (nanoseconds since midnight), and datetime(unit, time_zone) /
     duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
     holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -524,6 +537,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     comptime UINT32 = DataType(DType.uint32)
     comptime UINT64 = DataType(DType.uint64)
     comptime INT128 = DataType(DType.int128)
+    comptime UINT128 = DataType(DType.uint128)
     comptime FLOAT32 = DataType(DType.float32)
     # IEEE half precision: 11 significant bits (about 3 decimal digits) and
     # a largest finite value of 65504. It is a storage format; see
@@ -1017,7 +1031,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     def product_type(self) -> DataType:
         """The result type of product and cum_prod: INT64 for Bool and
         integers up to 32 bits, which would soon overflow their own width;
-        retain Int64, Int128, UInt64, and floating types. Decimal products use
+        retain Int64, Int128, UInt64, UInt128, and floating types. Decimal products use
         FLOAT64 because the product's scale may exceed the input scale."""
         if self.is_decimal():
             return DataType.FLOAT64

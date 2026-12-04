@@ -33,7 +33,7 @@ from dataframe.aggregation.function import (
     _words_at,
 )
 from dataframe.aggregation.selected_rows import _canonical_int
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.expr import COUNT, FIRST, LAST, LEN, MAX, MIN, SUM
 from dataframe.vector.types import (
     SelectionVector,
@@ -495,7 +495,7 @@ def update_clustered(
         var physical = format.physical
         var selected = format.sel.is_set()
         var done = False
-        comptime for t in range(len(NUMERIC_DTYPES)):
+        comptime for t in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[t]
             if not done and physical == physical_of[D]():
                 if selected:

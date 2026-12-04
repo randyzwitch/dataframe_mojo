@@ -16,7 +16,7 @@ from std.sys import size_of
 
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import NUMERIC_DTYPES, is_wide
 from dataframe.series import Series
 from dataframe.storage.string import StringColumn
 
@@ -77,10 +77,10 @@ def _hash_value[D: DType](value: Scalar[D]) -> UInt64:
     """Hash one fixed-width value: 32-bit and narrower values through
     `uint32`, 64-bit values directly, and 128-bit values by mixing each
     half. Treat -0.0 as 0.0 and all NaNs as one value."""
-    comptime if D == DType.int128:
-        var wide = rebind[Int128](value)
-        var low = UInt64(UInt128(wide) & UInt128(0xFFFFFFFFFFFFFFFF))
-        var high = UInt64(UInt128(wide) >> 64)
+    comptime if is_wide(D):
+        var wide = value.cast[DType.uint128]()
+        var low = UInt64(wide & UInt128(0xFFFFFFFFFFFFFFFF))
+        var high = UInt64(wide >> 64)
         return _mix(low) ^ _mix(high)
     elif D.is_floating_point():
         # -0.0 hashes as 0.0 and every NaN as the quiet NaN.

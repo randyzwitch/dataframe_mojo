@@ -50,6 +50,9 @@ from dataframe.join_type import (
     JOIN_SEMI,
     shared_join_key_type,
 )
+from dataframe.optimizer.aggregate_functions import (
+    plan_compute_elementwise_calls,
+)
 from dataframe.optimizer.join_where import (
     plan_lower_join_where,
     renamed_columns,
@@ -165,6 +168,7 @@ def plan_optimized(self: QueryContext) raises -> QueryContext:
         plan_lower_whole_input_filters(plan)
         plan_lower_reductions(plan)
         plan_split_windows(plan)
+        plan_compute_elementwise_calls(plan)
         plan_push_projections(plan)
     except e:
         plan._schema_memo = None

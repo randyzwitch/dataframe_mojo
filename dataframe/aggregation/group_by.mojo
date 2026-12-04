@@ -312,7 +312,6 @@ struct GroupBy(Copyable):
             taken[expression._name] = True
         var grouped = List[String](capacity=len(self._keys))
         var coded = List[Bool](capacity=len(self._keys))
-        var firsts = List[String](capacity=len(self._keys))
         var all_expressions = expressions.copy()
         for k in range(len(self._keys)):
             ref key = self._keys[k]
@@ -332,17 +331,6 @@ struct GroupBy(Copyable):
                 columns.append(key.renamed(name))
                 coded.append(False)
             grouped.append(name)
-            # A float key's groups compare canonical words (-0.0 and 0.0,
-            # or two NaNs, are one group); the output keeps the value of
-            # the group's first row.
-            var first = String()
-            if key.dtype().is_float():
-                first = String("__key_first_") + String(k)
-                while first in taken:
-                    first += "_"
-                taken[first] = True
-                all_expressions.append(col(name).first().alias(first))
-            firsts.append(first^)
         if len(all_expressions) == 0:
             # The groups alone: a table whose one state, a count, is not
             # output.
@@ -359,11 +347,7 @@ struct GroupBy(Copyable):
         )
         var out = List[Series](capacity=len(self._keys) + len(expressions))
         for k in range(len(self._keys)):
-            var key: Series
-            if firsts[k].byte_length() > 0:
-                key = result.column(firsts[k])
-            else:
-                key = result._columns[k].copy()
+            var key = result._columns[k].copy()
             if coded[k] and key.dtype().is_categorical():
                 key = decode(key)
             out.append(key.renamed(self._keys[k].name()))
@@ -403,42 +387,6 @@ struct GroupBy(Copyable):
         its states by group; partitions of the groups then merge across
         workers in parallel (`aggregate_table.mojo`). None when some
         reduction's state does not fit inline in a group row."""
-        # A float key's words are canonical (-0.0 and 0.0, or two NaNs, are
-        # one group), so output uses the first row's original value. That
-        # value comes from a FIRST state and replaces the key column.
-        var float_keys = List[Int]()
-        var all_expressions = expressions.copy()
-        for k in range(len(self._keys)):
-            var name = self._keys[k].name()
-            if (
-                self._keys[k].dtype().is_float()
-                and name in self._frame.columns()
-            ):
-                float_keys.append(k)
-                all_expressions.append(
-                    col(name).first().alias("__key_first_" + String(k))
-                )
-        if len(float_keys) > 0:
-            var grouped = self._agg_canonical_table(
-                all_expressions, workers, batch_size
-            )
-            if not grouped:
-                return None
-            var frame = grouped.take()
-            var hidden = List[String]()
-            for k in float_keys:
-                var name = "__key_first_" + String(k)
-                frame = frame.with_column(
-                    frame.column(name).renamed(self._keys[k].name())
-                )
-                hidden.append(name)
-            return frame.drop(hidden)
-        return self._agg_canonical_table(expressions, workers, batch_size)
-
-    def _agg_canonical_table(
-        self, expressions: List[Expr], workers: Int, batch_size: Int
-    ) raises -> Optional[DataFrame]:
-        """`_agg_table` with float keys as their canonical words."""
         var empty_keys = List[Series](capacity=len(self._keys))
         for key in self._keys:
             empty_keys.append(key.slice(0, 0))

@@ -46,7 +46,7 @@ from dataframe.storage.column import (
     _count_set,
     _pack_bits,
 )
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, NUMERIC_DTYPES, is_wide
 from dataframe.expr import (
     ALL,
     ANY,
@@ -84,6 +84,11 @@ from dataframe.kernels.nested_keys import (
     nested_key_supported,
 )
 from dataframe.kernels.rank import _key
+from dataframe.kernels.wide_bits import (
+    from_ordered_bits,
+    order_word,
+    unsigned_bits,
+)
 from dataframe.series import Series
 from dataframe.text.bytes import _Bytes
 from dataframe.storage.string import StringColumn
@@ -91,6 +96,7 @@ from dataframe.vector.column_data_collection import append_raw, raw_series
 from dataframe.vector.types import (
     PHYSICAL_BOOL,
     PHYSICAL_INT128,
+    PHYSICAL_UINT128,
     PHYSICAL_INT32,
     PHYSICAL_INT64,
     PHYSICAL_VARCHAR,
@@ -586,7 +592,7 @@ def _storage_kind(column: Series) -> Int:
         return _VALUE_STRING
     if part._data.isa[BoolColumn]():
         return _VALUE_BOOL
-    if part._data.isa[Column[Int128]]():
+    if part._data.isa[Column[Int128]]() or part._data.isa[Column[UInt128]]():
         return _VALUE_WIDE
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
@@ -652,9 +658,11 @@ def _slot_kind(spec: ReducerSpec, input: Series) -> Int:
             return _K_DECIMAL_SUM
         return -1
     if (spec.op == SUM or spec.op == MEAN) and storage == _VALUE_WIDE:
-        # Int128 totals: the same 128-bit total and count, checked for
-        # overflow instead of a precision.
-        if spec.make(0).dtype == DataType.INT128:
+        # 128-bit integer totals: the same 128-bit total and count, checked
+        # for overflow instead of a precision. A UInt128 mean adds in
+        # Float64 (`Reducer`).
+        var state = spec.make(0).dtype
+        if state == DataType.INT128 or state == DataType.UINT128:
             return _K_DECIMAL_SUM
         return -1
     var part = _numeric_part(input)
@@ -935,7 +943,8 @@ def _value_words(
                 unsafe_offset=i
             ] != 0 else UInt64(2)
         return
-    if physical == PHYSICAL_INT128:
+    if physical == PHYSICAL_INT128 or physical == PHYSICAL_UINT128:
+        # Both by their bits.
         var data = format.values[DType.int128]()
         for k in range(count):
             var i = sel.get_index(start + k)
@@ -1058,8 +1067,9 @@ def _update_wide[
     rows: Pointer[Int, _],
     base: Int,
 ):
-    """A batch's decimal values (unscaled, at their storage width) into
-    their groups' 128-bit minima or maxima."""
+    """A batch's decimal values (unscaled, at their storage width) or 128-bit
+    integers into their groups' 128-bit minima or maxima; a UInt128 is held
+    by the word that orders as it does."""
     var values = format.values[D]()
     var sel = format.sel
     var validity = format.validity
@@ -1070,7 +1080,11 @@ def _update_wide[
         if nulls and not validity.row_is_valid_unsafe(i):
             continue
         var at = _words_at(rows[unsafe_offset=k] + base)
-        var x = values[unsafe_offset=i].cast[DType.int128]()
+        var x: Int128
+        comptime if D == DType.uint128:
+            x = order_word(rebind[UInt128](values[unsafe_offset=i]))
+        else:
+            x = values[unsafe_offset=i].cast[DType.int128]()
         if at[unsafe_offset=2] != 0:
             var best = bitcast[DType.int128](
                 (UInt128(at[unsafe_offset=1]) << 64)
@@ -1536,6 +1550,10 @@ def _update_states(
                 _update_wide[DType.int128](
                     slot, format, start, count, rows, base
                 )
+            elif physical == PHYSICAL_UINT128:
+                _update_wide[DType.uint128](
+                    slot, format, start, count, rows, base
+                )
             else:
                 raise Error("aggregate table: unsupported decimal input")
             continue
@@ -1565,7 +1583,8 @@ def _update_states(
                 _update_decimal[DType.int32](
                     slot, format, start, count, rows, base
                 )
-            elif physical == PHYSICAL_INT128:
+            elif physical == PHYSICAL_INT128 or physical == PHYSICAL_UINT128:
+                # An unsigned total adds by its bits (`add_total`).
                 _update_decimal[DType.int128](
                     slot, format, start, count, rows, base
                 )
@@ -2997,6 +3016,8 @@ struct _Finalizer(Movable):
                 result = Series(
                     "", Column[Int128](values=self.wides^, bits=bits^)
                 )
+            if self.logical == DataType.UINT128:
+                result = from_ordered_bits(result)
             state.finished = result.with_dtype(self.logical)
             return state^
         if self.mode == _F_COUNTS:
@@ -3004,9 +3025,10 @@ struct _Finalizer(Movable):
         elif self.mode == _F_INT_SUM:
             result = _sum_typed(self.ints^, bits^, state.input)
         elif self.mode == _F_DECIMAL_SUM:
-            result = Series(
-                "", Column[Int128](values=self.wides^, bits=bits^)
-            ).with_dtype(state.dtype)
+            result = Series("", Column[Int128](values=self.wides^, bits=bits^))
+            if state.dtype == DataType.UINT128:
+                result = unsigned_bits(result)
+            result = result.with_dtype(state.dtype)
         else:
             result = Series(
                 "", Column[Float64](values=self.floats^, bits=bits^)
@@ -3102,9 +3124,13 @@ struct _HeldBuffers(Movable):
     var starts: List[Int]
     var ends: List[Int]
     var index: List[Int]
+    # Per key column, in order, the source rows whose -0.0 started a group
+    # row (`AggregateSink.negative_zeros`).
+    var negative_zeros: List[List[Int]]
 
     def __init__(out self):
         """No buffers held."""
+        self.negative_zeros = List[List[Int]]()
         self.buffers = List[_Buffer[UInt8]]()
         self.starts = List[Int]()
         self.ends = List[Int]()
@@ -3112,6 +3138,7 @@ struct _HeldBuffers(Movable):
 
     def __init__(out self, held: List[List[Series]]):
         """The buffers of every sink's held string columns."""
+        self.negative_zeros = List[List[Int]]()
         self.buffers = List[_Buffer[UInt8]]()
         self.starts = List[Int]()
         self.ends = List[Int]()
@@ -3388,6 +3415,9 @@ struct _ValueColumn(Movable):
                     comptime D = NUMERIC_DTYPES[d]
                     if self.kind == d:
                         series._data[Column[Scalar[D]]]._bits = shared.copy()
+        if self.dtype == DataType.UINT128:
+            # Its values are written by their bits.
+            series = unsigned_bits(series)
         return series.with_dtype(self.dtype)
 
 

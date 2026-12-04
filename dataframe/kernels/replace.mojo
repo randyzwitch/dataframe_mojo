@@ -30,6 +30,7 @@ from dataframe.expr import (
     LIT_STRING,
     LIT_NULL,
     REPLACE_STRICT,
+    literal_int128,
     replace_literals,
 )
 from dataframe.aggregation.reducer import float_key
@@ -40,6 +41,7 @@ from dataframe.kernels.hashing import encode_rows
 from dataframe.kernels.join_keys import _perfect_slots
 from dataframe.parallel import Job, partitions, run_jobs, worker_count
 from dataframe.kernels.partition import _hash_bytes, _mix
+from dataframe.kernels.wide_bits import signed_bits
 from dataframe.series import Series
 from dataframe.text.bytes import _Bytes, _same_bytes
 from dataframe.storage.string import StringBuilder, StringColumn
@@ -75,6 +77,7 @@ def values_dtype(values: List[Node]) raises -> Optional[DataType]:
     var float32 = 0
     var shared = Optional[DataType]()
     var mixed = False
+    var wide = False
     var nulls = Optional[DataType]()
     for node in values:
         if node.op == LIT_NULL:
@@ -92,6 +95,7 @@ def values_dtype(values: List[Node]) raises -> Optional[DataType]:
                 floats += 1
                 if dtype == DataType.FLOAT32:
                     float32 += 1
+            wide = wide or dtype.bit_width() == 128
             if shared and shared.value() != dtype:
                 mixed = True
             shared = dtype
@@ -121,6 +125,11 @@ def values_dtype(values: List[Node]) raises -> Optional[DataType]:
                 "replace values must share one type: found "
                 + shared.value().name()
                 + " among other numbers"
+            )
+        if wide:
+            raise Error(
+                "replace values must share one type: found 128-bit and other"
+                " integers"
             )
         return DataType.INT64
     return shared
@@ -208,7 +217,7 @@ def _literal_column(values: List[Node], dtype: DataType) raises -> Series:
                     else:
                         numbers.append(Float64(node.integer).cast[D]())
                 else:
-                    numbers.append(node.integer.cast[D]())
+                    numbers.append(literal_int128(node).cast[D]())
             var column = Series("", Column[Scalar[D]](numbers^, valid))
             if column.dtype() != dtype:
                 return column.with_dtype(dtype)
@@ -393,8 +402,9 @@ struct _ProbeJob(Job):
         rows: Int,
         start: Int,
         end: Int,
-    ):
-        self.values = values.copy()
+    ) raises:
+        # A UInt128 value is looked up by its bits, as the old ones are.
+        self.values = signed_bits(values)
         self.lookup = lookup.copy()
         self.rows = rows
         self.start = start
@@ -938,7 +948,7 @@ def replace_values(
         raise Error("old values for replace must not contain duplicates")
     var lanes = workers if workers > 0 else worker_count(n)
     lanes = max(1, min(lanes, n // 8))
-    var lookup = ArcPointer(_Lookup(old))
+    var lookup = ArcPointer(_Lookup(signed_bits(old)))
     var rows = List[Int32](unsafe_uninit_length=n)
     var bounds = partitions(n, lanes, 8)
     var probes = List[_ProbeJob](capacity=lanes)

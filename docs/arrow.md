@@ -71,10 +71,8 @@ shared; ordinary list offsets widen to Int64. Struct validity remains
 independent from child validity. Export shares validity where the window
 layout agrees; struct exports rebase parent validity and export sliced
 fields. Date export narrows Int64 days to Int32. A fixed-size list imports as an array
-over its child, with offsets `i * width`. IPC keeps the array type; Parquet
-reads a fixed-size list as an array, but writes arrays as lists (the Arrow 24
-writer in libdfparquet cannot write a null fixed-size row between valid
-ones), so a written array reads back as a list until that backend moves on.
+over its child, with offsets `i * width`. IPC and Parquet both
+keep the array type.
 
 A zone-aware datetime exports its zone after the colon (`tsu:Europe/Paris`,
 `tsu:+05:30`) and holds UTC values, as Arrow requires; import reads the zone

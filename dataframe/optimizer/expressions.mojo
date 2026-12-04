@@ -375,8 +375,12 @@ def _literal_node(value: Series) raises -> Optional[Node]:
         )
     if dtype.is_categorical() or dtype.is_nested():
         return None
-    if value._data.isa[Column[Int128]]():
-        var raw = value._data[Column[Int128]]._get(0)
+    if value._data.isa[Column[Int128]]() or value._data.isa[Column[UInt128]]():
+        var raw: Int128
+        if dtype == DataType.UINT128:
+            raw = value._data[Column[UInt128]]._get(0).cast[DType.int128]()
+        else:
+            raw = value._data[Column[Int128]]._get(0)
         var low = Int64(UInt64(UInt128(raw) & UInt128(0xFFFFFFFFFFFFFFFF)))
         var high = Int64(raw >> 64)
         return Optional(

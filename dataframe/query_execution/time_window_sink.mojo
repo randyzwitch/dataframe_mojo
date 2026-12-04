@@ -43,7 +43,7 @@ from std.math import isnan, sqrt
 from dataframe.aggregation.expressions import _bind_all
 from dataframe.aggregation.keys import _expand_struct_keys
 from dataframe.binding import AGGREGATE, ROWS, BoundExpr
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.expr import (
     COL,
     COUNT,
@@ -130,8 +130,11 @@ def _takes_an_end(kind: Int) -> Bool:
 
 def _numeric_column(column: Series) -> Bool:
     """Whether `column` holds plain numbers (no decimal, temporal or
-    Boolean meaning on top of its storage)."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    Boolean meaning on top of its storage) of up to 64 bits, whose running
+    sums fit 128."""
+    if column.dtype().bit_width() == 128:
+        return False
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if column.dtype() == DataType.of(D):
             return True
@@ -145,7 +148,7 @@ def _integer_decimal(column: Series) -> Bool:
         return False
     if column._data.isa[Column[Int128]]():
         return True
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         comptime if D.is_integral():
             if column._data.isa[Column[Scalar[D]]]():
@@ -718,7 +721,7 @@ struct TimeWindowSink(Movable, Rounds):
             else:
                 self.int_trees[e] = _tree[_MAX, DType.int128](leaves^, identity)
             return
-        comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime for k in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[k]
             if column._data.isa[Column[Scalar[D]]]():
                 ref values = column._data[Column[Scalar[D]]]
@@ -1260,7 +1263,7 @@ struct TimeWindowSink(Movable, Rounds):
                             counts[w]
                         )
                 return Series(name, Column[Float64](means^, valid))
-            comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime for k in range(BELOW_UINT128):
                 comptime D = NUMERIC_DTYPES[k]
                 comptime if D.is_integral():
                     if dtype == DataType.of(D):
@@ -1300,7 +1303,7 @@ struct TimeWindowSink(Movable, Rounds):
                 return Series(name, Column[Int128](wide^, valid)).with_dtype(
                     dtype
                 )
-            comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime for k in range(BELOW_UINT128):
                 comptime D = NUMERIC_DTYPES[k]
                 comptime if D.is_integral():
                     # A decimal's extremes are its stored integers'.

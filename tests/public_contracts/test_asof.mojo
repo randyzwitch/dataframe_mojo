@@ -1170,3 +1170,77 @@ def test_asof_nearest_spans_worker_ranges_at_one_and_eight_threads() raises:
                 var setting = ScopedEnvironment("DATAFRAME_THREADS", threads)
                 _check_nearest(left, right, by, exact, tolerance, expected)
                 _ = setting^
+
+
+def test_asof_backward_forward_resume_per_group_in_any_left_order() raises:
+    # Each group resumes from its previous match, so left keys that move
+    # forward, back, repeat and go past both ends are checked against the
+    # quadratic reference, over two worker ranges.
+    var rows = 4200
+    var size = 600
+    var lk = List[Int64]()
+    var lv = List[Bool]()
+    var lg = List[Int]()
+    var left_groups = List[Int64]()
+    var left_rows = List[Int64]()
+    for row in range(rows):
+        var ascending = row % 1400 < 700
+        lk.append(Int64(row // 2 if ascending else (row * 7919) % 1300 - 50))
+        lv.append(row % 13 != 6)
+        lg.append(row % 4)
+        left_groups.append(Int64(row % 4))
+        left_rows.append(Int64(row))
+    var rk = List[Int64]()
+    var rv = List[Bool]()
+    var rg = List[Int]()
+    var right_groups = List[Int64]()
+    var right_rows = List[Int64]()
+    for row in range(size):
+        rk.append(Int64((row // 6) * 10))
+        rv.append(row % 17 != 3)
+        rg.append(row % 3)
+        right_groups.append(Int64(row % 3))
+        right_rows.append(Int64(row))
+    var left = DataFrame(
+        [
+            Series("k", Column[Int64](lk.copy(), lv.copy())),
+            Series("g", Column[Int64](left_groups^)),
+            Series("p", Column[Int64](left_rows^)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64](rk.copy(), rv.copy())),
+            Series("g", Column[Int64](right_groups^)),
+            Series("p", Column[Int64](right_rows^)),
+        ]
+    )
+    for strategy in ["backward", "forward"]:
+        for exact in [True, False]:
+            for limited in [False, True]:
+                var expected = reference_asof[DType.int64](
+                    lk, rk, lv, rv, lg, rg, strategy, exact, limited, 4
+                )
+                var tolerance = Optional[AnyValue]()
+                if limited:
+                    tolerance = AnyValue(Int64(4))
+                for threads in ["1", "8"]:
+                    var setting = ScopedEnvironment(
+                        "DATAFRAME_THREADS", threads
+                    )
+                    assert_asof_rows(
+                        left.join_asof(
+                            right,
+                            on="k",
+                            by="g",
+                            strategy=strategy,
+                            allow_exact_matches=exact,
+                            tolerance=tolerance,
+                        ),
+                        left,
+                        right,
+                        expected,
+                        ["k", "g", "p", "p_right"],
+                        ["p"],
+                    )
+                    _ = setting^

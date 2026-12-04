@@ -12,7 +12,7 @@ from dataframe.kernels.hashing import encode_rows
 from dataframe.kernels.partition import encode_partitioned
 from .parallel import worker_count
 from dataframe.storage.column import Column, _copy_validity
-from .dtype import DataType, NUMERIC_DTYPES
+from .dtype import BELOW_UINT128, DataType, NUMERIC_DTYPES, is_wide
 from .expr import (
     split_names,
     Node,
@@ -73,6 +73,7 @@ from .expr import (
 )
 from dataframe.kernels.binary import checked_add, validity
 from dataframe.checked import wide_add
+from dataframe.kernels.wide_bits import signed_bits, unsigned_bits
 from dataframe.storage.string import StringColumn
 from dataframe.storage.nested import StructColumn
 from dataframe.text.parse import parse_float64
@@ -155,7 +156,7 @@ def _is_narrow(dtype: DataType) -> Bool:
 def _widen(input: Series) raises -> Series:
     """Narrow numeric input as Int64 or Float64 (exact; UInt64 values above
     Int64 range raise)."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         if input._data.isa[Column[Scalar[D]]]():
             ref column = input._data[Column[Scalar[D]]]
@@ -179,7 +180,7 @@ def _widen(input: Series) raises -> Series:
 
 def _narrow_sum(result: Series, target: DataType) raises -> Series:
     """An Int64/Float64 window result in its sum type, range-checked."""
-    comptime for k in range(len(NUMERIC_DTYPES)):
+    comptime for k in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[k]
         comptime if D != DType.int64 and D != DType.float64:
             if target == DataType.of(D):
@@ -550,7 +551,7 @@ def _cum_prod(input: Series, ids: List[Int], reverse: Bool) raises -> Series:
     """A running product within each partition, in one pass over the rows
     (from the last when reversed), each partition's product kept by id.
     Integers multiply exactly and raise on leaving the result type
-    (`product_type`: Int64, or UInt64 for UInt64); floats and decimals
+    (`product_type`: Int64, or the input's own 64- or 128-bit type); floats and decimals
     multiply in Float64. Null rows stay null and leave the product as is."""
     var target = input.dtype().product_type()
     var values: Series
@@ -581,7 +582,11 @@ def _cum_prod(input: Series, ids: List[Int], reverse: Bool) raises -> Series:
         if target == DataType.FLOAT32 or target == DataType.FLOAT16:
             result = result.cast(target)
         return result^
-    var unsigned = target == DataType.UINT64
+    var unsigned = target.is_unsigned()
+    var wide = target.bit_width() == 128
+    if wide:
+        # Unsigned factors and products are held by their bits.
+        values = signed_bits(values)
     var state = List[Int128](length=groups, fill=1)
     var out = List[Int128](length=n, fill=0)
     for step in range(n):
@@ -590,12 +595,17 @@ def _cum_prod(input: Series, ids: List[Int], reverse: Bool) raises -> Series:
             continue
         var g = ids[i] if partitioned else 0
         var value: Int128
-        if unsigned:
+        if wide:
+            value = values._data[Column[Int128]]._get(i)
+        elif unsigned:
             value = values._data[Column[UInt64]]._get(i).cast[DType.int128]()
         else:
             value = values._data[Column[Int64]]._get(i).cast[DType.int128]()
-        state[g] = _checked_product(state[g], value, unsigned)
+        state[g] = _checked_product(state[g], value, unsigned, wide)
         out[i] = state[g]
+    if wide:
+        var exact = Series("", Column[Int128](out^, valid))
+        return unsigned_bits(exact) if unsigned else exact^
     if unsigned:
         var products = List[UInt64](capacity=n)
         for value in out:
@@ -662,6 +672,10 @@ def _running(
     if input._data.isa[Column[UInt64]]():
         return _running_values[DType.uint64](
             op, input, input._data[Column[UInt64]], ids, groups, reverse
+        )
+    if op != CUM_COUNT and input._data.isa[Column[UInt128]]():
+        return _running_values[DType.uint128](
+            op, input, input._data[Column[UInt128]], ids, groups, reverse
         )
     if op == CUM_SUM and input.dtype() == DataType.INT128:
         return _running_values[DType.int128](
@@ -744,10 +758,10 @@ def _running_values[
                 if value > Scalar[D].max - current:
                     raise Error("uint64 window sum overflow")
                 current += value
-            elif D == DType.int128:
+            elif is_wide(D):
                 var total = wide_add(current, value)
                 if total[1]:
-                    raise Error("int128 window sum overflow")
+                    raise Error(String(D) + " window sum overflow")
                 current = total[0]
             else:
                 current += value
@@ -938,7 +952,10 @@ def _axis_difference[D: DType](high: Scalar[D], low: Scalar[D]) -> Float64:
     """The distance from `low` to `high` on an interpolation axis. Integer
     coordinates subtract exactly before converting: converting first would
     round nearby wide values together (2**53 + 1 becomes 2**53)."""
-    comptime if D.is_integral():
+    comptime if D == DType.uint128:
+        # Coordinates ascend, so the difference is never negative.
+        return (high - low).cast[DType.float64]()
+    elif D.is_integral():
         return _exact_difference(
             high.cast[DType.int128](), low.cast[DType.int128]()
         )
@@ -1222,6 +1239,8 @@ def _frames(
     var reduction = _reduction_of(node.op)
     var moments = reduction == STD or reduction == VAR
     var feed = _origin_shifted(input, starts) if moments else input.copy()
+    if reduction == MEAN and input.dtype() == DataType.UINT128:
+        feed = input.cast(DataType.FLOAT64)
     var spec = ReducerSpec(
         reduction,
         feed.dtype().physical(),

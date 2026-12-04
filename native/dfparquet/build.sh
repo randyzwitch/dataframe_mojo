@@ -2,18 +2,18 @@
 # Build libdfparquet.so / .dylib: static Arrow C++ (Parquet and IPC I/O,
 # bundled codecs, mimalloc) behind a small C ABI and the system runtimes.
 #
-#   ARROW_VERSION=24.0.0 bash native/dfparquet/build.sh [OUT_DIR]
+#   ARROW_VERSION=26.0.1 bash native/dfparquet/build.sh [OUT_DIR]
 #
 # Needs cmake >= 3.25, ninja, a C++20 compiler and network access for the
 # Arrow source tarball and its bundled dependencies. Takes about a minute on
 # 48 cores; the result is ~15 MB.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-ARROW_VERSION=${ARROW_VERSION:-24.0.0}
+ARROW_VERSION=${ARROW_VERSION:-26.0.1}
 OUT=${1:-$HERE/out}
 WORK=${DFPARQUET_WORK:-$OUT/work}
 SRC=$WORK/arrow-apache-arrow-$ARROW_VERSION/cpp
-BUILD=$WORK/arrow-build
+BUILD=$WORK/arrow-build-$ARROW_VERSION
 mkdir -p "$OUT" "$WORK"
 
 if [ ! -d "$SRC" ]; then

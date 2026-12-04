@@ -86,7 +86,7 @@ from dataframe.expr import (
     is_reduction,
     subtree,
 )
-from dataframe.dtype import DataType
+from dataframe.dtype import DataType, is_wide
 from dataframe.kernels.canonical_labels import label_map
 from dataframe.execution import _empty
 from dataframe.execution_observation import DeviceObservation, IntegralCombine
@@ -103,6 +103,7 @@ from dataframe.vector.data_chunk import (
 from dataframe.vector.expression import VectorExpression, select_true
 from dataframe.vector.sink import Sink
 from dataframe.vector.types import (
+    PHYSICAL_UINT128,
     PHYSICAL_VARCHAR,
     SelectionVector,
     UnifiedVectorFormat,
@@ -1303,6 +1304,10 @@ def _simple_update(
                     valid += 1
         at[] += UInt64(valid if kind == _K_COUNT else count - valid)
         return True
+    if kind == _K_DECIMAL_SUM and format.physical == PHYSICAL_UINT128:
+        # By their bits (`add_total`).
+        _decimal_update[DType.int128](slot, format, count, at)
+        return True
     if kind == _K_DECIMAL_SUM:
         comptime for k in range(len(_NUMERIC_STORAGE)):
             comptime D = _NUMERIC_STORAGE[k]
@@ -1320,7 +1325,7 @@ def _simple_update(
     ):
         comptime for k in range(len(_NUMERIC_STORAGE)):
             comptime D = _NUMERIC_STORAGE[k]
-            comptime if D != DType.int128:
+            comptime if not is_wide(D):
                 if format.physical == physical_of[D]():
                     _numeric_update[D](
                         slot, format, count, at, first, selected_rows

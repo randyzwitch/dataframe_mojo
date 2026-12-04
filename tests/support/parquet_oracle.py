@@ -102,10 +102,33 @@ def local_dictionary_fixture():
             writer.write_table(pa.table({"s": keys, "v": values}, schema=schema))
 
 
+def polars_array_fixture():
+    # Fixed-size lists with null rows at top level and nested, as Polars
+    # writes them: a null row stores no elements in the file.
+    import polars as pl
+
+    path = FIXTURES / "polars-arrays.parquet"
+    frame = pl.DataFrame(
+        {
+            "a": [[1, 2, 3], None, [4, None, 6], [None] * 3],
+            "s": [{"v": [1, 2]}, {"v": None}, None, {"v": [3, None]}],
+            "l": [[[1, 2], None], None, [], [[None, 3]]],
+        },
+        schema={
+            "a": pl.Array(pl.Int64, 3),
+            "s": pl.Struct({"v": pl.Array(pl.Int64, 2)}),
+            "l": pl.List(pl.Array(pl.Int64, 2)),
+        },
+    )
+    frame.write_parquet(path, compression="uncompressed")
+    assert pl.read_parquet(path).equals(frame)
+
+
 def generate():
     FIXTURES.mkdir(parents=True, exist_ok=True)
     mixed_dictionary_fixture()
     local_dictionary_fixture()
+    polars_array_fixture()
     core = core_table()
     for name, dictionary, statistics in [
         ("dictionary", ["s"], True),
