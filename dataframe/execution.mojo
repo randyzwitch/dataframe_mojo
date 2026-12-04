@@ -119,6 +119,7 @@ from .expr import (
     is_dt_op,
     DT_OFFSET_BY,
     DT_TRUNCATE,
+    join_names,
     split_names,
     subtree,
     is_window,
@@ -4099,24 +4100,47 @@ def _known_groups(
     return None
 
 
-def _crosses_partitions(bound: BoundExpr, keys: String) -> Bool:
-    """A nested window whose partition keys include every outer key can split
-    each outer partition independently. Keep its row groups within the outer
-    sorted partition instead of repartitioning unrelated rows together."""
-    var outer = split_names(keys)
-    for node in bound.expr._nodes:
-        if node.op != OVER:
-            continue
-        if (node.integer & OVER_GLOBAL) != 0:
-            return True
-        var inner = split_names(node.text2)
-        for key in outer:
-            var found = False
-            for name in inner:
-                found = found or name == key
-            if not found:
-                return True
-    return False
+# Each row's group, as the partition key that keeps an over() inside it.
+comptime _GROUP_KEY = "\x1fgroup"
+
+
+def _over_in_groups[
+    width: Int
+](
+    bound: BoundExpr,
+    columns: List[Series],
+    index: Int,
+    height: Int,
+    batch_size: Int,
+    ids: List[Int],
+) raises -> Series:
+    """Evaluate over() node `index` of a grouped expression: its partitions
+    stay inside each group, so each row's group is one more partition
+    key."""
+    var confined = bound.copy()
+    ref node = confined.expr._nodes[index]
+    var keys = List[String]()
+    if (node.integer & OVER_GLOBAL) == 0:
+        keys = split_names(node.text2)
+    keys.append(_GROUP_KEY)
+    node.text2 = join_names(keys)
+    node.integer &= ~OVER_GLOBAL
+    var numbers = List[Int64](unsafe_uninit_length=height)
+    for row in range(height):
+        numbers[row] = Int64(ids[row])
+    var group = Series(_GROUP_KEY, Column[Int64](numbers^))
+    # An enclosing over() may have left its own groups' numbers here.
+    var inputs = List[Series](capacity=len(columns) + 1)
+    var placed = False
+    for column in columns:
+        if column.name() == _GROUP_KEY:
+            inputs.append(group.copy())
+            placed = True
+        else:
+            inputs.append(column.copy())
+    if not placed:
+        inputs.append(group^)
+    return _over[width](confined, inputs, index, height, batch_size)
 
 
 struct _OverJob(Job):
@@ -4546,11 +4570,10 @@ def _over[
         reads, layout.order.copy(), lanes
     )
     var local = bind(argument_expr, gathered)
-    # Runs of partitions in parallel, unless a nested over() reaches across
-    # partitions: then all rows are evaluated together.
+    # Runs of partitions in parallel.
     var groups = len(layout.group_parts) - 1
     var jobs = List[_OverJob](capacity=max(groups, 1))
-    if groups <= 1 or _crosses_partitions(local, node.text2):
+    if groups <= 1:
         jobs.append(
             _OverJob(
                 local,
@@ -5553,6 +5576,24 @@ def evaluate[
                 height,
                 batch_size,
                 row_mode,
+            )
+        elif (
+            node.op == OVER
+            and grouped
+            and group_count > 1
+            # An over() by the groups' own keys already stays inside them.
+            and not (layouts != 0 and _known_groups(node, layouts))
+        ):
+            var ids = groups.copy() if len(groups) == height else group_ids(
+                known_rows.value()[], height, worker_count(height)
+            )
+            states[node_index] = _over_in_groups[width](
+                bound,
+                prepared_columns,
+                node_index,
+                height,
+                batch_size,
+                ids,
             )
         elif node.op == OVER:
             states[node_index] = _over[width](

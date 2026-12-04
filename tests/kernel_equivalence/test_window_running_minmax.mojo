@@ -140,11 +140,10 @@ def test_window_expressions_over_one_key_share_its_layout() raises:
             assert_equal(cell.float64(), Float64(best[g]))
 
 
-def test_nested_over_on_other_keys_sees_its_whole_partition() raises:
-    """A nested over() runs inside the outer one's runs of whole
-    partitions only when it partitions by every outer key: by another key
-    (`h` cuts across `g`) it reads rows of other runs; by more keys
-    (`g`, `h`) each of its partitions lies within one of `g`'s."""
+def test_nested_over_stays_in_the_outer_partition() raises:
+    """A nested over() partitions the rows of each of the outer one's
+    partitions, as in Polars: by another key (`h` cuts across `g`) it gives
+    what it gives by both."""
     var source = frame()
     var hs = List[Int64](capacity=ROWS)
     for row in range(ROWS):
@@ -168,7 +167,7 @@ def test_nested_over_on_other_keys_sees_its_whole_partition() raises:
         var top = List[Int64](length=parts, fill=0)
         var has = List[Bool](length=parts, fill=False)
         for row in range(ROWS):
-            var p = row % 5 if k == 0 else Int(group_of(row)) * 5 + row % 5
+            var p = Int(group_of(row)) * 5 + row % 5
             if value_valid(row) and (not has[p] or value_of(row) > top[p]):
                 top[p] = value_of(row)
                 has[p] = True
@@ -176,7 +175,7 @@ def test_nested_over_on_other_keys_sees_its_whole_partition() raises:
         var numbers = result.column("r")
         for row in range(ROWS):
             var g = Int(group_of(row))
-            var p = row % 5 if k == 0 else g * 5 + row % 5
+            var p = g * 5 + row % 5
             var cell = numbers.get(row)
             if value_valid(row) or has[p]:
                 total[g] += value_of(row) if value_valid(row) else top[p]
