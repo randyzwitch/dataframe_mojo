@@ -187,6 +187,7 @@ def test_approx_n_unique_sketch_merge_growth_and_mapping_preserve_state() raises
     assert_equal(remapped.finish()._data[Column[UInt32]]._get(0), 3)
     var empty = CardinalitySketch()
     assert_equal(empty.estimate(), 0)
-    assert_equal(len(empty.registers), 256)
+    assert_equal(len(empty.registers), 0)
+    assert_equal(len(empty.dense()), 256)
     var unrelated = Reducer(SUM, DataType.INT64, 1, 0, 0)
     assert_equal(len(unrelated.sketches), 0)

@@ -72,6 +72,7 @@ from dataframe.aggregation.scalar_states import (
     MomentState,
     VarState,
 )
+from dataframe.aggregation.value_counts import ValueCounts
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.parallel import Job, Pool, worker_count
 from dataframe.vector.types import (
@@ -1185,7 +1186,7 @@ def reads_vectors(op: Int, dtype: DataType) -> Bool:
     var number = dtype.is_integer() or dtype.is_float() or dtype.is_decimal()
     var logic = dtype == DataType.BOOL
     var text = dtype == DataType.STRING
-    if op == LEN or op == COUNT or op == NULL_COUNT or op == MODE:
+    if op in [LEN, COUNT, NULL_COUNT, MODE, VALUE_COUNTS]:
         return number or logic or text
     if op == MIN or op == MAX:
         return number or logic or text
@@ -1349,13 +1350,9 @@ struct Reducer(Movable):
     # Spearman keeps the pairs, since ranks need every value of a group.
     var pair_x: List[List[Float64]]
     var pair_y: List[List[Float64]]
-    # mode: occurrences per canonical value (bools as 0/1) and nulls.
-    var mode_ints: List[Dict[Int64, Int64]]
-    var mode_decimals: List[Dict[Int128, Int64]]
-    var mode_floats: List[Dict[UInt64, Int64]]
-    var mode_float_values: List[Dict[UInt64, Float64]]
-    var mode_strings: List[Dict[String, Int64]]
-    var mode_nulls: List[Int64]
+    # mode and value_counts: occurrences per canonical value (bools as 0/1)
+    # and nulls.
+    var values: ValueCounts
     # The logical input type, for results (mode) that carry input values.
     var logical: DataType
     # product: running products per group, exact integers in 128 bits
@@ -1516,26 +1513,7 @@ struct Reducer(Movable):
         self.pair_y = List[List[Float64]](
             length=n if spearman else 0, fill=List[Float64]()
         )
-        var mode_ints = mode and (is_int or input_dtype == DataType.BOOL)
-        self.mode_ints = List[Dict[Int64, Int64]](
-            length=n if mode_ints else 0, fill=Dict[Int64, Int64]()
-        )
-        self.mode_decimals = List[Dict[Int128, Int64]](
-            length=n if mode and _wide(self.dtype) else 0,
-            fill=Dict[Int128, Int64](),
-        )
-        self.mode_floats = List[Dict[UInt64, Int64]](
-            length=n if mode and is_float else 0, fill=Dict[UInt64, Int64]()
-        )
-        self.mode_float_values = List[Dict[UInt64, Float64]](
-            length=n if mode and is_float else 0, fill=Dict[UInt64, Float64]()
-        )
-        self.mode_strings = List[Dict[String, Int64]](
-            length=n if mode
-            and input_dtype.physical() == DataType.STRING else 0,
-            fill=Dict[String, Int64](),
-        )
-        self.mode_nulls = List[Int64](length=n if mode else 0, fill=0)
+        self.values = ValueCounts(n if mode else 0)
         var exact = op == PRODUCT and self.logical.product_type().is_integer()
         self.int_products = List[Int128](length=n if exact else 0, fill=1)
         self.float_products = List[Float64](
@@ -2090,19 +2068,18 @@ struct Reducer(Movable):
                         self.int_products[g], wide[i], unsigned, wide_product
                     )
             return
+        var counting = op == MODE or op == VALUE_COUNTS
         if decimal:
             for i in range(count):
                 var g = ids[unsafe_offset=i] if grouped else 0
-                if op == MODE and not valid[i]:
-                    self.mode_nulls[g] += 1
+                if counting and not valid[i]:
+                    self.values.nulls[g] += 1
                     continue
                 if not valid[i]:
                     continue
                 var value = wide[i]
-                if op == MODE:
-                    self.mode_decimals[g][value] = (
-                        self.mode_decimals[g].get(value, 0) + 1
-                    )
+                if counting:
+                    self.values.add(g, value)
                 elif (
                     not self.seen[g]
                     or (op == MAX and value > self.decimals[g])
@@ -2114,14 +2091,14 @@ struct Reducer(Movable):
         var unsigned = dtype == DataType.UINT64
         for i in range(count):
             var g = ids[unsafe_offset=i] if grouped else 0
-            if op == MODE and not valid[i]:
-                self.mode_nulls[g] += 1
+            if counting and not valid[i]:
+                self.values.nulls[g] += 1
                 continue
             if not valid[i]:
                 continue
             var key = _canonical_key(wide[i], unsigned)
-            if op == MODE:
-                self.mode_ints[g][key] = self.mode_ints[g].get(key, 0) + 1
+            if counting:
+                self.values.add(g, Int128(key))
             elif (
                 not self.seen[g]
                 or (op == MAX and key > self.ints[g])
@@ -2140,6 +2117,7 @@ struct Reducer(Movable):
         """The states from a vector's numbers read as Float64
         (`update_vector`)."""
         var op = self.op
+        var counting = op == MODE or op == VALUE_COUNTS
         var grouped = len(groups) > 0
         var ids = groups.unsafe_ptr()
         if (op == STD or op == VAR) and not grouped:
@@ -2174,8 +2152,8 @@ struct Reducer(Movable):
             return
         for i in range(count):
             var g = ids[unsafe_offset=i] if grouped else 0
-            if op == MODE and not valid[i]:
-                self.mode_nulls[g] += 1
+            if counting and not valid[i]:
+                self.values.nulls[g] += 1
                 continue
             if not valid[i]:
                 continue
@@ -2193,12 +2171,8 @@ struct Reducer(Movable):
                 self.moments4[g].add(value)
             elif op == PRODUCT:
                 self.float_products[g] *= value
-            elif op == MODE:
-                var key = float_key(value)
-                var seen = self.mode_floats[g].get(key, 0)
-                if seen == 0:
-                    self.mode_float_values[g][key] = value
-                self.mode_floats[g][key] = seen + 1
+            elif counting:
+                self.values.add_float(g, value)
             elif isnan(value):
                 self.nan_seen[g] = True
             elif (
@@ -2218,6 +2192,7 @@ struct Reducer(Movable):
     ) raises:
         """The states from a vector of Booleans (`update_vector`)."""
         var op = self.op
+        var counting = op == MODE or op == VALUE_COUNTS
         var grouped = len(groups) > 0
         var ids = groups.unsafe_ptr()
         var data = format.values[DType.uint8]()
@@ -2239,17 +2214,16 @@ struct Reducer(Movable):
             if op == ANY or op == ALL:
                 self.logic[g].add(valid[i], value)
                 continue
-            if op == MODE and not valid[i]:
-                self.mode_nulls[g] += 1
+            if counting and not valid[i]:
+                self.values.nulls[g] += 1
                 continue
             if not valid[i]:
                 continue
             if op == SUM or op == MEAN:
                 self.int_sums[g].total += Int128(value)
                 self.int_sums[g].count += 1
-            elif op == MODE:
-                var key = Int64(value)
-                self.mode_ints[g][key] = self.mode_ints[g].get(key, 0) + 1
+            elif counting:
+                self.values.add(g, Int128(Int(value)))
             elif op == PRODUCT:
                 self.int_products[g] = _checked_product(
                     self.int_products[g], Int128(value), False
@@ -2272,19 +2246,19 @@ struct Reducer(Movable):
         """The states from a vector of strings (`update_vector`): a value
         is copied into a state only when the state keeps it."""
         var op = self.op
+        var counting = op == MODE or op == VALUE_COUNTS
         var grouped = len(groups) > 0
         var ids = groups.unsafe_ptr()
         for i in range(count):
             var g = ids[unsafe_offset=i] if grouped else 0
-            if op == MODE and not valid[i]:
-                self.mode_nulls[g] += 1
+            if counting and not valid[i]:
+                self.values.nulls[g] += 1
                 continue
             if not valid[i]:
                 continue
             var value = _vector_string(format, i)
-            if op == MODE:
-                var key = String(value)
-                self.mode_strings[g][key] = self.mode_strings[g].get(key, 0) + 1
+            if counting:
+                self.values.add_text(g, value)
             elif (
                 not self.seen[g]
                 or (op == MAX and value > self.strings[g])
@@ -2739,52 +2713,41 @@ struct Reducer(Movable):
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
                 if not column._valid(i):
-                    self.mode_nulls[g] += 1
+                    self.values.nulls[g] += 1
                     continue
-                var key = column._get(i)
-                self.mode_decimals[g][key] = (
-                    self.mode_decimals[g].get(key, 0) + 1
-                )
+                self.values.add(g, column._get(i))
         elif chunk._data.isa[Column[Int64]]():
             ref column = chunk._data[Column[Int64]]
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
                 if not column._valid(i):
-                    self.mode_nulls[g] += 1
+                    self.values.nulls[g] += 1
                     continue
-                var key = column._get(i)
-                self.mode_ints[g][key] = self.mode_ints[g].get(key, 0) + 1
+                self.values.add(g, Int128(column._get(i)))
         elif chunk._data.isa[Column[Float64]]():
             ref column = chunk._data[Column[Float64]]
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
                 if not column._valid(i):
-                    self.mode_nulls[g] += 1
+                    self.values.nulls[g] += 1
                     continue
-                var value = column._get(i)
-                var key = float_key(value)
-                var seen = self.mode_floats[g].get(key, 0)
-                if seen == 0:
-                    self.mode_float_values[g][key] = value
-                self.mode_floats[g][key] = seen + 1
+                self.values.add_float(g, column._get(i))
         elif chunk._data.isa[BoolColumn]():
             ref column = chunk._data[BoolColumn]
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
                 if not column._valid(i):
-                    self.mode_nulls[g] += 1
+                    self.values.nulls[g] += 1
                     continue
-                var key = Int64(column._get(i))
-                self.mode_ints[g][key] = self.mode_ints[g].get(key, 0) + 1
+                self.values.add(g, Int128(Int(column._get(i))))
         else:
             ref column = chunk._data[StringColumn]
             for i in range(len(column)):
                 var g = _group(grouped, groups, offset + i)
                 if not column._valid(i):
-                    self.mode_nulls[g] += 1
+                    self.values.nulls[g] += 1
                     continue
-                var key = String(column._get(i))
-                self.mode_strings[g][key] = self.mode_strings[g].get(key, 0) + 1
+                self.values.add_text(g, column._get(i))
 
     def _better(self, other: Self, g: Int, source: Int, is_max: Bool) -> Bool:
         """Whether other's value for `source` strictly beats ours for `g`."""
@@ -2933,30 +2896,7 @@ struct Reducer(Movable):
                 else:
                     self.comoments[g].merge(other.comoments[source])
             elif op == MODE or op == VALUE_COUNTS:
-                self.mode_nulls[g] += other.mode_nulls[source]
-                if _wide(self.dtype):
-                    for item in other.mode_decimals[source].items():
-                        self.mode_decimals[g][item.key] = (
-                            self.mode_decimals[g].get(item.key, 0) + item.value
-                        )
-                elif self._mode_ints():
-                    for item in other.mode_ints[source].items():
-                        self.mode_ints[g][item.key] = (
-                            self.mode_ints[g].get(item.key, 0) + item.value
-                        )
-                elif self._mode_floats():
-                    for item in other.mode_floats[source].items():
-                        var seen = self.mode_floats[g].get(item.key, 0)
-                        if seen == 0:
-                            self.mode_float_values[g][
-                                item.key
-                            ] = other.mode_float_values[source].get(item.key, 0)
-                        self.mode_floats[g][item.key] = seen + item.value
-                else:
-                    for item in other.mode_strings[source].items():
-                        self.mode_strings[g][item.key] = (
-                            self.mode_strings[g].get(item.key, 0) + item.value
-                        )
+                self.values.merge(g, other.values, source)
             elif op == MEDIAN or op == QUANTILE:
                 self.samples[g].extend(Span(other.samples[source]))
             elif op == ANY or op == ALL:
@@ -3103,12 +3043,8 @@ struct Reducer(Movable):
         self.comoments.extend(added.comoments.copy())
         self.pair_x.extend(added.pair_x.copy())
         self.pair_y.extend(added.pair_y.copy())
-        self.mode_ints.extend(added.mode_ints.copy())
-        self.mode_decimals.extend(added.mode_decimals.copy())
-        self.mode_floats.extend(added.mode_floats.copy())
-        self.mode_float_values.extend(added.mode_float_values.copy())
-        self.mode_strings.extend(added.mode_strings.copy())
-        self.mode_nulls.extend(added.mode_nulls.copy())
+        if self.op == MODE or self.op == VALUE_COUNTS:
+            self.values.grow(count)
         self.int_products.extend(added.int_products.copy())
         self.float_products.extend(added.float_products.copy())
         self.group_count = count
@@ -3219,283 +3155,99 @@ struct Reducer(Movable):
             return _from_canonical(result, self.input)
         return result^
 
-    def _mode_ints(self) -> Bool:
-        """Whether a mode or value count keeps its values as integers (its
-        state's type, so a reducer of no groups finishes in it too)."""
-        return self.dtype == DataType.INT64 or self.input == DataType.BOOL
-
-    def _mode_floats(self) -> Bool:
-        """Whether a mode or value count keeps its values as floats."""
-        return self.dtype == DataType.FLOAT64
-
     def _finish_mode(self) raises -> Series:
         """Each group's most frequent values as a list: ascending, NaN above
         numbers, null last. A group with no rows has an empty list."""
-        var n = self.group_count
-        var offsets = List[Int64](capacity=n + 1)
+        var offsets = List[Int64](capacity=self.group_count + 1)
         offsets.append(0)
-        var total = 0
-        var child: Series
-        if _wide(self.dtype):
-            var values = List[Int128]()
-            var valid = List[Bool]()
-            for g in range(n):
-                var best = self.mode_nulls[g]
-                for item in self.mode_decimals[g].items():
-                    best = max(best, item.value)
-                if best > 0:
-                    var chosen = List[Int128]()
-                    for item in self.mode_decimals[g].items():
-                        if item.value == best:
-                            chosen.append(item.key)
-                    sort(chosen)
-                    for value in chosen:
-                        values.append(value)
-                        valid.append(True)
-                    if self.mode_nulls[g] == best:
-                        values.append(0)
-                        valid.append(False)
-                    total = len(values)
-                offsets.append(Int64(total))
-            child = self._decimal_distribution(values^, valid^)
-        elif self._mode_ints():
-            var values = List[Int64]()
-            var valid = List[Bool]()
-            for g in range(n):
-                var best = self.mode_nulls[g]
-                for item in self.mode_ints[g].items():
-                    best = max(best, item.value)
-                if best > 0:
-                    var chosen = List[Int64]()
-                    for item in self.mode_ints[g].items():
-                        if item.value == best:
-                            chosen.append(item.key)
-                    sort(chosen)
-                    for value in chosen:
-                        values.append(value)
-                        valid.append(True)
-                    if self.mode_nulls[g] == best:
-                        values.append(0)
-                        valid.append(False)
-                    total = len(values)
-                offsets.append(Int64(total))
-            if self.input == DataType.BOOL:
-                var flags = List[Bool](capacity=len(values))
-                for value in values:
-                    flags.append(value != 0)
-                child = Series("", BoolColumn(flags, valid))
-            else:
-                child = _from_canonical(
-                    Series("", Column[Int64](values^, valid)), self.input
-                )
-        elif self._mode_floats():
-            var values = List[Float64]()
-            var valid = List[Bool]()
-            for g in range(n):
-                var best = self.mode_nulls[g]
-                for item in self.mode_floats[g].items():
-                    best = max(best, item.value)
-                if best > 0:
-                    var numbers = List[Float64]()
-                    var nans = List[Float64]()
-                    for item in self.mode_floats[g].items():
-                        if item.value == best:
-                            var value = self.mode_float_values[g][item.key]
-                            if isnan(value):
-                                nans.append(value)
-                            else:
-                                numbers.append(value)
-                    sort(numbers)
-                    for value in numbers:
-                        values.append(value)
-                        valid.append(True)
-                    for value in nans:
-                        values.append(value)
-                        valid.append(True)
-                    if self.mode_nulls[g] == best:
-                        values.append(0)
-                        valid.append(False)
-                    total = len(values)
-                offsets.append(Int64(total))
-            child = _from_canonical(
-                Series("", Column[Float64](values^, valid)), self.input
-            )
-        else:
-            var values = List[String]()
-            var valid = List[Bool]()
-            for g in range(n):
-                var best = self.mode_nulls[g]
-                for item in self.mode_strings[g].items():
-                    best = max(best, item.value)
-                if best > 0:
-                    var chosen = List[String]()
-                    for item in self.mode_strings[g].items():
-                        if item.value == best:
-                            chosen.append(item.key)
-                    sort(chosen)
-                    for value in chosen:
-                        values.append(value)
-                        valid.append(True)
-                    if self.mode_nulls[g] == best:
-                        values.append("")
-                        valid.append(False)
-                    total = len(values)
-                offsets.append(Int64(total))
-            child = Series("", StringColumn(values, valid))
-        if self.logical.is_temporal() or self.logical._is_bytes():
-            child = child.with_dtype(self.logical)
-        return Series("", ListColumn(offsets^, child.renamed("item")))
+        var picks = List[Int]()
+        for g in range(self.group_count):
+            picks.extend(self.values.most_frequent(g))
+            offsets.append(Int64(len(picks)))
+        return Series(
+            "", ListColumn(offsets^, self._counted(picks).renamed("item"))
+        )
 
     def _finish_value_counts(self) raises -> Series:
         """Per group, a list of {value, count} structs: every distinct value
         (null last), ascending by value, or by count descending when sorted
         (ties by value)."""
         var names = split_names(self.text)
-        var value_name = names[0]
-        var count_name = names[1]
         var by_count = (self.integer & 1) != 0
         var normalize = (self.integer & 2) != 0
-        var n = self.group_count
-        var offsets = List[Int64](capacity=n + 1)
+        var offsets = List[Int64](capacity=self.group_count + 1)
         offsets.append(0)
-        var counts = List[Int64]()
-        # Per group: distinct keys in value order, as (rank, count) pairs;
-        # `order` indexes into the flat value buffers built below.
-        var values_i = List[Int64]()
-        var values_d = List[Int128]()
-        var values_f = List[Float64]()
-        var values_s = List[String]()
-        var valid = List[Bool]()
-        var totals = List[Int64]()
-        for g in range(n):
-            var keys_i = List[Int64]()
-            var keys_d = List[Int128]()
-            var keys_f = List[Float64]()
-            var keys_s = List[String]()
-            var key_counts = List[Int64]()
-            if _wide(self.dtype):
-                for key in self.mode_decimals[g].keys():
-                    keys_d.append(key)
-                sort(keys_d)
-                for key in keys_d:
-                    key_counts.append(self.mode_decimals[g][key])
-            elif self._mode_ints():
-                var ordered = List[Int64]()
-                for key in self.mode_ints[g].keys():
-                    ordered.append(key)
-                sort(ordered)
-                for key in ordered:
-                    keys_i.append(key)
-                    key_counts.append(self.mode_ints[g][key])
-            elif self._mode_floats():
-                var numbers = List[Float64]()
-                var nans = List[Float64]()
-                var lookup = Dict[UInt64, Int64]()
-                for item in self.mode_floats[g].items():
-                    var value = self.mode_float_values[g][item.key]
-                    lookup[float_key(value)] = item.value
-                    if isnan(value):
-                        nans.append(value)
-                    else:
-                        numbers.append(value)
-                sort(numbers)
-                for value in numbers:
-                    keys_f.append(value)
-                    key_counts.append(lookup[float_key(value)])
-                for value in nans:
-                    keys_f.append(value)
-                    key_counts.append(lookup[float_key(value)])
-            else:
-                var ordered = List[String]()
-                for key in self.mode_strings[g].keys():
-                    ordered.append(key)
-                sort(ordered)
-                for key in ordered:
-                    keys_s.append(key)
-                    key_counts.append(self.mode_strings[g][key])
-            var distinct = len(key_counts)
-            var slots = List[Int](capacity=distinct + 1)
-            for i in range(distinct):
-                slots.append(i)
-            if self.mode_nulls[g] > 0:
-                slots.append(-1)
-            if by_count:
-                # Stable insertion sort by count descending; value order
-                # (null last) breaks ties.
-                for i in range(1, len(slots)):
-                    var j = i
-                    while j > 0:
-                        var here = (
-                            key_counts[slots[j]] if slots[j]
-                            >= 0 else self.mode_nulls[g]
-                        )
-                        var before = (
-                            key_counts[slots[j - 1]] if slots[j - 1]
-                            >= 0 else self.mode_nulls[g]
-                        )
-                        if here <= before:
-                            break
-                        var swap = slots[j]
-                        slots[j] = slots[j - 1]
-                        slots[j - 1] = swap
-                        j -= 1
-            var total = self.mode_nulls[g]
-            for c in key_counts:
-                total += c
-            for slot in slots:
-                if slot < 0:
-                    counts.append(self.mode_nulls[g])
-                    valid.append(False)
-                    values_i.append(0)
-                    values_d.append(0)
-                    values_f.append(0)
-                    values_s.append("")
+        var picks = List[Int]()
+        var counts = List[UInt32]()
+        var shares = List[Float64]()
+        for g in range(self.group_count):
+            var first = len(picks)
+            picks.extend(self.values.every(g, by_count))
+            var total = Int64(0)
+            for k in range(first, len(picks)):
+                total += self.values.counts_of(g, picks[k])
+            for k in range(first, len(picks)):
+                var count = self.values.counts_of(g, picks[k])
+                if normalize:
+                    shares.append(Float64(count) / Float64(total))
                 else:
-                    counts.append(key_counts[slot])
-                    valid.append(True)
-                    values_i.append(keys_i[slot] if len(keys_i) else 0)
-                    values_d.append(keys_d[slot] if len(keys_d) else 0)
-                    values_f.append(keys_f[slot] if len(keys_f) else 0)
-                    values_s.append(keys_s[slot] if len(keys_s) else "")
-                totals.append(total)
-            offsets.append(Int64(len(counts)))
-        var values: Series
-        if _wide(self.dtype):
-            values = self._decimal_distribution(values_d^, valid.copy())
-        elif self._mode_ints():
-            if self.input == DataType.BOOL:
-                var flags = List[Bool](capacity=len(values_i))
-                for value in values_i:
-                    flags.append(value != 0)
-                values = Series("", BoolColumn(flags, valid.copy()))
-            else:
-                values = _from_canonical(
-                    Series("", Column[Int64](values_i^, valid.copy())),
-                    self.input,
-                )
-        elif self._mode_floats():
-            values = _from_canonical(
-                Series("", Column[Float64](values_f^, valid.copy())),
-                self.input,
-            )
-        else:
-            values = Series("", StringColumn(values_s, valid))
-        if self.logical.is_temporal() or self.logical._is_bytes():
-            values = values.with_dtype(self.logical)
-        var tally: Series
-        if normalize:
-            var shares = List[Float64](capacity=len(counts))
-            for i in range(len(counts)):
-                shares.append(Float64(counts[i]) / Float64(totals[i]))
-            tally = Series(count_name, Column[Float64](shares^))
-        else:
-            var narrow = List[UInt32](capacity=len(counts))
-            for c in counts:
-                narrow.append(UInt32(c))
-            tally = Series(count_name, Column[UInt32](narrow^))
-        var fields: List[Series] = [values.renamed(value_name), tally^]
+                    counts.append(UInt32(count))
+            offsets.append(Int64(len(picks)))
+        var tally = Series(
+            names[1], Column[Float64](shares^)
+        ) if normalize else Series(names[1], Column[UInt32](counts^))
+        var fields: List[Series] = [
+            self._counted(picks).renamed(names[0]),
+            tally^,
+        ]
         var structs = Series("", StructColumn(fields^))
         return Series("", ListColumn(offsets^, structs.renamed("item")))
+
+    def _counted(self, picks: List[Int]) raises -> Series:
+        """The values of the pairs `picks` of `values` (-1 a null), in the
+        input's type."""
+        var n = len(picks)
+        var valid = List[Bool](capacity=n)
+        for pair in picks:
+            valid.append(pair >= 0)
+        var out: Series
+        if _wide(self.dtype):
+            var values = List[Int128](length=n, fill=0)
+            for k in range(n):
+                if picks[k] >= 0:
+                    values[k] = self.values.pairs[picks[k]].key
+            out = self._decimal_distribution(values^, valid^)
+        elif self.input == DataType.BOOL:
+            var flags = List[Bool](length=n, fill=False)
+            for k in range(n):
+                if picks[k] >= 0:
+                    flags[k] = self.values.pairs[picks[k]].key != 0
+            out = Series("", BoolColumn(flags, valid))
+        elif self.dtype == DataType.INT64:
+            var values = List[Int64](length=n, fill=0)
+            for k in range(n):
+                if picks[k] >= 0:
+                    values[k] = Int64(self.values.pairs[picks[k]].key)
+            out = _from_canonical(
+                Series("", Column[Int64](values^, valid)), self.input
+            )
+        elif self.dtype == DataType.FLOAT64:
+            var values = List[Float64](length=n, fill=0)
+            for k in range(n):
+                if picks[k] >= 0:
+                    values[k] = self.values.floats[picks[k]]
+            out = _from_canonical(
+                Series("", Column[Float64](values^, valid)), self.input
+            )
+        else:
+            var values = List[String](length=n, fill="")
+            for k in range(n):
+                if picks[k] >= 0:
+                    values[k] = self.values.texts[picks[k]]
+            out = Series("", StringColumn(values, valid))
+        if self.logical.is_temporal() or self.logical._is_bytes():
+            out = out.with_dtype(self.logical)
+        return out^
 
     def _decimal_distribution(
         self, var values: List[Int128], var valid: List[Bool]
