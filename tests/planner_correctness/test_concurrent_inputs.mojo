@@ -774,6 +774,54 @@ def test_windows_without_a_shared_key_split_by_keys() raises:
     assert_frame(selected, frame.select_exprs(mixed))
 
 
+def test_row_steps_over_windows_run_in_the_pipeline() raises:
+    """Row-wise steps on window functions and sequence steps, and on the
+    windows' inputs, run in the query's own pipeline: below another
+    operator, no task starts jobs to evaluate rows. Every column equals the
+    eager projection's."""
+    var frame = source().head(20_000).with_row_index("row")
+    var exprs: List[Expr] = [
+        (col("v").cum_sum() * lit(Int64(2)) + col("row")).alias("running"),
+        (col("v").reverse() - col("v").shift(1)).alias("ends"),
+        ((col("v") * lit(Int64(3))).cum_max() - col("v").max()).alias("top"),
+        (col("v").cum_sum() - col("v").sum().over("k")).alias("by_k"),
+        col("v").rolling_sum(5).alias("bare"),
+        col("v").alias("same"),
+    ]
+    var threads = ScopedEnvironment("DATAFRAME_THREADS", "4")
+    var setting = ScopedEnvironment("DATAFRAME_TRACE_PATHS", "1")
+    var nested = ScopedEnvironment("DATAFRAME_TRACE_NESTED_JOBS", "1")
+    var trace = StrategyTrace()
+    var totals = (
+        frame.lazy()
+        .with_columns(exprs)
+        .group_by("k")
+        .agg([col("running").max(), col("top").min(), col("by_k").sum()])
+        .collect()
+        .sort("k")
+    )
+    var paths = trace.text()
+    _ = trace^
+    _ = nested^
+    _ = setting^
+    _ = threads^
+    assert_true("lazy.lower_row_steps" in paths, "the steps were not split")
+    assert_true("_RowsJob" not in paths, "a task started jobs to evaluate rows")
+    assert_frame(
+        totals,
+        frame.with_columns(exprs)
+        .group_by("k")
+        .agg([col("running").max(), col("top").min(), col("by_k").sum()])
+        .sort("k"),
+    )
+    assert_frame(
+        frame.lazy().with_columns(exprs).collect(), frame.with_columns(exprs)
+    )
+    assert_frame(
+        frame.lazy().select_exprs(exprs).collect(), frame.select_exprs(exprs)
+    )
+
+
 def test_reductions_beside_row_values_run_as_an_aggregate() raises:
     """A projection or filter whose expressions reduce every input row
     inside a value per row computes the reductions in an aggregate of the
