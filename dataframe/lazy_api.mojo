@@ -86,9 +86,7 @@ from std.time import perf_counter_ns
 from dataframe.execution_settings import (
     ExecutionSettings,
 )
-from dataframe.udf import UDF_SCHEMA_ONLY
 from dataframe.expr import (
-    is_udf,
     COL,
     Expr,
     group_sequence_rows,
@@ -127,6 +125,10 @@ from dataframe.join_type import (
     JOIN_SEMI,
     join_code,
     join_validate_code,
+)
+from dataframe.optimizer.aggregate_functions import (
+    plan_compute_elementwise_calls,
+    plan_silence_functions,
 )
 from dataframe.optimizer.expressions import (
     _fold_casts,
@@ -1909,6 +1911,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_lower_right_joins(plan._plan)
             plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
+            plan_compute_elementwise_calls(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
             shared = plan._share_subplans(True, batch_size)
@@ -2321,6 +2324,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_lower_right_joins(plan._plan)
             plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
+            plan_compute_elementwise_calls(plan._plan)
         var out = String()
         if engine != "cpu":
             out = backend.describe()
@@ -2403,6 +2407,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_lower_right_joins(plan._plan)
             plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
+            plan_compute_elementwise_calls(plan._plan)
         var shared = List[QueryContext]()
         if optimize:
             shared = plan._share_subplans(streaming, batch_size)
@@ -2433,13 +2438,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var plan = self._optimized()
         # User functions are not called: their results are empty values of
         # their declared types.
-        for i in range(len(plan._plan._nodes)):
-            for j in range(len(plan._plan._nodes[i].exprs)):
-                for k in range(len(plan._plan._nodes[i].exprs[j]._nodes)):
-                    if is_udf(plan._plan._nodes[i].exprs[j]._nodes[k].op):
-                        plan._plan._nodes[i].exprs[j]._nodes[
-                            k
-                        ].min_count |= UDF_SCHEMA_ONLY
+        plan_silence_functions(plan._plan)
         var frame = plan._execute(len(plan._plan._nodes) - 1, True)
         var out = List[String]()
         for field in frame.schema():
@@ -3375,6 +3374,7 @@ def _collect_placed[
         plan_lower_right_joins(plan._plan)
         plan_lower_join_where(plan._plan)
         plan_align_join_keys(plan._plan)
+        plan_compute_elementwise_calls(plan._plan)
     var layout = Optional[ArcPointer[_ResidentLayout]]()
     var calibrated_settings = optimize and batch_size == 65536
     var solved: _DevicePlacement
