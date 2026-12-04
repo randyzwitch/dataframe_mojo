@@ -739,7 +739,8 @@ def _eval[
             return list_set(operands, bound.dtypes[index], node.op)
         return list_concat(operands, bound.dtypes[index])
     if node.op == LIST_EVAL:
-        return list_eval(left, node, bound.dtypes[index])
+        var value = list_eval(left, node, bound.dtypes[index])
+        return decode(value) if value.dtype().is_categorical() else value^
     if node.op == LIST_COUNT_MATCHES or node.op == LIST_HAS:
         var item = _eval[width](
             bound,
@@ -3860,7 +3861,7 @@ def _full[
     return result^
 
 
-from dataframe.kernels.gather import GatherRounds, take_parallel
+from dataframe.kernels.gather import GatherRounds, take_parallel, take_rows
 from .parallel import (
     Rounds,
     configured_workers,
@@ -4985,7 +4986,7 @@ def _sequence_value[
                 for row in range(len(input)):
                     if not valid[row] or not isnan(values._get(row)):
                         picks.append(row)
-        return input.take(picks).renamed(bound.expr._name)
+        return take_rows(input, picks^).renamed(bound.expr._name)
     var prepared = columns.copy()
     var nodes = List[Node]()
     _ = _sequence_emit[width](

@@ -19,6 +19,7 @@ the expression is built.
 """
 from dataframe.binding import BoundExpr, ROWS, bind
 from dataframe.dtype import DataType
+from dataframe.enum_order import order_enums
 from dataframe.expr import (
     ELEMENT,
     LIST_EVAL_AGG,
@@ -68,7 +69,9 @@ def list_eval(left: Series, node: Node, dtype: DataType) raises -> Series:
         # Null rows hide stored elements; leave them out.
         elements = elements.take(every.positions)
     elements = elements.renamed(ELEMENT)
-    var body_expr = Expr(decode_nodes(node.text), ELEMENT)
+    var body_expr = order_enums(
+        Expr(decode_nodes(node.text), ELEMENT), [elements.slice(0, 0)]
+    )
     var body = bind(body_expr, [elements.slice(0, 0)])
     var root = len(body.dtypes) - 1
     var mode = Int(node.integer)

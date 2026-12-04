@@ -156,6 +156,7 @@ from dataframe.query_execution.reshape_sink import (
     pivot_cell_rows_name,
     reshape_node,
 )
+from dataframe.optimizer.enum_order import plan_order_enums
 from dataframe.optimizer.expressions import (
     shared_partition_keys,
     top_rows_filter,
@@ -1663,6 +1664,7 @@ def _pivot_cells_plan(plan: QueryContext, index: Int) raises -> QueryContext:
     )
     cells._nodes[index].left = len(cells._nodes) - 1
     cells._nodes[index].set_pivot_cells(counted)
+    plan_order_enums(cells)
     return cells^
 
 

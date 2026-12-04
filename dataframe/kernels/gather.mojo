@@ -21,6 +21,7 @@ from std.memory import ArcPointer, Pointer
 from dataframe.storage.boolean import BoolColumn, _bits64
 from dataframe.storage.column import Column
 from dataframe.storage.allocation import check_memory, huge_uninit
+from dataframe.storage.nested import ListColumn
 from std.sys import size_of
 
 # Fixed-width payloads a gather copies: the numeric types plus Int128, the
@@ -809,6 +810,122 @@ def take_parallel(
     var rounds = GatherRounds(columns, indices^, workers, or_null)
     run_rounds(rounds)
     return rounds.take_result()
+
+
+struct _ListSpanJob(Job):
+    """Output rows [start, end) of a list gather: first the elements they
+    hold, then, from `base` elements before them, their offsets and
+    validity and each element's row in the child."""
+
+    var lists: ListColumn
+    var indices: ArcPointer[List[Int]]
+    var start: Int
+    var end: Int
+    var elements: Int
+    var nulls: Bool
+    var base: Int
+    # Addresses of the outputs; 0 until the second run (and for validity,
+    # when no row is null).
+    var offsets: Int
+    var child_rows: Int
+    var bits: Int
+
+    def __init__(
+        out self,
+        lists: ListColumn,
+        indices: ArcPointer[List[Int]],
+        start: Int,
+        end: Int,
+    ):
+        self.lists = lists.copy()
+        self.indices = indices
+        self.start = start
+        self.end = end
+        self.elements = 0
+        self.nulls = False
+        self.base = 0
+        self.offsets = 0
+        self.child_rows = 0
+        self.bits = 0
+
+    def run(mut self) raises:
+        ref rows = self.indices[]
+        ref lists = self.lists
+        if self.offsets == 0:
+            for k in range(self.start, self.end):
+                var row = rows[k]
+                self.nulls = self.nulls or row < 0 or not lists._valid(row)
+                if row >= 0:
+                    self.elements += lists._physical_count(row)
+            return
+        var offsets = Pointer[Int64, MutAnyOrigin](
+            unsafe_from_address=self.offsets
+        )
+        var child_rows = Pointer[Int, MutAnyOrigin](
+            unsafe_from_address=self.child_rows
+        )
+        var at = self.base
+        for k in range(self.start, self.end):
+            var row = rows[k]
+            if row >= 0:
+                var first = lists._start(row)
+                for r in range(first, lists._end(row)):
+                    child_rows[unsafe_offset=at] = r
+                    at += 1
+            offsets[unsafe_offset=k + 1] = Int64(at)
+        if self.bits == 0:
+            return
+        var bits = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=self.bits)
+        for k in range(self.start, self.end):
+            var row = rows[k]
+            if row >= 0 and lists._valid(row):
+                bits[unsafe_offset=k // 8] |= UInt8(1) << UInt8(k % 8)
+
+
+def take_rows(
+    column: Series, var indices: List[Int], or_null: Bool = False
+) raises -> Series:
+    """`column.take(indices)` (`take_or_null` with `or_null`) for indices
+    already bounds-checked, on every thread: lists gather their offsets in
+    parallel, and their elements as a column of their own."""
+    var n = len(indices)
+    var workers = worker_count(n)
+    if workers <= 1 or column.dtype().is_struct():
+        return column.take_or_null(indices) if or_null else column.take(indices)
+    if not column.dtype().is_nested():
+        return take_parallel([column.copy()], indices^, workers, or_null)[
+            0
+        ].copy()
+    var contiguous = column.rechunk()
+    var lists = contiguous.list_column()
+    var shared = ArcPointer(indices^)
+    var bounds = partitions(n, workers, 8)
+    var jobs = List[_ListSpanJob](capacity=workers)
+    for w in range(len(bounds) - 1):
+        jobs.append(_ListSpanJob(lists, shared, bounds[w], bounds[w + 1]))
+    run_jobs(jobs)
+    var total = 0
+    var nulls = False
+    for w in range(len(jobs)):
+        jobs[w].base = total
+        total += jobs[w].elements
+        nulls = nulls or jobs[w].nulls
+    var offsets = List[Int64](unsafe_uninit_length=n + 1)
+    offsets[0] = 0
+    var child_rows = huge_uninit[Int](total)
+    var bits = List[UInt8](length=(n + 7) // 8 if nulls else 0, fill=0)
+    for w in range(len(jobs)):
+        jobs[w].offsets = Int(offsets.unsafe_ptr())
+        jobs[w].child_rows = Int(child_rows.unsafe_ptr())
+        jobs[w].bits = Int(bits.unsafe_ptr()) if nulls else 0
+    run_jobs(jobs)
+    var taken = Series(
+        contiguous.name(),
+        ListColumn(offsets^, take_rows(lists.child(), child_rows^), bits^),
+    )
+    taken._dtype = contiguous.dtype()
+    taken._field_metadata = contiguous._field_metadata
+    return taken^
 
 
 # The stages of a `GatherRounds`: the round that ran last.
