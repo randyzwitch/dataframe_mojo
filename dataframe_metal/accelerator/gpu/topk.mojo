@@ -78,17 +78,22 @@ def select_topk_runs[
 ](
     values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
-    value_offset: Int,
+    value_offset_arg: UInt64,
     bit_offset: UInt32,
     base: UInt32,
-    rows: Int,
+    rows_arg: UInt32,
     flags: UInt32,
-    groups: Int,
-    k: Int,
-    first_run: Int,
+    groups_arg: UInt32,
+    k_arg: UInt32,
+    first_run_arg: UInt32,
     out_keys: Keys,
     out_rows: Tickets,
 ):
+    var value_offset = Int(value_offset_arg)
+    var rows = Int(rows_arg)
+    var groups = Int(groups_arg)
+    var k = Int(k_arg)
+    var first_run = Int(first_run_arg)
     var lane = thread_idx.x
     var group = block_idx.x
     var output = (first_run + group) * k
@@ -182,11 +187,13 @@ def select_topk_runs[
 def merge_topk_runs(
     keys: ReadKeys,
     tickets: ReadTickets,
-    runs: Int,
-    k: Int,
+    runs_arg: UInt32,
+    k_arg: UInt32,
     out_keys: Keys,
     out_rows: Tickets,
 ):
+    var runs = Int(runs_arg)
+    var k = Int(k_arg)
     var index = global_idx.x
     var pair = index // k
     if 2 * pair >= runs:

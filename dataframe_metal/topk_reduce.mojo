@@ -90,6 +90,7 @@ def _tickets[
                 var bits = validity.take() if validity else empty.copy()
                 if (
                     key.value_offset < 0
+                    or key.value_offset > Int.max - key.length
                     or key.validity_bit_offset < 0
                     or key.validity_bit_offset > Int(UInt32.max) - key.length
                 ):
@@ -112,14 +113,14 @@ def _tickets[
                         ctx.enqueue_function[select_topk_runs[D, w]](
                             key.values(),
                             bits,
-                            key.value_offset,
+                            UInt64(key.value_offset),
                             UInt32(key.validity_bit_offset),
                             UInt32(base),
-                            len(chunk),
+                            UInt32(len(chunk)),
                             flags,
-                            groups,
-                            k,
-                            Int(base != 0),
+                            UInt32(groups),
+                            UInt32(k),
+                            UInt32(base != 0),
                             keys,
                             rows,
                             grid_dim=groups,
@@ -132,8 +133,8 @@ def _tickets[
                     ctx.enqueue_function[merge_topk_runs](
                         keys,
                         rows,
-                        runs,
-                        k,
+                        UInt32(runs),
+                        UInt32(k),
                         next_keys,
                         next_rows,
                         grid_dim=(merged * k + TOPK_LANES - 1) // TOPK_LANES,
