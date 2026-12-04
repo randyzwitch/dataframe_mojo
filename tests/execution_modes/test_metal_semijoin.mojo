@@ -1,0 +1,180 @@
+"""Native integer membership joins preserve exactly the matching input tickets."""
+# contract-group: execution.backends
+
+from std.memory import ArcPointer, bitcast
+from std.testing import assert_equal, assert_raises, assert_true
+from dataframe import Column, DataFrame, Series
+from dataframe.execution_observation import DeviceObservation
+from dataframe.join_type import JOIN_RIGHT_ANTI, JOIN_RIGHT_SEMI
+from dataframe_metal.semijoin import (
+    execute_semijoin,
+    plan_semijoin,
+    semijoin_layout_keys,
+)
+
+
+def _parts[
+    D: DType
+](
+    name: String, values: List[Scalar[D]], valid: List[Bool], cut: Int
+) raises -> Series:
+    # Distinct owners, different leading value and validity offsets.
+    var first_values = List[Scalar[D]](length=3, fill=0)
+    var first_valid = List[Bool](length=3, fill=False)
+    var last_values = List[Scalar[D]](length=5, fill=0)
+    var last_valid = List[Bool](length=5, fill=True)
+    for i in range(len(values)):
+        if i < cut:
+            first_values.append(values[i])
+            first_valid.append(valid[i])
+        else:
+            last_values.append(values[i])
+            last_valid.append(valid[i])
+    var first = Series(name, Column[Scalar[D]](first_values^, first_valid^))
+    var last = Series(name, Column[Scalar[D]](last_values^, last_valid^))
+    return Series._from_chunks(
+        [first.slice(3, cut), last.slice(5, len(values) - cut)]
+    )
+
+
+# requires: metal
+def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    comptime for width in range(2):
+        comptime D = DType.int64 if width else DType.int32
+        var high: Scalar[D] = 7
+        var other: Scalar[D] = 9
+        comptime if width:
+            high = (Int64(1) << 40) + 7
+            other = (Int64(2) << 40) + 7
+        var probe = DataFrame(
+            [
+                _parts[D](
+                    "probe",
+                    [7, high, other, 0, 0, -5, high, 7],
+                    [True, True, True, False, True, True, True, True],
+                    3,
+                ),
+                _parts[DType.int32](
+                    "output_alias",
+                    [20, 21, 22, 23, 24, 25, 26, 27],
+                    [True, False, True, True, False, True, True, True],
+                    5,
+                ),
+            ]
+        )
+        var build = DataFrame(
+            [
+                _parts[D](
+                    "build",
+                    [high, 0, high, -5, high],
+                    [True, False, True, True, True],
+                    2,
+                )
+            ]
+        )
+        # The narrow fixture's high value also equals 7.
+        var semi_rows: List[Int] = [1, 5, 6] if width else [0, 1, 5, 6, 7]
+        var anti_rows: List[Int] = [0, 2, 3, 4, 7] if width else [2, 3, 4]
+        for anti in [False, True]:
+            var expected = probe.take(anti_rows if anti else semi_rows)
+            var mode = String("anti" if anti else "semi")
+            var logical = probe.lazy().join(
+                build.lazy(), left_on=["probe"], right_on=["build"], how=mode
+            )
+            assert_true(logical.collect(engine="cpu").equals(expected))
+            assert_true(logical.collect(accelerator=runtime).equals(expected))
+            for flipped in [False, True]:
+                var query = logical.copy()
+                if flipped:
+                    query = build.lazy().join(
+                        probe.lazy(),
+                        left_on=["build"],
+                        right_on=["probe"],
+                        how=mode,
+                    )
+                    query._plan._nodes[
+                        2
+                    ].how = JOIN_RIGHT_ANTI if anti else JOIN_RIGHT_SEMI
+                var plan = plan_semijoin(query)
+                assert_true(Bool(plan))
+                assert_true(Bool(semijoin_layout_keys(query, plan.value())[0]))
+                var mapped_upload = Int64(0)
+                for mapped in [True, False]:
+                    var obs = ArcPointer(DeviceObservation())
+                    query._plan._device_observation = obs
+                    var result = execute_semijoin(query, mapped)
+                    assert_true(result[0].equals(expected))
+                    assert_equal(
+                        obs[].completed_launches.load(),
+                        Int64(6 if mapped else 4),
+                    )
+                    if mapped:
+                        mapped_upload = obs[].upload_bytes.load()
+                        assert_equal(mapped_upload, Int64(4))
+                    else:
+                        assert_true(
+                            obs[].upload_bytes.load()
+                            >= mapped_upload + (8 if width else 4) * 13
+                        )
+                    assert_equal(
+                        obs[].download_bytes.load(),
+                        Int64(16 + 4 * expected.height()),
+                    )
+
+
+# requires: metal
+def test_metal_semijoin_empty_shapes_and_hash_chain_adjudication() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var keys = List[Int64]()
+    # All words are distinct but their combined 32-bit hash input is zero.
+    for i in range(513):
+        var raw = (UInt64(i) << 32) | UInt64(UInt32(i) * 0x9E37_79B9)
+        keys.append(bitcast[DType.int64](raw))
+    var rhs = DataFrame([Series("k", Column[Int64](keys.copy()))])
+    var lhs = DataFrame([Series("k", Column[Int64]([keys[512], -1, keys[0]]))])
+    for anti in [True, False]:
+        var how = String("anti" if anti else "semi")
+        var empty = lhs.lazy().join(rhs.clear().lazy(), on=["k"], how=how)
+        var observed = ArcPointer(DeviceObservation())
+        empty._plan._device_observation = observed
+        var answer = execute_semijoin(empty)
+        if anti:
+            assert_true(answer[0].equals(lhs))
+        else:
+            assert_true(answer[0].equals(lhs.clear()))
+        assert_equal(observed[].completed_launches.load(), Int64(0))
+        var no_probe = lhs.clear().lazy().join(rhs.lazy(), on=["k"], how=how)
+        assert_true(execute_semijoin(no_probe)[0].equals(lhs.clear()))
+        var query = lhs.lazy().join(rhs.lazy(), on=["k"], how=how)
+        with assert_raises(
+            contains="membership join exceeded bounded hash capacity"
+        ):
+            _ = execute_semijoin(query)
+        var expected = lhs.take([1]) if anti else lhs.take([0, 2])
+        assert_true(query.collect(accelerator=runtime).equals(expected))
+        query._plan._device_memory_limit = 1
+        with assert_raises(contains="memory budget"):
+            _ = execute_semijoin(query)
+
+
+def test_metal_membership_plan_declines_other_join_contracts() raises:
+    var lhs = DataFrame(
+        [Series("a", Column[Int32]([1])), Series("b", Column[Int32]([2]))]
+    )
+    var wide = DataFrame([Series("a", Column[Int64]([1]))])
+    assert_true(
+        not plan_semijoin(lhs.lazy().join(wide.lazy(), on=["a"], how="semi"))
+    )
+    assert_true(
+        not plan_semijoin(
+            lhs.lazy().join(lhs.lazy(), on=["a", "b"], how="anti")
+        )
+    )
+    assert_true(
+        not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
+    )
