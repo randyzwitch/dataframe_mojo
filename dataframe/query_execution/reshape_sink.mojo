@@ -24,17 +24,28 @@ in order of first appearance, with a count of each cell's rows when no
 aggregate function allows several. The sink then has one row per cell to
 spread out:
 
-- a round of two tasks numbers the cells' index keys and `on` values,
-  each in order of first appearance. A key's first cell holds its first
-  row, so that is also the order of first appearance in the input.
-- the serial step between rounds checks the names, picks the output
-  columns and lists, for each one, the cell each output row reads.
+- a round of tasks, a range of cells each, numbers the range's `on` values
+  and splits its cells by the hash of their index keys.
+- the serial step after it numbers the `on` values of all ranges together:
+  there is one per output column, so few.
+- a round of tasks, a hash part each, numbers the part's index keys. Parts
+  share no key.
+- the serial step after it puts the parts' keys in order of first appearance.
+  A key's first cell holds its first row, so that is also the order of first
+  appearance in the input. It then checks the names and picks the output
+  columns.
+- a round of tasks, a part each, writes for each output column the cell each
+  row reads: no two cells share an index key and `on` value.
 - a round of tasks gathers the columns, a column a task.
 """
 from std.collections import Dict, Optional
 
 from dataframe.frame import DataFrame
+from dataframe.aggregation.state import _merge_ascending_runs
+from dataframe.kernels.canonical_labels import canonical_labels
 from dataframe.kernels.hashing import encode_rows
+from dataframe.kernels.nested_keys import encode_nested_keys
+from dataframe.kernels.partition import _hash_column, encode_bucket
 from dataframe.parallel import (
     Rounds,
     partitions,
@@ -51,8 +62,10 @@ from dataframe.storage.string import StringBuilder
 comptime _START = 0
 comptime _MERGE = 1
 comptime _KEYS = 2
-comptime _GATHER = 3
-comptime _DONE = 4
+comptime _NUMBER = 3
+comptime _FILL = 4
+comptime _GATHER = 5
+comptime _DONE = 6
 
 
 def reshape_node(kind: Int) -> Bool:
@@ -67,6 +80,73 @@ def pivot_cell_rows_name(node: PlanNode) -> String:
     while name in node.names:
         name += "_"
     return name
+
+
+struct _CellRange(Copyable, Movable):
+    """A range of a pivot's cells: each one's `on` value as a number within
+    the range (and each number's first cell), and, by hash part, the cells
+    and the hashes of their index keys."""
+
+    var start: Int
+    var end: Int
+    var on_ids: List[Int]
+    var on_firsts: List[Int]
+    # Each of the range's `on` numbers as the output column it belongs to
+    # (-1: none).
+    var outputs: List[Int]
+    var cells: List[List[Int]]
+    var hashes: List[List[UInt64]]
+
+    def __init__(out self, start: Int, end: Int):
+        self.start = start
+        self.end = end
+        self.on_ids = List[Int]()
+        self.on_firsts = List[Int]()
+        self.outputs = List[Int]()
+        self.cells = List[List[Int]]()
+        self.hashes = List[List[UInt64]]()
+
+    def split(mut self, on: Series, keys: List[Series], part_bits: Int) raises:
+        var n = self.end - self.start
+        var encoded = encode_rows([on.slice(self.start, n)], nulls_equal=True)
+        swap(self.on_ids, encoded.ids)
+        swap(self.on_firsts, encoded.representatives)
+        # No index: every cell has the one key, and the one hash.
+        var hashes = List[UInt64](length=n, fill=0)
+        for k in range(len(keys)):
+            _hash_column(
+                keys[k],
+                self.start,
+                self.end,
+                Int(hashes.unsafe_ptr()),
+                k == 0,
+                self.start,
+            )
+        var parts = 1 << part_bits
+        var counts = List[Int](length=parts, fill=0)
+        for i in range(n):
+            counts[Int((hashes[i] >> 1) >> UInt64(63 - part_bits))] += 1
+        for p in range(parts):
+            self.cells.append(List[Int](capacity=counts[p]))
+            self.hashes.append(List[UInt64](capacity=counts[p]))
+        for i in range(n):
+            var p = Int((hashes[i] >> 1) >> UInt64(63 - part_bits))
+            self.cells[p].append(self.start + i)
+            self.hashes[p].append(hashes[i])
+
+
+struct _KeyPart(Copyable, Movable):
+    """A hash part of a pivot's index keys: its cells' keys numbered, each
+    number's first cell, and then the output row each number is."""
+
+    var ids: List[Int]
+    var firsts: List[Int]
+    var rows: List[Int]
+
+    def __init__(out self):
+        self.ids = List[Int]()
+        self.firsts = List[Int]()
+        self.rows = List[Int]()
 
 
 struct ReshapeSink(Movable, Rounds):
@@ -90,13 +170,15 @@ struct ReshapeSink(Movable, Rounds):
     var pieces: List[Tuple[Int, Int, Int]]
     var names: List[String]
     var width: Int
-    # Pivot: the cells' index keys and `on` values numbered (each cell's
-    # number, and each number's first cell), the output columns' names,
-    # whether some cell has each, the cell each of their rows reads (-1:
-    # none), and the columns gathered.
-    var row_ids: List[Int]
+    # Pivot: the index key columns, the cells by range and their keys by
+    # hash part, each output row's first cell and each `on` value's, the
+    # output columns' names, whether some cell has each, the cell each of
+    # their rows reads (-1: none), and the columns gathered.
+    var keys: List[Series]
+    var part_bits: Int
+    var ranges: List[_CellRange]
+    var parts: List[_KeyPart]
     var row_firsts: List[Int]
-    var column_ids: List[Int]
     var column_firsts: List[Int]
     var labels: List[String]
     var present: List[Bool]
@@ -115,9 +197,11 @@ struct ReshapeSink(Movable, Rounds):
         self.pieces = List[Tuple[Int, Int, Int]]()
         self.names = List[String]()
         self.width = 0
-        self.row_ids = List[Int]()
+        self.keys = List[Series]()
+        self.part_bits = 0
+        self.ranges = List[_CellRange]()
+        self.parts = List[_KeyPart]()
         self.row_firsts = List[Int]()
-        self.column_ids = List[Int]()
         self.column_firsts = List[Int]()
         self.labels = List[String]()
         self.present = List[Bool]()
@@ -133,7 +217,11 @@ struct ReshapeSink(Movable, Rounds):
             self._merged()
             return 0
         if self.stage == _KEYS:
+            return self._number()
+        if self.stage == _NUMBER:
             return self._spread()
+        if self.stage == _FILL:
+            return self._gather()
         if self.stage == _GATHER:
             self._gathered()
             return 0
@@ -153,24 +241,31 @@ struct ReshapeSink(Movable, Rounds):
                     var c = self.merged[k]
                     self.columns[c] = self.columns[c].rechunk()
         elif self.stage == _KEYS:
-            # Job 0 numbers the `on` values, job 1 the index keys (none
-            # with no index).
-            var indexed = len(self._index()) > 0
-            for job in range(task, 2 if indexed else 1, self.width):
-                if job == 1:
-                    var keys = List[Series]()
-                    for name in self._index():
-                        keys.append(self.input.column(name))
-                    var encoded = encode_rows(keys, nulls_equal=True)
-                    swap(self.row_ids, encoded.ids)
-                    swap(self.row_firsts, encoded.representatives)
-                else:
-                    var encoded = encode_rows(
-                        [self.input.column(self.node.pivot_on())],
-                        nulls_equal=True,
-                    )
-                    swap(self.column_ids, encoded.ids)
-                    swap(self.column_firsts, encoded.representatives)
+            var on = self.input.column(self.node.pivot_on())
+            for r in range(task, len(self.ranges), self.width):
+                self.ranges[r].split(on, self.keys, self.part_bits)
+        elif self.stage == _NUMBER:
+            for p in range(task, len(self.parts), self.width):
+                var cells = List[Int]()
+                var hashes = List[UInt64]()
+                for r in range(len(self.ranges)):
+                    cells.extend(Span(self.ranges[r].cells[p]))
+                    hashes.extend(Span(self.ranges[r].hashes[p]))
+                var ids = List[Int]()
+                var firsts = List[Int]()
+                encode_bucket(
+                    self.keys,
+                    Span(hashes),
+                    Span(cells),
+                    ids,
+                    firsts,
+                    exact_hashes=True,
+                )
+                swap(self.parts[p].ids, ids)
+                swap(self.parts[p].firsts, firsts)
+        elif self.stage == _FILL:
+            for p in range(task, len(self.parts), self.width):
+                self._fill(p)
         elif self.stage == _GATHER:
             var index = self._index()
             for c in range(task, len(self.gathered), self.width):
@@ -271,20 +366,84 @@ struct ReshapeSink(Movable, Rounds):
                     "pivot found several rows for one cell; pass an"
                     " aggregate_function"
                 )
+        for name in self._index():
+            var key = canonical_labels(self.input.column(name))
+            if key.dtype().is_nested():
+                key = encode_nested_keys(key)
+            self.keys.append(key.rechunk() if key.is_chunked() else key^)
+        var workers = worker_count(self.height)
+        var bounds = partitions(self.height, workers, 64)
+        for r in range(len(bounds) - 1):
+            self.ranges.append(_CellRange(bounds[r], bounds[r + 1]))
+        while (1 << self.part_bits) < workers and len(self.keys) > 0:
+            self.part_bits += 1
+        self.parts = List[_KeyPart](length=1 << self.part_bits, fill=_KeyPart())
         self.stage = _KEYS
-        if len(self._index()) == 0:
-            # No index: one row, every cell's, once there is a cell.
-            self.row_ids = List[Int](length=self.height, fill=0)
-            if self.height > 0:
-                self.row_firsts.append(0)
-            self.width = 1
-        else:
-            self.width = round_width(2)
+        self.width = round_width(len(self.ranges))
         return self.width
 
+    def _number(mut self) raises -> Int:
+        """The `on` values numbered over all ranges, in order of first
+        appearance, and the round that numbers the index keys."""
+        var firsts = List[Int]()
+        for r in range(len(self.ranges)):
+            for first in self.ranges[r].on_firsts:
+                firsts.append(self.ranges[r].start + first)
+        var on = self.input.column(self.node.pivot_on())
+        var encoded = encode_rows([on.take(firsts)], nulls_equal=True)
+        for first in encoded.representatives:
+            self.column_firsts.append(firsts[first])
+        var at = 0
+        for r in range(len(self.ranges)):
+            for _ in range(len(self.ranges[r].on_firsts)):
+                self.ranges[r].outputs.append(encoded.ids[at])
+                at += 1
+        self.stage = _NUMBER
+        self.width = round_width(len(self.parts))
+        return self.width
+
+    def _order_rows(mut self):
+        """The output rows: every part's keys in order of first
+        appearance."""
+        var firsts = List[Int]()
+        var runs: List[Int] = [0]
+        for p in range(len(self.parts)):
+            firsts.extend(Span(self.parts[p].firsts))
+            runs.append(len(firsts))
+            self.parts[p].rows = List[Int](
+                length=len(self.parts[p].firsts), fill=0
+            )
+        if len(firsts) == 0:
+            return
+        var order = _merge_ascending_runs(firsts, runs)
+        self.row_firsts = List[Int](capacity=len(order))
+        var place = List[Int](length=len(order), fill=0)
+        for row in range(len(order)):
+            self.row_firsts.append(firsts[order[row]])
+            place[order[row]] = row
+        for p in range(len(self.parts)):
+            for k in range(len(self.parts[p].rows)):
+                self.parts[p].rows[k] = place[runs[p] + k]
+
+    def _fill(mut self, p: Int):
+        """The cells of part `p` in the output rows and columns that read
+        them."""
+        ref part = self.parts[p]
+        var at = 0
+        for r in range(len(self.ranges)):
+            ref cells = self.ranges[r]
+            for cell in cells.cells[p]:
+                var c = cells.outputs[cells.on_ids[cell - cells.start]]
+                if c >= 0:
+                    self.picks[c].unsafe_ptr()[
+                        unsafe_offset=part.rows[part.ids[at]]
+                    ] = cell
+                at += 1
+
     def _spread(mut self) raises -> Int:
-        """The output columns chosen and checked, the cell each of their
-        rows reads, and the round that gathers them."""
+        """The output rows and columns chosen and checked, and the round that
+        finds the cell each output row reads in each column."""
+        self._order_rows()
         var index = self._index()
         var on = self.input.column(self.node.pivot_on())
         var order = List[Int](capacity=len(self.column_firsts))
@@ -322,10 +481,19 @@ struct ReshapeSink(Movable, Rounds):
                 output[k.value()] = c
                 self.present[c] = True
                 self.picks[c] = List[Int](length=n_rows, fill=-1)
-        for cell in range(self.height):
-            var c = output[self.column_ids[cell]]
-            if c >= 0:
-                self.picks[c][self.row_ids[cell]] = cell
+        for r in range(len(self.ranges)):
+            for k in range(len(self.ranges[r].outputs)):
+                self.ranges[r].outputs[k] = output[self.ranges[r].outputs[k]]
+        self.stage = _FILL
+        self.width = round_width(len(self.parts))
+        return self.width
+
+    def _gather(mut self) raises -> Int:
+        """The round that gathers the output columns."""
+        var index = self._index()
+        var n_rows = len(self.row_firsts)
+        self.ranges = List[_CellRange]()
+        self.parts = List[_KeyPart]()
         # A name no cell has: nulls of the reduction's type.
         var dtype = self.input.column(self.node.pivot_values()).dtype()
         self.gathered = List[Series](capacity=len(index) + len(self.labels))
@@ -349,8 +517,7 @@ struct ReshapeSink(Movable, Rounds):
         swap(columns, self.gathered)
         self.result = DataFrame(columns^, height=len(self.row_firsts))
         self.picks = List[List[Int]]()
-        self.row_ids = List[Int]()
-        self.column_ids = List[Int]()
+        self.keys = List[Series]()
         self.stage = _DONE
 
     def take_result(mut self) raises -> DataFrame:
