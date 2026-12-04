@@ -369,10 +369,13 @@ struct _Executor[P: SchedulablePipeline](Movable):
     # it is (`_Turns`).
     var one_event: Bool
     var turns: ArcPointer[_Turns]
-    # The crew serving this schedule (0: none). Its threads are created
-    # once two tasks are queued at once (`_push`): a schedule of one task
-    # at a time runs on the caller and creates none.
+    # The crew serving this schedule (0: none). The schedule is offered to
+    # its threads once two tasks are queued at once (`_share`): one task at
+    # a time is the caller's, and wakes and creates none.
     var crew: Int
+    var shared: Bool
+    # The schedule's place among the crew's open schedules, -1 for none.
+    var slot: Int
 
     def __init__(
         out self,
@@ -428,6 +431,8 @@ struct _Executor[P: SchedulablePipeline](Movable):
         self.one_event = False
         self.turns = ArcPointer(_Turns())
         self.crew = 0
+        self.shared = False
+        self.slot = -1
 
     def _pipelines(self) -> ref[MutAnyOrigin] List[Self.P]:
         return Pointer[List[Self.P], MutAnyOrigin](
@@ -520,14 +525,12 @@ struct _Executor[P: SchedulablePipeline](Movable):
                         Int64(record)
                     )
                     _counter(sequences, slot).store(position + 1)
-                    if self.crew != 0 and position + 1 - self.head.load() > 1:
-                        # Work for a second thread: the crew's threads
-                        # start (once; `spawn` is a no-op after).
-                        ref serving = Pointer[_Crew, MutAnyOrigin](
-                            unsafe_from_address=self.crew
-                        )[]
-                        if serving.spawned.load() == 0:
-                            serving.spawn(self.crew)
+                    if (
+                        self.crew != 0
+                        and not self.shared
+                        and position + 1 - self.head.load() > 1
+                    ):
+                        self._share()
                     return True
             elif free < 0:
                 # The slot still holds the task one lap behind. A taker
@@ -539,6 +542,26 @@ struct _Executor[P: SchedulablePipeline](Movable):
                     continue
                 self._fail(Error("pipeline task queue overflow"))
                 return False
+
+    def _share(mut self):
+        """Work for a second thread: offer the schedule to the crew, whose
+        threads each take one queued task at a time, of whichever open
+        schedule has one, and are bound to none of them. Until then every
+        task runs on the caller, so the caller alone gets here."""
+        self.shared = True
+        ref serving = Pointer[_Crew, MutAnyOrigin](
+            unsafe_from_address=self.crew
+        )[]
+        if serving.spawned.load() == 0:
+            serving.spawn(self.crew)
+        var step: _Entry = _step[Self.P]
+        var queued: _Entry = _queued[Self.P]
+        self.slot = serving.open_schedule(
+            Int(Pointer(to=self)),
+            Pointer(to=step).unsafe_bitcast[Int]()[],
+            Pointer(to=queued).unsafe_bitcast[Int]()[],
+            self.stamp,
+        )
 
     def _complete_dependency(mut self, event: Int):
         """One dependency of `event` finished: schedule it when it was the
@@ -665,9 +688,8 @@ struct _Executor[P: SchedulablePipeline](Movable):
         if self.failed.compare_exchange(none, Int64(1)):
             self.error = String(e)
 
-    def work_on_tasks(mut self, slot: Int = -1):
-        """Run queued tasks until the schedule is done (`slot` its place
-        among the crew's open schedules, -1 for none). With no task queued,
+    def work_on_tasks(mut self):
+        """Run queued tasks until the schedule is done. With no task queued,
         the tasks left are running on other threads: meanwhile run a queued
         task of a schedule nested in them or started beside this one, or
         the jobs they post to the crew, else yield."""
@@ -681,7 +703,7 @@ struct _Executor[P: SchedulablePipeline](Movable):
                 ref helping = Pointer[_Crew, MutAnyOrigin](
                     unsafe_from_address=crew
                 )[]
-                if helping.step(slot, self.stamp) or helping._help(-1):
+                if helping.step(self.slot, self.stamp) or helping._help(-1):
                     continue
             _ = external_call["sched_yield", Int32]()
 
@@ -736,42 +758,19 @@ def run_pipelines[
     # waits on it.
     if _running_schedules().fetch_add(1) > 0:
         trace_path("schedule.nested")
-    executor.schedule_events()
     if not parallel or configured_workers() <= 1:
+        executor.schedule_events()
         executor.work_on_tasks()
     else:
-        # The schedule is open to the crew while it runs: a thread with
-        # nothing of its own to do takes one queued task at a time, of
-        # whichever open schedule has one, and is bound to none of them.
         var borrowed = Crew.start()
         var crew = Int(_current_crew().load())
-        var slot = -1
-        if crew != 0:
-            ref serving = Pointer[_Crew, MutAnyOrigin](
-                unsafe_from_address=crew
-            )[]
-            # Its threads start once two tasks are queued at once: now,
-            # when the first events already queued them, else on the push
-            # that does.
-            executor.crew = crew
-            if (
-                executor.tail.load() - executor.head.load() > 1
-                and serving.spawned.load() == 0
-            ):
-                serving.spawn(crew)
-            var step: _Entry = _step[P]
-            var queued: _Entry = _queued[P]
-            slot = serving.open_schedule(
-                Int(Pointer(to=executor)),
-                Pointer(to=step).unsafe_bitcast[Int]()[],
-                Pointer(to=queued).unsafe_bitcast[Int]()[],
-                executor.stamp,
-            )
-        executor.work_on_tasks(slot)
-        if slot >= 0:
+        executor.crew = crew
+        executor.schedule_events()
+        executor.work_on_tasks()
+        if executor.slot >= 0:
             Pointer[_Crew, MutAnyOrigin](
                 unsafe_from_address=crew
-            )[].close_schedule(slot)
+            )[].close_schedule(executor.slot)
         borrowed.release()
     _ = _running_schedules().fetch_sub(1)
     if executor.failed.load() != 0:
