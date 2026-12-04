@@ -17,6 +17,7 @@ from dataframe.planning.model import (
     JOIN,
     SCAN_FRAME,
     SELECT,
+    AGG,
     WITH_COLUMNS,
 )
 from dataframe.planning.properties import (
@@ -46,7 +47,7 @@ def retained_supports(plan: LazyFrame) raises -> Bool:
     if (
         top < 2
         or ctx._nodes[0].kind != SCAN_FRAME
-        or ctx._nodes[top].kind != SELECT
+        or ctx._nodes[top].kind not in [SELECT, AGG]
     ):
         return False
     var producers = 0
@@ -108,6 +109,14 @@ def retained_key(plan: LazyFrame) raises -> String:
     ref ctx = plan._plan
     var top = len(ctx._nodes) - 1
     var key = retained_output_prefix(len(ctx._nodes[top].exprs))
+    if ctx._nodes[top].kind == AGG:
+        ref root = ctx._nodes[top]
+        key += (
+            ":group_keys="
+            + _bound_names(root.group_keys(), ctx._execute(root.left, True))
+            + ":order="
+            + String(Int(root.maintain_order))
+        )
     var stats = PlanStatistics()
     var pending: List[Int] = [top]
     while pending:

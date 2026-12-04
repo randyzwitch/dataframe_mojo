@@ -13,6 +13,11 @@ from dataframe.series import Series
 from dataframe.storage.column import Column
 from dataframe.vector.selection_batches import SelectionBatches
 from .selection_plan import SelectionReduction, plan_selection
+from .selection_group_plan import plan_selection_group
+from .selection_group_reduce import (
+    grouped_selection_inputs_supported,
+    execute_selection_group,
+)
 from .exact_float import finish_float_bins
 from .extrema_value import float_extrema_bits
 from .accelerator.faults import data_fault
@@ -98,7 +103,9 @@ def selection_supports(region: QueryContext) -> Bool:
     comptime if not METAL_TARGET:
         return False
     try:
-        return Bool(plan_selection(region))
+        return Bool(plan_selection(region)) or Bool(
+            plan_selection_group(region)
+        )
     except:
         return False
 
@@ -499,6 +506,18 @@ def selection_execute(
     var started = Int(perf_counter_ns())
     batches.validate()
     var validation_ns = Int(perf_counter_ns()) - started
+    var grouped = plan_selection_group(region)
+    if grouped:
+        if not grouped_selection_inputs_supported(grouped.value(), batches):
+            return None
+        if region._device_observation:
+            region._device_observation.value()[].provider = "metal"
+        return execute_selection_group(
+            grouped.value(),
+            batches,
+            region._device_observation,
+            region.device_memory_limit(),
+        )
     var matched = plan_selection(region)
     if not matched or not selection_inputs_supported(matched.value(), batches):
         return None
