@@ -11,6 +11,7 @@ from dataframe.expr import (
     VECTOR_DISTANCE,
 )
 from dataframe.kernels.binary import binary
+from dataframe.kernels.list_transforms import _elements
 from dataframe.series import Series
 from dataframe.storage.column import Column
 from dataframe.storage.nested import ListColumn
@@ -112,59 +113,102 @@ def _length_error(name: String, row: Int, a: Int, b: Int) -> Error:
     )
 
 
+struct _Paired(Movable):
+    """Two list columns' elements side by side, row after row: `left[k]`
+    and `right[k]` meet, `offsets` cut both into rows, and `bits` is the
+    rows' validity (empty when every row is valid)."""
+
+    var offsets: List[Int64]
+    var left: Series
+    var right: Series
+    var bits: List[UInt8]
+
+    def __init__(
+        out self,
+        left: Series,
+        right: Series,
+        name: String,
+        mask: List[Bool] = List[Bool](),
+    ) raises:
+        """Pair the rows valid on both sides and set in `mask` (every row
+        when empty). Lists of one row with different lengths raise."""
+        var pair = _pair(left, right)
+        ref a = pair[0]
+        ref b = pair[1]
+        var n = len(a)
+        self.offsets = List[Int64](unsafe_uninit_length=n + 1)
+        self.offsets[0] = 0
+        self.bits = List[UInt8]()
+        var valid = _observed(a, b, mask)
+        var total = 0
+        for i in range(n):
+            if len(valid) == 0 or valid[i]:
+                var la = a._physical_count(i)
+                var lb = b._physical_count(i)
+                if la != lb:
+                    raise _length_error(name, i, la, lb)
+                total += la
+            self.offsets[i + 1] = Int64(total)
+        if len(valid) == 0:
+            # Every row counts, so each side's elements are in order
+            # already.
+            self.left = _elements(a)
+            self.right = _elements(b)
+            return
+        self.bits = _packed(valid)
+        var left_rows = List[Int](capacity=total)
+        var right_rows = List[Int](capacity=total)
+        for i in range(n):
+            if valid[i]:
+                var start = a._start(i)
+                var other = b._start(i)
+                for k in range(a._physical_count(i)):
+                    left_rows.append(start + k)
+                    right_rows.append(other + k)
+        self.left = a.child().take(left_rows)
+        self.right = b.child().take(right_rows)
+
+
+def _observed(
+    a: ListColumn, b: ListColumn, mask: List[Bool]
+) raises -> List[Bool]:
+    """The rows valid on both sides and set in `mask`; empty when that is
+    every row."""
+    if a.null_count() == 0 and b.null_count() == 0 and len(mask) == 0:
+        return List[Bool]()
+    var valid = List[Bool](capacity=len(a))
+    for i in range(len(a)):
+        valid.append(
+            a._valid(i) and b._valid(i) and (len(mask) != len(a) or mask[i])
+        )
+    return valid^
+
+
+def _packed(valid: List[Bool]) -> List[UInt8]:
+    var bits = List[UInt8](length=(len(valid) + 7) // 8, fill=0)
+    for i in range(len(valid)):
+        if valid[i]:
+            bits[i // 8] |= UInt8(1) << UInt8(i % 8)
+    return bits^
+
+
 def list_product(
     left: Series, right: Series, inner: DataType, name: String
 ) raises -> Series:
     """Each row's elements multiplied pairwise, in `inner` (the common
     element type): a list of the same length, with a null element where
     either factor is null. Lists of one row with different lengths raise."""
-    var pair = _pair(left, right)
-    ref a = pair[0]
-    ref b = pair[1]
-    var n = len(a)
-    var offsets = List[Int64](unsafe_uninit_length=n + 1)
-    offsets[0] = 0
-    var valid = List[Bool](unsafe_uninit_length=n)
-    var any_null = False
-    var total = 0
-    for i in range(n):
-        valid[i] = a._valid(i) and b._valid(i)
-        if valid[i]:
-            var la = a._physical_count(i)
-            var lb = b._physical_count(i)
-            if la != lb:
-                raise _length_error(name, i, la, lb)
-            total += la
-        else:
-            any_null = True
-        offsets[i + 1] = Int64(total)
-    # Gather both sides' elements into the same positions, so one
-    # element-wise multiply pairs them.
-    var left_rows = List[Int](unsafe_uninit_length=total)
-    var right_rows = List[Int](unsafe_uninit_length=total)
-    for i in range(n):
-        if not valid[i]:
-            continue
-        var at = Int(offsets[i])
-        var sa = a._start(i)
-        var sb = b._start(i)
-        for k in range(Int(offsets[i + 1]) - at):
-            left_rows[at + k] = sa + k
-            right_rows[at + k] = sb + k
-    var x = a.child().take(left_rows)
-    var y = b.child().take(right_rows)
+    var paired = _Paired(left, right, name)
+    var x = paired.left.copy()
+    var y = paired.right.copy()
     if x.dtype() != inner:
         x = x.cast(inner)
     if y.dtype() != inner:
         y = y.cast(inner)
     var product = binary[MUL](x, y).renamed("item")
-    var bits = List[UInt8]()
-    if any_null:
-        bits = List[UInt8](length=(n + 7) // 8, fill=0)
-        for i in range(n):
-            if valid[i]:
-                bits[i // 8] |= UInt8(1) << UInt8(i % 8)
-    return Series("", ListColumn(offsets^, product^, bits^))
+    return Series(
+        "", ListColumn(paired.offsets.copy(), product^, paired.bits.copy())
+    )
 
 
 def vector_fold(

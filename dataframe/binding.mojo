@@ -935,6 +935,65 @@ def temporal_result(
     return result
 
 
+def _element_type(dtype: DataType) raises -> DataType:
+    """The type at the bottom of a list or array type; any other type as
+    it is."""
+    var out = dtype
+    while out.is_list_like():
+        out = out.inner()
+    return out
+
+
+def _list_arithmetic_dtype(
+    op: Int, left: DataType, right: DataType
+) raises -> DataType:
+    """The type of arithmetic on two lists' (or arrays') elements, or on a
+    list's elements and a scalar."""
+    if left.is_list_like() or right.is_list_like():
+        if left.is_list_like() and right.is_list_like():
+            if left.is_array() != right.is_array():
+                raise Error(
+                    op_name(op)
+                    + " needs two lists or two arrays, found "
+                    + left.name()
+                    + " and "
+                    + right.name()
+                    + "; use arr().to_list() or list().to_array()"
+                )
+            if left.width() != right.width():
+                raise Error(
+                    op_name(op)
+                    + " needs arrays of the same width, found "
+                    + left.name()
+                    + " and "
+                    + right.name()
+                )
+        var inner = _list_arithmetic_dtype(
+            op,
+            left.inner() if left.is_list_like() else left,
+            right.inner() if right.is_list_like() else right,
+        )
+        var width = max(left.width(), right.width())
+        if left.is_array() or right.is_array():
+            return DataType.array(inner, width)
+        return DataType.list(inner)
+    if not _numeric(left) or not _numeric(right):
+        raise Error(
+            op_name(op)
+            + " on lists requires numeric elements, found "
+            + left.name()
+            + " and "
+            + right.name()
+        )
+    if op == DIV and left.is_integer() and right.is_integer():
+        return DataType.FLOAT64
+    var operands = promoted_operands(left, right, True)
+    if operands:
+        var pair = operands.value()
+        return _binary_dtype(op, pair[0], pair[1])
+    return _binary_dtype(op, left, right)
+
+
 def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
     var missing = op == EQ_MISSING or op == NE_MISSING
     if missing and (left == DataType.NULL or right == DataType.NULL):
@@ -945,7 +1004,12 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         and (right.is_categorical() or right == DataType.STRING)
     ):
         return DataType.BOOL
-    if not missing and (left.is_nested() or right.is_nested()):
+    var equality = missing or op == EQ or op == NE
+    if equality and left.is_list_like() and right.is_list_like():
+        # Compared by value, whatever the widths.
+        if left.physical() == right.physical():
+            return DataType.BOOL
+    elif not equality and (left.is_nested() or right.is_nested()):
         raise Error(
             op_name(op)
             + " does not support list or struct operands, found "
@@ -3031,6 +3095,15 @@ def _bind(
                     )
             else:
                 var promotes = _promotes(node.op)
+                var elementwise = (
+                    promotes == 1
+                    and node.op != POW
+                    and (left.is_list_like() or right.is_list_like())
+                )
+                if elementwise:
+                    # A literal takes its type beside the elements.
+                    left = _element_type(left)
+                    right = _element_type(right)
                 if left.is_untyped():
                     if promotes >= 0:
                         _adopt_beside(nodes, types, node.left, right)
@@ -3055,7 +3128,22 @@ def _bind(
                     ):
                         types[node.left] = DataType.BINARY
                 var operands = Optional[Tuple[DataType, DataType]](None)
-                if (
+                if elementwise:
+                    pass
+                elif (
+                    promotes == 0
+                    and types[node.left].is_list_like()
+                    and types[node.right].is_list_like()
+                    and types[node.left].physical()
+                    != types[node.right].physical()
+                ):
+                    var common = DataType.list(
+                        list_concat_inner(
+                            types[node.left].inner(), types[node.right].inner()
+                        )
+                    )
+                    operands = Optional((common, common))
+                elif (
                     node.op == DIV
                     and types[node.left].is_integer()
                     and types[node.right].is_integer()
@@ -3068,7 +3156,11 @@ def _bind(
                     operands = promoted_operands(
                         types[node.left], types[node.right], promotes == 1
                     )
-                if operands:
+                if elementwise:
+                    dtype = _list_arithmetic_dtype(
+                        node.op, types[node.left], types[node.right]
+                    )
+                elif operands:
                     var pair = operands.value()
                     if pair[0] != types[node.left]:
                         casts.append(_Cast(i, 0, pair[0]))
