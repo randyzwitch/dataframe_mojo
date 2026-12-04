@@ -167,7 +167,7 @@ def _metadata(
     var result = List[List[UInt64]]()
     for i in range(len(windows)):
         ref w = windows[i]
-        var one = [
+        var one: List[UInt64] = [
             w.mapping[0],
             _bits(views[w.owners[0]]),
             UInt64(plan.key_tags[0]),
@@ -291,7 +291,7 @@ def _finish_groups(
                         UInt64(words[at + 1]) | UInt64(words[at + 2]) << 32
                     )
             dest.append(total, floating, count, 0, 0, 0, 0, 0)
-        columns.append(dest.finish())
+        columns.append(dest^.finish())
     return DataFrame(columns^)
 
 
