@@ -133,6 +133,7 @@ from .expr import (
     ROLLING_KURTOSIS,
     ROLLING_RANK,
     ROLLING_RANK_BY,
+    ROLLING_AGG,
     ROLLING_CORR,
     ROLLING_COV,
     rolling_pair_float32,
@@ -475,6 +476,8 @@ def op_name(op: Int) -> String:
         return "rolling_kurtosis"
     if op == ROLLING_RANK:
         return "rolling_rank"
+    if op == ROLLING_AGG:
+        return "rolling"
     if op == ROLLING_CORR:
         return "rolling_corr"
     if op == ROLLING_COV:
@@ -728,6 +731,62 @@ def _rolling_pair_type(node: Node, input: DataType) raises -> DataType:
     if rolling_pair_float32(fields[0], fields[1]):
         return DataType.FLOAT32
     return DataType.FLOAT64
+
+
+def _rolling_agg_type(
+    nodes: List[Node],
+    sources: List[Int],
+    types: List[DataType],
+    columns: List[Series],
+    node: Node,
+) raises -> DataType:
+    """Check a rolling aggregation's window and bind the aggregation over
+    the fields of its input struct: its result type."""
+    from dataframe.time.temporal import parse_interval
+    from dataframe.time.windows import closed_sides, positive_period
+
+    if node.integer == 1:
+        raise Error(
+            "rolling does not support an expression that holds over(); apply"
+            " over() to the rolling result instead"
+        )
+    if node.integer == 2:
+        raise Error(
+            "rolling does not support a selector inside a horizontal"
+            " reduction; name the columns instead"
+        )
+    var window = split_names(node.text2)
+    positive_period(window[0])
+    _ = parse_interval(window[1])
+    _ = closed_sides(window[2])
+    var input = types[node.left]
+    var names = input.field_names()
+    var dtypes = input.field_dtypes()
+    if not (dtypes[0].is_date() or dtypes[0].is_datetime()):
+        raise Error(
+            "rolling requires a Date or Datetime index, found "
+            + dtypes[0].name()
+        )
+    # The columns packed, where the struct is not computed already: an enum
+    # column binds as an enum, so operations that cannot order its labels
+    # are refused.
+    var packed = List[Int]()
+    if nodes[node.left].op == STRUCT_PACK:
+        packed = node_children(nodes[node.left])
+    var fields = List[Series](capacity=len(names))
+    for k in range(len(names)):
+        var source = sources[packed[k]] if k < len(packed) else -1
+        if source >= 0:
+            fields.append(columns[source].slice(0, 0).renamed(names[k]))
+        else:
+            fields.append(Series.full_null(names[k], dtypes[k], 0))
+    var body = bind(Expr(decode_nodes(node.text), "rolling"), fields)
+    if body.shape() != AGGREGATE:
+        raise Error(
+            "rolling requires an expression that reduces each window to one"
+            " value, such as sum() or implode()"
+        )
+    return body.dtypes[len(body.dtypes) - 1]
 
 
 def _check_rolling_rank(node: Node, input: DataType) raises:
@@ -2132,10 +2191,15 @@ def _bind(
                 and not is_drop(node.op)
                 and node.op != FORWARD_FILL
                 and node.op != BACKWARD_FILL
-                # The struct of a rolling correlation's two inputs.
+                # The struct of a rolling correlation's two inputs, or of
+                # what a rolling aggregation reads.
                 and not (
                     input.is_struct()
-                    and (node.op == ROLLING_CORR or node.op == ROLLING_COV)
+                    and (
+                        node.op == ROLLING_CORR
+                        or node.op == ROLLING_COV
+                        or node.op == ROLLING_AGG
+                    )
                 )
             ):
                 raise Error(
@@ -2255,6 +2319,8 @@ def _bind(
                 dtype = DataType.FLOAT64
             elif node.op == ROLLING_QUANTILE:
                 dtype = _rolling_quantile_type(node, input)
+            elif node.op == ROLLING_AGG:
+                dtype = _rolling_agg_type(nodes, sources, types, columns, node)
             elif node.op == ROLLING_CORR or node.op == ROLLING_COV:
                 dtype = _rolling_pair_type(node, input)
             elif node.op == ROLLING_RANK:

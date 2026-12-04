@@ -108,6 +108,7 @@ from .expr import (
     OVER_MAPPING_MASK,
     INTERPOLATE_BY,
     EWM_BY,
+    ROLLING_AGG,
     is_rolling_by,
     is_dt_op,
     DT_OFFSET_BY,
@@ -162,6 +163,7 @@ from dataframe.kernels.list_reductions import list_match
 from dataframe.kernels.list_sets import list_set
 from dataframe.kernels.list_vector import list_product, vector_fold
 from dataframe.list_eval import list_eval
+from dataframe.rolling_agg import rolling_agg
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.kernels.cast import cast_series
 from .categorical import (
@@ -5517,6 +5519,8 @@ def evaluate[
                     states[node_index] = interpolate_by_op(
                         input, by, window_groups
                     )
+            elif node.op == ROLLING_AGG:
+                states[node_index] = rolling_agg(node, input, window_groups)
             else:
                 states[node_index] = window_op(node, input, window_groups)
         elif is_replace(node.op) and bound.shapes[node_index] == ROWS:

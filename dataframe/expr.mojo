@@ -347,6 +347,16 @@ comptime ROLLING_RANK_BY = 383
 # ddof.
 comptime ROLLING_CORR = 384
 comptime ROLLING_COV = 385
+# An aggregation of each row's duration window (`Expr.rolling`). left: a
+# struct of the index and then of every column the aggregation reads; text:
+# the aggregation's nodes (`encode_nodes`), reading those fields by name;
+# text2: the joined period, offset and closed side; integer: 1 when the
+# aggregation holds an over(), 2 when it holds both a selector and a
+# horizontal reduction, which would expand into several expressions.
+comptime ROLLING_AGG = 386
+# The struct's fields holding the index and the column a selector matched.
+comptime ROLLING_INDEX = "\x1findex"
+comptime ROLLING_SELECTED = "\x1fselected"
 # Exponentially weighted functions. EWM: text is the function (mean, var,
 # std, sum), floating alpha (NaN when the smoothing options were not one
 # valid choice; text2 then holds the error), integer min_samples, and
@@ -864,6 +874,7 @@ def is_window(op: Int) -> Bool:
         or op == ROLLING_RANK_BY
         or op == ROLLING_CORR
         or op == ROLLING_COV
+        or op == ROLLING_AGG
         or op == EWM
         or op == EWM_BY
         or is_distinct_flag(op)
@@ -3255,6 +3266,92 @@ struct Expr(Copyable):
             )
         )
         return Self(nodes^, self._name)
+
+    def rolling(
+        self,
+        index_column: Self,
+        period: String,
+        offset: Optional[String] = None,
+        closed: String = "right",
+    ) -> Self:
+        """Aggregate, for each row, the rows whose index falls in a duration
+        window: `col("x").mean().rolling("time", "2d")`.
+
+        The window of a row at time t is (t - period, t], or, with `offset`,
+        (t + offset, t + offset + period]. `closed` (left, right, both or
+        none) says which of its ends belong to it. Durations are written as
+        in `DataFrame.rolling`, which computes the same aggregations.
+
+        The expression must reduce a window to one value (`implode()`
+        collects its rows), and can be used anywhere a column can: in
+        arithmetic, beside other windows, in a filter, or under `over()`,
+        where windows stay inside the partition; the expression itself
+        cannot hold an `over()`. The index must be a Date or Datetime
+        without nulls, in ascending order (per partition under `over()`);
+        any other index raises.
+        """
+        from dataframe.time.windows import negate_period
+
+        var nodes = index_column._nodes.copy()
+        var names: List[String] = [ROLLING_INDEX]
+        var fields: List[Int] = [len(nodes) - 1]
+        var body = self._nodes.copy()
+        # What binding refuses (see ROLLING_AGG).
+        var refused = Int64(0)
+        for i in range(len(body)):
+            var op = body[i].op
+            if op == OVER:
+                refused = 1
+            elif op == HORIZONTAL and refused == 0:
+                refused = 2
+            if op != COL and op != SELECTOR:
+                continue
+            var name = body[i].text if op == COL else String(ROLLING_SELECTED)
+            if op == SELECTOR or name not in names:
+                # A selector stays visible, so it expands as elsewhere.
+                nodes.append(body[i].copy())
+                names.append(name)
+                fields.append(len(nodes) - 1)
+            body[i] = _node(COL, text=name)
+        if refused == 2 and ROLLING_SELECTED not in names:
+            refused = 0
+        var children = List[String](capacity=len(fields))
+        for field in fields:
+            children.append(String(field))
+        nodes.append(
+            _node(
+                STRUCT_PACK,
+                fields[0],
+                text=join_names(names),
+                text2=join_names(children),
+            )
+        )
+        nodes.append(
+            _node(
+                ROLLING_AGG,
+                len(nodes) - 1,
+                text=encode_nodes(body),
+                text2=join_names(
+                    [
+                        period,
+                        offset.value() if offset else negate_period(period),
+                        closed,
+                    ]
+                ),
+                integer=refused,
+            )
+        )
+        return Self(nodes^, self._name)
+
+    def rolling(
+        self,
+        index_column: String,
+        period: String,
+        offset: Optional[String] = None,
+        closed: String = "right",
+    ) -> Self:
+        """Aggregate a duration window per row over the named index column."""
+        return self.rolling(col(index_column), period, offset, closed)
 
     def list(self) -> ListNamespace:
         """Operations on list columns."""

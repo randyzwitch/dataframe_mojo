@@ -1367,6 +1367,10 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def over(self, partition_by: List[String], order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
 - `def over(self, partition_by: String, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
 - `def over(self, partition_by: String, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+- `def rolling(self, index_column: Self, period: String, offset: Optional[String] = None, closed: String = "right") -> Self`
+  Aggregate, for each row, the rows whose index falls in a duration window: `col("x").mean().rolling("time", "2d")`.
+- `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right") -> Self`
+  Aggregate a duration window per row over the named index column.
 - `def list(self) -> ListNamespace`
   Operations on list columns.
 - `def arr(self) -> ArrNamespace`
