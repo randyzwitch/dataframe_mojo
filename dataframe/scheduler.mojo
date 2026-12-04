@@ -370,10 +370,13 @@ struct _Executor[P: SchedulablePipeline](Movable):
     var one_event: Bool
     var turns: ArcPointer[_Turns]
     # The crew serving this schedule (0: none). The schedule is offered to
-    # its threads once two tasks are queued at once (`_share`): one task at
-    # a time is the caller's, and wakes and creates none.
+    # its threads once two tasks that process rows are queued at once
+    # (`_share`): one at a time is the caller's, and wakes and creates none.
     var crew: Int
     var shared: Bool
+    # The tasks queued that process rows, until the schedule is shared
+    # (until then the caller alone queues and takes them).
+    var waiting: Int
     # The schedule's place among the crew's open schedules, -1 for none.
     var slot: Int
 
@@ -432,6 +435,7 @@ struct _Executor[P: SchedulablePipeline](Movable):
         self.turns = ArcPointer(_Turns())
         self.crew = 0
         self.shared = False
+        self.waiting = 0
         self.slot = -1
 
     def _pipelines(self) -> ref[MutAnyOrigin] List[Self.P]:
@@ -525,12 +529,10 @@ struct _Executor[P: SchedulablePipeline](Movable):
                         Int64(record)
                     )
                     _counter(sequences, slot).store(position + 1)
-                    if (
-                        self.crew != 0
-                        and not self.shared
-                        and position + 1 - self.head.load() > 1
-                    ):
-                        self._share()
+                    if not self.shared and self._processes_rows(record):
+                        self.waiting += 1
+                        if self.waiting > 1 and self.crew != 0:
+                            self._share()
                     return True
             elif free < 0:
                 # The slot still holds the task one lap behind. A taker
@@ -543,12 +545,19 @@ struct _Executor[P: SchedulablePipeline](Movable):
                 self._fail(Error("pipeline task queue overflow"))
                 return False
 
+    def _processes_rows(self, record: Int) -> Bool:
+        """Whether a task is one of an execute or finish event, not the
+        setup around them."""
+        var stage = self.stage[record >> _TASK_BITS]
+        return stage == STAGE_EXECUTE or stage == STAGE_FINISH
+
     def _share(mut self):
         """Work for a second thread: offer the schedule to the crew, whose
         threads each take one queued task at a time, of whichever open
         schedule has one, and are bound to none of them. Until then every
         task runs on the caller, so the caller alone gets here."""
         self.shared = True
+        trace_path("schedule.shared")
         ref serving = Pointer[_Crew, MutAnyOrigin](
             unsafe_from_address=self.crew
         )[]
@@ -640,6 +649,8 @@ struct _Executor[P: SchedulablePipeline](Movable):
                     Int(self.records.unsafe_ptr()), slot
                 ).load()
                 _counter(sequences, slot).store(position + Int64(self.mask + 1))
+                if not self.shared and self._processes_rows(Int(record)):
+                    self.waiting -= 1
                 return Int(record)
 
     def _run_task(mut self, record: Int):

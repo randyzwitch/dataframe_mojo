@@ -1565,18 +1565,25 @@ def _run_jobs[J: Job](mut jobs: List[J], limit: Int) raises:
 comptime IDEAL_MORSEL_ROWS = 100_000
 
 
-def morsel_size(height: Int, workers: Int, align: Int = 64) -> Int:
+def morsel_size(
+    height: Int,
+    workers: Int,
+    align: Int = 64,
+    least: Int = STANDARD_VECTOR_SIZE,
+) -> Int:
     """Rows in each morsel of an in-memory source of `height` rows, as
     Choose the ideal morsel count, rounded
     up to a multiple of the workers so the last round of morsels is as full
     as the first, then the rows divided among them. The workers claim the
-    morsels from a shared cursor, so uneven work still balances. Rounded up
-    to a multiple of `align`: 64 rows by default, so a morsel's validity
-    bitmaps start on a byte."""
+    morsels from a shared cursor, so uneven work still balances. At least
+    `least` rows: a vector by default, the unit a pipeline runs over, so an input of one vector
+    is one morsel and one task (`task_count` sizes a kernel's tasks the same
+    way). Rounded up to a multiple of `align`: 64 rows by default, so a
+    morsel's validity bitmaps start on a byte."""
     var lanes = max(1, workers)
     var ideal = max(1, height // IDEAL_MORSEL_ROWS)
     var count = ideal + (lanes - ideal % lanes) % lanes
-    var size = max(1, (height + count - 1) // count)
+    var size = max(least, (height + count - 1) // count)
     return (size + align - 1) // align * align
 
 
