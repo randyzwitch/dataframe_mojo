@@ -199,27 +199,9 @@ def _buckets[
     return (starts^, order^, stops^)
 
 
-def _bound[
-    D: DType
-](
-    keys: Column[Scalar[D]], start: Int, stop: Int, value: Scalar[D], past: Bool
-) -> Int:
-    """The first position in [start, stop) whose key is above `value`
-    (`past`), or at or above it."""
-    var lo = start
-    var hi = stop
-    while lo < hi:
-        var mid = lo + (hi - lo) // 2
-        var key = keys._get(mid)
-        if _less(key, value) or (past and not _less(value, key)):
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
-
-
 def _before[D: DType](key: Scalar[D], value: Scalar[D], past: Bool) -> Bool:
-    """Whether `key` lies before the bound `_bound` looks for."""
+    """Whether `key` lies before the first key above `value` (`past`), or
+    the first at or above it."""
     return _less(key, value) or (past and not _less(value, key))
 
 
@@ -232,7 +214,8 @@ def _seek[
     value: Scalar[D],
     past: Bool,
 ) -> Int:
-    """`_bound` over raw keys."""
+    """The first position in [start, stop) whose key is above `value`
+    (`past`), or at or above it."""
     var lo = start
     var hi = stop
     while lo < hi:
@@ -304,28 +287,48 @@ def asof_probe[
 ):
     """The backward (last key at or below) or forward (first key at or
     above) match of left rows [first, end), each found on its own by
-    binary search over its group's keys in key order (`asof_buckets`;
-    `keys` holds the key of each of `order`'s rows)."""
+    search over its group's keys in key order (`asof_buckets`; `keys` holds
+    the key of each of `order`'s rows), resumed from the group's previous
+    answer in the range while its left keys move forward."""
+    var nulls = left.null_count() > 0
+    var values = left._ptr()
+    var at = keys._ptr()
+    # Each group's last answer in this range, inverted when it lay before
+    # the one before it (padded as in `asof_nearest_probe`). Keys moving
+    # forward resume from it; otherwise the whole group is searched, whose
+    # first probes are the same for every row and so stay in cache.
+    var pad = 64 // size_of[Int]()
+    var hints = List[Int](length=len(matchable) + 2 * pad, fill=-1)
+    # Forward without exact matches and backward with them look past keys
+    # equal to the left key.
+    var past = exact != forward
     for row in range(first, end):
-        if not left._valid(row):
+        if nulls and not left._valid(row):
             continue
         var g = left_ids[row] if len(left_ids) else 0
         if not matchable[g]:
             continue
         var start = starts[g]
         var stop = starts[g + 1]
-        var value = left._get(row)
+        var value = values[unsafe_offset=row]
+        var hint = hints[pad + g]
+        var pos: Int
+        if hint >= 0 and (
+            hint == start or _before(at[unsafe_offset=hint - 1], value, past)
+        ):
+            pos = _gallop(at, hint, stop, value, past)
+        else:
+            pos = _seek(at, start, stop, value, past)
+        hints[pad + g] = pos if pos >= max(hint, ~hint) else ~pos
         var chosen = -1
         comptime if forward:
-            var pos = _bound(keys, start, stop, value, not exact)
             if pos < stop:
                 chosen = pos
         else:
-            var pos = _bound(keys, start, stop, value, exact)
             if pos > start:
                 chosen = pos - 1
         if chosen >= 0 and tolerance[0]:
-            if _over_tolerance(value, keys._get(chosen), tolerance):
+            if _over_tolerance(value, at[unsafe_offset=chosen], tolerance):
                 chosen = -1
         if chosen >= 0:
             matched[row] = order[chosen]
