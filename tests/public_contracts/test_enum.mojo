@@ -3,6 +3,8 @@ values sort in the declared order, a value outside the categories raises,
 and the cat() namespace reads codes and labels, eager and lazy."""
 # contract-group: types.enum
 from std.testing import assert_equal, assert_true, assert_raises
+from std.os import getenv
+
 from dataframe import (
     ArrowArray,
     ArrowSchema,
@@ -13,9 +15,15 @@ from dataframe import (
     Series,
     col,
     concat,
+    element,
     export_arrow_series,
     import_arrow_series,
     lit,
+    max_horizontal,
+    min_horizontal,
+    scan_parquet,
+    when,
+    write_parquet,
 )
 
 
@@ -87,11 +95,10 @@ def test_enum_sorts_in_declared_order() raises:
             .collect() if lazy else frame.sort("size", descending=True)
         )
         assert_equal(down.item(0, "size").string(), "XL")
-        # Inside an expression an enum is read as its labels, so ordering
-        # them is refused until expressions carry enum codes; the codes
-        # order as declared.
-        with assert_raises(contains="enum"):
-            _ = _run(frame, [col("size").min()], lazy)
+        # Extrema follow the declared order too, and stay the enum.
+        var low = _run(frame, [col("size").min()], lazy)
+        assert_true(low.column("size").dtype() == _sizes())
+        assert_equal(low.item(0, "size").string(), "S")
         var codes = _run(
             frame, [col("size").cat().physical().max().alias("hi")], lazy
         )
@@ -183,11 +190,9 @@ def test_cat_namespace() raises:
             _ = _run(frame, [col("v").cat().physical()], lazy)
 
 
-def test_enum_ordered_comparisons_raise_until_supported() raises:
+def test_enum_equality_reads_labels() raises:
     var frame = _frame()
     for lazy in [False, True]:
-        with assert_raises(contains="enum"):
-            _ = _run(frame, [(col("size") < lit("L")).alias("x")], lazy)
         var equal = _run(frame, [(col("size") == lit("M")).alias("m")], lazy)
         assert_true(equal.item(0, "m").bool())
         assert_true(not equal.item(1, "m").bool())
@@ -333,3 +338,225 @@ def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
             assert_equal(out.item(r, "label").string(), labels[r])
             assert_equal(_int(out, r, "codes"), codes[r])
             assert_equal(_int(out, r, "cat_codes"), codes[r])
+
+
+def _values(frame: DataFrame, name: String) raises -> String:
+    """A column's values joined by spaces, "-" for null."""
+    var out = List[String]()
+    for r in range(frame.height()):
+        var value = frame.item(r, name)
+        if value.is_null():
+            out.append("-")
+        else:
+            out.append(String(value))
+    return String(" ").join(out)
+
+
+def _ordered() raises -> DataFrame:
+    """Two enum columns with nulls, the rows in two chunks."""
+    var mask: List[Bool] = [True, True, False, True, True, True]
+    var other: List[Bool] = [True, True, True, False, True, True]
+    var frame = DataFrame(
+        [
+            Series("s", Column[String](["M", "XL", "S", "S", "L", "M"], mask)),
+            Series("t", Column[String](["L", "L", "M", "S", "S", "M"], other)),
+            Series("text", Column[String](["L", "S", "M", "S", "S", "S"])),
+            Series("small", Column[String](["S", "S", "M", "S", "M", "S"])),
+            Series("g", Column[Int64]([1, 1, 1, 2, 2, 2])),
+            Series("v", Column[Int64]([1, 2, 3, 4, 5, 6])),
+        ]
+    ).with_columns(
+        [
+            col("s").cast(_sizes()),
+            col("t").cast(_sizes()),
+            col("small").cast(DataType.enum(["S", "M"])),
+        ]
+    )
+    return concat([frame.slice(0, 2), frame.slice(2, 4)])
+
+
+def _check(frame: DataFrame, e: Expr, expected: String, dtype: DataType) raises:
+    for lazy in [False, True]:
+        var out = _run(frame, [e.alias("x")], lazy)
+        assert_equal(_values(out, "x"), expected)
+        assert_true(out.column("x").dtype() == dtype)
+    var plain = (
+        frame.lazy().select_exprs([e.alias("x")]).collect(optimize=False)
+    )
+    assert_equal(_values(plain, "x"), expected)
+
+
+def test_enum_ordered_comparisons() raises:
+    var f = _ordered()
+    var s = col("s")
+    var flag = DataType.BOOL
+    _check(f, s < "L", "true false - true false true", flag)
+    _check(f, lit("L") < s, "false true - false false false", flag)
+    _check(f, s >= col("t"), "false true - - true true", flag)
+    _check(f, s < col("text"), "true false - false false false", flag)
+    _check(
+        f,
+        s.is_between(lit("M"), lit("L")),
+        "true false - false true true",
+        flag,
+    )
+    _check(f, s.shift(1) < s, "- true - - true false", flag)
+    _check(f, s < s.max(), "true false - true true true", flag)
+    _check(f, s == s.max(), "false true - false false false", flag)
+    _check(f, s == "Q", "false false - false false false", flag)
+    for lazy in [False, True]:
+        with assert_raises(contains="categories"):
+            _ = _run(f, [s < "Q"], lazy)
+        with assert_raises(contains="different categories"):
+            _ = _run(f, [s < col("small")], lazy)
+        with assert_raises(contains="cannot order"):
+            _ = _run(f, [s < col("v")], lazy)
+        var kept = (
+            f.lazy().filter(s >= "L").collect() if lazy else f.filter(s >= "L")
+        )
+        assert_equal(_values(kept, "v"), "2 5")
+
+
+def test_enum_extrema_keep_the_enum() raises:
+    var f = _ordered()
+    var s = col("s")
+    var e = _sizes()
+    _check(f, s.min(), "S", e)
+    _check(f, s.max(), "XL", e)
+    _check(f, s.max().over("g"), "XL XL XL L L L", e)
+    _check(f, s.cum_max(), "M XL - XL XL XL", e)
+    _check(f, s.cum_min(), "M M - S S S", e)
+    _check(f, max_horizontal([s.copy(), col("t")]), "L XL M S L M", e)
+    _check(f, min_horizontal([s.copy(), col("t")]), "M L M S S M", e)
+    _check(f, s.top_k(2), "XL L", e)
+    _check(f, s.bottom_k(2), "S M", e)
+    _check(f, s.sort(), "- S M M L XL", e)
+    _check(f, s.filter(col("v") > 3).max(), "L", e)
+    _check(f, s.fill_null("S").max(), "XL", e)
+    _check(
+        f,
+        when(col("v") > 2).then(s.copy()).otherwise(col("t")).max(),
+        "L",
+        e,
+    )
+    _check(f, col("text").cast(e).max(), "L", e)
+
+
+def test_enum_ranks_and_sort_keys() raises:
+    var f = _ordered()
+    var s = col("s")
+    for lazy in [False, True]:
+        var out = _run(
+            f,
+            [s.arg_max().alias("hi"), s.arg_min().alias("lo")],
+            lazy,
+        )
+        assert_equal(_int(out, 0, "hi"), 1)
+        assert_equal(_int(out, 0, "lo"), 3)
+        var ranks = _run(f, [s.rank("min").alias("r")], lazy)
+        assert_equal(_values(ranks, "r"), "2 5 - 1 4 2")
+        var by = _run(f, [col("v").sort_by("s")], lazy)
+        assert_equal(_values(by, "v"), "3 4 1 6 5 2")
+        var two = _run(f, [col("v").sort_by(["s", "g"])], lazy)
+        assert_equal(_values(two, "v"), "3 4 1 6 5 2")
+        var best = _run(f, [col("v").max_by("s")], lazy)
+        assert_equal(_values(best, "v"), "2")
+
+
+def test_enum_order_in_groups() raises:
+    var f = _ordered()
+    var s = col("s")
+    var aggs: List[Expr] = [
+        s.max().alias("hi"),
+        s.min().alias("lo"),
+        s.arg_max().alias("at"),
+        (s < "L").sum().alias("below"),
+        s.max().eq("XL").alias("xl"),
+    ]
+    for lazy in [False, True]:
+        var out = (
+            f.lazy()
+            .group_by("g", maintain_order=True)
+            .agg(aggs)
+            .collect() if lazy else f.group_by("g", maintain_order=True)
+            .agg(aggs)
+        )
+        assert_true(out.column("hi").dtype() == _sizes())
+        assert_equal(_values(out, "hi"), "XL L")
+        assert_equal(_values(out, "lo"), "M S")
+        assert_equal(_values(out, "at"), "1 1")
+        assert_equal(_values(out, "below"), "1 2")
+        assert_equal(_values(out, "xl"), "true false")
+
+
+def test_enum_order_at_every_code_width() raises:
+    # As text, "9" is the largest label and "10" comes before "2".
+    for count in [200, 300, 70000]:
+        var dtype = _numbered(count)
+        var last = String(count - 1)
+        var f = DataFrame(
+            [Series("s", Column[String](["9", last, "10", "2"]))]
+        ).with_columns([col("s").cast(dtype)])
+        _check(f, col("s").max(), last, dtype)
+        _check(f, col("s").min(), "2", dtype)
+        _check(f, col("s") < "10", "true false false true", DataType.BOOL)
+        _check(
+            f, col("s").cum_max(), "9 " + last + " " + last + " " + last, dtype
+        )
+
+
+def test_enum_filter_over_a_parquet_scan() raises:
+    # The file's statistics order the labels as text, where "S" is the
+    # largest of S, M and L.
+    var path = getenv("COVERAGE_TEST_TMP") + "/enum-order.parquet"
+    var strings = DataFrame(
+        [
+            Series("s", Column[String](["S", "M", "L", "M"])),
+            Series("v", Column[Int64]([1, 2, 3, 4])),
+        ]
+    )
+    write_parquet(strings, path)
+    var typed = scan_parquet(path).with_columns([col("s").cast(_sizes())])
+    for optimize in [False, True]:
+        var above = typed.filter(col("s") > "S").collect(optimize=optimize)
+        assert_equal(_values(above, "v"), "2 3 4")
+        var below = typed.filter(col("s") < "L").collect(optimize=optimize)
+        assert_equal(_values(below, "v"), "1 2 4")
+        var top = typed.select(col("s").max()).collect(optimize=optimize)
+        assert_equal(_values(top, "s"), "L")
+
+
+def test_enum_order_left_to_codes() raises:
+    # A pivot's cells and expressions over list elements do not read the
+    # codes: ordering there raises rather than answering alphabetically.
+    var f = _ordered()
+    for lazy in [False, True]:
+        with assert_raises(contains="max on an enum"):
+            if lazy:
+                _ = (
+                    f.lazy()
+                    .pivot(
+                        "v",
+                        ["1", "2"],
+                        index=["g"],
+                        values="s",
+                        aggregate_function="max",
+                    )
+                    .collect()
+                )
+            else:
+                _ = f.pivot(
+                    "v", index=["g"], values="s", aggregate_function="max"
+                )
+        with assert_raises(contains="max on an enum"):
+            _ = _run(
+                f,
+                [
+                    col("s")
+                    .implode()
+                    .cast(DataType.list(_sizes()))
+                    .list()
+                    .eval(element().max())
+                ],
+                lazy,
+            )

@@ -52,10 +52,16 @@ retain categorical metadata under their own contracts.
 the type is made. Casting a String or Categorical value that is not one of
 them raises (`strict=False` makes it null). Sorting a frame by an enum
 column follows the declared order, and two enums are the same type only
-when their categories match in order. Inside an expression an enum is read
-as its labels like any categorical, so operations that order values (`<`,
-`min`, `arg_max`, `rank`, `cum_max`, ...) raise on an enum for now;
-`cat().physical()` gives the codes, which follow the declared order.
+when their categories match in order. Operations that order values follow the
+declared order too: `<`, `<=`, `>`, `>=`, `is_between`, `rank`, `arg_min`,
+`arg_max`, `arg_sort` and the keys of `sort_by`, `top_k_by`, `max_by` and the
+like. `min`, `max`, `cum_min`, `cum_max`, `sort`, `top_k`, `bottom_k`,
+`min_horizontal` and `max_horizontal` also return the enum. An ordered
+comparison takes a label, a String expression or the same enum; a label outside
+the categories, or another enum, raises. Any other operation reads an enum as
+its labels, like any categorical. `cat().physical()` gives the codes, which
+follow the declared order. `pivot` and expressions over list elements
+(`list().eval`) do not order enum values yet.
 `cat()` also has `len_bytes`, `len_chars`, `starts_with`, `ends_with` and
 `slice`, which read the labels as the `str()` operations do.
 

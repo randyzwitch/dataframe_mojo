@@ -367,6 +367,8 @@ comptime EWM = 342
 comptime EWM_BY = 343
 # A categorical's codes as UInt32 (`cat().physical()`).
 comptime CAT_PHYSICAL = 344
+# The enum values (dtypes[0]) whose codes the input holds (`enum_order`).
+comptime CAT_LABELS = 345
 # Binary operations (`bin()`); a byte pattern rides in `text` as hex.
 comptime BIN_CONTAINS = 350
 comptime BIN_STARTS_WITH = 351

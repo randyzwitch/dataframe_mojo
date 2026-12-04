@@ -1,6 +1,7 @@
 """Selector expansion: one bound expression per matched column."""
 from std.collections import Optional
 from .dtype import DataType
+from .enum_order import order_enums, orders_values
 from .expr import (
     split_names,
     node_children,
@@ -250,17 +251,24 @@ def _expand_inputs(expression: Expr, columns: List[Series]) raises -> Expr:
 
 
 def expand(expression: Expr, columns: List[Series]) raises -> List[Expr]:
-    """Replace a selector leaf with each matched column.
+    """Replace a selector leaf with each matched column, then order enum
+    values by their categories (`order_enums`), as `columns` types them.
 
     Output names: an explicit alias wins; otherwise prefix + column name +
     suffix. At most one selector may appear in an expression, apart from
     selectors among a horizontal reduction's inputs, which expand into
     more inputs of that one expression.
     """
+    var horizontal = False
     for node in expression._nodes:
-        if node.op == HORIZONTAL:
-            return _expanded(_expand_inputs(expression, columns), columns)
-    return _expanded(expression, columns)
+        horizontal = horizontal or node.op == HORIZONTAL
+    var expanded = _expanded(
+        _expand_inputs(expression, columns), columns
+    ) if horizontal else _expanded(expression, columns)
+    for k in range(len(expanded)):
+        if orders_values(expanded[k]):
+            expanded[k] = order_enums(expanded[k], columns)
+    return expanded^
 
 
 def _expanded(expression: Expr, columns: List[Series]) raises -> List[Expr]:
