@@ -47,8 +47,8 @@ def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() ra
         var high: Scalar[D] = 7
         var other: Scalar[D] = 9
         comptime if width:
-            high = (Int64(1) << 40) + 7
-            other = (Int64(2) << 40) + 7
+            high = ((Int64(1) << 40) + 7).cast[D]()
+            other = ((Int64(2) << 40) + 7).cast[D]()
         var probe = DataFrame(
             [
                 _parts[D](
@@ -117,7 +117,7 @@ def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() ra
                     else:
                         assert_true(
                             obs[].upload_bytes.load()
-                            >= mapped_upload + (8 if width else 4) * 13
+                            >= mapped_upload + Int64((8 if width else 4) * 13)
                         )
                     assert_equal(
                         obs[].download_bytes.load(),
