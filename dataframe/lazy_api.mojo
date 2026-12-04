@@ -2939,7 +2939,7 @@ def _retained_reduction_placement[
     ref nodes = plan._plan._nodes
     if (
         len(nodes) < 3
-        or nodes[len(nodes) - 1].kind != SELECT
+        or nodes[len(nodes) - 1].kind not in [SELECT, AGG]
         or not len(plan._plan._frames)
         or nodes[0].kind != SCAN_FRAME
     ):
