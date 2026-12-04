@@ -16,6 +16,7 @@ from dataframe.expr import (
     ADD,
     AND,
     CAST,
+    CAT_PHYSICAL,
     COL,
     DIV,
     MEAN,
@@ -96,9 +97,19 @@ def _cannot_raise(expr: Expr) -> Bool:
     here only when all of its bound implementations are total.
     """
     for node in expr._nodes:
-        if not _total_op(node.op):
+        if not _total_op(node.op) and not _reads_codes(expr, node):
             return False
     return True
+
+
+def _reads_codes(expr: Expr, node: Node) -> Bool:
+    """Whether `node` reads a categorical column's codes, which every value
+    has."""
+    return (
+        node.op == CAT_PHYSICAL
+        and node.left >= 0
+        and expr._nodes[node.left].op == COL
+    )
 
 
 def _total_op(op: Int) -> Bool:
@@ -177,7 +188,7 @@ def _cannot_raise(bound: BoundExpr) -> Bool:
     ref nodes = bound.expr._nodes
     for i in range(len(nodes)):
         ref node = nodes[i]
-        if _total_op(node.op):
+        if _total_op(node.op) or _reads_codes(bound.expr, node):
             continue
         var op = node.op
         if op == ADD or op == SUB or op == MUL or op == DIV or op == NEG:

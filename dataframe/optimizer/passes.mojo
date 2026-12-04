@@ -58,6 +58,7 @@ from dataframe.optimizer.join_where import (
     renamed_columns,
 )
 from dataframe.promotion import common_type
+from dataframe.optimizer.enum_order import plan_order_enums
 from dataframe.optimizer.expressions import (
     _cannot_raise,
     _emit_replaced,
@@ -148,6 +149,7 @@ from std.memory import (
 
 def plan_optimized(self: QueryContext) raises -> QueryContext:
     var plan = self.copy()
+    plan_order_enums(plan)
     plan_fold_casts(plan)
     plan_unique_as_aggregate(plan)
     plan_lower_right_joins(plan)

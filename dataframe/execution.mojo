@@ -11,7 +11,13 @@ from dataframe.storage.buffer import _Buffer, _BufferData
 from dataframe.kernels.binary import validity
 from .dtype import DataType, NUMERIC_DTYPES, is_wide
 from .identity_metadata import identity_column_source
-from .expr import CAT_PHYSICAL, INT_IS_IN, is_replace, literal_int128
+from .expr import (
+    CAT_LABELS,
+    CAT_PHYSICAL,
+    INT_IS_IN,
+    is_replace,
+    literal_int128,
+)
 from dataframe.text.binary_ops import (
     binary_decode,
     binary_encode,
@@ -684,6 +690,9 @@ def _eval[
             return codes^
         # Stored codes are UInt32; an enum's fit its narrower code type.
         return cast_series(codes, target, True, 0, List[Bool]())
+    if node.op == CAT_LABELS:
+        var codes = cast_series(left, DataType.UINT32, True, 0, List[Bool]())
+        return decode(codes.with_dtype(node.dtypes[0].value()))
     if is_string_op(node.op):
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):

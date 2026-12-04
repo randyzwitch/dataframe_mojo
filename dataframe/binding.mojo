@@ -198,6 +198,7 @@ from .expr import (
     STR_REPLACE,
     STR_IS_IN,
     INT_IS_IN,
+    CAT_LABELS,
     CAT_PHYSICAL,
     STR_LIKE,
     STR_SLICE,
@@ -1839,9 +1840,10 @@ def _bind(
     var regexes = Dict[Int, Regex]()
     var casts = List[_Cast]()
     # Nodes that read an enum column. Inside an expression an enum, like any
-    # categorical, is carried as its labels, which order alphabetically, so
-    # operations that order its values are refused rather than answered in
-    # the wrong order.
+    # categorical, is carried as its labels, which order alphabetically.
+    # Operations that order its values read the codes instead
+    # (`order_enums`); one left over labels is refused rather than answered
+    # in the wrong order.
     var enum_labels = List[Bool]()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
@@ -2400,7 +2402,16 @@ def _bind(
                 and sources[node.left] >= 0
                 and columns[sources[node.left]].dtype().is_categorical()
             )
-            if not types[node.left].is_categorical() and not codes:
+            # A route that decoded the column binds again what was bound over
+            # its codes: the node holds the categorical it read.
+            var decoded = (
+                types[node.left] == DataType.STRING and len(node.dtypes) > 0
+            )
+            if (
+                not types[node.left].is_categorical()
+                and not codes
+                and not decoded
+            ):
                 raise Error(
                     "cat.physical requires a categorical or enum expression,"
                     " found " + types[node.left].name()
@@ -2410,10 +2421,23 @@ def _bind(
             var categorical = types[node.left]
             if codes:
                 categorical = columns[sources[node.left]].dtype()
+            elif decoded:
+                categorical = node.dtypes[0].value()
             dtype = categorical.code_type()
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
             nodes[i].dtypes = [Optional(categorical^)]
+        elif node.op == CAT_LABELS:
+            if not types[node.left].is_integer():
+                raise Error("enum codes must be integers")
+            # Carried as labels inside an expression; the result is encoded
+            # again when it is the expression's value.
+            dtype = (
+                node.dtypes[0].value() if i
+                == len(nodes) - 1 else DataType.STRING
+            )
+            shape = shapes[node.left]
+            has_aggregate = aggregated[node.left]
         elif node.op == INT_IS_IN:
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid is_in input")
@@ -3005,7 +3029,7 @@ def _bind(
         ):
             raise Error(
                 op_name(node.op)
-                + " on an enum is not supported yet; use cat().physical(),"
+                + " on an enum is not supported here; use cat().physical(),"
                 " whose codes follow the declared order"
             )
         enum_labels.append(reads_enum)

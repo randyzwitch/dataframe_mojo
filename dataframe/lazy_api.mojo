@@ -136,6 +136,7 @@ from dataframe.optimizer.expressions import (
 from dataframe.optimizer.partial_aggregates import (
     plan_push_partial_aggregates,
 )
+from dataframe.optimizer.enum_order import plan_order_enums
 from dataframe.optimizer.join_where import plan_lower_join_where
 from dataframe.optimizer.passes import (
     plan_align_join_keys,
@@ -1906,6 +1907,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var plan = self._optimized() if optimize else self.copy()
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -2319,6 +2321,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var plan = self._optimized() if optimize else self.copy()
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -2402,6 +2405,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         )
         if not optimize:
             plan_prepare_dataset_projections(plan._plan)
+            plan_order_enums(plan._plan)
             plan_unique_as_aggregate(plan._plan)
             plan_lower_whole_input_filters(plan._plan)
             plan_lower_right_joins(plan._plan)
@@ -3369,6 +3373,7 @@ def _collect_placed[
         return None
     var plan = query._optimized() if optimize else query.copy()
     if not optimize:
+        plan_order_enums(plan._plan)
         plan_unique_as_aggregate(plan._plan)
         plan_lower_whole_input_filters(plan._plan)
         plan_lower_right_joins(plan._plan)
