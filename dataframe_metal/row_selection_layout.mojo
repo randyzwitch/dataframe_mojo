@@ -1,9 +1,18 @@
 """Physical payload work for the final host gather in row-producing regions."""
-from dataframe import DataFrame, Series
+from dataframe import DataFrame, LazyFrame, Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, SCALAR_DTYPES
 from dataframe.storage.string import StringColumn
 from .accelerator.gpu.erased_input import single_native_span
+
+
+def row_scan_frame(region: LazyFrame, index: Int) raises -> DataFrame:
+    """Resolve a validated in-memory scan's exact logical columns."""
+    ref scan = region._plan._nodes[index]
+    ref frame = region._plan._frames[scan.source_slot()]
+    if scan.scan_projection():
+        return frame.select(scan.scan_projection())
+    return frame.copy()
 
 
 def gather_supported(frame: DataFrame, names: List[String]) raises -> Bool:

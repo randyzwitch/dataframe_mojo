@@ -61,6 +61,13 @@ def test_metal_row_filter_admission_and_result_work() raises:
     assert_false(Bool(plan_row_filter(q.select(col("v") + 1))))
     assert_false(Bool(plan_row_filter(first.lazy().select(["s"]))))
     assert_false(Bool(plan_row_filter(first.lazy().filter(col("s").is_null()))))
+    var retained = q.copy()
+    retained._plan._nodes[0].set_scan_projection(["v"])
+    var reference = first.select(["v"]).lazy().filter(col("v") > 0)
+    assert_true(Bool(plan_row_filter(retained)))
+    assert_equal(
+        row_filter_layout_keys(retained), row_filter_layout_keys(reference)
+    )
     # Direct handoff cannot bypass scan semantics by reading backing columns.
     var projected = q.copy()
     projected._plan._nodes[0].set_scan_projection(["s"])
@@ -179,6 +186,7 @@ def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
     var s = List[String]()
     var sv = List[Bool]()
     var keep = List[Int]()
+    var projected_keep = List[Int]()
     for i in range(n):
         a.append(Int32(i % 7))
         b.append(Int64(i % 11))
@@ -187,6 +195,8 @@ def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
         id.append(Int64(i))
         s.append("payload-" + String(i % 19))
         sv.append(i % 5 != 0)
+        if i % 7 >= 3 and av[i]:
+            projected_keep.append(i)
         if i % 7 >= 3 and i % 11 < 7 and av[i] and bv[i]:
             keep.append(i)
     var frame = DataFrame(
@@ -229,6 +239,15 @@ def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
             assert_equal(obs[].upload_bytes.load(), metadata)
         else:
             assert_true(obs[].upload_bytes.load() >= metadata + Int64(n * 12))
+
+    var projected = frame.lazy().filter(col("a") >= 3)
+    projected._plan._nodes[0].set_scan_projection(["id", "a"])
+    var projected_expected = frame.select(["id", "a"]).take(projected_keep)
+    assert_true(Bool(plan_row_filter(projected)))
+    for mapped in [True, False]:
+        assert_true(
+            execute_row_filter(projected, mapped)[0].equals(projected_expected)
+        )
 
 
 # requires: metal

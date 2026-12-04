@@ -16,6 +16,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .row_filter_plan import RowFilterPlan, plan_row_filter
 from .row_selection import compact_row_flags, gather_row_tickets
+from .row_selection_layout import row_scan_frame
 from .value_program_metadata import predicate_words, write_predicate
 
 
@@ -149,7 +150,7 @@ def execute_row_filter(
         if region._plan._device_observation:
             region._plan._device_observation.value()[].provider = "metal"
         var plan = offered.take()
-        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+        var frame = row_scan_frame(region, 0)
         var timings = HandoffTimings()
         var started = Int(perf_counter_ns())
         var columns = List[Series](capacity=len(plan.outputs))

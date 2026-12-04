@@ -28,13 +28,17 @@ from .accelerator.gpu.semijoin import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
-from .row_selection_layout import gather_layout, gather_supported
+from .row_selection_layout import (
+    gather_layout,
+    gather_supported,
+    row_scan_frame,
+)
 
 
 @fieldwise_init
 struct SemiJoinPlan(Copyable, Movable):
-    var build_slot: Int
-    var probe_slot: Int
+    var build_scan: Int
+    var probe_scan: Int
     var build_name: String
     var probe_name: String
     var dtype: DataType
@@ -72,8 +76,6 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
         or nodes[1].kind != SCAN_FRAME
         or nodes[0].source_failure
         or nodes[1].source_failure
-        or nodes[0].scan_projection()
-        or nodes[1].scan_projection()
     ):
         return None
     ref node = nodes[2]
@@ -89,10 +91,10 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
     ):
         return None
     var flipped = node.how == JOIN_RIGHT_SEMI or node.how == JOIN_RIGHT_ANTI
-    var probe_slot = nodes[1 if flipped else 0].source_slot()
-    var build_slot = nodes[0 if flipped else 1].source_slot()
-    ref probe = region._plan._frames[probe_slot]
-    ref build = region._plan._frames[build_slot]
+    var probe_scan = 1 if flipped else 0
+    var build_scan = 0 if flipped else 1
+    var probe = row_scan_frame(region, probe_scan)
+    var build = row_scan_frame(region, build_scan)
     var probe_name = (
         node.right_keys[0].copy() if flipped else node.names[0].copy()
     )
@@ -117,8 +119,8 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
     ):
         return None
     return SemiJoinPlan(
-        build_slot,
-        probe_slot,
+        build_scan,
+        probe_scan,
         build_name^,
         probe_name^,
         dtype,
@@ -173,8 +175,8 @@ def _sample_kept(
 def semijoin_layout_keys(
     region: LazyFrame, plan: SemiJoinPlan
 ) raises -> Tuple[String, String]:
-    ref build = region._plan._frames[plan.build_slot]
-    ref probe = region._plan._frames[plan.probe_slot]
+    var build = row_scan_frame(region, plan.build_scan)
+    var probe = row_scan_frame(region, plan.probe_scan)
     if not _native_key(build.column(plan.build_name)) or not _native_key(
         probe.column(plan.probe_name)
     ):
@@ -209,8 +211,8 @@ def execute_semijoin(
         if region._plan._device_observation:
             region._plan._device_observation.value()[].provider = "metal"
         var plan = matched.take()
-        ref build = region._plan._frames[plan.build_slot]
-        ref probe = region._plan._frames[plan.probe_slot]
+        var build = row_scan_frame(region, plan.build_scan)
+        var probe = row_scan_frame(region, plan.probe_scan)
         var timings = HandoffTimings()
         var started = Int(perf_counter_ns())
         if not probe.height() or not build.height():

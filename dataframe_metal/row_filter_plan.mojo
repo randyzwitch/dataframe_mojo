@@ -12,7 +12,11 @@ from .predicate_program import (
     _truth,
     bind_predicate_inputs,
 )
-from .row_selection_layout import gather_layout, gather_supported
+from .row_selection_layout import (
+    gather_layout,
+    gather_supported,
+    row_scan_frame,
+)
 
 
 @fieldwise_init
@@ -44,7 +48,6 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         n < 2
         or plan._nodes[0].kind != SCAN_FRAME
         or plan._nodes[0].source_failure
-        or plan._nodes[0].scan_projection()
     ):
         return None
     var terminal = n - 1
@@ -53,9 +56,10 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var end = terminal if project else n
     if end < 2 or (project and root.left != terminal - 1):
         return None
-    ref frame = plan._frames[plan._nodes[0].source_slot()]
+    var frame = row_scan_frame(region, 0)
     if frame.height() >= Int(Int32.max):
         return None
+    var names = frame.columns()
     var clauses = List[PredicateClause]()
     var code = List[Int]()
     var always_empty = False
@@ -70,6 +74,9 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         if expr._nodes[at].op == LIT_BOOL:
             always_empty |= expr._nodes[at].integer == 0
             continue
+        for input in expr._nodes:
+            if input.op == COL and input.text not in names:
+                return None
         var combine = len(code) != 0
         if not _emit(expr, at, frame, clauses, code):
             return None
@@ -103,7 +110,7 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
             sources.append(expr._nodes[0].text.copy())
             outputs.append(expr._name.copy())
     else:
-        sources = frame.columns()
+        sources = names^
         outputs = sources.copy()
     if not gather_supported(frame, sources):
         return None
@@ -198,7 +205,7 @@ def row_filter_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
     if not accepted:
         return (String(), String())
     var plan = accepted.take()
-    ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+    var frame = row_scan_frame(region, 0)
     var predicate = gather_layout(frame, plan.inputs)
     var result = gather_layout(frame, plan.sources)
     if not predicate[0] or not result[0]:

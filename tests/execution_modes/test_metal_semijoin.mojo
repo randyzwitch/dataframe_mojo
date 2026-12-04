@@ -72,7 +72,8 @@ def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() ra
                     [high, 0, high, -5, high],
                     [True, False, True, True, True],
                     2,
-                )
+                ),
+                Series("unread_build", Column[Int32]([0, 0, 0, 0, 0])),
             ]
         )
         # The narrow fixture's high value also equals 7.
@@ -129,6 +130,49 @@ def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() ra
                         obs[].download_bytes.load(),
                         Int64(16 + 4 * expected.height()),
                     )
+                var projected = query.copy()
+                projected._plan._nodes[1 if flipped else 0].set_scan_projection(
+                    ["probe"]
+                )
+                projected._plan._nodes[0 if flipped else 1].set_scan_projection(
+                    ["build"]
+                )
+                var projected_expected = expected.select(["probe"])
+                var projected_plan = plan_semijoin(projected)
+                assert_true(Bool(projected_plan))
+                assert_true(
+                    Bool(
+                        semijoin_layout_keys(projected, projected_plan.value())[
+                            0
+                        ]
+                    )
+                )
+                for mapped in [True, False]:
+                    assert_true(
+                        execute_semijoin(projected, mapped)[0].equals(
+                            projected_expected
+                        )
+                    )
+
+    # One backing slot may represent both input scans. Node projections
+    # still differ and the build scan's columns cannot leak to the result.
+    var shared = DataFrame(
+        [
+            Series("a", Column[Int32]([1, 3, 2])),
+            Series("b", Column[Int32]([3, 3, 4])),
+            Series("payload", Column[Int32]([10, 11, 12])),
+        ]
+    )
+    var same_slot = shared.lazy().join(
+        shared.lazy(), left_on=["a"], right_on=["b"], how="semi"
+    )
+    same_slot._plan._nodes[1].set_source_slot(
+        same_slot._plan._nodes[0].source_slot()
+    )
+    same_slot._plan._nodes[0].set_scan_projection(["payload", "a"])
+    same_slot._plan._nodes[1].set_scan_projection(["b"])
+    var shared_expected = shared.select(["payload", "a"]).take([1])
+    assert_true(execute_semijoin(same_slot)[0].equals(shared_expected))
 
 
 # requires: metal
@@ -186,6 +230,10 @@ def test_metal_membership_plan_declines_other_join_contracts() raises:
     )
     var plain = lhs.lazy().join(lhs.lazy(), on=["a"], how="semi")
     assert_true(Bool(plan_semijoin(plain)))
+    var retained = plain.copy()
+    retained._plan._nodes[0].set_scan_projection(["a"])
+    retained._plan._nodes[1].set_scan_projection(["a"])
+    assert_true(Bool(plan_semijoin(retained)))
     for side in range(2):
         var projected = plain.copy()
         projected._plan._nodes[side].set_scan_projection(["b"])
