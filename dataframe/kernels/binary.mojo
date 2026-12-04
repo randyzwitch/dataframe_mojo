@@ -2595,6 +2595,56 @@ def _missing_nan_pairs[
             values[row // 8] |= UInt8(1) << UInt8(row % 8)
 
 
+def _nested_equal(left: Series, right: Series, n: Int) raises -> List[UInt8]:
+    """A bit per row: whether two list or two struct values are equal, each
+    element or field compared as `eq_missing` compares values. A row null
+    on either side has no meaning here."""
+    if left._data.isa[StructColumn]():
+        ref a = left._data[StructColumn]
+        ref b = right._data[StructColumn]
+        var same = List[UInt8](length=(n + 7) // 8, fill=255)
+        for f in range(a.field_count()):
+            var fields = binary[EQ_MISSING](a.field(f), b.field(f))
+            ref column = fields._data[BoolColumn]
+            var bytes = _window_bytes(
+                column._data[], column._offset, len(column), n, 0
+            )
+            for k in range(len(same)):
+                same[k] &= bytes[k]
+        return same^
+    ref a = left._data[ListColumn]
+    ref b = right._data[ListColumn]
+    var same = List[UInt8](length=(n + 7) // 8, fill=0)
+    var left_rows = List[Int]()
+    var right_rows = List[Int]()
+    for row in range(n):
+        var i = 0 if len(a) == 1 else row
+        var j = 0 if len(b) == 1 else row
+        var count = a._physical_count(i)
+        if a._valid(i) and b._valid(j) and count == b._physical_count(j):
+            same[row // 8] |= UInt8(1) << UInt8(row % 8)
+            for k in range(count):
+                left_rows.append(a._start(i) + k)
+                right_rows.append(b._start(j) + k)
+    if len(left_rows) == 0:
+        return same^
+    var elements = binary[EQ_MISSING](
+        a.child().take(left_rows), b.child().take(right_rows)
+    )
+    ref column = elements._data[BoolColumn]
+    var at = 0
+    for row in range(n):
+        if same[row // 8] & (UInt8(1) << UInt8(row % 8)) == 0:
+            continue
+        var count = a._physical_count(0 if len(a) == 1 else row)
+        for k in range(at, at + count):
+            if not column._get(k):
+                same[row // 8] &= ~(UInt8(1) << UInt8(row % 8))
+                break
+        at += count
+    return same^
+
+
 def _missing_compare[equal: Bool](left: Series, right: Series) raises -> Series:
     var n = _length(len(left), len(right))
     if left.dtype().is_categorical() or right.dtype().is_categorical():
@@ -2608,12 +2658,7 @@ def _missing_compare[equal: Bool](left: Series, right: Series) raises -> Series:
     var values: List[UInt8]
     if left.dtype() != DataType.NULL and right.dtype() != DataType.NULL:
         if left._data.isa[ListColumn]() or left._data.isa[StructColumn]():
-            values = List[UInt8](length=(n + 7) // 8, fill=0)
-            for row in range(n):
-                var a = left.slice(0 if len(left) == 1 else row, 1)
-                var b = right.slice(0 if len(right) == 1 else row, 1)
-                if a.equals(b):
-                    values[row // 8] |= UInt8(1) << UInt8(row % 8)
+            values = _nested_equal(left, right, n)
         else:
             var compared = binary[EQ](left, right)
             ref column = compared._data[BoolColumn]
@@ -3360,6 +3405,16 @@ def binary[
         return binary[op, width](left.rechunk(), right.rechunk(), mask)
     comptime if op == EQ_MISSING or op == NE_MISSING:
         return _missing_compare[op == EQ_MISSING](left, right)
+    comptime if op == EQ or op == NE:
+        if left.dtype().is_nested():
+            # Equal by value, and null where either row is.
+            var compared = _missing_compare[op == EQ](left, right)
+            return Series(
+                "",
+                _keep_nulls_bits(
+                    right, _keep_nulls_bits(left, compared._data[BoolColumn])
+                ),
+            )
     comptime if op == FILL_NULL:
         if left.dtype().is_decimal() and right.dtype().is_decimal():
             # Left where valid, else right, at the operands' common type
