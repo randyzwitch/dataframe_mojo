@@ -24,7 +24,21 @@ from .accelerator.gpu.query_scope import shared_service
 from .handoff import execute_timed, layout_keys, supports
 
 
-def _check(actual: DataFrame, expected: DataFrame) raises:
+def _check(
+    actual: DataFrame,
+    expected: DataFrame,
+    unordered_group_keys: List[String] = List[String](),
+) raises:
+    if unordered_group_keys:
+        _check_values(
+            actual.sort(unordered_group_keys, nulls_last=True),
+            expected.sort(unordered_group_keys, nulls_last=True),
+        )
+        return
+    _check_values(actual, expected)
+
+
+def _check_values(actual: DataFrame, expected: DataFrame) raises:
     if (
         actual.columns() != expected.columns()
         or actual.height() != expected.height()
@@ -81,12 +95,15 @@ def _check(actual: DataFrame, expected: DataFrame) raises:
 
 
 def _cpu_sample(
-    region: LazyFrame, expected: DataFrame, streaming: Bool
+    region: LazyFrame,
+    expected: DataFrame,
+    streaming: Bool,
+    unordered_group_keys: List[String] = List[String](),
 ) raises -> Int:
     var started = Int(perf_counter_ns())
     var result = region.collect(engine="cpu", streaming=streaming)
     var elapsed = Int(perf_counter_ns()) - started
-    _check(result, expected)
+    _check(result, expected, unordered_group_keys)
     return elapsed
 
 
@@ -115,6 +132,7 @@ def capture(
     expected: DataFrame,
     repetitions: Int = 5,
     reverse: Bool = False,
+    unordered_group_keys: List[String] = List[String](),
 ) raises -> String:
     """One JSONL record; caller supplies independently computed answers."""
     if repetitions < 3:
@@ -179,10 +197,10 @@ def capture(
             prefix
             + ',"status":"skipped","reason":"empty input has no GPU timing"}'
         )
-    _ = _cpu_sample(region, expected, True)
+    _ = _cpu_sample(region, expected, True, unordered_group_keys)
     var materialized_error = Optional[String]()
     try:
-        _ = _cpu_sample(region, expected, False)
+        _ = _cpu_sample(region, expected, False, unordered_group_keys)
     except error:
         materialized_error = String(error)
     var warm: DataFrame
@@ -198,7 +216,7 @@ def capture(
             + "}"
         )
     var first_ns = Int(perf_counter_ns()) - started_first
-    _check(warm, expected)
+    _check(warm, expected, unordered_group_keys)
     if first_use:
         prefix += ',"first_accel_ns":' + String(first_ns)
     var cpu = String("[")
@@ -209,11 +227,15 @@ def capture(
             var engine = (rep + (2 - trial if reverse else trial)) % 3
             var separator = "," if rep else ""
             if engine == 0:
-                cpu += separator + String(_cpu_sample(region, expected, True))
+                cpu += separator + String(
+                    _cpu_sample(region, expected, True, unordered_group_keys)
+                )
             elif engine == 1:
                 if not materialized_error:
                     try:
-                        var elapsed = _cpu_sample(region, expected, False)
+                        var elapsed = _cpu_sample(
+                            region, expected, False, unordered_group_keys
+                        )
                         materialized += separator + String(elapsed)
                     except error:
                         materialized_error = String(error)
@@ -230,7 +252,7 @@ def capture(
                         + "}"
                     )
                 var elapsed = Int(perf_counter_ns()) - started
-                _check(result, expected)
+                _check(result, expected, unordered_group_keys)
                 accel += separator + String(elapsed)
     if identity_json() != identity:
         return (
