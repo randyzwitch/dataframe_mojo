@@ -17,6 +17,7 @@ from dataframe import (
     lit,
     when,
 )
+from dataframe.decimal import pow10
 from dataframe.kernels.cast import cast_series
 from tests.support.coverage_compare import assert_frame
 
@@ -1490,6 +1491,92 @@ def test_string_to_decimal_rounding_carry_and_overflow() raises:
         ],
         DataType.decimal(38, 0),
         [_NULL, _NULL, _NULL, 7],
+    )
+
+
+def test_string_to_decimal_exponents() raises:
+    # Issue #1631: the exponent shifts the point, then digits past the scale
+    # round half to even.
+    var values: List[String] = [
+        "1e2",
+        "1.255e1",
+        "1.2E-1",
+        "+1.5E+1",
+        ".5e1",
+        "5.e1",
+        "125e-3",
+        "135e-3",
+        "-5e-3",
+        "-15e-3",
+        "12500000000000001e-17",
+        "999999999e-2",
+        "0." + String("0") * 44 + "1e45",
+        "1" + String("0") * 50 + "e-50",
+        "1e-400",
+        "0e99",
+        "1e-99999999999999999999",
+        "0e99999999999999999999",
+        "1e7",
+        "99999999.995e-1",
+        "1e400",
+        "1e99999999999999999999",
+        "1e",
+        "1e+",
+        "e5",
+        ".e2",
+        "-e2",
+        "1e2.5",
+        "1e2e3",
+        "1.2.3e1",
+        "1 e2",
+        "1e 2",
+    ]
+    var want: List[Int128] = [
+        10000,
+        1255,
+        12,
+        1500,
+        500,
+        5000,
+        12,
+        14,
+        0,
+        -2,
+        13,
+        999999999,
+        100,
+        100,
+        0,
+        0,
+        0,
+        0,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+        _NULL,
+    ]
+    for width in [32, 64, 128]:
+        _string_cases(values, DataType.decimal(9, 2, width), want)
+    # 35e37 is past 2^128, where a wrapped product would look in range.
+    _string_cases(
+        ["1e37", "99e36", "1e38", "35e37"],
+        DataType.decimal(38, 0),
+        [pow10(37), 99 * pow10(36), _NULL, _NULL],
+    )
+    _string_cases(
+        ["1e-38", "5e-39", "15e-39", "1e0"],
+        DataType.decimal(38, 38),
+        [1, 0, 2, _NULL],
     )
 
 

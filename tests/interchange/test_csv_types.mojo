@@ -331,3 +331,14 @@ def test_csv_decimal_fields_round_half_to_even() raises:
         assert_equal(relaxed.height(), len(want))
         assert_equal(relaxed.column("v")._decimal_raw(0), Int128(12))
         assert_true(relaxed.item(5, "v").is_null())
+
+
+def test_csv_decimal_fields_accept_exponents() raises:
+    _write("v\n1e2\n1.255e1\n1.2E-1\n")
+    var actual = read_csv(
+        _path(), CsvSchema([CsvField("v", DataType.decimal(10, 2))])
+    )
+    var want: List[Int128] = [10000, 1255, 12]
+    assert_equal(actual.height(), len(want))
+    for row in range(len(want)):
+        assert_equal(actual.column("v")._decimal_raw(row), want[row])
