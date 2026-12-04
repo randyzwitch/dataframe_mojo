@@ -168,10 +168,10 @@ from dataframe.kernels.list_transforms import list_concat
 from dataframe.kernels.list_reductions import list_match
 from dataframe.kernels.list_sets import list_set
 from dataframe.kernels.list_vector import (
-    list_arithmetic,
     list_product,
     vector_fold,
 )
+from dataframe.list_arithmetic import list_arithmetic
 from dataframe.list_eval import list_eval
 from dataframe.rolling_agg import rolling_agg
 from dataframe.storage.nested import ListColumn, StructColumn

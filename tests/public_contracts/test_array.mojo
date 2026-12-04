@@ -917,7 +917,7 @@ def _pairs(var values: List[Int64], var valid: List[Bool]) raises -> Series:
     return Series(
         "a",
         ListColumn(
-            offsets^, Series("item", Column[Int64](values^, valid^)), [0b1101]
+            offsets^, Series("item", Column[Int64](values^, valid)), [0b1101]
         ),
     )
 
