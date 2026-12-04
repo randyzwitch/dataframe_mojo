@@ -45,6 +45,7 @@ from .expr import (
 )
 from .binding import bind, BoundExpr, ROWS, AGGREGATE
 from .promotion import common_type, promoted_operands
+from dataframe.enum_order import order_enums
 from dataframe.execution import WindowLayouts, evaluate
 from dataframe.kernels.sampling import sample_size, sample_indices
 from dataframe.kernels.mask_filter import filter_columns
@@ -2898,6 +2899,8 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error("pivot on/values columns cannot also be index columns")
         _ = self._index(on)
         _ = self._index(values)
+        # Extrema of an enum follow its declared categories.
+        agg = order_enums(agg, self._columns)
         _ = bind(agg, self._columns)
         return agg^
 

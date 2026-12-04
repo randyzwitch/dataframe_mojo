@@ -827,3 +827,41 @@ def test_explode_expression() raises:
             int_lists("a", [[1, 2, 3], [N], [], [4]], [True, True, True, True])
         )
     )
+
+
+def test_sequences_over_many_lists_match_a_gather() raises:
+    # Enough rows for several threads, with nulls, empty lists and a window
+    # that does not start at the first row.
+    comptime ROWS = 20_000
+    var offsets: List[Int64] = [0]
+    var bits = List[UInt8](length=(ROWS + 7) // 8, fill=255)
+    var values = List[Int64]()
+    for row in range(ROWS):
+        for k in range(row * 7 % 5):
+            values.append(Int64(row * 10 + k))
+        offsets.append(Int64(len(values)))
+        if row % 11 == 0:
+            bits[row // 8] &= ~(UInt8(1) << UInt8(row % 8))
+    var lists = Series(
+        "a", ListColumn(offsets^, Series("item", Column[Int64](values^)), bits^)
+    ).slice(3, ROWS - 3)
+    var frame = DataFrame([lists.copy()])
+    var n = len(lists)
+    var backwards = List[Int]()
+    var valid = List[Int]()
+    for row in range(n):
+        backwards.append(n - 1 - row)
+        if (row + 3) % 11 != 0:
+            valid.append(row)
+    var expected: List[Series] = [lists.take(backwards), lists.take(valid)]
+    var exprs: List[Expr] = [col("a").reverse(), col("a").drop_nulls()]
+    for k in range(2):
+        for result in [
+            frame.select_exprs([exprs[k].copy()]),
+            frame.lazy().select_exprs([exprs[k].copy()]).collect(),
+        ]:
+            assert_true(
+                result.column("a")
+                .list_column()
+                .equals(expected[k].list_column())
+            )

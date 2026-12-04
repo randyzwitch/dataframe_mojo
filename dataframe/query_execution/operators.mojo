@@ -19,6 +19,7 @@ from dataframe.expr import (
     lit,
     null,
 )
+from dataframe.enum_order import order_enums
 from dataframe.frame import (
     DataFrame,
     _pivot_aggregate,
@@ -139,7 +140,10 @@ def _pivoted(input: DataFrame, node: PlanNode) raises -> DataFrame:
     )
     if node.pivot_found():
         return wide^
-    var bound = bind(_pivot_aggregate(values, node.text), input._columns)
+    var bound = bind(
+        order_enums(_pivot_aggregate(values, node.text), input._columns),
+        input._columns,
+    )
     var dtype = bound.dtypes[len(bound.dtypes) - 1]
     var present = Dict[String, Bool]()
     for name in wide.columns():

@@ -505,3 +505,35 @@ def test_decimal_join_keys_across_widths_with_an_empty_side() raises:
         assert_equal(right.column("e").dtype(), DataType.decimal(10, 2), label)
         assert_equal(inner.height(), 1, label)
         assert_equal(String(inner.item(0, "d")), "1.23", label)
+
+
+def test_columns_picked_and_renamed_above_a_join() raises:
+    var left = DataFrame(
+        [
+            Series("k", Column[Int64]([1, 2, 3])),
+            Series("v", Column[Int64]([10, 20, 30])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64]([3, 1, 4])),
+            Series("w", Column[Int64]([300, 100, 400])),
+        ]
+    )
+    var joined = left.lazy().join(right.lazy(), on="k", how="left")
+    for optimize in [False, True]:
+        # Reordered, renamed and repeated, then read by a filter.
+        var out = (
+            joined.select_exprs(
+                [col("w").alias("k"), col("v"), col("w").alias("again")]
+            )
+            .filter(col("k") > 100)
+            .collect(optimize=optimize)
+        )
+        assert_equal(out.height(), 1)
+        assert_equal(out.item(0, "k").int64(), 300)
+        assert_equal(out.item(0, "v").int64(), 30)
+        assert_equal(out.item(0, "again").int64(), 300)
+        var dropped = joined.drop(["v"]).collect(optimize=optimize)
+        assert_equal(dropped.width(), 2)
+        assert_equal(dropped.sort("k").item(2, "w").int64(), 300)
