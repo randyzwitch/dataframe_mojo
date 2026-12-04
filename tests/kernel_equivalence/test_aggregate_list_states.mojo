@@ -376,14 +376,11 @@ def counted_states(workers: Int, rows: Int, groups: Int) raises:
             var counts = fields.field(1).cast(DataType.INT64).int64()
             var seen = 0
             for e in range(lists._start(i), lists._end(i)):
-                var found = values.value(e)
-                var at = Int(found.value()) + 2 if found else 5
-                assert_equal(Int(counts.value(e).value()), tally[g][at])
+                var at = Int(values._get(e)) + 2 if values._valid(e) else 5
+                assert_equal(Int(counts._get(e)), tally[g][at])
                 seen += 1
                 if name == "c" and e > lists._start(i):
-                    assert_true(
-                        counts.value(e).value() <= counts.value(e - 1).value()
-                    )
+                    assert_true(counts._get(e) <= counts._get(e - 1))
             var distinct = 0
             for count in tally[g]:
                 distinct += Int(count > 0)
@@ -403,9 +400,7 @@ def counted_states(workers: Int, rows: Int, groups: Int) raises:
     for i in range(result.height()):
         var total = Int64(0)
         for e in range(texts._start(i), texts._end(i)):
-            total += (
-                child.field(1).cast(DataType.INT64).int64().value(e).value()
-            )
+            total += child.field(1).cast(DataType.INT64).int64()._get(e)
             if e > texts._start(i):
                 assert_true(
                     child.field(0).string()._get(e - 1)
