@@ -2,6 +2,7 @@
 
 # contract-group: execution.backends
 from std.memory import ArcPointer
+from std.ffi import external_call
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, DataFrame, Expr, Series, col
 from dataframe.execution_observation import DeviceObservation
@@ -218,3 +219,41 @@ def test_retained_group_constant_keys_do_not_expand_storage() raises:
     assert_true(not key._data[].repeat.value()[].is_filled())
     assert_true(not other._data[].repeat.value()[].is_filled())
     assert_true(not other._bits[].repeat.value()[].is_filled())
+
+
+# requires: metal
+def test_retained_group_constant_map_does_not_consume_budget() raises:
+    _ = require_metal()
+    comptime N = 777
+    var frame = DataFrame([Series("k", Column[Int32]._repeated(3, 9, True))])
+    var batch = SelectionBatch()
+    batch.columns = frame._columns.copy()
+    batch.starts = [0]
+    batch.lists = [0]
+    var rows = List[UInt32](capacity=N)
+    for i in range(N):
+        rows.append(UInt32(i % 9))
+    batch.rows.append(rows^)
+    batch.count = N
+    var batches = SelectionBatches(frame)
+    batches.append(batch^)
+    batches.ready = True
+    var region = (
+        batches.schema.lazy()
+        .group_by("k", maintain_order=True)
+        .agg([col("k").sum().alias("total"), col("k").count().alias("present")])
+    )
+    # Two mapped pages for the shared singleton and its bitmap, 1,024 16-word state
+    # bundles, and room for descriptors. The unused row map alone would
+    # have added 8*N bytes to the reservation.
+    var page = Int(external_call["getpagesize", Int32]())
+    region._plan._device_memory_limit = 2 * page + 1024 * 16 * 4 + 512
+    var obs = ArcPointer(DeviceObservation())
+    region._plan._device_observation = obs
+    var result = selection_execute(region._plan, batches).take()
+    assert_equal(result.height(), 1)
+    assert_equal(result.item(0, "k").int32(), Int32(3))
+    assert_equal(result.item(0, "total").int32(), Int32(3 * N))
+    assert_equal(result.item(0, "present").int64(), Int64(N))
+    assert_equal(obs[].upload_bytes.load(), Int64(64))
+    assert_equal(obs[].completed_launches.load(), Int64(1))

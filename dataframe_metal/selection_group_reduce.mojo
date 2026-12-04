@@ -91,10 +91,14 @@ def _input_words(
         var used = List[Bool](length=len(batch.rows), fill=False)
         for c in columns:
             var list = batch.lists[c]
-            if list >= 0 and not used[list]:
+            if (
+                list >= 0
+                and not used[list]
+                and not batch.columns[c].is_constant()
+            ):
                 used[list] = True
                 maps = checked_add(maps, batch.count)
-    # This bound counts constant columns' maps even though packing may omit them.
+    # Constants read a singleton and never bind their selected row list.
     var map_bytes = checked_mul(maps, 8)
     var window_bytes = checked_mul(populated, 64 + 16 * len(columns))
     var descriptors = checked_mul(128 * len(plan.fields), populated)
