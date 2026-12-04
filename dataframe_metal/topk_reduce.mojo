@@ -197,6 +197,8 @@ def execute_topk(
     var selected = plan_topk(region)
     if not selected:
         raise Error("Metal top-K did not accept this region")
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
     var plan = selected.take()
     var frame = topk_frame(region)
     var timings = HandoffTimings()

@@ -146,6 +146,8 @@ def execute_row_filter(
             raise Error(
                 "Metal unsupported [handoff]: row filter was not accepted"
             )
+        if region._plan._device_observation:
+            region._plan._device_observation.value()[].provider = "metal"
         var plan = offered.take()
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
         var timings = HandoffTimings()

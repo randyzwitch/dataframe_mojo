@@ -172,6 +172,8 @@ def execute_semijoin(
         var matched = plan_semijoin(region)
         if not matched:
             raise Error("Unsupported Metal semi/anti join")
+        if region._plan._device_observation:
+            region._plan._device_observation.value()[].provider = "metal"
         var plan = matched.take()
         ref build = region._plan._frames[plan.build_slot]
         ref probe = region._plan._frames[plan.probe_slot]
