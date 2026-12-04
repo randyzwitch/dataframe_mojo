@@ -746,7 +746,7 @@ def outer_windows(expr: Expr) -> Optional[List[Int]]:
 def row_steps_over_windows(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
     """The over()s, window functions and sequence steps of `expr` reached
     from its root through no other of them, in node order, and whether one
-    that is not an over() has another step above it. None when some step
+    that is not an over() has a row-wise step above it. None when some step
     may return another number of rows than it reads or one value, calls a
     user's function, or names columns not yet known, or the nodes are not
     a tree in evaluation order: these steps cannot then be columns of their
@@ -754,7 +754,7 @@ def row_steps_over_windows(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
     var found = List[Int]()
     var above = False
     var n = len(expr._nodes)
-    if n == 0 or changes_length(expr):
+    if n == 0:
         return None
     # By node, whether it has a value per row.
     var rows = List[Bool](capacity=n)
@@ -770,21 +770,28 @@ def row_steps_over_windows(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
         rows.append(per_row and not is_reduction(node.op))
     var outside = List[Bool](length=n, fill=False)
     outside[n - 1] = True
+    # Reached through a reduction: its steps make no row of the result.
+    var reduced = List[Bool](length=n, fill=False)
     for i in range(n - 1, -1, -1):
         ref node = expr._nodes[i]
         if not outside[i]:
             continue
-        if node.op == OVER:
-            found.append(i)
-            continue
-        if is_window(node.op):
-            if is_reduction(node.op) or not rows[i]:
+        if node.op == OVER or is_window(node.op):
+            if (
+                is_reduction(node.op)
+                or not rows[i]
+                or changes_length(subtree(expr, i))
+            ):
                 return None
             found.append(i)
-            above = above or i < n - 1
+            if node.op != OVER:
+                above = above or (i < n - 1 and not reduced[i])
             continue
         for child in node_children(node):
             outside[child] = True
+            reduced[child] = (
+                reduced[child] or reduced[i] or is_reduction(node.op)
+            )
     found.reverse()
     return Tuple(found^, above)
 
