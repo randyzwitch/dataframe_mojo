@@ -206,7 +206,33 @@ def test_metal_semijoin_empty_shapes_and_hash_chain_adjudication() raises:
         ):
             _ = execute_semijoin(query)
         var expected = lhs.take([1]) if anti else lhs.take([0, 2])
-        assert_true(query.collect(accelerator=runtime).equals(expected))
+        # Join order is unspecified. CPU adjudication may build the smaller
+        # left side and emit its matching rows in a different encounter order.
+        var actual = query.collect(accelerator=runtime)
+        assert_true(actual.sort(["k"]).equals(expected.sort(["k"])))
+        var profiled = query.profile(accelerator=runtime)
+        assert_true(profiled[0].sort(["k"]).equals(expected.sort(["k"])))
+        var discarded = False
+        var adjudicated = False
+        for row in range(profiled[1].height()):
+            ref report = profiled[1]
+            var launches = report.item(row, "gpu_launches").int64()
+            if launches > 0:
+                discarded = True
+                assert_true(not report.item(row, "result_used").bool())
+                assert_equal(
+                    report.item(row, "gpu_completed_launches").int64(),
+                    launches,
+                )
+            if report.item(row, "execution_attempt").int64() == 1:
+                adjudicated = True
+                assert_true(report.item(row, "result_used").bool())
+                assert_equal(report.item(row, "result_device").string(), "cpu")
+                assert_equal(
+                    report.item(row, "fallback_reason").string(),
+                    "data_fault_adjudication",
+                )
+        assert_true(discarded and adjudicated)
         query._plan._device_memory_limit = 1
         with assert_raises(contains="memory budget"):
             _ = execute_semijoin(query)
