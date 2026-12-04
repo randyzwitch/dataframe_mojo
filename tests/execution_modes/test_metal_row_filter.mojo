@@ -1,0 +1,189 @@
+"""Stable row filters on native windows and shared row-ticket gathering."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from std.testing import assert_equal, assert_false, assert_raises, assert_true
+from dataframe import Column, DataFrame, Series, col, lit
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.row_filter_plan import (
+    plan_row_filter,
+    row_filter_layout_keys,
+)
+from dataframe_metal.row_selection import gather_row_tickets
+
+
+def test_metal_row_filter_admission_and_result_work() raises:
+    var first = DataFrame(
+        [
+            Series("v", Column[Int32]([1, 2, 3])),
+            Series("s", Column[String](["abc", "def", "ghi"])),
+        ]
+    )
+    var second = DataFrame(
+        [
+            Series("v", Column[Int32]([-1, -2, -3])),
+            Series("s", Column[String](["abc", "def", "ghi"])),
+        ]
+    )
+    var third = DataFrame(
+        [
+            Series("v", Column[Int32]([1, 2, 3])),
+            Series(
+                "s",
+                Column[String](
+                    [
+                        "a long string to gather",
+                        "another value to gather",
+                        "a payload over sixteen bytes",
+                    ]
+                ),
+            ),
+        ]
+    )
+    var q = first.lazy().filter(col("v") > 0)
+    var named = q.select_exprs(
+        [col("s").alias("label"), col("v").alias("value")]
+    )
+    var p = plan_row_filter(named)
+    assert_true(Bool(p))
+    assert_equal(p.value().sources, [String("s"), String("v")])
+    assert_equal(p.value().outputs, [String("label"), String("value")])
+    var layout = row_filter_layout_keys(q)
+    assert_true(Bool(layout[0]))
+    assert_false(
+        layout[0]
+        == row_filter_layout_keys(second.lazy().filter(col("v") > 0))[0]
+    )
+    assert_false(
+        layout[0]
+        == row_filter_layout_keys(third.lazy().filter(col("v") > 0))[0]
+    )
+    assert_false(Bool(plan_row_filter(q.select(col("v").sum()))))
+    assert_false(Bool(plan_row_filter(q.select(col("v") + 1))))
+    assert_false(Bool(plan_row_filter(first.lazy().select(["s"]))))
+    assert_false(Bool(plan_row_filter(first.lazy().filter(col("s").is_null()))))
+
+
+def test_metal_gather_layout_does_not_expand_repeating_string_views() raises:
+    from dataframe.storage.string import StringColumn
+    from dataframe_metal.row_selection_layout import gather_layout
+
+    for label in [
+        String("x"),
+        String("long external payload that exceeds the inline extent"),
+    ]:
+        var col = Series("s", Column[String]([label.copy()]))._broadcast(
+            1_000_003
+        )
+        ref string = col._data[StringColumn]
+        assert_true(string.is_constant())
+        ref held = string._view_storage.value()._views[].repeat.value()[]
+        assert_false(held.is_filled())
+        var frame = DataFrame([col.copy()])
+        assert_true(Bool(gather_layout(frame, frame.columns())[0]))
+        assert_false(held.is_filled())
+
+
+def test_metal_row_tickets_restore_arbitrary_output_order_and_validate_bounds() raises:
+    var frame = DataFrame(
+        [
+            Series("v", Column[Int32]([10, 20, 30])),
+            Series("s", Column[String](["a", "b", "c"])),
+        ]
+    )
+    var ranked: List[UInt32] = [2, 0, 1]
+    assert_true(
+        gather_row_tickets(frame, ranked, False).equals(frame.take([2, 0, 1]))
+    )
+    with assert_raises(contains="bounds or order"):
+        _ = gather_row_tickets(frame, ranked, True)
+    with assert_raises(contains="bounds or order"):
+        _ = gather_row_tickets(frame, [UInt32(3)], False)
+
+
+# requires: metal
+def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    var n = 1037
+    var a = List[Int32]()
+    var b = List[Int64]()
+    var av = List[Bool]()
+    var bv = List[Bool]()
+    var id = List[Int64]()
+    var s = List[String]()
+    var sv = List[Bool]()
+    var keep = List[Int]()
+    for i in range(n):
+        a.append(Int32(i % 7))
+        b.append(Int64(i % 11))
+        av.append(i % 17 != 0)
+        bv.append(i % 13 != 0)
+        id.append(Int64(i))
+        s.append("payload-" + String(i % 19))
+        sv.append(i % 5 != 0)
+        if i % 7 >= 3 and i % 11 < 7 and av[i] and bv[i]:
+            keep.append(i)
+    var frame = DataFrame(
+        [
+            _chunks[DType.int32]("a", a, av, 291),
+            _chunks[DType.int64]("b", b, bv, 516),
+            Series("id", Column[Int64](id^)),
+            Series("s", Column[String](s^, sv)),
+        ]
+    )
+    var q = (
+        frame.lazy()
+        .filter(col("a") >= 3)
+        .filter(col("b") < 7)
+        .select_exprs([col("s").alias("label"), col("id")])
+    )
+    var expected = DataFrame(
+        [frame.column("s").renamed("label"), frame.column("id")]
+    ).take(keep)
+    assert_true(q.collect(engine="cpu").equals(expected))
+    from dataframe_metal.value_program_metadata import predicate_words
+
+    var width = 2 + predicate_words(plan_row_filter(q).value().predicate)
+    for mapped in [True, False]:
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        var gpu = execute_row_filter(q, mapped)
+        assert_true(gpu[0].equals(expected))
+        assert_true(obs[].launches.load() >= 3)
+        assert_equal(obs[].completed_launches.load(), obs[].launches.load())
+        assert_equal(
+            obs[].download_bytes.load(),
+            Int64(4 * ((n + 255) // 256 + len(keep))),
+        )
+        # Retained independent windows only upload descriptors and prefix offsets.
+        var metadata = Int64(
+            8 * width * (3 if mapped else 1) + 4 * ((n + 255) // 256)
+        )
+        if mapped:
+            assert_equal(obs[].upload_bytes.load(), metadata)
+        else:
+            assert_true(obs[].upload_bytes.load() >= metadata + Int64(n * 12))
+
+
+# requires: metal
+def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32]([2, 0, 5], [True, False, True])),
+            Series("v", Column[String](["red", "green", "blue"])),
+        ]
+    )
+    for expr in [lit(True), lit(False), col("i").is_null(), col("i") > 99]:
+        var q = frame.lazy().filter(expr)
+        var cpu = q.collect(engine="cpu")
+        var gpu = execute_row_filter(q)
+        assert_true(gpu[0].equals(cpu))
+        var empty = frame.clear().lazy().filter(expr)
+        assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
