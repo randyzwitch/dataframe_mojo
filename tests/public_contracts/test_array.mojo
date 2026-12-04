@@ -22,6 +22,7 @@ from dataframe import (
     array_cosine_similarity,
     array_distance,
     array_inner_product,
+    as_struct,
     list_cosine_similarity,
     list_distance,
     list_inner_product,
@@ -906,3 +907,140 @@ def test_json_reads_an_array_schema() raises:
         file.write('[{"a":[1,2,3]},{"a":[5,6]}]')
     with assert_raises(contains="not all elements have the specified width 3"):
         _ = read_json(array_path, DataType.struct(["a"], [dtype]))
+
+
+def _pairs(var values: List[Int64], var valid: List[Bool]) raises -> Series:
+    """Int64 elements two a row, with a validity flag per element."""
+    var offsets = List[Int64]()
+    for row in range(len(values) // 2 + 1):
+        offsets.append(Int64(2 * row))
+    return Series(
+        "a",
+        ListColumn(
+            offsets^, Series("item", Column[Int64](values^, valid)), [0b1101]
+        ),
+    )
+
+
+def _assert_elements(
+    frame: DataFrame, name: String, expected: List[Int64]
+) raises:
+    """Column `name`'s elements in order, a null row as one null."""
+    _assert_ints(frame.select([name]).explode(name).column(name), expected)
+
+
+def _arithmetic_frame() raises -> DataFrame:
+    """Rows a = [1, 2], null, [3, null], [5, 6] and
+    b = [1, 2], null, [3, null], [5, 0]; n = 1, 2, null, 4."""
+    var width2 = DataType.array(DataType.INT64, 2)
+    var valid: List[Bool] = [True, True, True, True, True, False, True, True]
+    var a = _pairs([1, 2, 9, 9, 3, 0, 5, 6], valid.copy())
+    var b = _pairs([1, 2, 0, 0, 3, 0, 5, 0], valid^)
+    return DataFrame(
+        [
+            a.cast(width2).renamed("a"),
+            b.cast(width2).renamed("b"),
+            b.cast(DataType.array(DataType.INT32, 2)).renamed("b32"),
+            a.renamed("la"),
+            b.renamed("lb"),
+            Series("n", Column[Int64]([1, 2, 0, 4], [True, True, False, True])),
+        ]
+    )
+
+
+def test_element_arithmetic_on_arrays_and_lists() raises:
+    var frame = _arithmetic_frame()
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                (col("a") + col("b")).alias("sum"),
+                (col("a") - col("b32")).alias("mixed"),
+                (col("la") * col("lb")).alias("lists"),
+                (col("a") + col("n")).alias("scalar"),
+                (col("n") - col("a")).alias("left"),
+                (col("a") * 2).alias("twice"),
+                (col("a") - col("n").max()).alias("aggregate"),
+                (col("a") / col("b")).alias("ratio"),
+                (col("a") + 0.5).alias("half"),
+            ],
+            lazy,
+        )
+        var width2 = DataType.array(DataType.INT64, 2)
+        for name in ["sum", "mixed", "scalar", "left", "twice", "aggregate"]:
+            assert_true(out.column(name).dtype() == width2, name)
+            assert_equal(out.column(name).null_count(), 1, name)
+        assert_true(
+            out.column("lists").dtype() == DataType.list(DataType.INT64)
+        )
+        for name in ["ratio", "half"]:
+            assert_true(
+                out.column(name).dtype() == DataType.array(DataType.FLOAT64, 2)
+            )
+        _assert_elements(out, "sum", [2, 4, NA, 6, NA, 10, 6])
+        _assert_elements(out, "mixed", [0, 0, NA, 0, NA, 0, 6])
+        _assert_elements(out, "lists", [1, 4, NA, 9, NA, 25, 0])
+        _assert_elements(out, "scalar", [2, 3, NA, NA, NA, 9, 10])
+        _assert_elements(out, "left", [0, -1, NA, NA, NA, -1, -2])
+        _assert_elements(out, "twice", [2, 4, NA, 6, NA, 10, 12])
+        _assert_elements(out, "aggregate", [-3, -2, NA, -1, NA, 1, 2])
+        var half = out.column("half").cast(DataType.list(DataType.FLOAT64))
+        assert_equal(
+            half.list_column().row(3).get(0).numeric[DType.float64](), 5.5
+        )
+
+
+def test_array_and_list_equality() raises:
+    var frame = _arithmetic_frame()
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                (col("a") == col("b")).alias("eq"),
+                (col("a") != col("b")).alias("ne"),
+                (col("a") == col("b32")).alias("mixed"),
+                (col("la") == col("lb")).alias("lists"),
+                (col("a") == col("lb")).alias("kinds"),
+                col("a").eq_missing(col("b")).alias("missing"),
+            ],
+            lazy,
+        )
+        # Null elements in one position are equal; a null row gives null.
+        for name in ["eq", "mixed", "lists", "kinds"]:
+            _assert_ints(out.column(name).cast(DataType.INT64), [1, NA, 1, 0])
+        _assert_ints(out.column("ne").cast(DataType.INT64), [0, NA, 0, 1])
+        _assert_ints(out.column("missing").cast(DataType.INT64), [1, 1, 1, 0])
+        var kept = frame.lazy().filter(col("a") == col("b")).collect()
+        assert_equal(kept.height(), 2)
+    # Structs compare field by field.
+    var left = frame.pack_struct("s", ["a", "n"])
+    var structs = left.with_columns(
+        as_struct([col("s").field("a"), col("s").field("n")]).alias("t")
+    ).select_exprs([(col("s") == col("t")).alias("eq")])
+    _assert_ints(structs.column("eq").cast(DataType.INT64), [1, 1, 1, 1])
+
+
+def test_array_arithmetic_type_errors() raises:
+    var frame = _arithmetic_frame().with_columns(
+        [
+            col("a").cast(DataType.array(DataType.STRING, 2)).alias("s"),
+            concat_list([col("n"), col("n"), col("n")])
+            .list()
+            .to_array(3)
+            .alias("wide"),
+        ]
+    )
+    with assert_raises(contains="arrays of the same width"):
+        _ = frame.select_exprs([col("a") + col("wide")])
+    with assert_raises(contains="two lists or two arrays"):
+        _ = frame.select_exprs([col("a") + col("la")])
+    with assert_raises(contains="numeric elements"):
+        _ = frame.select_exprs([col("a") + col("s")])
+    with assert_raises(contains="list lengths must be equal"):
+        _ = frame.select_exprs(
+            [col("la") + concat_list([col("n"), col("n"), col("n")])]
+        )
+    with assert_raises():
+        _ = frame.select_exprs([col("a") < col("b")])
+    with assert_raises():
+        _ = frame.select_exprs([col("a") == col("n")])

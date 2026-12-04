@@ -1143,6 +1143,14 @@ gives null for a row holding a null element. In `concat_list`, an array
 operand is one element per row, so the result is a list of arrays. The
 `.list()` methods raise on an array column; take `arr().to_list()` first.
 
+`+`, `-`, `*`, `/`, `//` and `%` work element by element on two arrays of one
+width, on two lists whose rows are equally long, and on an array or list and a
+number, with the promotion, overflow and division rules of plain columns. A
+null row gives a null row; a null element, or a null number, gives null
+elements. `==` and `!=` compare whole lists, arrays or structs by value: null
+elements in the same position are equal, and a null row gives null
+(`eq_missing` gives true for two null rows).
+
 Vectors: `arr().dot(other)` is the sum of the pairwise products of two arrays
 of one width, in their common element type (integer or float), summed as
 `sum` sums; a pair with a null element adds nothing and a null array gives
