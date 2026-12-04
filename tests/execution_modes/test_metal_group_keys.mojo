@@ -1212,8 +1212,10 @@ def _check_wide_key_profile(report: DataFrame) raises:
 
 
 def _float_key_contract[D: DType, U: DType, width: Int]() raises:
+    """Check original zero/finite bits and a canonical NaN key at each width."""
     from std.memory import bitcast
     from dataframe import DataType, col
+    from dataframe_metal.group_finish import gather_native_key
     from tests.support.metal_outcomes import require_metal
 
     comptime SIGN = UInt64(1) << UInt64(width - 1)
@@ -1243,6 +1245,23 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
     )
     var first = List[Int]([0, 2, 4, 5, 6, 7, 8, 10])
     var counts: List[Int64] = [2, 2, 1, 1, 1, 1, 2, 2]
+    # A repeated group key retains its constant storage in both input and
+    # result, including when normalization changes a signaling NaN payload.
+    var raw_nan = SIGN | INF | 7
+    var repeated = Series(
+        "key",
+        Column[Scalar[D]]._repeated(bitcast[D](raw_nan.cast[U]()), 19, True),
+    )
+    var gathered = gather_native_key(repeated, [2, 11])
+    var repeat_result = gathered.numeric[D]()
+    assert_true(repeat_result.is_constant())
+    assert_equal(len(repeat_result), 2)
+    assert_equal(
+        UInt64(bitcast[U](repeat_result.constant_value())), INF | QUIET
+    )
+    var repeat_source = repeated.numeric[D]()
+    assert_true(repeat_source.is_constant())
+    assert_equal(UInt64(bitcast[U](repeat_source.constant_value())), raw_nan)
     for chunk_count in [1, 2]:
         var parts = List[Series]()
         for part in range(chunk_count):
@@ -1260,6 +1279,7 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
         var key = parts[0].copy() if chunk_count == 1 else Series._from_chunks(
             parts
         )
+        var original = key.copy()
         var query = (
             DataFrame([key^])
             .lazy()
@@ -1274,6 +1294,10 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
         var cpu = query.collect(engine="cpu")
         var observed = query.profile(accelerator=require_metal())
         _check_wide_key_profile(observed[1])
+        for chunk in original.chunks():
+            var source_keys = chunk.numeric[D]()
+            for r in range(10):
+                assert_equal(UInt64(bitcast[U](source_keys._get(r))), bits[r])
         for table in [cpu^, observed[0].copy()]:
             assert_equal(
                 table.columns(), List[String](["key", "rows", "valid"])
@@ -1286,7 +1310,8 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
                 assert_equal(keys.is_valid(i), valid)
                 if valid:
                     assert_equal(
-                        UInt64(bitcast[U](keys._get(i))), bits[first[i]]
+                        UInt64(bitcast[U](keys._get(i))),
+                        (INF | QUIET) if first[i] == 2 else bits[first[i]],
                     )
                 assert_equal(
                     table.item(i, "rows").int64(),

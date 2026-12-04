@@ -3,6 +3,7 @@ from std.bit import bit_width
 from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.kernels.scalar_gather import gather_scalars
+from dataframe.storage.column import _validity_bit
 from .group_plan import GroupedComposition
 from .group_key_format import KEY_TYPES
 from .group_output import GroupOutput, group_order_words
@@ -34,6 +35,37 @@ def _finish_group_float(
     return result
 
 
+@always_inline
+def _float_group_key[D: DType](value: Scalar[D]) -> Scalar[D]:
+    """All NaN keys share one output encoding. Keep both signs of zero."""
+    comptime U = DType.uint16 if D == DType.float16 else DType.uint32 if D == DType.float32 else DType.uint64
+    comptime infinity = Scalar[U](
+        0x7C00 if D
+        == DType.float16 else 0x7F80_0000 if D
+        == DType.float32 else 0x7FF0_0000_0000_0000
+    )
+    var magnitude = bitcast[U](value) & (Scalar[U].max >> 1)
+    if magnitude > infinity:
+        comptime canonical = Scalar[U](
+            0x7E00 if D
+            == DType.float16 else 0x7FC0_0000 if D
+            == DType.float32 else 0x7FF8_0000_0000_0000
+        )
+        return bitcast[D](canonical)
+    return value
+
+
+def _constant_group_keys[
+    D: DType
+](column: Column[Scalar[D]], rows: Int) -> Column[Scalar[D]]:
+    comptime if D.is_floating_point():
+        if column.constant_valid():
+            return Column[Scalar[D]]._repeated(
+                _float_group_key[D](column.constant_value()), rows, True
+            )
+    return column._resized(rows)
+
+
 def _gather_keys[D: DType](source: Series, indices: List[Int]) raises -> Series:
     """Gather first-seen rows into owned storage, walking each key's own chunks."""
     var parts = List[Series]()
@@ -48,17 +80,24 @@ def _gather_keys[D: DType](source: Series, indices: List[Int]) raises -> Series:
             ref column = part._data[Column[Scalar[D]]]
             if column.is_constant():
                 parts.append(
-                    Series(source.name(), column._resized(last - first))
-                )
-            else:
-                parts.append(
                     Series(
                         source.name(),
-                        gather_scalars[D](
-                            column, indices, False, first, last, base
-                        ),
+                        _constant_group_keys[D](column, last - first),
                     )
                 )
+            else:
+                var gathered = gather_scalars[D](
+                    column, indices, False, first, last, base
+                )
+                comptime if D.is_floating_point():
+                    # gather_scalars owns these result-sized buffers. No input
+                    # window or aggregate-value payload is written through.
+                    ref bits = gathered._bits[]
+                    ref values = gathered._data.writable()
+                    for i in range(len(values)):
+                        if _validity_bit(bits, i):
+                            values[i] = _float_group_key[D](values[i])
+                parts.append(Series(source.name(), gathered^))
         first = last
         base = end
         if first == len(indices):

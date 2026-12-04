@@ -841,7 +841,7 @@ Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys can group nu
 values, including CASE, membership conditions and bounded arithmetic trees.
 Each key has independent validity. Nulls compare equal in the same tuple position.
 Floating keys group all NaN encodings together and treat both signs of zero as equal.
-The result retains each group’s first original key values, including floating bit patterns.
+The result preserves the sign of the first qualifying zero. A NaN key is emitted as a positive quiet NaN with zero payload in the original floating-point width.
 The limit is 65,536 actual groups. Group existence and row counts include
 rows whose aggregate values are null. LEN outputs use the existing row
 counter, without consuming an aggregate value or an input binding. Four
