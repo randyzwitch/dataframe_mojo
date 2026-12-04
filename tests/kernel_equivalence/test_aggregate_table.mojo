@@ -769,3 +769,53 @@ def test_string_literal_comparisons_feed_every_worker_the_same_literal() raises:
         assert_equal(column.null_count(), 0)
         assert_equal(grouped.filter(col(name)).height(), 53, name)
     _ = workers^
+
+
+def test_derived_group_keeps_first_float_key_above_packed_morsel_ordinal() raises:
+    from std.memory import bitcast
+    from dataframe.aggregation.function import ReducerSpec
+    from dataframe.aggregation.hash_table import (
+        AggregateSink,
+        KeyVector,
+        aggregate_finish,
+        aggregate_layout,
+    )
+    from dataframe.vector.types import UnifiedVectorFormat, physical_of
+
+    var template = Series("k", Column[Float32](List[Float32]()))
+    var layout = aggregate_layout(
+        [template^], List[Series](), List[ReducerSpec]()
+    )
+    var target = AggregateSink(layout, 1)
+    var first = ((1 << 18) + 1) << 32
+    # A derived table visits groups by hash partition. Give it independent
+    # source groups in reverse first-row order, both beyond 2**50.
+    for earlier in [False, True]:
+        var source = AggregateSink(layout, 1)
+        var raw = List[UInt32](
+            length=1, fill=UInt32(0x8000_0000 if earlier else 0)
+        )
+        var vector = UnifiedVectorFormat()
+        vector.physical = physical_of[DType.float32]()
+        vector.data = Int(raw.unsafe_ptr())
+        source.sink_vectors(
+            [KeyVector.of(vector)],
+            List[UnifiedVectorFormat](),
+            List[Series](),
+            first if earlier else first + 7,
+            1,
+        )
+        target.sink_group_rows(source, [0], [1])
+        _ = raw^
+    var sinks = List[AggregateSink]()
+    sinks.append(target^)
+    var result = aggregate_finish(sinks, layout, ordered=True)
+    assert_equal(result.merged, 1)
+    var found = 0
+    for p in range(len(result.firsts)):
+        for g in range(len(result.firsts[p])):
+            assert_equal(result.firsts[p][g], first)
+            var value = result.keys[p][0].numeric[DType.float32]()._get(g)
+            assert_equal(bitcast[DType.uint32](value), UInt32(0x8000_0000))
+            found += 1
+    assert_equal(found, 1)
