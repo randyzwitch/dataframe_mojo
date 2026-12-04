@@ -63,6 +63,36 @@ def test_metal_row_filter_admission_and_result_work() raises:
     assert_false(Bool(plan_row_filter(first.lazy().filter(col("s").is_null()))))
 
 
+def test_metal_row_filter_declines_repeating_predicate_validity() raises:
+    from dataframe.storage.boolean import BoolColumn
+    from dataframe.storage.buffer import _Buffer
+
+    var ids = Column[Int32]([1, 0, 7, 2, 3, 5, 8, 9, 4])
+    var mask = BoolColumn(
+        [True, False, True, False, False, False, True, True, False]
+    )
+    var nulls = _Buffer[UInt8].repeating(UInt8(0), 2)
+    var partial = Column[Int32]._from_buffers(ids._data, nulls, 0, 9)
+    var partial_bool = BoolColumn._from_buffers(mask._data, nulls, 0, 9)
+    assert_false(partial.is_constant())
+    assert_false(partial_bool.is_constant())
+    var frame = DataFrame(
+        [Series("id", ids^), Series("n", partial^), Series("b", partial_bool^)]
+    )
+    ref bitmap = nulls[].repeat.value()[]
+    assert_false(bitmap.is_filled())
+    for pred in [col("n") > 0, col("id") == col("n"), col("b")]:
+        var q = frame.lazy().filter(pred)
+        assert_false(Bool(plan_row_filter(q)))
+        assert_false(Bool(row_filter_layout_keys(q)[0]))
+        assert_false(bitmap.is_filled())
+    # The compact bitmap is admissible on a host-only output column.
+    var output_only = frame.lazy().filter(col("id") > 3).select(["n", "b"])
+    assert_true(Bool(plan_row_filter(output_only)))
+    assert_true(Bool(row_filter_layout_keys(output_only)[0]))
+    assert_false(bitmap.is_filled())
+
+
 def test_metal_row_filter_bounds_window_metadata_without_large_buffers() raises:
     from dataframe_metal.row_filter_reduce import _predicate_window_fits
 

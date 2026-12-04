@@ -1,7 +1,8 @@
 """Recognize row-preserving projections after a standalone numeric filter."""
 from std.memory import bitcast
 from std.random.philox import Random
-from dataframe import DataFrame, LazyFrame
+from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe.storage.boolean import BoolColumn
 from dataframe.expr import COL, LIT_BOOL
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
 from .predicate_program import (
@@ -20,6 +21,20 @@ struct RowFilterPlan(Copyable, Movable):
     var inputs: List[String]
     var sources: List[String]
     var outputs: List[String]
+
+
+def _physical_predicate_buffers(part: Series) -> Bool:
+    """A pointer read from either repeating buffer would fill its whole extent."""
+    if part._data.isa[BoolColumn]():
+        ref bits = part._data[BoolColumn]
+        return not bits._data.repeats() and not bits._bits.repeats()
+    comptime types: Array[DType, 3] = [DType.int32, DType.int64, DType.float32]
+    comptime for i in range(len(types)):
+        comptime D = types[i]
+        if part._data.isa[Column[Scalar[D]]]():
+            ref c = part._data[Column[Scalar[D]]]
+            return not c._data.repeats() and not c._bits.repeats()
+    return False
 
 
 def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
@@ -65,11 +80,10 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var inputs = List[String]()
     if not bind_predicate_inputs(program, inputs):
         return None
-    # Repeating arrays have no physical value buffer to bind until the CPU
-    # expands them. They remain cheap host payloads in the final gather.
+    # Payload-only columns can retain compact storage through the gather.
     for name in inputs:
         for part in frame.column(name).chunks():
-            if len(part) and part.is_constant():
+            if len(part) and not _physical_predicate_buffers(part):
                 return None
     var sources = List[String]()
     var outputs = List[String]()
