@@ -300,7 +300,8 @@ def plan_stream_execute(
         )
         return plan_stream_execute(plan, index, batch_size, sink)
     if sink == 0 and _renames_frame(self, index):
-        # Columns of an in-memory table, renamed or reordered: no row is
+        # Columns of an in-memory table, renamed or reordered, or a struct
+        # column's fields in its place: no row is
         # computed or moved, so the executor takes the table's columns
         # as they are rather than copying them morsel by morsel.
         return None
@@ -1675,16 +1676,24 @@ def _orders_rows(plan: QueryContext, index: Int) -> Bool:
     )
 
 
-def _renames_frame(plan: QueryContext, index: Int) -> Bool:
+def _renames_frame(plan: QueryContext, index: Int) raises -> Bool:
     """Whether node `index` is a projection of columns
-    (`_column_projection`) straight over a scan of an in-memory table."""
+    (`_column_projection`), or an unnest of a struct column without nulls,
+    straight over a scan of an in-memory table."""
     ref node = plan._nodes[index]
-    return (
-        node.kind == SELECT
-        and node.left >= 0
-        and plan._nodes[node.left].kind == SCAN_FRAME
-        and _column_projection(node)
-    )
+    if node.left < 0 or plan._nodes[node.left].kind != SCAN_FRAME:
+        return False
+    if node.kind != UNNEST:
+        return node.kind == SELECT and _column_projection(node)
+    # A null struct's fields are null whatever they hold, so those rows
+    # are computed.
+    var slot = plan._nodes[node.left].source_slot()
+    if plan_shared_id(plan, slot) >= 0:
+        return False
+    for column in plan._frames[slot]._columns:
+        if column.name() == node.text:
+            return column.dtype().is_struct() and column.null_count() == 0
+    return False
 
 
 def _projects_whole(plan: QueryContext, index: Int) -> Bool:
