@@ -1419,10 +1419,7 @@ def explode(
     var flags = Int(empty_as_null) | (Int(keep_nulls) << 1)
     var n = len(lists)
     var view = _View(lists)
-    # A few long lists are as much work as many short ones.
-    var size = morsel_size(
-        n, worker_count(view.start(n) - view.start(0)), least=1
-    )
+    var size = morsel_size(n, worker_count(view.start(n) - view.start(0)))
     if n <= size:
         return _explode_rows(lists, flags)
     var jobs = List[_ExplodeJob]()

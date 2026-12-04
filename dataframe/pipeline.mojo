@@ -182,7 +182,14 @@ from dataframe.kernels.gather import (
 )
 from dataframe.storage.allocation import check_memory, huge_list
 from dataframe.kernels.mask_filter import filter_columns
-from .parallel import Job, Rounds, morsel_ranges, run_jobs, source_tasks
+from .parallel import (
+    Job,
+    Rounds,
+    morsel_ranges,
+    run_jobs,
+    source_tasks,
+    task_count,
+)
 from .series import Series
 from dataframe.kernels.segment_statistics import (
     ensure_statistics,
@@ -3601,6 +3608,31 @@ def _morsel_ranges(frame: DataFrame, workers: Int) -> List[Int]:
     return morsel_ranges(ends, max(1, workers))
 
 
+def _reading_tasks(
+    frame: DataFrame,
+    steps: List[Step],
+    joins: List[DataFrame],
+    indexes: List[Optional[JoinHashTable]],
+    workers: Int,
+) -> Int:
+    """The tasks to cut a pipeline's source for: one a thread, each with at
+    least a vector of the rows the pipeline reads (`task_count`), the tables
+    its joins probe included. A small join is one task; a few rows that each
+    match many of a large table are still shared out, and so is a source
+    whose rows a cross product or an explode multiplies."""
+    var rows = frame.height()
+    for step in steps:
+        if _cross_step(step) or step.kind == STEP_EXPLODE:
+            return workers
+        if step.kind != STEP_JOIN:
+            continue
+        rows += max(
+            joins[step.join].height(),
+            indexes[step.join].value().rows_stored if indexes[step.join] else 0,
+        )
+    return task_count(rows, workers)
+
+
 def finish_pipeline(mut run: PipelineRun) raises -> PipelineFinish:
     """`run`'s finish once its execute tasks are done, as rounds of tasks
     (`PipelineFinish`). `run` must stay where it is until the finish's
@@ -4853,7 +4885,7 @@ def begin_pipeline(
     # boundary.
     var ranges = ArcPointer(
         top_ranges.value().copy() if top_ranges else _morsel_ranges(
-            frame, workers
+            frame, _reading_tasks(frame, steps, joins[], indexes[], workers)
         )
     )
     # Grouping sets: which come from another set's group rows. Largest
