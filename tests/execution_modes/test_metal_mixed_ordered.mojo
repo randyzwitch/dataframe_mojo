@@ -89,7 +89,9 @@ def test_metal_mixed_ordered_filtered_nullable_tuple_and_global() raises:
     var frame = _frame()
     var base = frame.lazy().filter(col("keep"))
     var outputs = _outputs()
-    var q = base.group_by(["k", "j"]).agg(outputs)
+    var keys: List[String] = ["k", "j"]
+    var q = base.group_by(keys, maintain_order=True).agg(outputs)
+    var unordered = base.group_by(keys).agg(outputs)
     var expected = DataFrame(
         [
             Series("k", Column[Int32]([3, 7, 0], [True, True, False])),
@@ -108,8 +110,14 @@ def test_metal_mixed_ordered_filtered_nullable_tuple_and_global() raises:
         ]
     )
     assert_true(q.collect(engine="cpu").equals(expected))
+    var expected_by_key = expected.sort(keys)
+    assert_true(
+        unordered.collect(engine="cpu").sort(keys).equals(expected_by_key)
+    )
     for mapped in [False, True]:
         assert_true(execute_timed(q, zero_copy=mapped)[0].equals(expected))
+        var unordered_execution = execute_timed(unordered, zero_copy=mapped)
+        assert_true(unordered_execution[0].sort(keys).equals(expected_by_key))
         var global_query = base.select_exprs(outputs)
         var execution = execute_timed(global_query, zero_copy=mapped)
         ref result = execution[0]
@@ -202,7 +210,7 @@ def test_metal_mixed_ordered_compact_slots_and_wide_integer_cancellation() raise
         col("v").mean().alias("mean"),
         col("v").first().alias("first"),
     ]
-    var query = frame.lazy().group_by("k").agg(outputs)
+    var query = frame.lazy().group_by("k", maintain_order=True).agg(outputs)
     var execution = execute_ordered(query)
     ref result = execution[0]
     assert_true(result.equals(query.collect(engine="cpu")))
@@ -264,7 +272,7 @@ def test_segmented_mixed_wide_tuple_float64_rank_and_shared_numeric_state() rais
     ]
     for grouped in [False, True]:
         var selected = frame.lazy().filter(col("keep") > 1)
-        var query = selected.group_by(["k", "j"]).agg(
+        var query = selected.group_by(["k", "j"], maintain_order=True).agg(
             outputs
         ) if grouped else selected.select_exprs(outputs)
         var cpu = query.collect(engine="cpu")
@@ -383,7 +391,7 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
         col("v").sum().alias("total"),
         col("v").first().alias("first"),
     ]
-    var q = frame.lazy().group_by("k").agg(outputs)
+    var q = frame.lazy().group_by("k", maintain_order=True).agg(outputs)
     var execution = execute_ordered(q)
     ref result = execution[0]
     assert_true(result.equals(q.collect(engine="cpu")))
