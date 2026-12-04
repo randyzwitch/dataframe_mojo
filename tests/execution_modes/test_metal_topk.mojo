@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, LazyFrame, Series, StringColumn
-from dataframe_metal.topk_plan import MAX_TOPK, plan_topk
+from dataframe_metal.topk_plan import MAX_TOPK, plan_topk, topk_layout_keys
 
 
 def _bounded(
@@ -24,7 +24,17 @@ def test_topk_admits_only_stable_bounded_integer_single_keys() raises:
         assert_true(Bool(plan_topk(_bounded(frame, k, False, True, True))))
     for k in [0, -1, MAX_TOPK + 1]:
         assert_true(not plan_topk(_bounded(frame, k, False, True, True)))
-    assert_true(not plan_topk(_bounded(frame, 1, False, True, False)))
+    var required = _bounded(frame, 1, False, True, True)
+    var allowed = _bounded(frame, 1, False, True, False)
+    var required_plan = plan_topk(required)
+    var allowed_plan = plan_topk(allowed)
+    assert_true(required_plan.value().maintain_order)
+    assert_true(not allowed_plan.value().maintain_order)
+    var required_cost = topk_layout_keys(required, required_plan.value())
+    var allowed_cost = topk_layout_keys(allowed, allowed_plan.value())
+    comptime for i in range(2):
+        assert_true(Bool(required_cost[i]) and Bool(allowed_cost[i]))
+        assert_true(required_cost[i] != allowed_cost[i])
     var two = frame.with_column(Series("other", Column[Int32]([1, 2])))
     var extra = two.lazy().sort(["k", "other"], maintain_order=True)
     extra._plan._nodes[1].set_sort_limit(1)
@@ -226,3 +236,82 @@ def test_metal_stable_topk_retains_winners_across_workgroup_tiles() raises:
     assert_true(stats[].launches.load() > 0)
     assert_equal(stats[].completed_launches.load(), stats[].launches.load())
     assert_equal(stats[].download_bytes.load(), Int64(4 * k))
+
+
+def _check_default_tie_policy[D: DType]() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var n = 385
+    var k = 75
+    var keys = List[Scalar[D]](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var ids = List[Int32](capacity=n)
+    var domain: List[Scalar[D]] = [Scalar[D].min, -7, 0, 11, Scalar[D].max]
+    for row in range(n):
+        keys.append(domain[row % 5])
+        valid.append(row % 17 != 0)
+        ids.append(Int32(row))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Scalar[D]](keys^, valid^)),
+            Series("rowid", Column[Int32](ids^)),
+        ]
+    )
+    for descending in [False, True]:
+        for nulls_last in [False, True]:
+            # Enumerate the known value classes, taking each class's source
+            # rows in encounter order. The final class crosses the K boundary.
+            var winners = List[Int](capacity=k)
+            for pos in range(6):
+                var null_class = pos == (5 if nulls_last else 0)
+                var index = pos if nulls_last else pos - 1
+                var value_class = 4 - index if descending else index
+                for row in range(n):
+                    if len(winners) == k:
+                        break
+                    var missing = row % 17 == 0
+                    if missing == null_class and (
+                        missing or row % 5 == value_class
+                    ):
+                        winners.append(row)
+            var expected = frame.take(winners)
+            var query = (
+                frame.lazy()
+                .sort(["k"], descending=descending, nulls_last=nulls_last)
+                .head(k)
+            )
+            var cpu = query.collect(engine="cpu")
+            assert_true(cpu.select(["k"]).equals(expected.select(["k"])))
+            var returned = List[Int](capacity=k)
+            var seen = List[Bool](length=n, fill=False)
+            for i in range(k):
+                var row = Int(cpu.item(i, "rowid").int32())
+                assert_true(0 <= row and row < n)
+                assert_true(not seen[row])
+                seen[row] = True
+                returned.append(row)
+            assert_true(cpu.equals(frame.take(returned)))
+            var metal = query.profile(accelerator=runtime)
+            assert_true(metal[0].equals(expected))
+            var completed = 0
+            for i in range(metal[1].height()):
+                if metal[1].item(i, "operator").string().startswith("TOP_K "):
+                    assert_true(metal[1].item(i, "result_used").bool())
+                    assert_equal(
+                        metal[1].item(i, "result_device").string(), "metal"
+                    )
+                    var launches = metal[1].item(i, "gpu_launches").int64()
+                    assert_true(launches > 0)
+                    assert_equal(
+                        metal[1].item(i, "gpu_completed_launches").int64(),
+                        launches,
+                    )
+                    completed += 1
+            assert_equal(completed, 1)
+
+
+# requires: metal
+def test_metal_default_topk_signed_keys_and_unspecified_ties() raises:
+    _check_default_tie_policy[DType.int32]()
+    _check_default_tie_policy[DType.int64]()

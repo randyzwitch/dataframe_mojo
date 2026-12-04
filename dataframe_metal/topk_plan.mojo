@@ -14,6 +14,7 @@ struct TopKPlan(Copyable, Movable):
     var limit: Int
     var descending: Bool
     var nulls_last: Bool
+    var maintain_order: Bool
 
 
 def topk_frame(region: LazyFrame) raises -> DataFrame:
@@ -36,7 +37,6 @@ def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
         or sort.left != 0
         or len(sort.sort_keys()) != 1
         or len(sort.sort_options()) != 2
-        or not sort.maintain_order
         or sort.sort_limit() < 1
         or sort.sort_limit() > MAX_TOPK
     ):
@@ -58,6 +58,7 @@ def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
         sort.sort_limit(),
         sort.sort_descending(0),
         sort.sort_nulls_last(0),
+        sort.maintain_order,
     )
 
 
@@ -74,6 +75,8 @@ def topk_key(region: LazyFrame, plan: TopKPlan) raises -> String:
         + String(Int(plan.descending))
         + ":nulls_last="
         + String(Int(plan.nulls_last))
+        + ":maintain_order="
+        + String(Int(plan.maintain_order))
     )
 
 
