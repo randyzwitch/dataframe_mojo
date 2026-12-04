@@ -160,7 +160,11 @@ from dataframe.kernels.list import nested_op
 from dataframe.kernels.list_transforms import list_concat
 from dataframe.kernels.list_reductions import list_match
 from dataframe.kernels.list_sets import list_set
-from dataframe.kernels.list_vector import list_product, vector_fold
+from dataframe.kernels.list_vector import (
+    list_arithmetic,
+    list_product,
+    vector_fold,
+)
 from dataframe.list_eval import list_eval
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.kernels.cast import cast_series
@@ -785,6 +789,13 @@ def _eval[
         )
     var left_type = bound.dtypes[node.left]
     var right_type = bound.dtypes[node.right]
+    if bound.dtypes[index].is_list_like():
+        return list_arithmetic(
+            node.op,
+            _logical(left, left_type),
+            _logical(right, right_type),
+            mask,
+        ).with_dtype(bound.dtypes[index])
     if (left_type.is_temporal() or right_type.is_temporal()) and (
         node.op == ADD
         or node.op == SUB
