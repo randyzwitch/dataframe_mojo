@@ -748,11 +748,6 @@ def _rolling_agg_type(
 
     if node.integer == 1:
         raise Error(
-            "rolling does not support an expression that holds over(); apply"
-            " over() to the rolling result instead"
-        )
-    if node.integer == 2:
-        raise Error(
             "rolling does not support a selector inside a horizontal"
             " reduction; name the columns instead"
         )

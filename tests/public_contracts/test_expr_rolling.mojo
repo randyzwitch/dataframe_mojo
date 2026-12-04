@@ -191,6 +191,21 @@ def test_frame_operations() raises:
     assert_equal(empty.schema()[0].dtype.name(), "int64")
 
 
+def test_over_inside_a_window_stays_in_it() raises:
+    var frame = _source().with_column(
+        Series("o", Column[Int64]([5, 4, 3, 2, 1]))
+    )
+    var sums = col("x").sum().over("g").sum()
+    _check(frame, sums.rolling("t", "9d"), [1, 1, 8, 16, 35])
+    _check(
+        frame,
+        col("x").cum_sum().over("g", order_by="o").max().rolling("t", "4d"),
+        [1, 1, 4, 4, 5],
+    )
+    var windows = frame.rolling("t", "9d").agg(sums)
+    assert_equal(windows.item(4, "x").int64(), 35)
+
+
 def test_rejected_windows() raises:
     var frame = _source()
     var sum = col("x").sum()
@@ -211,8 +226,6 @@ def test_rejected_windows() raises:
         _ = frame.select(sum.rolling("t", "0d"))
     with assert_raises(contains="closed must be"):
         _ = frame.lazy().select(sum.rolling("t", "3d", closed="x")).collect()
-    with assert_raises(contains="holds over()"):
-        _ = frame.select(sum.over("g").sum().rolling("t", "3d"))
     with assert_raises(contains="horizontal"):
         _ = frame.select(sum_horizontal([all()]).sum().rolling("t", "3d"))
 
