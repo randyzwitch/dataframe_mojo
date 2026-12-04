@@ -9,9 +9,9 @@ from dataframe.storage.bitmap import _bitmap_word
 from dataframe.kernels.bitmap_input import _BoolInput, _write_bitmap_byte
 from dataframe.storage.buffer import _Buffer, _BufferData
 from dataframe.kernels.binary import validity
-from .dtype import DataType, NUMERIC_DTYPES
+from .dtype import DataType, NUMERIC_DTYPES, is_wide
 from .identity_metadata import identity_column_source
-from .expr import CAT_PHYSICAL, INT_IS_IN, is_replace
+from .expr import CAT_PHYSICAL, INT_IS_IN, is_replace, literal_int128
 from dataframe.text.binary_ops import (
     binary_decode,
     binary_encode,
@@ -250,6 +250,10 @@ def _numeric_literal(node: Node) raises -> Series:
             return Series("", Column[Int64]([node.integer]))
         return Series("", Column[Float64]([node.floating]))
     var dtype = node.dtypes[0].value()
+    if dtype == DataType.UINT128:
+        return Series(
+            "", Column[UInt128]([literal_int128(node).cast[DType.uint128]()])
+        )
     if dtype == DataType.INT128 or (
         dtype.is_decimal() and dtype.decimal_width() == 128
     ):
@@ -3009,7 +3013,7 @@ def _direct_numeric_part(
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
         # 128-bit integers keep the reducer's 128-bit states.
-        comptime if D != DType.int128:
+        comptime if not is_wide(D):
             if part._data.isa[Column[Scalar[D]]]():
                 return _direct_numeric_column[D](
                     reducer, part._data[Column[Scalar[D]]], op, start, end

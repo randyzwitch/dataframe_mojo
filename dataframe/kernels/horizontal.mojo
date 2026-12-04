@@ -56,6 +56,8 @@ def _integer_digits(dtype: DataType) -> Int:
         return 5
     if bits == 32:
         return 10
+    if bits == 128:
+        return 38
     return 20 if dtype.is_unsigned() else 19
 
 
@@ -120,7 +122,7 @@ def horizontal_supertype(
         var unsigned = left if left.is_unsigned() else right
         if signed.bit_width() > unsigned.bit_width():
             return signed
-        if unsigned.bit_width() == 64:
+        if unsigned.bit_width() >= 64:
             return DataType.FLOAT64
         return _signed(2 * unsigned.bit_width())
     raise Error(

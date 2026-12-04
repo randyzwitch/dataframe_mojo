@@ -533,7 +533,7 @@ struct _Builders(Movable):
         ref node = self.nodes[n]
         var rows = len(node.valid)
         var storage = node.dtype.storage()
-        if node.width == 16:
+        if node.width == 16 and node.dtype != DataType.UINT128:
             return _fixed_column[DType.int128](
                 node.fixed, rows, node.valid, any_null, name^
             )

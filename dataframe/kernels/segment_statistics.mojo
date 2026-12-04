@@ -16,7 +16,7 @@ prove rows irrelevant.
 from std.memory import ArcPointer, Pointer
 from std.collections import Optional
 
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, NUMERIC_DTYPES, is_wide
 from dataframe.kernels.validity import _valid_lanes
 from dataframe.parallel import Job, run_jobs, configured_workers
 from dataframe.series import Series, Storage
@@ -253,8 +253,9 @@ def _layout(storage: Storage) -> _Layout:
     validity bitmap's end are left out."""
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
-        # 128-bit values take the wide kind below.
-        comptime if D != DType.int128:
+        # Int128 values take the wide kind below. UInt128 ones have no
+        # statistics, whose bounds are Int128.
+        comptime if not is_wide(D):
             if storage.isa[Column[Scalar[D]]]():
                 ref column = storage[Column[Scalar[D]]]
                 var rows = column._defined_rows_end()
@@ -356,7 +357,7 @@ def _vectors(
     var out = List[BaseStatistics](capacity=last - first)
     comptime for d in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[d]
-        comptime if D != DType.int128:
+        comptime if not is_wide(D):
             if layout.kind == d:
                 ref column = storage[Column[Scalar[D]]]
                 var values = column._data[].unsafe_ptr()

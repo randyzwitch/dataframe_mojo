@@ -46,6 +46,7 @@ from dataframe.text.bytes import _Bytes
 from dataframe.vector.types import (
     PHYSICAL_BOOL,
     PHYSICAL_INT128,
+    PHYSICAL_UINT128,
     PHYSICAL_UINT32,
     PHYSICAL_VARCHAR,
     StringT,
@@ -126,7 +127,10 @@ def _encoding_of(series: Series) raises -> Tuple[Int, Int]:
         return (_ENC_BLOB, 0)
     if column._data.isa[BoolColumn]():
         return (_ENC_BOOL, 1)
-    if column._data.isa[Column[Int128]]():
+    if (
+        column._data.isa[Column[Int128]]()
+        or column._data.isa[Column[UInt128]]()
+    ):
         return (_ENC_INT128, 16)
     if column._data.isa[Column[Float64]]():
         return (_ENC_FLOAT, 8)
@@ -513,8 +517,10 @@ def _encode_numeric[
         cursors[unsafe_offset=i] = at + 1 + B // 8
 
 
-def _encode_int128(
-    column: Column[Int128],
+def _encode_int128[
+    D: DType
+](
+    column: Column[Scalar[D]],
     c: SortKeyColumn,
     first: Int,
     count: Int,
@@ -532,7 +538,9 @@ def _encode_int128(
             continue
         Pointer[UInt8, MutAnyOrigin](unsafe_from_address=at)[] = c.valid_byte
         var value = values[unsafe_offset=row]
-        var upper = (value >> 64).cast[DType.uint64]() ^ (UInt64(1) << 63)
+        var upper = (value >> 64).cast[DType.uint64]()
+        comptime if D.is_signed():
+            upper ^= UInt64(1) << 63
         var lower = value.cast[DType.uint64]()
         _store_be[DType.uint64](at + 1, upper ^ flip)
         _store_be[DType.uint64](at + 9, lower ^ flip)
@@ -598,6 +606,8 @@ def _encode_part(
         _encode_bool(part._data[BoolColumn], c, first, count, cursors)
     elif part._data.isa[Column[Int128]]():
         _encode_int128(part._data[Column[Int128]], c, first, count, cursors)
+    elif part._data.isa[Column[UInt128]]():
+        _encode_int128(part._data[Column[UInt128]], c, first, count, cursors)
     elif part._data.isa[Column[Int64]]():
         _encode_numeric(part._data[Column[Int64]], c, first, count, cursors)
     elif part._data.isa[Column[Int32]]():
@@ -688,6 +698,8 @@ def _part_lengths(
         return
     if part._data.isa[Column[Int128]]():
         _fixed_lengths(part._data[Column[Int128]], c, first, count, lengths)
+    elif part._data.isa[Column[UInt128]]():
+        _fixed_lengths(part._data[Column[UInt128]], c, first, count, lengths)
     elif part._data.isa[Column[Int64]]():
         _fixed_lengths(part._data[Column[Int64]], c, first, count, lengths)
     elif part._data.isa[Column[Int32]]():
@@ -858,8 +870,15 @@ def _encode_vector(
             ) ^ flip
             cursors[unsafe_offset=i] = at + 2
         return
-    if format.physical == PHYSICAL_INT128:
+    if (
+        format.physical == PHYSICAL_INT128
+        or format.physical == PHYSICAL_UINT128
+    ):
+        # An unsigned value's bits, whose top one needs no flip.
         var values = format.values[DType.int128]()
+        var sign = UInt64(1) << 63 if format.physical == PHYSICAL_INT128 else (
+            UInt64(0)
+        )
         var flip = UInt64.max if c.descending else UInt64(0)
         for i in range(count):
             var at = cursors[unsafe_offset=i]
@@ -874,7 +893,7 @@ def _encode_vector(
                 unsafe_from_address=at
             )[] = c.valid_byte
             var value = values[unsafe_offset=index]
-            var upper = (value >> 64).cast[DType.uint64]() ^ (UInt64(1) << 63)
+            var upper = (value >> 64).cast[DType.uint64]() ^ sign
             var lower = value.cast[DType.uint64]()
             _store_be[DType.uint64](at + 1, upper ^ flip)
             _store_be[DType.uint64](at + 9, lower ^ flip)

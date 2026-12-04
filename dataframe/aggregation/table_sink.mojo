@@ -52,6 +52,7 @@ from dataframe.vector.types import (
     DICTIONARY_VECTOR,
     PHYSICAL_BOOL,
     PHYSICAL_INT128,
+    PHYSICAL_UINT128,
     PHYSICAL_INT64,
     PHYSICAL_OPAQUE,
     PHYSICAL_VARCHAR,
@@ -1132,5 +1133,6 @@ def _numeric_physical(physical: Int) -> Bool:
     return physical != PHYSICAL_VARCHAR and (
         physical != PHYSICAL_BOOL
         and physical != PHYSICAL_INT128
+        and physical != PHYSICAL_UINT128
         and physical != PHYSICAL_OPAQUE
     )

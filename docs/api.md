@@ -39,7 +39,7 @@ structural: nulls equal nulls of the same dtype and NaN equals NaN.
 - `def __init__(out self, value: Bool)`
 - `def __init__(out self, value: String)`
 - `def __init__[D: DType](out self, value: Scalar[D])`
-  A numeric value, preserving integer precision including UInt64 and Int128, and floating-point precision.
+  A numeric value, preserving integer precision including UInt64, Int128 and UInt128, and floating-point precision.
 - `def __eq__(self, other: Self) -> Bool`
 - `def nested(dtype: DataType, var series: Series) -> Self`
   A list value (its elements as a series) or a struct value (a one-row series of the struct column).
@@ -74,6 +74,7 @@ structural: nulls equal nulls of the same dtype and NaN equals NaN.
 - `def float32(self) -> Float32`
 - `def float16(self) -> Float16`
 - `def int128(self) -> Int128`
+- `def uint128(self) -> UInt128`
 - `def bool(self) -> Bool`
 - `def string(self) -> String`
 - `def write_to(self, mut writer: T)`
@@ -707,7 +708,7 @@ Own equal-length, uniquely named columns; transformations copy storage.
 A logical column type.
 
 Numeric: INT8, INT16, INT32, INT64, INT128, UINT8, UINT16, UINT32,
-UINT64, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
+UINT64, UINT128, FLOAT16, FLOAT32, FLOAT64. Also NULL (all values null), BOOL, STRING, DATE (days since 1970-01-01), TIME
 (nanoseconds since midnight), and datetime(unit, time_zone) /
 duration(unit) with unit "ns", "us", or "ms". A datetime with a time zone
 holds UTC ticks, like an Arrow timestamp whose zone is set. Temporal types are stored as Int64. Nested:
@@ -821,7 +822,7 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def sum_type(self) -> Self`
   The result type of sum and cumulative sums: 8- and 16-bit integers widen to INT64, decimals to decimal(38) at their scale, and other types retain their type.
 - `def product_type(self) -> Self`
-  The result type of product and cum_prod: INT64 for Bool and integers up to 32 bits, which would soon overflow their own width; retain Int64, Int128, UInt64, and floating types. Decimal products use FLOAT64 because the product's scale may exceed the input scale.
+  The result type of product and cum_prod: INT64 for Bool and integers up to 32 bits, which would soon overflow their own width; retain Int64, Int128, UInt64, UInt128, and floating types. Decimal products use FLOAT64 because the product's scale may exceed the input scale.
 - `def write_to(self, mut writer: T)`
 
 ## `date`
@@ -2044,6 +2045,10 @@ def lit(value: String) -> Expr
 ```
 
 ```mojo
+def lit(value: UInt128) -> Expr
+```
+
+```mojo
 def lit(value: UInt16) -> Expr
 ```
 
@@ -2491,6 +2496,8 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def uint64(self) -> Column[UInt64]`
 - `def float32(self) -> Column[Float32]`
 - `def float16(self) -> Column[Float16]`
+- `def int128(self) -> Column[Int128]`
+- `def uint128(self) -> Column[UInt128]`
 - `def bool(self) -> BoolColumn`
   Return an owned typed copy, raising on a dtype mismatch.
 - `def string(self) -> StringColumn`

@@ -3,7 +3,7 @@ from dataframe.geo.wkb import _wkb_display
 from std.collections import Optional
 from std.memory import ArcPointer
 
-from .dtype import DataType
+from .dtype import DataType, is_wide
 from dataframe.storage.nested import _Box
 from dataframe.storage.string import StringColumn, escape_bytes
 from .series import Series
@@ -28,9 +28,9 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
     var _nested: Optional[ArcPointer[_Box[Series]]]
 
     def __init__[D: DType](out self, value: Scalar[D]):
-        """A numeric value, preserving integer precision including UInt64
-        and Int128, and floating-point precision."""
-        comptime if D == DType.int128:
+        """A numeric value, preserving integer precision including UInt64,
+        Int128 and UInt128, and floating-point precision."""
+        comptime if is_wide(D):
             # Keep the exact wide scalar in the existing text slot; the
             # ordinary integer slot intentionally remains Int64-sized.
             self = Self(DataType.of(D), True, 0, 0, False, String(value))
@@ -175,6 +175,11 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
                 var digit = Int128(bytes[i] - 48)
                 value = value * 10 - digit if negative else value * 10 + digit
             return rebind[Scalar[D]](value)
+        elif D == DType.uint128:
+            var value = UInt128(0)
+            for byte in self._string.as_bytes():
+                value = value * 10 + UInt128(byte - 48)
+            return rebind[Scalar[D]](value)
         elif D.is_floating_point():
             return self._float.cast[D]()
         else:
@@ -216,6 +221,9 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
     def int128(self) raises -> Int128:
         return self.numeric[DType.int128]()
 
+    def uint128(self) raises -> UInt128:
+        return self.numeric[DType.uint128]()
+
     def bool(self) raises -> Bool:
         self._check(DataType.BOOL)
         return self._bool
@@ -229,7 +237,7 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
             return False
         if not self._valid:
             return True
-        if self._dtype == DataType.of(DType.int128):
+        if self._dtype == DataType.INT128 or self._dtype == DataType.UINT128:
             return self._string == other._string
         if self._dtype.physical() == DataType.INT64 or self._dtype.is_integer():
             return self._int == other._int
@@ -289,7 +297,7 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
             except:
                 pass
             writer.write("}")
-        elif self._dtype == DataType.of(DType.int128):
+        elif self._dtype == DataType.INT128 or self._dtype == DataType.UINT128:
             writer.write(self._string)
         elif self._dtype == DataType.UINT64:
             writer.write(self._int.cast[DType.uint64]())

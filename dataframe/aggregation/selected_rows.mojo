@@ -48,7 +48,7 @@ from dataframe.expr import (
     is_pair_reduction,
     subtree,
 )
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.series import Series
 
 
@@ -79,12 +79,15 @@ def _supported(bound: BoundExpr, columns: List[Series]) -> Bool:
     ref source = columns[bound.sources[node.left]]
     if source.dtype().is_decimal() or source.dtype().is_categorical():
         return False
+    if source.dtype().bit_width() == 128:
+        # These loops fill 64-bit states; 128-bit integers keep wider ones.
+        return False
     if (
         node.op == MEDIAN or node.op == QUANTILE
     ) and source.dtype() == DataType.of(DType.uint64):
         # The batch route re-encodes UInt64 before taking positions.
         return False
-    comptime for t in range(len(NUMERIC_DTYPES)):
+    comptime for t in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[t]
         if source._data.isa[Column[Scalar[D]]]():
             return True
@@ -122,7 +125,7 @@ def reduce_indexed(
         return reducer.finish()
     ref source = columns[bound.sources[node.left]]
     if op == N_UNIQUE:
-        comptime for t in range(len(NUMERIC_DTYPES)):
+        comptime for t in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[t]
             if source._data.isa[Column[Scalar[D]]]():
                 return _distinct_counts[D](
@@ -134,7 +137,7 @@ def reduce_indexed(
                     node.integer != 0,
                 )
     if op == MEDIAN or op == QUANTILE:
-        comptime for t in range(len(NUMERIC_DTYPES)):
+        comptime for t in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[t]
             if source._data.isa[Column[Scalar[D]]]():
                 return quantile_output(
@@ -149,7 +152,7 @@ def reduce_indexed(
                     ),
                     source.dtype(),
                 )
-    comptime for t in range(len(NUMERIC_DTYPES)):
+    comptime for t in range(BELOW_UINT128):
         comptime D = NUMERIC_DTYPES[t]
         if source._data.isa[Column[Scalar[D]]]():
             comptime if D.is_floating_point():

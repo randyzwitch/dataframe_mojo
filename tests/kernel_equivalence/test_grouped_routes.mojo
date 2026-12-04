@@ -4,7 +4,7 @@ from std.math import isnan
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, DataType, Expr, Series, col
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import NUMERIC_DTYPES, is_wide
 from dataframe.binding import bind
 from dataframe.execution import (
     _ReduceInputs,
@@ -136,9 +136,9 @@ def native_intervals[D: DType]() raises:
 
 def test_grouped_native_sum_mean_all_ten_widths_chunk_intersections_empty_groups_and_wide_totals_match_scalar_states() raises:
     comptime for k in range(len(NUMERIC_DTYPES)):
-        # Int128 totals live in the 128-bit states, checked for overflow
-        # (tests/public_contracts/test_int128.mojo).
-        comptime if NUMERIC_DTYPES[k] != DType.int128:
+        # 128-bit totals live in the 128-bit states, checked for overflow
+        # (tests/public_contracts/test_int128.mojo, test_uint128.mojo).
+        comptime if not is_wide(NUMERIC_DTYPES[k]):
             native_intervals[NUMERIC_DTYPES[k]]()
 
 

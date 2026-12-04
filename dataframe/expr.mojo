@@ -2,7 +2,7 @@
 from std.collections import Dict, Optional
 from std.memory import bitcast
 from std.math import isnan, exp, log
-from .dtype import DataType
+from .dtype import DataType, is_wide
 from .value import AnyValue
 from .udf import (
     BATCH_ELEMENTWISE,
@@ -1002,9 +1002,13 @@ struct Node(Copyable):
 
 
 def literal_int128(node: Node) -> Int128:
-    """An integer literal's value: its `integer`, or for a 128-bit value
-    that low word with the signed high word in `text2`."""
+    """An integer literal's value: its `integer` (a UInt64 by its bits), or
+    for a 128-bit value that low word with the signed high word in `text2`.
+    A UInt128 above Int128's range wraps: its bits are the result's."""
     if node.text2.byte_length() == 0:
+        if len(node.dtypes) > 0 and node.dtypes[0]:
+            if node.dtypes[0].value() == DataType.UINT64:
+                return Int128(node.integer.cast[DType.uint64]())
         return Int128(node.integer)
     try:
         var high = Int64(atol(node.text2))
@@ -1479,6 +1483,10 @@ struct Expr(Copyable):
             if node.op == LIT_NULL:
                 continue
             if node.op != LIT_INT or node.text == UNTYPED:
+                only_integers = False
+                break
+            if node.text == "uint128":
+                # The list's values are Int128.
                 only_integers = False
                 break
             if kind and kind.value() != node.text:
@@ -3611,10 +3619,10 @@ def _numeric_lit[D: DType](value: Scalar[D]) -> Expr:
             ],
             "literal",
         )
-    elif D == DType.int128:
+    elif is_wide(D):
         # 128-bit values keep their low word in `integer` and their signed
         # high word in `text2`, as wide decimal literals do.
-        var wide = rebind[Int128](value)
+        var wide = value.cast[DType.int128]()
         return Expr(
             [
                 _node(
@@ -3675,6 +3683,10 @@ def lit(value: UInt64) -> Expr:
 
 
 def lit(value: Int128) -> Expr:
+    return _numeric_lit(value)
+
+
+def lit(value: UInt128) -> Expr:
     return _numeric_lit(value)
 
 

@@ -4024,9 +4024,10 @@ def choose(selected: List[Bool], then: Series, other: Series) raises -> Series:
 
 
 def _listed_integers(text: String) raises -> List[Int128]:
-    """The comma-separated decimal integers of an `is_in` list. Each fits
-    128 bits; a UInt64 value is listed by its Int64 bit pattern, which
-    converts back to the same bits."""
+    """The comma-separated decimal integers of an `is_in` list, all within
+    Int128; none for empty text."""
+    if text.byte_length() == 0:
+        return List[Int128]()
     var parts = text.split(",")
     var wanted = List[Int128](capacity=len(parts))
     for part in parts:

@@ -13,7 +13,7 @@ from dataframe.storage.allocation import huge_uninit
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
 from dataframe.storage.string import StringColumn
-from dataframe.dtype import NUMERIC_DTYPES
+from dataframe.dtype import NUMERIC_DTYPES, is_wide
 from dataframe.kernels.group_rows import (
     GroupRows,
     ROW_INDEX,
@@ -779,7 +779,7 @@ def _integer_key(keys: List[Series]) -> Bool:
     comptime for t in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[t]
         # Up to 64 bits: the tasks number keys by their 64-bit words.
-        comptime if not D.is_floating_point() and D != DType.int128:
+        comptime if not D.is_floating_point() and not is_wide(D):
             if keys[0]._data.isa[Column[Scalar[D]]]():
                 return True
     return False

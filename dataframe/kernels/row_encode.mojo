@@ -42,7 +42,7 @@ from std.memory import bitcast
 
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
-from dataframe.dtype import DataType, NUMERIC_DTYPES
+from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.series import Series
 from dataframe.storage.string import StringColumn
 from dataframe.text.bytes import _Bytes
@@ -58,11 +58,11 @@ comptime STRING_PREFIX_BYTES = 24
 def encodable(column: Series) -> Bool:
     """Whether this column has an order-preserving Int encoding.
 
-    Fixed-width dtypes always do. A string column does when every value
+    Fixed-width dtypes of up to 64 bits always do. A string column does when every value
     fits in `STRING_PREFIX_BYTES`, which is checked here rather than
     assumed -- the encoding is exact only within the prefix it stores.
     """
-    if column.dtype().is_decimal():
+    if column.dtype().is_decimal() or column.dtype().bit_width() == 128:
         return False
     if column.dtype().physical() != DataType.STRING:
         return True
@@ -219,7 +219,7 @@ def encode_sort_keys(
             chunks.append(high^)
             filled = True
 
-        comptime for t in range(len(NUMERIC_DTYPES)):
+        comptime for t in range(BELOW_UINT128):
             comptime D = NUMERIC_DTYPES[t]
             if not filled and column._data.isa[Column[Scalar[D]]]():
                 ref typed = column._data[Column[Scalar[D]]]

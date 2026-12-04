@@ -496,6 +496,8 @@ def range_key_type(left: DataType, right: DataType) -> Optional[DataType]:
     if left.is_integer() and right.is_integer():
         if left == DataType.UINT64 or right == DataType.UINT64:
             return None
+        if left.bit_width() == 128 or right.bit_width() == 128:
+            return None
         return DataType.INT64
     if left.is_float() and right.is_float():
         return DataType.FLOAT64

@@ -124,11 +124,19 @@ def add_total(
 ) raises -> Int128:
     """`total + value` for a 128-bit state of `dtype`: for a decimal an
     error when the sum leaves the precision whose bound `limit` is, for
-    Int128 an error when it leaves 128 bits. Decimal totals and values stay
+    Int128 or UInt128 (held by its bits) an error when it leaves 128 bits.
+    Decimal totals and values stay
     below 10^38, so a sum that wraps past 2^127 lands beyond the bound too
     and needs no overflow test of its own."""
     if dtype.is_decimal():
         return check_limit(total + value, limit, dtype)
+    if dtype == DataType.UINT128:
+        var unsigned = wide_add(
+            total.cast[DType.uint128](), value.cast[DType.uint128]()
+        )
+        if unsigned[1]:
+            raise Error("uint128 sum overflow")
+        return unsigned[0].cast[DType.int128]()
     var sum = wide_add(total, value)
     if sum[1]:
         raise Error("int128 sum overflow")

@@ -193,6 +193,7 @@ comptime _Buffers = Variant[
     _NumericBuffer[DType.float32],
     _NumericBuffer[DType.int128],
     _NumericBuffer[DType.float16],
+    _NumericBuffer[DType.uint128],
     _BoolBuffer,
     _Utf8Buffer[False],
     _Utf8Buffer[True],

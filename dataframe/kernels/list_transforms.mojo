@@ -159,6 +159,10 @@ def list_diff_inner(inner: DataType) raises -> DataType:
             return DataType.INT16
         if inner.bit_width() == 16:
             return DataType.INT32
+        if inner.bit_width() == 128:
+            raise Error(
+                "list.diff does not support uint128 elements; cast them first"
+            )
         return DataType.INT64
     return inner
 
@@ -198,7 +202,7 @@ def list_concat_inner(left: DataType, right: DataType) raises -> DataType:
         var unsigned = left if left.is_unsigned() else right
         if signed.bit_width() > unsigned.bit_width():
             return signed
-        if unsigned.bit_width() == 64:
+        if unsigned.bit_width() >= 64:
             return DataType.FLOAT64
         return (
             DataType.INT16 if unsigned.bit_width()
