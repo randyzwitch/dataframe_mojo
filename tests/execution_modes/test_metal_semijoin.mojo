@@ -76,8 +76,14 @@ def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() ra
             ]
         )
         # The narrow fixture's high value also equals 7.
-        var semi_rows: List[Int] = [1, 5, 6] if width else [0, 1, 5, 6, 7]
-        var anti_rows: List[Int] = [0, 2, 3, 4, 7] if width else [2, 3, 4]
+        var semi_rows: List[Int]
+        var anti_rows: List[Int]
+        comptime if width:
+            semi_rows = [1, 5, 6]
+            anti_rows = [0, 2, 3, 4, 7]
+        else:
+            semi_rows = [0, 1, 5, 6, 7]
+            anti_rows = [2, 3, 4]
         for anti in [False, True]:
             var expected = probe.take(anti_rows if anti else semi_rows)
             var mode = String("anti" if anti else "semi")
