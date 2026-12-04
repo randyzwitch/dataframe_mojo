@@ -175,3 +175,54 @@ def test_metal_topk_explicit_transfer_and_budget() raises:
     )
     with assert_raises(contains="memory budget before submission"):
         _ = query.collect(accelerator=MetalRuntime(memory_limit_bytes=1))
+
+
+# requires: metal
+def test_metal_stable_topk_retains_winners_across_workgroup_tiles() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var k = 129
+    # A single key allocation has 129 tiles of width 1024. Workgroup zero
+    # must merge its first 1024 rows with the final, partially filled tile.
+    var second = 128 * 1024
+    var n = second + k
+    var keys = List[Int32](length=n, fill=0)
+    var ids = List[Int32](capacity=n)
+    for row in range(n):
+        ids.append(Int32(row))
+    keys[37] = -4
+    keys[13 * 1024] = -4
+    for row in range(second, n):
+        keys[row] = -3
+    keys[second] = -5
+    keys[second + 1] = -4
+    keys[n - 1] = -5
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^)),
+            Series("rowid", Column[Int32](ids^)),
+        ]
+    )
+    var query = frame.lazy().sort(["k"], maintain_order=True).head(k)
+    var cpu = query.collect(engine="cpu")
+    var expected: List[Int32] = [
+        Int32(second), Int32(n - 1), 37, 13 * 1024, Int32(second + 1)
+    ]
+    for i in range(2, k - 3):
+        expected.append(Int32(second + i))
+    assert_equal(len(expected), k)
+    assert_equal(cpu.column("rowid").int32().to_list(), expected)
+    assert_true(query.collect(accelerator=runtime).equals(cpu))
+
+    var stats = ArcPointer(DeviceObservation())
+    var region = _bounded(frame, k, False, False, True)
+    region._plan._device_observation = stats
+    var direct = execute_topk(region, True)
+    assert_true(direct[0].equals(cpu))
+    assert_true(stats[].launches.load() > 0)
+    assert_equal(stats[].completed_launches.load(), stats[].launches.load())
+    assert_equal(stats[].download_bytes.load(), Int64(4 * k))
