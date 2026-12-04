@@ -27,6 +27,9 @@ def _part(start: Int, rows: Int) raises -> Series:
 def _assert_device(
     q: LazyFrame, expected: DataFrame, copied_bytes: Bool
 ) raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
     var plan = plan_row_rolling(q)
     assert_true(Bool(plan))
     comptime if METAL_TARGET:
@@ -49,6 +52,7 @@ def _assert_device(
                 assert_equal(stats[].launches.load(), Int64(0))
 
 
+# requires: metal
 def test_metal_row_rolling_tiles_owners_aliases_and_untouched_payload() raises:
     # More than 128^2 rows needs carries from two levels of prefix tiles.
     var n = 16413
@@ -93,6 +97,7 @@ def test_metal_row_rolling_tiles_owners_aliases_and_untouched_payload() raises:
     _assert_device(empty, empty.collect(engine="cpu"), False)
 
 
+# requires: metal
 def test_metal_row_rolling_integer_geometry_and_rejections() raises:
     var big = Int64(1) << 60
     var frame = DataFrame([Series("x", Column[Int64]([big, 1, -big]))])
@@ -145,6 +150,7 @@ def test_metal_row_rolling_integer_geometry_and_rejections() raises:
             )
 
 
+# requires: metal
 def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
     from dataframe_metal.row_rolling_plan import ROW_INTEGER_TYPES
 
@@ -246,6 +252,7 @@ def test_metal_row_rolling_rejects_repeating_storage_without_expansion() raises:
     assert_false(compact._bits[].repeat.value()[].is_filled())
 
 
+# requires: metal
 def test_metal_row_rolling_scan_projection_and_failure() raises:
     var f = DataFrame(
         [_part(0, 7), Series("hidden", Column[Int32]([9, 9, 9, 9, 9, 9, 9]))]
