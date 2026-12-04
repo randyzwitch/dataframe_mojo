@@ -111,6 +111,11 @@ def test_metal_row_tickets_restore_arbitrary_output_order_and_validate_bounds() 
             Series("s", Column[String](["a", "b", "c"])),
         ]
     )
+    var all_rows: List[UInt32] = [0, 1, 2]
+    var selected = gather_row_tickets(frame, all_rows, True)
+    assert_true(selected.equals(frame))
+    for name in frame.columns():
+        assert_true(selected.column(name)._same_view_as(frame.column(name)))
     var ranked: List[UInt32] = [2, 0, 1]
     assert_true(
         gather_row_tickets(frame, ranked, False).equals(frame.take([2, 0, 1]))

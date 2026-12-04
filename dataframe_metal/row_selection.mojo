@@ -18,6 +18,15 @@ def gather_row_tickets(
     """Gather in ticket order. Source-ordered tickets must be strictly increasing."""
     if not tickets:
         return frame.clear()
+    if ordered and len(tickets) == frame.height():
+        # A full, strictly ascending selection must be the identity. Validate
+        # it directly without building an output-sized second index buffer.
+        for i in range(len(tickets)):
+            if Int(tickets[i]) != i:
+                raise Error(
+                    "Metal output row ticket is outside its bounds or order"
+                )
+        return frame.copy()
     var indices = List[Int](capacity=len(tickets))
     var previous = -1
     for ticket in tickets:
@@ -37,8 +46,6 @@ def gather_row_tickets(
             else:
                 ranked.append(column.take(indices))
         return DataFrame(ranked^, height=len(tickets))
-    if len(indices) == frame.height():
-        return frame.copy()
     var columns = take_sorted_chunked(
         frame._columns, indices^, configured_workers()
     )
