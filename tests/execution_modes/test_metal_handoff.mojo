@@ -1934,7 +1934,7 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
                     measured[1].item(r, "device_status").string(),
                     "cpu_fallback",
                 )
-                assert_equal(launches, 0 if budget == 1 else 2)
+                assert_equal(launches, Int64(0 if budget == 1 else 2))
         assert_equal(reports, 1)
         # Completed work discarded by a limit must not prime the calibration.
         var saved = _snapshot(path, profile, key, "", fixture[0].height())

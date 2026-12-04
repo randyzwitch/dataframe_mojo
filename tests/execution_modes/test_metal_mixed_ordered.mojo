@@ -111,7 +111,8 @@ def test_metal_mixed_ordered_filtered_nullable_tuple_and_global() raises:
     for mapped in [False, True]:
         assert_true(execute_timed(q, zero_copy=mapped)[0].equals(expected))
         var global_query = base.select_exprs(outputs)
-        var result = execute_timed(global_query, zero_copy=mapped)[0]
+        var execution = execute_timed(global_query, zero_copy=mapped)
+        ref result = execution[0]
         assert_true(result.equals(global_query.collect(engine="cpu")))
         assert_equal(result.column("rank").uint32().value(0), UInt32(4))
         assert_equal(result.column("valid_rank").uint32().value(0), UInt32(3))
@@ -202,7 +203,8 @@ def test_metal_mixed_ordered_compact_slots_and_wide_integer_cancellation() raise
         col("v").first().alias("first"),
     ]
     var query = frame.lazy().group_by("k").agg(outputs)
-    var result = execute_ordered(query)[0]
+    var execution = execute_ordered(query)
+    ref result = execution[0]
     assert_true(result.equals(query.collect(engine="cpu")))
     assert_equal(result.height(), 4096)
     for g in [0, 37, 4095]:
@@ -268,7 +270,8 @@ def test_segmented_mixed_wide_tuple_float64_rank_and_shared_numeric_state() rais
         var cpu = query.collect(engine="cpu")
         var obs = ArcPointer(DeviceObservation())
         query._plan._device_observation = obs
-        var gpu = execute_ordered(query)[0]
+        var execution = execute_ordered(query)
+        ref gpu = execution[0]
         assert_true(gpu.equals(cpu))
         assert_equal(gpu.height(), 24 if grouped else 1)
         assert_equal(
@@ -381,7 +384,8 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
         col("v").first().alias("first"),
     ]
     var q = frame.lazy().group_by("k").agg(outputs)
-    var result = execute_ordered(q)[0]
+    var execution = execute_ordered(q)
+    ref result = execution[0]
     assert_true(result.equals(q.collect(engine="cpu")))
     assert_equal(result.height(), n - 4096 + 1)
     assert_equal(result.item(0, "total").int32(), Int32(8192))

@@ -200,7 +200,7 @@ def test_metal_dictionary_ordered_distinct_native_values_and_string_rejections()
             [v.first().alias("a"), v.arg_max().alias("b")]
         )
         var distinct = grouped.agg([v.n_unique().alias("d")])
-        for query in [ordered, distinct]:
+        for query in [ordered^, distinct^]:
             _verify(query, query.collect(engine="cpu"))
     for value in [col("k").first(), col("k").arg_min(), col("k").n_unique()]:
         assert_false(
@@ -286,7 +286,7 @@ def test_dictionary_local_window_map_bounds_and_shared_values() raises:
                 meta[table + 3],
                 maps[k][].descriptors[maps[k][].span(starts[i])],
             )
-        packed.extend(meta)
+        packed.extend(meta^)
     append_window_values(packed, maps)
     assert_equal(len(packed), layout[1])
     for i in range(4):
@@ -386,7 +386,7 @@ def test_metal_dictionary_retained_windows_public_group_terminal() raises:
         ]
     )
     _verify(mixed, expected)
-    for query in [ordered, distinct, mixed]:
+    for query in [ordered^, distinct^, mixed^]:
         var selected_plan = plan_dictionary_selection(query)
         assert_true(
             ":retained_dictionary_windows:v1"

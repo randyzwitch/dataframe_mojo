@@ -1216,13 +1216,13 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
     from dataframe import DataType, col
     from tests.support.metal_outcomes import require_metal
 
-    comptime SIGN = UInt64(1) << (width - 1)
+    comptime SIGN = UInt64(1) << UInt64(width - 1)
     comptime INF = UInt64(
         0x7C00 if width
         == 16 else 0x7F80_0000 if width
         == 32 else 0x7FF0_0000_0000_0000
     )
-    comptime QUIET = UInt64(1) << (
+    comptime QUIET = UInt64(1) << UInt64(
         9 if width == 16 else 22 if width == 32 else 51
     )
     var bits = List[UInt64](
@@ -1242,7 +1242,7 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
         ]
     )
     var first = List[Int]([0, 2, 4, 5, 6, 7, 8, 10])
-    var counts = List[Int64]([2, 2, 1, 1, 1, 1, 2, 2])
+    var counts: List[Int64] = [2, 2, 1, 1, 1, 1, 2, 2]
     for chunk_count in [1, 2]:
         var parts = List[Series]()
         for part in range(chunk_count):
@@ -1274,7 +1274,7 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
         var cpu = query.collect(engine="cpu")
         var observed = query.profile(accelerator=require_metal())
         _check_wide_key_profile(observed[1])
-        for table in [cpu, observed[0]]:
+        for table in [cpu^, observed[0].copy()]:
             assert_equal(
                 table.columns(), List[String](["key", "rows", "valid"])
             )
@@ -1406,8 +1406,8 @@ def test_metal_tuple_key_bool_value_and_validity_offsets_are_independent() raise
     # Six rows read Boolean values starting at bit 5 and validity at bit 2.
     # Rows 0/1 are true; 2/3 are both null with contradictory payloads;
     # 4/5 are false/true, and the last value crosses a byte boundary.
-    var values = List[UInt8]([0b11100000, 0b00000100])
-    var bits = List[UInt8]([0b11001100])
+    var values: List[UInt8] = [0b11100000, 0b00000100]
+    var bits: List[UInt8] = [0b11001100]
     var words = List[UInt64](length=16, fill=0)
     words[11] = 1
     words[12] = tuple_descriptor(DataType.BOOL, 3, True, 2, 5, 6)
