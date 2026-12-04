@@ -1,7 +1,7 @@
 """Recognize row-preserving projections after a standalone numeric filter."""
 from std.memory import bitcast
 from std.random.philox import Random
-from dataframe import DataFrame, LazyFrame, Series
+from dataframe import DataFrame, LazyFrame
 from dataframe.expr import COL, LIT_BOOL
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
 from .predicate_program import (
@@ -34,7 +34,7 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     if end < 2 or (project and root.left != terminal - 1):
         return None
     ref frame = plan._frames[plan._nodes[0].source_slot()]
-    if frame.height() > Int(UInt32.max):
+    if frame.height() >= Int(Int32.max):
         return None
     var clauses = List[PredicateClause]()
     var code = List[Int]()

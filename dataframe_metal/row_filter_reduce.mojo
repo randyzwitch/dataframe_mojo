@@ -19,6 +19,34 @@ from .row_selection import compact_row_flags, gather_row_tickets
 from .value_program_metadata import predicate_words, write_predicate
 
 
+def _predicate_window_fits(
+    rows: Int,
+    tag: Int,
+    nullable: Bool,
+    bit_offset: Int,
+    value_bit_offset: Int,
+    value_bytes: Int,
+    validity_bytes: Int,
+) -> Bool:
+    """Check the two pointer extents and the UInt32 bit address in _valid."""
+    if rows <= 0 or rows >= Int(Int32.max) or tag < 0 or tag > 3:
+        return False
+    if bit_offset < 0 or bit_offset > Int(UInt32.max) - (rows - 1):
+        return False
+    if (not nullable and bit_offset != 0) or (
+        nullable and validity_bytes < (bit_offset + rows + 7) // 8
+    ):
+        return False
+    if tag == 3:
+        return (
+            0 <= value_bit_offset <= 7
+            and value_bytes >= (value_bit_offset + rows + 7) // 8
+        )
+    return value_bit_offset == 0 and value_bytes >= rows * (
+        8 if tag == 1 else 4
+    )
+
+
 def _select_tickets(
     ctx: DeviceContext,
     scope: Scope,
@@ -36,6 +64,20 @@ def _select_tickets(
     var base = 0
     for segment in segments:
         var length = segment[0].rows if segment else rows
+        # Both operands of each column comparison are in this bound window.
+        for view in segment:
+            if view.rows != length or not _predicate_window_fits(
+                length,
+                view.tag,
+                view.nullable,
+                view.bit_offset,
+                view.value_bit_offset,
+                len(view.values),
+                len(view.bits),
+            ):
+                raise Error(
+                    "Metal unsupported [handoff]: predicate window exceeds its native descriptor"
+                )
         var meta = List[UInt64](length=width, fill=0)
         meta[0] = UInt64(length)
         meta[1] = UInt64(base)

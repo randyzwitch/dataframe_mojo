@@ -63,6 +63,27 @@ def test_metal_row_filter_admission_and_result_work() raises:
     assert_false(Bool(plan_row_filter(first.lazy().filter(col("s").is_null()))))
 
 
+def test_metal_row_filter_bounds_window_metadata_without_large_buffers() raises:
+    from dataframe_metal.row_filter_reduce import _predicate_window_fits
+
+    # Zero-column frames can express the row limit without allocating values.
+    var limit = Int(Int32.max)
+    var below = DataFrame(List[Series](), height=limit - 1)
+    var full = DataFrame(List[Series](), height=limit)
+    assert_true(Bool(plan_row_filter(below.lazy().filter(lit(True)))))
+    assert_false(Bool(plan_row_filter(full.lazy().filter(lit(True)))))
+    # A second row at (max - 1) is valid. Starting one bit later wraps _valid.
+    var last = Int(UInt32.max)
+    var bytes = (last + 1) // 8
+    assert_true(_predicate_window_fits(2, 1, True, last - 1, 0, 16, bytes))
+    assert_false(_predicate_window_fits(2, 1, True, last, 0, 16, bytes))
+    assert_false(_predicate_window_fits(2, 1, True, last - 1, 0, 16, bytes - 1))
+    assert_false(_predicate_window_fits(2, 1, True, 0, 0, 15, 1))
+    assert_true(_predicate_window_fits(2, 3, False, 0, 7, 2, 0))
+    assert_false(_predicate_window_fits(2, 3, False, 0, 7, 1, 0))
+    assert_false(_predicate_window_fits(2, 3, False, 0, 8, 2, 0))
+
+
 def test_metal_gather_layout_does_not_expand_repeating_string_views() raises:
     from dataframe.storage.string import StringColumn
     from dataframe_metal.row_selection_layout import gather_layout
