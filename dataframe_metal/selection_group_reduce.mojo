@@ -64,7 +64,7 @@ def grouped_selection_inputs_supported(
             continue
         for c in columns:
             ref series = batch.columns[c]
-            if series.is_chunked():
+            if series.is_chunked() or series._residence():
                 return False
             if series.dtype() == DataType.INT32:
                 if not _supported_owner[DType.int32](series):
@@ -214,8 +214,13 @@ def _append_keys[
             index = Int(batch.rows[map][index])
         index += batch.starts[column]
         var source = batch.columns[column].numeric[D]()
-        var present = source.is_valid(index)
-        values.append(source._get(index) if present else Scalar[D](0))
+        var present: Bool
+        if source.is_constant():
+            present = source.constant_valid()
+            values.append(source.constant_value() if present else Scalar[D](0))
+        else:
+            present = source.is_valid(index)
+            values.append(source._get(index) if present else Scalar[D](0))
         valid.append(present)
     columns.append(
         Series(
@@ -327,6 +332,8 @@ def execute_selection_group(
                         )
                     )
         var metadata = _metadata(plan, windows, views)
+        if len(metadata) >= Int(UInt32.max):
+            raise data_fault("Metal retained grouping has too many dispatches")
         var selection = ctx.enqueue_create_buffer[DType.uint32](
             max(1, len(maps))
         )
@@ -472,5 +479,8 @@ def execute_selection_group(
                 plan, batches, windows, host_first, states
             )
             scope.mark_success()
+            # Keep wrapped sources and their accounting alive until after the
+            # final drain and result reconstruction (also true on retry).
+            _ = (sources^, views^, reservations^, input_budget^, scratch^)
             return result^
         raise Error("Metal retained grouping retry did not complete")

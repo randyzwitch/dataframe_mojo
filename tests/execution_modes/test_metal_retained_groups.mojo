@@ -86,7 +86,15 @@ def test_retained_group_uses_independent_duplicate_maps_and_first_rows() raises:
     assert_true(obs[].completed_launches.load() > 0)
     var empty = SelectionBatches(frame)
     empty.ready = True
+    var empty_obs = ArcPointer(DeviceObservation())
+    empty_obs[].begin()
+    region._plan._device_observation = empty_obs
     var zero = selection_execute(region._plan, empty).take()
+    empty_obs[].complete()
+    assert_equal(empty_obs[].result_device, "host")
+    assert_equal(empty_obs[].status, "no_device_work")
+    assert_equal(empty_obs[].launches.load(), 0)
+    assert_equal(empty_obs[].completed_launches.load(), 0)
     assert_true(
         zero.equals(
             frame.clear().group_by(names, maintain_order=True).agg(_outputs())
@@ -171,3 +179,42 @@ def test_retained_group_retry_keeps_all_logical_groups() raises:
         assert_equal(actual.item(row, "k").int32(), Int32(N - 1 - row))
         assert_equal(actual.item(row, "total").int64(), Int64(2))
         assert_equal(actual.item(row, "present").int64(), Int64(1))
+
+
+# requires: metal
+def test_retained_group_constant_keys_do_not_expand_storage() raises:
+    _ = require_metal()
+    var length = Int(Int32.max) + 10
+    var key = Column[Int32]._repeated(17, length, True)
+    var other = Column[Int64]._repeated(0, length, False)
+    var value = Column[Int64]._repeated(5, length, True)
+    var frame = DataFrame(
+        [
+            Series("k", key.copy()),
+            Series("j", other.copy()),
+            Series("v", value^),
+        ]
+    )
+    var batch = SelectionBatch()
+    batch.columns = frame._columns.copy()
+    batch.starts = [1, 1, 1]
+    batch.lists = [0, 0, 0]
+    batch.rows.append([UInt32(0), UInt32(Int32.max), UInt32(2)])
+    batch.count = 3
+    var batches = SelectionBatches(frame)
+    batches.append(batch^)
+    batches.ready = True
+    var query = (
+        batches.schema.lazy()
+        .group_by(["k", "j"], maintain_order=True)
+        .agg([col("v").sum().alias("total"), col("v").count().alias("present")])
+    )
+    var actual = selection_execute(query._plan, batches).take()
+    assert_equal(actual.height(), 1)
+    assert_equal(actual.item(0, "k").int32(), Int32(17))
+    assert_true(actual.item(0, "j").is_null())
+    assert_equal(actual.item(0, "total").int64(), Int64(15))
+    assert_equal(actual.item(0, "present").int64(), Int64(3))
+    assert_true(not key._data[].repeat.value()[].is_filled())
+    assert_true(not other._data[].repeat.value()[].is_filled())
+    assert_true(not other._bits[].repeat.value()[].is_filled())
