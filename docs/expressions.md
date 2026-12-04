@@ -60,8 +60,8 @@ like. `min`, `max`, `cum_min`, `cum_max`, `sort`, `top_k`, `bottom_k`,
 comparison takes a label, a String expression or the same enum; a label outside
 the categories, or another enum, raises. Any other operation reads an enum as
 its labels, like any categorical. `cat().physical()` gives the codes, which
-follow the declared order. `pivot` and expressions over list elements
-(`list().eval`) do not order enum values yet.
+follow the declared order. So do `min` and `max` in `pivot`, `list().min()`,
+`list().max()` and expressions over list elements (`list().eval`).
 `cat()` also has `len_bytes`, `len_chars`, `starts_with`, `ends_with` and
 `slice`, which read the labels as the `str()` operations do.
 
@@ -1124,7 +1124,8 @@ null when out of range; `first()` and `last()` are `get(0)` and `get(-1)`;
 type; `join(separator)` joins a string list, skipping null elements; `sum`,
 `min`, `max` and `mean` reduce numeric lists (`sum` widens 8- and 16-bit
 integers to Int64, `mean` is Float64, and an empty or all-null list gives
-null except for `sum`, which gives 0). A null list gives a null result.
+null except for `sum`, which gives 0). `min` and `max` also reduce lists of
+strings and enums. A null list gives a null result.
 
 `DataType.array(inner, width)` is a list whose every valid row holds exactly
 `width` elements (`array[int64, 3]`, shown as `array[i64, 3]`); a null row is

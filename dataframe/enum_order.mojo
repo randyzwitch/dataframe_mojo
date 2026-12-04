@@ -47,8 +47,12 @@ from dataframe.expr import (
     HORIZONTAL_ARGS,
     H_MAX,
     H_MIN,
+    IMPLODE,
     LAST,
     LE,
+    LIST_GET,
+    LIST_MAX,
+    LIST_MIN,
     LIT_NULL,
     LIT_STRING,
     LT,
@@ -93,6 +97,10 @@ def _has_sort_key(op: Int) -> Bool:
     )
 
 
+def _list_extreme(op: Int) -> Bool:
+    return op == LIST_MIN or op == LIST_MAX
+
+
 def _horizontal_extreme(node: Node) -> Bool:
     return (node.op == HORIZONTAL or node.op == HORIZONTAL_ARGS) and (
         node.integer == H_MIN or node.integer == H_MAX
@@ -121,6 +129,7 @@ def orders_values(expr: Expr) -> Bool:
             or _ranks_input(node.op)
             or _has_sort_key(node.op)
             or _picks_by_order(node)
+            or _list_extreme(node.op)
         ):
             return True
     return False
@@ -199,7 +208,18 @@ struct _Rewrite:
         self.reads_enum = False
         self.out = List[Node]()
         for i in range(len(expr._nodes)):
-            ref node = expr._nodes[i]
+            var node = expr._nodes[i].copy()
+            if (
+                _list_extreme(node.op)
+                and expr._nodes[node.left].op == IMPLODE
+                and self.enums[expr._nodes[node.left].left]
+            ):
+                # The extreme of an imploded enum is that of its values.
+                node = _node(
+                    MIN if node.op == LIST_MIN else MAX,
+                    expr._nodes[node.left].left,
+                )
+                self.expr._nodes[i] = node.copy()
             var found = Optional[DataType]()
             var literal = node.op == LIT_STRING or node.op == LIT_NULL
             var ordered = False
@@ -208,6 +228,16 @@ struct _Rewrite:
                     if column.name() == node.text:
                         if column.dtype().is_enum():
                             found = column.dtype()
+                        break
+            elif (
+                _list_extreme(node.op) or node.op == LIST_GET
+            ) and expr._nodes[node.left].op == COL:
+                # An element of a list column of enums.
+                for column in columns:
+                    if column.name() == expr._nodes[node.left].text:
+                        if column.dtype().is_list():
+                            if column.dtype().inner().is_enum():
+                                found = column.dtype().inner()
                         break
             elif node.op == CAST or node.op == CAT_LABELS or is_udf(node.op):
                 if len(node.dtypes) > 0 and node.dtypes[0]:

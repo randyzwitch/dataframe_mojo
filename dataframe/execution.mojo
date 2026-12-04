@@ -735,7 +735,8 @@ def _eval[
             return list_set(operands, bound.dtypes[index], node.op)
         return list_concat(operands, bound.dtypes[index])
     if node.op == LIST_EVAL:
-        return list_eval(left, node, bound.dtypes[index])
+        var value = list_eval(left, node, bound.dtypes[index])
+        return decode(value) if value.dtype().is_categorical() else value^
     if node.op == LIST_COUNT_MATCHES or node.op == LIST_HAS:
         var item = _eval[width](
             bound,

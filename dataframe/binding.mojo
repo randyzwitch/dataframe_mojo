@@ -272,6 +272,9 @@ from .expr import (
     VECTOR_FOLD,
     EXPR_EXPLODE,
     LIST_EVAL_AGG,
+    LIST_MAX,
+    LIST_MIN,
+    encode_nodes,
     LIST_EVAL_FILTER,
     ELEMENT,
     decode_nodes,
@@ -1896,6 +1899,8 @@ def _bind(
     var shapes = List[Int]()
     var aggregated = List[Bool]()
     var sources = List[Int]()
+    from dataframe.enum_order import order_enums
+
     var regexes = Dict[Int, Regex]()
     var casts = List[_Cast]()
     # Nodes that read an enum column. Inside an expression an enum, like any
@@ -2750,9 +2755,14 @@ def _bind(
                         names, List[DataType](length=len(names), fill=inner)
                     )
                 elif node.op == LIST_EVAL:
+                    var elements: List[Series] = [
+                        Series.full_null(ELEMENT, inner, 0)
+                    ]
                     var body = bind(
-                        Expr(decode_nodes(node.text), ELEMENT),
-                        [Series.full_null(ELEMENT, inner, 0)],
+                        order_enums(
+                            Expr(decode_nodes(node.text), ELEMENT), elements
+                        ),
+                        elements,
                     )
                     var root = len(body.dtypes) - 1
                     var result = body.dtypes[root]
@@ -2955,6 +2965,18 @@ def _bind(
                             + input.name()
                         )
                     dtype = DataType.FLOAT64
+                elif (node.op == LIST_MIN or node.op == LIST_MAX) and (
+                    inner == DataType.STRING or inner.is_enum()
+                ):
+                    # The element extreme, as an aggregation of each list.
+                    var extreme: List[Node] = [
+                        _node(COL, text=ELEMENT),
+                        _node(MIN if node.op == LIST_MIN else MAX, 0),
+                    ]
+                    nodes[i].op = LIST_EVAL
+                    nodes[i].text = encode_nodes(extreme)
+                    nodes[i].integer = LIST_EVAL_AGG
+                    dtype = inner
                 else:
                     if not inner.is_numeric():
                         raise Error(
