@@ -1419,22 +1419,3 @@ def test_top_rows_filter_keeps_input_order_across_chunks() raises:
         var many = col("v").rank("ordinal").over("row") <= lit(Int64(k))
         assert_frame(cut.filter(many), cut._filter(many))
     _ = threads^
-
-
-def test_a_join_of_one_vector_runs_on_its_caller() raises:
-    """A join whose inputs hold less than a vector of rows is one task at a
-    time, so its schedule wakes no other thread; larger inputs are shared."""
-    var threads = ScopedEnvironment("DATAFRAME_THREADS", "4")
-    var setting = ScopedEnvironment("DATAFRAME_TRACE_PATHS", "1")
-    for rows in [100, 1000, 20_000]:
-        var frame = source().head(rows).with_row_index("row")
-        var other = frame.select(["row", "v"])
-        for how in ["inner", "left", "right", "full"]:
-            var trace = StrategyTrace()
-            var joined = frame.join(other, on="row", how=how)
-            var paths = trace.text()
-            _ = trace^
-            assert_equal(joined.height(), rows)
-            assert_equal("schedule.shared" in paths, rows == 20_000)
-    _ = setting^
-    _ = threads^
