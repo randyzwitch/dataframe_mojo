@@ -88,3 +88,61 @@ def test_rolling_counts_by_duration_match_a_scan_of_the_times() raises:
                             Int64(count),
                             closed + " " + name + " row " + String(row),
                         )
+
+
+def test_rolling_windows_over_row_ranges_match_a_sweep() raises:
+    """Sorted times in partitions of many sizes, with repeats, even steps
+    and long gaps, over more rows than one task takes."""
+    var n = 60_000
+    var times = List[Int64](capacity=n)
+    var parts = List[Int64](capacity=n)
+    var starts = List[Int]()
+    var state = UInt64(5)
+    var t = Int64(0)
+    var part = Int64(-1)
+    var left = 0
+    for row in range(n):
+        state = state * 6364136223846793005 + 1442695040888963407
+        var draw = Int(state >> 33)
+        if left == 0:
+            part += 1
+            starts.append(row)
+            t = Int64(draw % 1000)
+            left = 1 + draw % (3 if part % 2 == 0 else 30_000)
+        left -= 1
+        var kind = draw % 10
+        t += Int64(0 if kind < 3 else (1 if kind < 8 else draw % 400))
+        times.append(t)
+        parts.append(part)
+    starts.append(n)
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](times.copy())).cast(
+                DataType.datetime("us")
+            ),
+            Series("p", Column[Int64](parts^)),
+            Series("one", Column[Int64](List[Int64](length=n, fill=1))),
+        ]
+    )
+    var closeds: List[String] = ["right", "left", "both", "none"]
+    for closed in closeds:
+        var exprs: List[Expr] = [
+            col("one")
+            .rolling_sum_by("t", "90us", closed, 0)
+            .over("p")
+            .alias("w")
+        ]
+        var counts = frame.select_exprs(exprs).column("w").rechunk().int64()
+        var after = 1 if closed == "right" or closed == "none" else 0
+        var until = 1 if closed == "right" or closed == "both" else 0
+        for p in range(len(starts) - 1):
+            var lo = starts[p]
+            var hi = starts[p]
+            for row in range(starts[p], starts[p + 1]):
+                while times[lo] < times[row] - 90 + Int64(after):
+                    lo += 1
+                while hi < starts[p + 1] and times[hi] < times[row] + Int64(
+                    until
+                ):
+                    hi += 1
+                assert_equal(counts.value(row).value(), Int64(hi - lo), closed)

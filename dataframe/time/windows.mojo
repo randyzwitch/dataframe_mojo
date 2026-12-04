@@ -1,7 +1,9 @@
 """Calendar-aware bounds shared by rolling expressions and time grouping."""
 from std.collections import Optional
+from std.memory import ArcPointer, Pointer
 from dataframe.storage.column import Column
 from dataframe.dtype import DataType
+from dataframe.parallel import Job, partitions, run_jobs, worker_count
 from dataframe.series import Series
 from dataframe.time.temporal import (
     parse_interval,
@@ -11,6 +13,7 @@ from dataframe.time.temporal import (
 )
 from dataframe.kernels.temporal import Offset, _offset, _offset_in, _truncate
 from dataframe.time.timezone import TimeZone
+from dataframe.vector.types import STANDARD_VECTOR_SIZE
 
 
 @fieldwise_init
@@ -240,66 +243,235 @@ def rolling_bounds(
     return (lower^, upper^)
 
 
+@always_inline
+def _first_not_before(
+    times: Pointer[Int64, MutAnyOrigin],
+    start: Int,
+    end: Int,
+    keys: Pointer[Int64, MutAnyOrigin],
+    count: Int,
+    into: Pointer[Int, MutAnyOrigin],
+) -> Int:
+    """For each of `count` ascending keys, the first position in [start,
+    end) whose time is not before it (`end` for none), and the last of
+    those positions. Each step either passes a time or answers a key, by
+    arithmetic on one comparison: how many times lie between two keys does
+    not decide a branch, so uneven gaps cost what even ones do."""
+    var at = start
+    var k = 0
+    while k < count and at < end:
+        into[unsafe_offset=k] = at
+        var before = Int(times[unsafe_offset=at] < keys[unsafe_offset=k])
+        at += before
+        k += 1 - before
+    for rest in range(k, count):
+        into[unsafe_offset=rest] = end
+    return at
+
+
+def _position(
+    times: Pointer[Int64, MutAnyOrigin], start: Int, end: Int, key: Int64
+) -> Int:
+    """The first position in [start, end) whose time is not before `key`."""
+    var lo = start
+    var hi = end
+    while lo < hi:
+        var mid = lo + (hi - lo) // 2
+        if times[unsafe_offset=mid] < key:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+struct _BoundsJob(Job):
+    """The windows of rows [first, last) (`sorted_range_bounds`), or, with
+    no output yet, whether their times ascend within each partition."""
+
+    var index: Series
+    var starts: ArcPointer[List[Int]]
+    var period: String
+    # What an open start adds to a window's start, and a closed end to its
+    # end: times are integers, so either is a strict comparison with the
+    # next integer, one test a step.
+    var open_start: Int64
+    var closed_end: Int64
+    var first: Int
+    var last: Int
+    var ascending: Bool
+    # Addresses of the rows' bounds; 0 for the check.
+    var begins: Int
+    var ends: Int
+
+    def __init__(
+        out self,
+        index: Series,
+        starts: ArcPointer[List[Int]],
+        period: String,
+        open_start: Int64,
+        closed_end: Int64,
+        first: Int,
+        last: Int,
+    ):
+        self.index = index.copy()
+        self.starts = starts.copy()
+        self.period = period
+        self.open_start = open_start
+        self.closed_end = closed_end
+        self.first = first
+        self.last = last
+        self.ascending = True
+        self.begins = 0
+        self.ends = 0
+
+    def run(mut self) raises:
+        ref starts = self.starts[]
+        # The partition of the first row: the last that starts by it.
+        var p = 0
+        var after = len(starts) - 1
+        while after - p > 1:
+            var mid = p + (after - p) // 2
+            if starts[mid] <= self.first:
+                p = mid
+            else:
+                after = mid
+        var dtype = self.index.dtype()
+        # A naive index shifts by an interval parsed once; one in a time
+        # zone shifts in local time, row by row.
+        var naive = not (dtype.is_datetime() and dtype.time_zone() != "")
+        var offset = negate_period(self.period)
+        var shift = _Shift(dtype, offset) if naive else _Shift.unused(dtype)
+        var zone = zone_of(dtype)
+        var keys = List[Int64]()
+        if self.begins != 0:
+            keys.resize(min(STANDARD_VECTOR_SIZE, self.last - self.first), 0)
+        var row = self.first
+        while row < self.last:
+            var end = starts[p + 1]
+            var stop = min(end, self.last)
+            if row < stop:
+                if self.begins == 0:
+                    self._check(starts[p], row, stop)
+                    if not self.ascending:
+                        return
+                else:
+                    self._sweep(
+                        starts[p],
+                        end,
+                        row,
+                        stop,
+                        shift,
+                        naive,
+                        offset,
+                        zone,
+                        keys,
+                    )
+            row = max(row, stop)
+            p += 1
+
+    def _check(mut self, start: Int, first: Int, last: Int):
+        var times = self.index._data[Column[Int64]]._ptr()
+        for row in range(max(first, start + 1), last):
+            if times[unsafe_offset=row] < times[unsafe_offset=row - 1]:
+                self.ascending = False
+                return
+
+    def _sweep(
+        self,
+        start: Int,
+        end: Int,
+        first: Int,
+        last: Int,
+        mut shift: _Shift,
+        naive: Bool,
+        offset: String,
+        zone: TimeZone,
+        mut keys: List[Int64],
+    ) raises:
+        """The windows of rows [first, last) of the partition [start, end).
+        Shifting a time never reverses the order of the rows, so both
+        bounds only move forward."""
+        ref values = self.index._data[Column[Int64]]
+        var times = values._ptr()
+        var dtype = self.index.dtype()
+        var begins = Pointer[Int, MutAnyOrigin](unsafe_from_address=self.begins)
+        var ends = Pointer[Int, MutAnyOrigin](unsafe_from_address=self.ends)
+        var key = keys.unsafe_ptr()
+        var lower = -1
+        var upper = -1
+        var at = first
+        while at < last:
+            var count = min(STANDARD_VECTOR_SIZE, last - at)
+            for k in range(count):
+                var time = times[unsafe_offset=at + k]
+                key[unsafe_offset=k] = self.open_start + (
+                    shift.apply(time) if naive else shift_time(
+                        time, dtype, offset, zone
+                    )
+                )
+            if lower < 0:
+                lower = _position(times, start, end, key[])
+            lower = _first_not_before(
+                times, lower, end, key, count, begins.unsafe_offset(at)
+            )
+            for k in range(count):
+                key[unsafe_offset=k] = (
+                    times[unsafe_offset=at + k] + self.closed_end
+                )
+            if upper < 0:
+                upper = _position(times, start, end, key[])
+            upper = _first_not_before(
+                times, upper, end, key, count, ends.unsafe_offset(at)
+            )
+            for k in range(at, at + count):
+                ends[unsafe_offset=k] = max(
+                    ends[unsafe_offset=k], begins[unsafe_offset=k]
+                )
+            at += count
+
+
 def sorted_range_bounds(
-    index: Series,
-    starts: List[Int],
-    period: String,
-    offset: String,
-    closed: String,
+    index: Series, starts: List[Int], period: String, closed: String
 ) raises -> Optional[Tuple[List[Int], List[Int]]]:
-    """Each row's window as [begin, end) row positions when the partitions
-    are the row ranges at `starts` and each range's times already ascend
-    without nulls: the rows are then used where they are, with no layout
-    into time order and back. None otherwise (the caller lays the rows out
-    and uses `rolling_bounds`)."""
+    """Each row's window (the `period` before its time) as [begin, end) row
+    positions when the partitions are the row ranges at `starts` and each
+    range's times already ascend without nulls: the rows are then used where
+    they are, with no layout into time order and back. None otherwise (the
+    caller lays the rows out and uses `rolling_bounds`)."""
     if not (index.dtype().is_date() or index.dtype().is_datetime()):
         return None
-    ref values = index._data[Column[Int64]]
-    if values.null_count() > 0:
+    if index._data[Column[Int64]].null_count() > 0:
         return None
-    var times = values._ptr()
-    for p in range(len(starts) - 1):
-        for k in range(starts[p] + 1, starts[p + 1]):
-            if times[unsafe_offset=k] < times[unsafe_offset=k - 1]:
-                return None
     positive_period(period)
-    _ = parse_interval(offset)
     var sides = closed_sides(closed)
     var n = len(index)
+    # In a time zone, rows either side of a clock change can shift out of
+    # order; the sweep keeps the furthest bound so far, so it starts once.
+    var zoned = index.dtype().is_datetime() and index.dtype().time_zone() != ""
+    var workers = 1 if zoned else worker_count(n)
+    var rows = partitions(n, workers, 1)
+    var shared = ArcPointer(starts.copy())
+    var jobs = List[_BoundsJob](capacity=workers)
+    for w in range(workers):
+        jobs.append(
+            _BoundsJob(
+                index,
+                shared,
+                period,
+                Int64(0 if sides[0] else 1),
+                Int64(1 if sides[1] else 0),
+                rows[w],
+                rows[w + 1],
+            )
+        )
+    run_jobs(jobs)
+    for w in range(workers):
+        if not jobs[w].ascending:
+            return None
     var begins = List[Int](unsafe_uninit_length=n)
     var ends = List[Int](unsafe_uninit_length=n)
-    var dtype = index.dtype()
-    var zone = zone_of(dtype)
-    var default_offset = offset == negate_period(period)
-    var naive = not (dtype.is_datetime() and dtype.time_zone() != "") and n > 0
-    var shift_start = _Shift(dtype, offset) if naive else _Shift.unused(dtype)
-    var shift_end = _Shift.unused(dtype)
-    if naive and not default_offset:
-        shift_end = _Shift(dtype, period)
-    for p in range(len(starts) - 1):
-        # As in `rolling_bounds`: both bounds only move forward.
-        var hi_end = starts[p + 1]
-        var lo = starts[p]
-        var hi = starts[p]
-        for row in range(starts[p], hi_end):
-            var time = times[unsafe_offset=row]
-            var start = shift_start.apply(time) if naive else shift_time(
-                time, dtype, offset, zone
-            )
-            var end = time
-            if not default_offset:
-                end = shift_end.apply(start) if naive else shift_time(
-                    start, dtype, period, zone
-                )
-            # Times are integers, so an open start (or a closed end) is a
-            # strict comparison with the next integer: one test a step.
-            var below = start + Int64(0 if sides[0] else 1)
-            var until = end + Int64(1 if sides[1] else 0)
-            while lo < hi_end and times[unsafe_offset=lo] < below:
-                lo += 1
-            hi = max(hi, lo)
-            while hi < hi_end and times[unsafe_offset=hi] < until:
-                hi += 1
-            begins[row] = lo
-            ends[row] = hi
+    for w in range(workers):
+        jobs[w].begins = Int(begins.unsafe_ptr())
+        jobs[w].ends = Int(ends.unsafe_ptr())
+    run_jobs(jobs)
     return (begins^, ends^)
