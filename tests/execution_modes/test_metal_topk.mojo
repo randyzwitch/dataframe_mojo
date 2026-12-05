@@ -1,0 +1,321 @@
+"""Stable top-K over native signed-integer keys and independently chunked payloads."""
+# contract-group: execution.backends
+from std.testing import assert_equal, assert_true
+from dataframe import Column, DataFrame, LazyFrame, Series, StringColumn
+from dataframe_metal.topk_plan import MAX_TOPK, plan_topk, topk_layout_keys
+
+
+def _bounded(
+    frame: DataFrame, k: Int, descending: Bool, nulls_last: Bool, stable: Bool
+) raises -> LazyFrame:
+    var region = frame.lazy().sort(
+        ["k"],
+        descending=[descending],
+        nulls_last=[nulls_last],
+        maintain_order=stable,
+    )
+    region._plan._nodes[1].set_sort_limit(k)
+    return region^
+
+
+def test_topk_admits_only_stable_bounded_integer_single_keys() raises:
+    var frame = DataFrame([Series("k", Column[Int32]([2, 1]))])
+    for k in [1, 32, MAX_TOPK]:
+        assert_true(Bool(plan_topk(_bounded(frame, k, False, True, True))))
+    for k in [0, -1, MAX_TOPK + 1]:
+        assert_true(not plan_topk(_bounded(frame, k, False, True, True)))
+    var required = _bounded(frame, 1, False, True, True)
+    var allowed = _bounded(frame, 1, False, True, False)
+    var required_plan = plan_topk(required)
+    var allowed_plan = plan_topk(allowed)
+    assert_true(required_plan.value().maintain_order)
+    assert_true(not allowed_plan.value().maintain_order)
+    var required_cost = topk_layout_keys(required, required_plan.value())
+    var allowed_cost = topk_layout_keys(allowed, allowed_plan.value())
+    comptime for i in range(2):
+        assert_true(Bool(required_cost[i]) and Bool(allowed_cost[i]))
+        assert_true(required_cost[i] != allowed_cost[i])
+    var two = frame.with_column(Series("other", Column[Int32]([1, 2])))
+    var extra = two.lazy().sort(["k", "other"], maintain_order=True)
+    extra._plan._nodes[1].set_sort_limit(1)
+    assert_true(not plan_topk(extra))
+    var floats = DataFrame([Series("k", Column[Float32]([3, 2]))])
+    assert_true(not plan_topk(_bounded(floats, 1, False, True, True)))
+
+
+def _fixture[D: DType](n: Int) raises -> DataFrame:
+    var chunks = List[Series]()
+    var ids = List[Int64]()
+    var words = List[String]()
+    var base = 0
+    for end in [7, 19, n - 41, n]:
+        var pad = 3 + (base % 5)
+        var keys = List[Scalar[D]](length=pad, fill=0)
+        var valid = List[Bool](length=pad, fill=True)
+        for row in range(base, end):
+            var value = Scalar[D]((row * 73) % 127 - 63)
+            if row % 17 == 0:
+                value = Scalar[D].min
+            elif row % 19 == 0:
+                value = Scalar[D].max
+            elif row % 13 == 0:
+                value = Scalar[D].max - 1
+            elif row % 11 == 0:
+                value = Scalar[D].min + 1
+            keys.append(value)
+            valid.append(row % 9 != 0)
+            ids.append(Int64(row))
+            words.append(String(row % 37))
+        chunks.append(
+            Series("k", Column[Scalar[D]](keys^, valid^)).slice(pad, end - base)
+        )
+        base = end
+    return DataFrame(
+        [
+            Series._from_chunks(chunks),
+            Series("payload", StringColumn(words)),
+            Series("rowid", Column[Int64](ids^)),
+        ]
+    )
+
+
+def _check[D: DType](n: Int) raises:
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = _fixture[D](n)
+    for k in [1, 32, 129, 1024]:
+        for descending in [False, True]:
+            for nulls_last in [False, True]:
+                var cpu = (
+                    frame.lazy()
+                    .sort(
+                        ["k"],
+                        descending=[descending],
+                        nulls_last=[nulls_last],
+                        maintain_order=True,
+                    )
+                    .head(k)
+                    .collect(engine="cpu")
+                )
+                var region = _bounded(frame, k, descending, nulls_last, True)
+                var out = execute_topk(region, True)
+                assert_true(out[0].equals(cpu))
+                assert_equal(out[0].columns(), frame.columns())
+
+
+# requires: metal
+def test_metal_stable_topk_signed_widths_nulls_and_chunk_boundary_ties() raises:
+    _check[DType.int32](41_013)
+    _check[DType.int64](387)
+
+
+# requires: metal
+def test_metal_stable_topk_merge_ties_empty_and_pushed_offset() raises:
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = _fixture[DType.int64](40_003)
+    for nulls in [False, True]:
+        var parts = List[Series]()
+        for rows in [2001, 4, 37998]:
+            parts.append(
+                Series("k", Column[Int64]._repeated(Int64.min, rows, not nulls))
+            )
+        var constant = frame.with_column(Series._from_chunks(parts))
+        var query = (
+            constant.lazy()
+            .sort(
+                ["k"],
+                descending=[True],
+                nulls_last=[False],
+                maintain_order=True,
+            )
+            .slice(7, 32)
+        )
+        var cpu = query.collect(engine="cpu")
+        var metal = query.profile(accelerator=require_metal())
+        assert_true(metal[0].equals(cpu))
+        assert_true(cpu.equals(constant.slice(7, 32)))
+        var completed = 0
+        for i in range(metal[1].height()):
+            if metal[1].item(i, "operator").string().startswith("TOP_K "):
+                assert_true(metal[1].item(i, "result_used").bool())
+                assert_equal(
+                    metal[1].item(i, "result_device").string(), "metal"
+                )
+                var launches = metal[1].item(i, "gpu_launches").int64()
+                assert_true(launches > 0)
+                assert_equal(
+                    metal[1].item(i, "gpu_completed_launches").int64(), launches
+                )
+                # The retained SORT selects offset+limit rows, followed by SLICE.
+                assert_equal(metal[1].item(i, "download_bytes").int64(), 39 * 4)
+                completed += 1
+        assert_equal(completed, 1)
+    var empty = frame.clear()
+    assert_true(
+        execute_topk(_bounded(empty, 32, False, True, True), True)[0].equals(
+            empty
+        )
+    )
+
+
+# requires: metal
+def test_metal_topk_explicit_transfer_and_budget() raises:
+    from std.testing import assert_raises
+    from dataframe_metal.topk_reduce import execute_topk
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = _fixture[DType.int32](2073)
+    var query = (
+        frame.lazy()
+        .sort(["k"], descending=[True], nulls_last=[False], maintain_order=True)
+        .head(32)
+    )
+    var cpu = query.collect(engine="cpu")
+    assert_true(
+        execute_topk(_bounded(frame, 32, True, False, True), False)[0].equals(
+            cpu
+        )
+    )
+    with assert_raises(contains="memory budget before submission"):
+        _ = query.collect(accelerator=MetalRuntime(memory_limit_bytes=1))
+
+
+# requires: metal
+def test_metal_stable_topk_retains_winners_across_workgroup_tiles() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var k = 129
+    # A single key allocation has 129 tiles of width 1024. Workgroup zero
+    # must merge its first 1024 rows with the final, partially filled tile.
+    var second = 128 * 1024
+    var n = second + k
+    var keys = List[Int32](length=n, fill=0)
+    var ids = List[Int32](capacity=n)
+    for row in range(n):
+        ids.append(Int32(row))
+    keys[37] = -4
+    keys[13 * 1024] = -4
+    for row in range(second, n):
+        keys[row] = -3
+    keys[second] = -5
+    keys[second + 1] = -4
+    keys[n - 1] = -5
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^)),
+            Series("rowid", Column[Int32](ids^)),
+        ]
+    )
+    var query = frame.lazy().sort(["k"], maintain_order=True).head(k)
+    var cpu = query.collect(engine="cpu")
+    var expected: List[Int32] = [
+        Int32(second),
+        Int32(n - 1),
+        37,
+        13 * 1024,
+        Int32(second + 1),
+    ]
+    for i in range(2, k - 3):
+        expected.append(Int32(second + i))
+    assert_equal(len(expected), k)
+    assert_equal(cpu.column("rowid").int32().to_list(), expected)
+    assert_true(query.collect(accelerator=runtime).equals(cpu))
+
+    var stats = ArcPointer(DeviceObservation())
+    var region = _bounded(frame, k, False, False, True)
+    region._plan._device_observation = stats
+    var direct = execute_topk(region, True)
+    assert_true(direct[0].equals(cpu))
+    assert_true(stats[].launches.load() > 0)
+    assert_equal(stats[].completed_launches.load(), stats[].launches.load())
+    assert_equal(stats[].download_bytes.load(), Int64(4 * k))
+
+
+def _check_default_tie_policy[D: DType]() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var n = 385
+    var k = 75
+    var keys = List[Scalar[D]](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var ids = List[Int32](capacity=n)
+    var domain: List[Scalar[D]] = [Scalar[D].min, -7, 0, 11, Scalar[D].max]
+    for row in range(n):
+        keys.append(domain[row % 5])
+        valid.append(row % 17 != 0)
+        ids.append(Int32(row))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Scalar[D]](keys^, valid^)),
+            Series("rowid", Column[Int32](ids^)),
+        ]
+    )
+    for descending in [False, True]:
+        for nulls_last in [False, True]:
+            # Enumerate the known value classes, taking each class's source
+            # rows in encounter order. The final class crosses the K boundary.
+            var winners = List[Int](capacity=k)
+            for pos in range(6):
+                var null_class = pos == (5 if nulls_last else 0)
+                var index = pos if nulls_last else pos - 1
+                var value_class = 4 - index if descending else index
+                for row in range(n):
+                    if len(winners) == k:
+                        break
+                    var missing = row % 17 == 0
+                    if missing == null_class and (
+                        missing or row % 5 == value_class
+                    ):
+                        winners.append(row)
+            var expected = frame.take(winners)
+            var query = (
+                frame.lazy()
+                .sort(["k"], descending=descending, nulls_last=nulls_last)
+                .head(k)
+            )
+            var cpu = query.collect(engine="cpu")
+            assert_true(cpu.select(["k"]).equals(expected.select(["k"])))
+            var returned = List[Int](capacity=k)
+            var seen = List[Bool](length=n, fill=False)
+            for i in range(k):
+                var row = Int(cpu.item(i, "rowid").int32())
+                assert_true(0 <= row and row < n)
+                assert_true(not seen[row])
+                seen[row] = True
+                returned.append(row)
+            assert_true(cpu.equals(frame.take(returned)))
+            var metal = query.profile(accelerator=runtime)
+            assert_true(metal[0].equals(expected))
+            var completed = 0
+            for i in range(metal[1].height()):
+                if metal[1].item(i, "operator").string().startswith("TOP_K "):
+                    assert_true(metal[1].item(i, "result_used").bool())
+                    assert_equal(
+                        metal[1].item(i, "result_device").string(), "metal"
+                    )
+                    var launches = metal[1].item(i, "gpu_launches").int64()
+                    assert_true(launches > 0)
+                    assert_equal(
+                        metal[1].item(i, "gpu_completed_launches").int64(),
+                        launches,
+                    )
+                    completed += 1
+            assert_equal(completed, 1)
+
+
+# requires: metal
+def test_metal_default_topk_signed_keys_and_unspecified_ties() raises:
+    _check_default_tie_policy[DType.int32]()
+    _check_default_tie_policy[DType.int64]()

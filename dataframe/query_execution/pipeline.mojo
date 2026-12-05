@@ -122,6 +122,7 @@ from dataframe.planning.context import (
     QueryContext,
     SharedResults,
     _ReadyIndex,
+    _context_supports,
     plan_computed_slot,
     plan_shared_id,
     plan_slot_table,
@@ -138,6 +139,10 @@ from dataframe.query_execution.rank_sink import RankSink, whole_input_ranks
 from dataframe.query_execution.reduction_sink import (
     ReductionSink,
     whole_input_reductions,
+)
+from dataframe.query_execution.handoff_plan import (
+    plan_handoff_input,
+    plan_handoff_plan,
 )
 from dataframe.query_execution.sort_sink import SortSink
 from dataframe.query_execution.top_rows_sink import (
@@ -188,6 +193,7 @@ from dataframe.planning.model import (
     GATHER,
     HCONCAT,
     INSERT_COLUMN,
+    HANDOFF_FORCED,
     HANDOFF_OFF,
     DROP,
     EXPLODE,
@@ -574,6 +580,15 @@ def _decide_head(
         and self._nodes[cursor].kind == SORT
         and self._nodes[cursor].sort_limit() >= 0
     ):
+        if self._handoff == HANDOFF_FORCED:
+            var found = plan_handoff_input(self, cursor)
+            if found[0] >= 0:
+                var schema = self._execute(found[0], True, True, batch_size)
+                var offered = plan_handoff_plan(self, cursor, found[1], schema)
+                if _context_supports(offered):
+                    # Let SLICE execute its SORT child through ordinary handoff.
+                    # Taking the sort into this stream would bypass that offer.
+                    return _HeadOutcome()
         top = self._nodes[cursor].sort_limit()
         top_node = cursor
         top_maintain_order = self._nodes[cursor].maintain_order

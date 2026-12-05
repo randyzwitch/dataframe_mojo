@@ -25,6 +25,26 @@ from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .region_plan import normalize_region
+from .row_filter_plan import (
+    plan_row_filter,
+    row_filter_key,
+    row_filter_layout_keys,
+)
+from .row_filter_reduce import execute_row_filter
+from .topk_plan import plan_topk, topk_key, topk_layout_keys
+from .topk_reduce import execute_topk
+from .semijoin import (
+    plan_semijoin,
+    semijoin_key,
+    semijoin_layout_keys,
+    execute_semijoin,
+)
+from .row_rolling_plan import (
+    plan_row_rolling,
+    row_rolling_key,
+    row_rolling_layout_keys,
+)
+from .row_rolling_reduce import execute_row_rolling
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
@@ -102,6 +122,13 @@ def supports(region: LazyFrame) -> Bool:
         return False
     try:
         if (
+            Bool(plan_row_filter(region))
+            or Bool(plan_topk(region))
+            or Bool(plan_semijoin(region))
+            or Bool(plan_row_rolling(region))
+        ):
+            return True
+        if (
             Bool(plan_distinct(region))
             or Bool(plan_ordered(region))
             or Bool(plan_mixed_ordered(region))
@@ -161,6 +188,18 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    var row_filter = plan_row_filter(region)
+    if row_filter:
+        return row_filter_key(row_filter.value())
+    var topk = plan_topk(region)
+    if topk:
+        return topk_key(region, topk.value())
+    var semijoin = plan_semijoin(region)
+    if semijoin:
+        return semijoin_key(semijoin.value())
+    var rolling = plan_row_rolling(region)
+    if rolling:
+        return row_rolling_key(rolling.value())
     var distinct = plan_distinct(region)
     if distinct:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -324,6 +363,17 @@ def layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
 
 
 def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
+    if plan_row_filter(region):
+        return row_filter_layout_keys(region)
+    var topk = plan_topk(region)
+    if topk:
+        return topk_layout_keys(region, topk.value())
+    var semijoin = plan_semijoin(region)
+    if semijoin:
+        return semijoin_layout_keys(region, semijoin.value())
+    var rolling = plan_row_rolling(region)
+    if rolling:
+        return row_rolling_layout_keys(region, rolling.value())
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
@@ -737,6 +787,14 @@ def execute_timed(
     comptime if not METAL_TARGET:
         raise Error("Metal hand-off requires an Apple Metal compilation target")
     else:
+        if plan_row_filter(region):
+            return execute_row_filter(region, zero_copy)
+        if plan_topk(region):
+            return execute_topk(region, zero_copy)
+        if plan_semijoin(region):
+            return execute_semijoin(region, zero_copy)
+        if plan_row_rolling(region):
+            return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):

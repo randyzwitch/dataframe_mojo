@@ -1,0 +1,490 @@
+"""Reduce selected rows without gathering an intermediate frame."""
+
+from std.collections import Dict
+from std.memory import ArcPointer, bitcast
+from max.gpu.host import DeviceBuffer
+from dataframe import Column, DataFrame, DataType, Series
+from dataframe.execution_observation import DeviceObservation
+from dataframe.expr import SUM
+from dataframe.vector.selection_batches import SelectionBatches
+from .accelerator.faults import data_fault
+from .accelerator.gpu.numeric_view import NumericView
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
+from .accelerator.gpu.selection_group import (
+    INTS,
+    RECORD_WORDS,
+    initialize_selected_float,
+    selected_group_sum,
+)
+from .accelerator.gpu.group_state import GROUP_STATE_WORDS
+from .accelerator.gpu.selection_inputs import (
+    SelectionInputs,
+    _owner,
+    _supported_owner,
+    map_selection_owner,
+)
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .group_finish import _finish_group_float
+from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
+from .group_output import GroupOutput, group_order
+from .selection_group_plan import SelectionGroupPlan
+
+
+@fieldwise_init
+struct _Window(Movable):
+    var owners: List[Int]
+    var mapping: List[UInt64]
+    var first: Int
+    var rows: Int
+    var batch: Int
+
+
+def _fields(plan: SelectionGroupPlan) -> List[Int]:
+    var columns = plan.keys.copy()
+    for f in plan.fields:
+        columns.append(f.column)
+    return columns^
+
+
+def grouped_selection_inputs_supported(
+    plan: SelectionGroupPlan, batches: SelectionBatches
+) -> Bool:
+    if batches.rows >= Int(Int32.max):
+        return False
+    var columns = _fields(plan)
+    for i in range(len(batches.batches)):
+        ref batch = batches.batches[i]
+        if not batch.count:
+            continue
+        for c in columns:
+            ref series = batch.columns[c]
+            if series.is_chunked() or series._residence():
+                return False
+            if series.dtype() == DataType.INT32:
+                if not _supported_owner[DType.int32](series):
+                    return False
+            elif series.dtype() == DataType.INT64:
+                if not _supported_owner[DType.int64](series):
+                    return False
+            elif not _supported_owner[DType.float32](series):
+                return False
+    return True
+
+
+def _input_words(
+    plan: SelectionGroupPlan, batches: SelectionBatches
+) raises -> Tuple[Int, Int]:
+    var maps = 0
+    var populated = 0
+    var columns = _fields(plan)
+    for i in range(len(batches.batches)):
+        ref batch = batches.batches[i]
+        if not batch.count:
+            continue
+        populated += 1
+        var used = List[Bool](length=len(batch.rows), fill=False)
+        for c in columns:
+            var list = batch.lists[c]
+            if (
+                list >= 0
+                and not used[list]
+                and not batch.columns[c].is_constant()
+            ):
+                used[list] = True
+                maps = checked_add(maps, batch.count)
+    # Constants read a singleton and never bind their selected row list.
+    var map_bytes = checked_mul(maps, 8)
+    var window_bytes = checked_mul(populated, 64 + 16 * len(columns))
+    var descriptors = checked_mul(128 * len(plan.fields), populated)
+    return (
+        maps,
+        checked_add(map_bytes, checked_add(window_bytes, descriptors)),
+    )
+
+
+def _build_windows(
+    plan: SelectionGroupPlan,
+    batches: SelectionBatches,
+    mut sources: SelectionInputs,
+    mut maps: List[UInt32],
+) raises -> List[_Window]:
+    var windows = List[_Window]()
+    var known = Dict[Tuple[Int, Int, Int], Int]()
+    var columns = _fields(plan)
+    var first = 0
+    for i in range(len(batches.batches)):
+        ref batch = batches.batches[i]
+        if not batch.count:
+            continue
+        var offsets = List[Int](length=len(batch.rows), fill=-1)
+        var owners = List[Int]()
+        var descriptors = List[UInt64]()
+        for c in columns:
+            ref series = batch.columns[c]
+            var source: Tuple[Int, Int, Bool]
+            if series.dtype() == DataType.INT32:
+                source = _owner[DType.int32](series, sources, known, 0)
+            elif series.dtype() == DataType.INT64:
+                source = _owner[DType.int64](series, sources, known, 1)
+            else:
+                source = _owner[DType.float32](series, sources, known, 2)
+            var start = 0 if source[2] else source[1] + batch.starts[c]
+            var list = batch.lists[c]
+            var at = UInt32.max - 1 if source[2] else UInt32.max
+            if not source[2] and list >= 0:
+                if offsets[list] < 0:
+                    if (
+                        checked_add(len(maps), batch.count)
+                        >= Int(UInt32.max) - 1
+                    ):
+                        raise data_fault(
+                            "Metal retained grouping has too many row indices"
+                        )
+                    offsets[list] = len(maps)
+                    for row in batch.rows[list]:
+                        maps.append(row)
+                at = UInt32(offsets[list])
+            descriptors.append(UInt64(start) | UInt64(at) << 32)
+            owners.append(source[0])
+        windows.append(_Window(owners^, descriptors^, first, batch.count, i))
+        first += batch.count
+    return windows^
+
+
+def _bits(view: NumericView) -> UInt64:
+    return UInt64(view.bit_offset) | UInt64(view.nullable) << 32
+
+
+def _metadata(
+    plan: SelectionGroupPlan, windows: List[_Window], views: List[NumericView]
+) -> List[List[UInt64]]:
+    var result = List[List[UInt64]]()
+    for i in range(len(windows)):
+        ref w = windows[i]
+        var one: List[UInt64] = [
+            w.mapping[0],
+            _bits(views[w.owners[0]]),
+            UInt64(plan.key_tags[0]),
+            UInt64.max,
+            UInt64(0),
+            UInt64(0),
+            UInt64(0),
+            UInt64(0),
+        ]
+        var keys = len(plan.keys)
+        if keys == 2:
+            one[3] = w.mapping[1]
+            one[4] = _bits(views[w.owners[1]])
+            one[5] = UInt64(plan.key_tags[1])
+        for slot in range(keys, len(w.owners)):
+            var words = one.copy()
+            words[6] = w.mapping[slot]
+            words[7] = _bits(views[w.owners[slot]])
+            result.append(words^)
+    return result^
+
+
+def _append_keys[
+    D: DType
+](
+    mut columns: List[Series],
+    batches: SelectionBatches,
+    windows: List[_Window],
+    column: Int,
+    order: List[Int],
+    first: List[UInt32],
+) raises:
+    var values = List[Scalar[D]](capacity=len(order))
+    var valid = List[Bool](capacity=len(order))
+    var w = 0
+    for slot in order:
+        var row = Int(first[slot])
+        while w < len(windows) and row >= windows[w].first + windows[w].rows:
+            w += 1
+        if w == len(windows) or row < windows[w].first:
+            raise Error(
+                "Metal selected group returned an invalid source ticket"
+            )
+        ref batch = batches.batches[windows[w].batch]
+        var index = row - windows[w].first
+        var map = batch.lists[column]
+        if map >= 0:
+            index = Int(batch.rows[map][index])
+        index += batch.starts[column]
+        var source = batch.columns[column].numeric[D]()
+        var present: Bool
+        if source.is_constant():
+            present = source.constant_valid()
+            values.append(source.constant_value() if present else Scalar[D](0))
+        else:
+            present = source.is_valid(index)
+            values.append(source._get(index) if present else Scalar[D](0))
+        valid.append(present)
+    columns.append(
+        Series(
+            batches.schema._columns[column].name(),
+            Column[Scalar[D]](values^, valid),
+        )
+    )
+
+
+def _width(field: DataType, sum_values: Bool) -> Int:
+    return (
+        GROUP_STATE_WORDS if field == DataType.FLOAT32 and sum_values else INTS
+    )
+
+
+def _finish_groups(
+    plan: SelectionGroupPlan,
+    batches: SelectionBatches,
+    windows: List[_Window],
+    first: List[UInt32],
+    states: List[List[UInt32]],
+) raises -> DataFrame:
+    var order = group_order(first)
+    var columns = List[Series]()
+    for i in range(len(plan.keys)):
+        if plan.key_tags[i] == 1:
+            _append_keys[DType.int64](
+                columns, batches, windows, plan.keys[i], order, first
+            )
+        else:
+            _append_keys[DType.int32](
+                columns, batches, windows, plan.keys[i], order, first
+            )
+    for output in plan.outputs:
+        ref field = plan.fields[output.field]
+        var dest = GroupOutput(output, field.dtype, False, len(order))
+        var width = _width(field.dtype, field.needs_sum)
+        for slot in order:
+            ref words = states[output.field]
+            var at = width * slot
+            var count = Int(words[at])
+            var total = Int128(0)
+            var floating = Float64(0)
+            if output.op == SUM and count >= output.min_count:
+                if field.dtype == DataType.FLOAT32:
+                    var bins = List[Int128](length=9, fill=0)
+                    for bin in range(9):
+                        var raw = (
+                            UInt64(words[at + 10 + bin * 2])
+                            | UInt64(words[at + 11 + bin * 2]) << 32
+                        )
+                        bins[bin] = Int128(bitcast[DType.int64](raw))
+                    floating = _finish_group_float(
+                        bins,
+                        count,
+                        Int(words[at + 8]),
+                        Int(words[at + 9]),
+                        words[at + 6],
+                    )
+                else:
+                    total = (
+                        Int128(bitcast[DType.int32](words[at + 3])) << 64
+                    ) + Int128(
+                        UInt64(words[at + 1]) | UInt64(words[at + 2]) << 32
+                    )
+            dest.append(total, floating, count, 0, 0, 0, 0, 0)
+        columns.append(dest^.finish())
+    return DataFrame(columns^)
+
+
+def execute_selection_group(
+    plan: SelectionGroupPlan,
+    batches: SelectionBatches,
+    observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int,
+) raises -> DataFrame:
+    if not batches.rows:
+        return _finish_groups(
+            plan, batches, List[_Window](), List[UInt32](), List[List[UInt32]]()
+        )
+    comptime if not METAL_TARGET:
+        raise Error("Metal selected grouping requires an Apple target")
+    else:
+        var scope = Scope(
+            budget=budget, service=shared_service(), observation=observation
+        )
+        var input_size = _input_words(plan, batches)
+        if input_size[0] >= Int(UInt32.max) - 1:
+            raise data_fault("Metal retained grouping has too many row indices")
+        var input_budget = _NativeReservation(
+            scope, checked_add(5, input_size[1])
+        )
+        var sources = SelectionInputs()
+        var maps = List[UInt32](capacity=input_size[0])
+        var windows = _build_windows(plan, batches, sources, maps)
+        var ctx = scope.context()
+        var reservations = List[_NativeReservation]()
+        var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+        var views = List[NumericView]()
+        for i in range(len(sources.owners)):
+            comptime for tag in range(3):
+                comptime D = DType.int32 if tag == 0 else (
+                    DType.int64 if tag == 1 else DType.float32
+                )
+                if sources.tags[i] == tag:
+                    views.append(
+                        map_selection_owner[D](
+                            sources.owners[i], scope, empty, reservations
+                        )
+                    )
+        var metadata = _metadata(plan, windows, views)
+        if len(metadata) >= Int(UInt32.max):
+            raise data_fault("Metal retained grouping has too many dispatches")
+        var selection = ctx.enqueue_create_buffer[DType.uint32](
+            max(1, len(maps))
+        )
+        var descriptors = List[DeviceBuffer[DType.uint64]]()
+        for _ in range(len(metadata)):
+            descriptors.append(ctx.enqueue_create_buffer[DType.uint64](8))
+        var capacity = 512
+        while capacity < min(batches.rows, 4096):
+            capacity *= 2
+        for attempt in range(2):
+            if attempt:
+                capacity = GENERAL_TABLE_LIMIT
+            var words_per_group = RECORD_WORDS + 2
+            for f in plan.fields:
+                words_per_group += 2 * _width(f.dtype, f.needs_sum)
+            var scratch = _NativeReservation(
+                scope, 4 * (capacity * words_per_group + 6)
+            )
+            var records = ctx.enqueue_create_buffer[DType.uint32](
+                capacity * RECORD_WORDS
+            )
+            var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
+            var control = ctx.enqueue_create_buffer[DType.uint32](3)
+            var gpu_states = List[DeviceBuffer[DType.uint32]]()
+            var states = List[List[UInt32]]()
+            for f in plan.fields:
+                var size = capacity * _width(f.dtype, f.needs_sum)
+                gpu_states.append(ctx.enqueue_create_buffer[DType.uint32](size))
+                states.append(List[UInt32](length=size, fill=0))
+            var host_first = List[UInt32](length=capacity, fill=0)
+            var status = List[UInt32](length=3, fill=0)
+            try:
+                if attempt == 0:
+                    if maps:
+                        ctx.enqueue_copy(selection, maps.unsafe_ptr())
+                        scope.record_upload(len(maps) * 4)
+                    for i in range(len(descriptors)):
+                        ctx.enqueue_copy(
+                            descriptors[i], metadata[i].unsafe_ptr()
+                        )
+                    scope.record_upload(len(descriptors) * 64)
+                ctx.enqueue_memset(records, UInt32(0))
+                ctx.enqueue_memset(first, UInt32.max)
+                ctx.enqueue_memset(control, UInt32(0))
+                for k in range(len(plan.fields)):
+                    var words = len(states[k])
+                    if (
+                        _width(plan.fields[k].dtype, plan.fields[k].needs_sum)
+                        == GROUP_STATE_WORDS
+                    ):
+                        ctx.enqueue_function[initialize_selected_float](
+                            gpu_states[k],
+                            UInt32(words),
+                            grid_dim=(words + 255) // 256,
+                            block_dim=256,
+                        )
+                        scope.record_launches(1)
+                    else:
+                        ctx.enqueue_memset(gpu_states[k], UInt32(0))
+                var keys = len(plan.keys)
+                for i in range(len(windows)):
+                    ref w = windows[i]
+                    ref k0 = views[w.owners[0]]
+                    ref k1 = views[w.owners[keys - 1]]
+                    for k in range(len(plan.fields)):
+                        ref v = views[w.owners[keys + k]]
+                        ref spec = plan.fields[k]
+                        comptime for tag in range(3):
+                            comptime D = DType.int32 if tag == 0 else (
+                                DType.int64 if tag == 1 else DType.float32
+                            )
+                            if v.tag == tag:
+                                comptime for sum_flag in range(2):
+                                    if spec.needs_sum == Bool(sum_flag):
+                                        ctx.enqueue_function[
+                                            selected_group_sum[
+                                                D, Bool(sum_flag)
+                                            ]
+                                        ](
+                                            k0.values,
+                                            k0.bits,
+                                            k1.values,
+                                            k1.bits,
+                                            v.values,
+                                            v.bits,
+                                            descriptors[
+                                                i * len(plan.fields) + k
+                                            ],
+                                            selection,
+                                            records,
+                                            first,
+                                            control,
+                                            gpu_states[k],
+                                            UInt32(capacity),
+                                            UInt32(w.first),
+                                            UInt32(w.rows),
+                                            grid_dim=(w.rows + 255) // 256,
+                                            block_dim=256,
+                                        )
+                        scope.record_launches(1)
+                ctx.enqueue_copy(status.unsafe_ptr(), control)
+                ctx.enqueue_copy(host_first.unsafe_ptr(), first)
+                for k in range(len(states)):
+                    ctx.enqueue_copy(states[k].unsafe_ptr(), gpu_states[k])
+                scope.synchronize()
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (
+                    maps^,
+                    metadata^,
+                    sources^,
+                    views^,
+                    reservations^,
+                    input_budget^,
+                    scratch^,
+                    selection^,
+                    descriptors^,
+                    records^,
+                    first^,
+                    control^,
+                    gpu_states^,
+                    host_first^,
+                    states^,
+                    status^,
+                )
+                raise error^
+            var downloaded = capacity + 3
+            for words in states:
+                downloaded += len(words)
+            scope.record_download(downloaded * 4)
+            if status[1] & GROUP_CAPACITY_FAULT:
+                if capacity == GENERAL_TABLE_LIMIT:
+                    raise data_fault(
+                        "Metal retained grouping exceeded its group limit"
+                    )
+                continue
+            if Int(status[2]) != len(windows) * len(plan.fields):
+                raise Error("Metal retained grouping did not complete")
+            var result = _finish_groups(
+                plan, batches, windows, host_first, states
+            )
+            scope.mark_success()
+            # Keep wrapped sources and their accounting alive until after the
+            # final drain and result reconstruction (also true on retry).
+            _ = (sources^, views^, reservations^, input_budget^, scratch^)
+            return result^
+        raise Error("Metal retained grouping retry did not complete")

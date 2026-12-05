@@ -509,7 +509,7 @@ def _unit(
     )
     var build = Optional[DataFrame]()
     if right >= 0:
-        build = self._execute(self._nodes[sink].right, True)
+        build = _input(self, self._nodes[sink].right)
     var region = _region(self, input, steps, sink, build)
     var key = String("pipeline:")
     if sink >= 0:

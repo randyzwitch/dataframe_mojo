@@ -36,8 +36,14 @@ from dataframe.planning.model import (
     HANDOFF_OFF,
     JOIN,
     SELECT,
+    SORT,
+    WITH_COLUMNS,
 )
 from dataframe.planning.properties import _is_scan
+from dataframe.query_execution.handoff_plan import (
+    plan_handoff_input,
+    plan_handoff_plan,
+)
 from dataframe.query_execution.pipeline import plan_selection_batches
 from dataframe.query_execution.reporting import (
     plan_record,
@@ -75,26 +81,8 @@ def _placement(
     return (estimate[1] < cpu_ns, costs^)
 
 
-def plan_handoff_input(self: QueryContext, index: Int) -> Tuple[Int, List[Int]]:
-    """The input below node `index` and its filters: the node offered
-    with the filters directly beneath it, outermost first."""
-    var filters = List[Int]()
-    var input = self._nodes[index].left
-    while input >= 0 and self._nodes[input].kind == FILTER:
-        filters.append(input)
-        input = self._nodes[input].left
-    return (input, filters^)
-
-
-def plan_handoff_plan(
-    self: QueryContext, index: Int, filters: List[Int], columns: DataFrame
-) -> QueryContext:
-    """Node `index` and its filters as a plan over `columns`, the
-    input's result: what a provider receives, columns in."""
-    var region = self.with_input(columns)
-    for f in reversed(range(len(filters))):
-        region = region.push(self._nodes[filters[f]].copy())
-    return region.push(self._nodes[index].copy())
+def _handoff_kind(kind: Int) -> Bool:
+    return kind in [SELECT, AGG, FILTER, WITH_COLUMNS, SORT, JOIN]
 
 
 def plan_handoff_region(
@@ -113,7 +101,7 @@ def plan_handoff_region(
     it would have; otherwise counted once the input has run, and the CPU
     then runs the node on those columns, so nothing runs twice."""
     var kind = self._nodes[index].kind
-    if kind != SELECT and kind != AGG:
+    if not _handoff_kind(kind):
         return None
     var observation = plan_observe(self, index)
     # Pipeline placement may already have kept this region on the CPU.
@@ -130,6 +118,13 @@ def plan_handoff_region(
     if input < 0:
         return None
     var schema = self._execute(input, True, streaming, batch_size)
+    var build_schema = Optional[DataFrame]()
+    if kind == JOIN:
+        if self._nodes[index].right < 0:
+            return None
+        build_schema = self._execute(
+            self._nodes[index].right, True, streaming, batch_size
+        )
     if (
         streaming
         and self._handoff == HANDOFF_FORCED
@@ -155,11 +150,12 @@ def plan_handoff_region(
                 algorithm="handoff integral partials",
             )
         return result^
-    var offered = plan_handoff_plan(self, index, found[1], schema)
+    var offered = plan_handoff_plan(self, index, found[1], schema, build_schema)
     var supported = _context_supports(offered)
     if (
         streaming
         and self._handoff == HANDOFF_FORCED
+        and kind in [SELECT, AGG]
         and (not supported or not _is_scan(self._nodes[input].kind))
     ):
         # Keep an already-supported scan/filter on the device. A CPU
@@ -197,8 +193,13 @@ def plan_handoff_region(
             algorithm += verdict[1]
             decided = True
     var columns = self._execute(input, False, streaming, batch_size)
+    var build = Optional[DataFrame]()
+    if kind == JOIN:
+        build = self._execute(
+            self._nodes[index].right, False, streaming, batch_size
+        )
     var rows = columns.height()
-    var region = plan_handoff_plan(self, index, found[1], columns)
+    var region = plan_handoff_plan(self, index, found[1], columns, build)
     # The zero-row schema can preserve only the first input chunk. A provider
     # may require all chunks to share a physical encoding. Recheck before
     # submission and keep the materialized input if its layout is unsuitable.
@@ -383,13 +384,16 @@ def plan_placement_lines(self: QueryContext) raises -> String:
     var out = String()
     for index in range(len(self._nodes)):
         var kind = self._nodes[index].kind
-        if kind != SELECT and kind != AGG:
+        if not _handoff_kind(kind):
             continue
         var found = plan_handoff_input(self, index)
         if found[0] < 0:
             continue
         var schema = self._execute(found[0], True)
-        var region = plan_handoff_plan(self, index, found[1], schema)
+        var build = Optional[DataFrame]()
+        if kind == JOIN:
+            build = self._execute(self._nodes[index].right, True)
+        var region = plan_handoff_plan(self, index, found[1], schema, build)
         if not _context_supports(region):
             continue
         var at_zero = _context_estimate(region, 0)
@@ -428,16 +432,19 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
     var labels = List[String]()
     for index in range(len(plan._nodes)):
         var kind = plan._nodes[index].kind
-        if kind != SELECT and kind != AGG:
+        if not _handoff_kind(kind):
             continue
         var found = plan_handoff_input(plan, index)
         if found[0] < 0:
             continue
         var schema = plan._execute(found[0], True)
+        var build = Optional[DataFrame]()
+        if kind == JOIN:
+            build = plan._execute(plan._nodes[index].right, True)
         var accepted = _context_supports(
-            plan_handoff_plan(plan, index, found[1], schema)
+            plan_handoff_plan(plan, index, found[1], schema, build)
         )
-        if not accepted:
+        if not accepted and kind in [SELECT, AGG]:
             var input = plan._nodes[index].left
             var selected = plan_handoff_plan(
                 plan, index, List[Int](), plan._execute(input, True)

@@ -1,0 +1,368 @@
+"""Native integer membership joins preserve exactly the matching input tickets."""
+# contract-group: execution.backends
+
+from std.memory import ArcPointer, bitcast
+from std.testing import assert_equal, assert_raises, assert_true
+from dataframe import Column, DataFrame, Series
+from dataframe.execution_observation import DeviceObservation
+from dataframe.join_type import JOIN_RIGHT_ANTI, JOIN_RIGHT_SEMI
+from dataframe_metal.semijoin import (
+    execute_semijoin,
+    plan_semijoin,
+    semijoin_layout_keys,
+)
+
+
+def _parts[
+    D: DType
+](
+    name: String, values: List[Scalar[D]], valid: List[Bool], cut: Int
+) raises -> Series:
+    # Distinct owners, different leading value and validity offsets.
+    var first_values = List[Scalar[D]](length=3, fill=0)
+    var first_valid = List[Bool](length=3, fill=False)
+    var last_values = List[Scalar[D]](length=5, fill=0)
+    var last_valid = List[Bool](length=5, fill=True)
+    for i in range(len(values)):
+        if i < cut:
+            first_values.append(values[i])
+            first_valid.append(valid[i])
+        else:
+            last_values.append(values[i])
+            last_valid.append(valid[i])
+    var first = Series(name, Column[Scalar[D]](first_values^, first_valid^))
+    var last = Series(name, Column[Scalar[D]](last_values^, last_valid^))
+    return Series._from_chunks(
+        [first.slice(3, cut), last.slice(5, len(values) - cut)]
+    )
+
+
+# requires: metal
+def test_metal_semijoin_independent_keys_duplicate_nulls_and_preserved_side() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    comptime for width in range(2):
+        comptime D = DType.int64 if width else DType.int32
+        var high: Scalar[D] = 7
+        var other: Scalar[D] = 9
+        comptime if width:
+            high = ((Int64(1) << 40) + 7).cast[D]()
+            other = ((Int64(2) << 40) + 7).cast[D]()
+        var probe = DataFrame(
+            [
+                _parts[D](
+                    "probe",
+                    [7, high, other, 0, 0, -5, high, 7],
+                    [True, True, True, False, True, True, True, True],
+                    3,
+                ),
+                _parts[DType.int32](
+                    "output_alias",
+                    [20, 21, 22, 23, 24, 25, 26, 27],
+                    [True, False, True, True, False, True, True, True],
+                    5,
+                ),
+            ]
+        )
+        var build = DataFrame(
+            [
+                _parts[D](
+                    "build",
+                    [high, 0, high, -5, high],
+                    [True, False, True, True, True],
+                    2,
+                ),
+                Series("unread_build", Column[Int32]([0, 0, 0, 0, 0])),
+            ]
+        )
+        # The narrow fixture's high value also equals 7.
+        var semi_rows: List[Int]
+        var anti_rows: List[Int]
+        comptime if width:
+            semi_rows = [1, 5, 6]
+            anti_rows = [0, 2, 3, 4, 7]
+        else:
+            semi_rows = [0, 1, 5, 6, 7]
+            anti_rows = [2, 3, 4]
+        for anti in [False, True]:
+            var expected = probe.take(anti_rows if anti else semi_rows)
+            var mode = String("anti" if anti else "semi")
+            var logical = probe.lazy().join(
+                build.lazy(), left_on=["probe"], right_on=["build"], how=mode
+            )
+            assert_true(logical.collect(engine="cpu").equals(expected))
+            assert_true(logical.collect(accelerator=runtime).equals(expected))
+            for flipped in [False, True]:
+                var query = logical.copy()
+                if flipped:
+                    query = build.lazy().join(
+                        probe.lazy(),
+                        left_on=["build"],
+                        right_on=["probe"],
+                        how=mode,
+                    )
+                    query._plan._nodes[
+                        2
+                    ].how = JOIN_RIGHT_ANTI if anti else JOIN_RIGHT_SEMI
+                var plan = plan_semijoin(query)
+                assert_true(Bool(plan))
+                assert_true(Bool(semijoin_layout_keys(query, plan.value())[0]))
+                var mapped_upload = Int64(0)
+                for mapped in [True, False]:
+                    var obs = ArcPointer(DeviceObservation())
+                    query._plan._device_observation = obs
+                    var result = execute_semijoin(query, mapped)
+                    assert_true(result[0].equals(expected))
+                    assert_equal(
+                        obs[].completed_launches.load(),
+                        Int64(6 if mapped else 4),
+                    )
+                    if mapped:
+                        mapped_upload = obs[].upload_bytes.load()
+                        assert_equal(mapped_upload, Int64(4))
+                    else:
+                        assert_true(
+                            obs[].upload_bytes.load()
+                            >= mapped_upload + Int64((8 if width else 4) * 13)
+                        )
+                    assert_equal(
+                        obs[].download_bytes.load(),
+                        Int64(16 + 4 * expected.height()),
+                    )
+                var projected = query.copy()
+                projected._plan._nodes[1 if flipped else 0].set_scan_projection(
+                    ["probe"]
+                )
+                projected._plan._nodes[0 if flipped else 1].set_scan_projection(
+                    ["build"]
+                )
+                var projected_expected = expected.select(["probe"])
+                var projected_plan = plan_semijoin(projected)
+                assert_true(Bool(projected_plan))
+                assert_true(
+                    Bool(
+                        semijoin_layout_keys(projected, projected_plan.value())[
+                            0
+                        ]
+                    )
+                )
+                for mapped in [True, False]:
+                    assert_true(
+                        execute_semijoin(projected, mapped)[0].equals(
+                            projected_expected
+                        )
+                    )
+
+    # One backing slot may represent both input scans. Node projections
+    # still differ and the build scan's columns cannot leak to the result.
+    var shared = DataFrame(
+        [
+            Series("a", Column[Int32]([1, 3, 2])),
+            Series("b", Column[Int32]([3, 3, 4])),
+            Series("payload", Column[Int32]([10, 11, 12])),
+        ]
+    )
+    var same_slot = shared.lazy().join(
+        shared.lazy(), left_on=["a"], right_on=["b"], how="semi"
+    )
+    same_slot._plan._nodes[1].set_source_slot(
+        same_slot._plan._nodes[0].source_slot()
+    )
+    same_slot._plan._nodes[0].set_scan_projection(["payload", "a"])
+    same_slot._plan._nodes[1].set_scan_projection(["b"])
+    var shared_expected = shared.select(["payload", "a"]).take([1])
+    assert_true(execute_semijoin(same_slot)[0].equals(shared_expected))
+
+
+# requires: metal
+def test_metal_semijoin_empty_shapes_and_hash_chain_adjudication() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var keys = List[Int64]()
+    # All words are distinct but their combined 32-bit hash input is zero.
+    for i in range(513):
+        var raw = (UInt64(i) << 32) | UInt64(UInt32(i) * 0x9E37_79B9)
+        keys.append(bitcast[DType.int64](raw))
+    var rhs = DataFrame([Series("k", Column[Int64](keys.copy()))])
+    var lhs = DataFrame([Series("k", Column[Int64]([keys[512], -1, keys[0]]))])
+    for anti in [True, False]:
+        var how = String("anti" if anti else "semi")
+        var empty = lhs.lazy().join(rhs.clear().lazy(), on=["k"], how=how)
+        var observed = ArcPointer(DeviceObservation())
+        empty._plan._device_observation = observed
+        var answer = execute_semijoin(empty)
+        if anti:
+            assert_true(answer[0].equals(lhs))
+        else:
+            assert_true(answer[0].equals(lhs.clear()))
+        assert_equal(observed[].completed_launches.load(), Int64(0))
+        var no_probe = lhs.clear().lazy().join(rhs.lazy(), on=["k"], how=how)
+        assert_true(execute_semijoin(no_probe)[0].equals(lhs.clear()))
+        var query = lhs.lazy().join(rhs.lazy(), on=["k"], how=how)
+        with assert_raises(
+            contains="membership join exceeded bounded hash capacity"
+        ):
+            _ = execute_semijoin(query)
+        var expected = lhs.take([1]) if anti else lhs.take([0, 2])
+        # Join order is unspecified. CPU adjudication may build the smaller
+        # left side and emit its matching rows in a different encounter order.
+        var actual = query.collect(accelerator=runtime)
+        assert_true(actual.sort(["k"]).equals(expected.sort(["k"])))
+        var profiled = query.profile(accelerator=runtime)
+        assert_true(profiled[0].sort(["k"]).equals(expected.sort(["k"])))
+        var discarded = False
+        var adjudicated = False
+        for row in range(profiled[1].height()):
+            ref report = profiled[1]
+            var launches = report.item(row, "gpu_launches").int64()
+            if launches > 0:
+                discarded = True
+                assert_true(not report.item(row, "result_used").bool())
+                assert_equal(
+                    report.item(row, "gpu_completed_launches").int64(),
+                    launches,
+                )
+            if report.item(row, "execution_attempt").int64() == 1:
+                adjudicated = True
+                assert_true(report.item(row, "result_used").bool())
+                assert_equal(report.item(row, "result_device").string(), "cpu")
+                assert_equal(
+                    report.item(row, "fallback_reason").string(),
+                    "data_fault_adjudication",
+                )
+        assert_true(discarded and adjudicated)
+        query._plan._device_memory_limit = 1
+        with assert_raises(contains="memory budget"):
+            _ = execute_semijoin(query)
+
+
+def test_metal_membership_plan_declines_other_join_contracts() raises:
+    var lhs = DataFrame(
+        [Series("a", Column[Int32]([1])), Series("b", Column[Int32]([2]))]
+    )
+    var wide = DataFrame([Series("a", Column[Int64]([1]))])
+    assert_true(
+        not plan_semijoin(lhs.lazy().join(wide.lazy(), on=["a"], how="semi"))
+    )
+    assert_true(
+        not plan_semijoin(
+            lhs.lazy().join(lhs.lazy(), on=["a", "b"], how="anti")
+        )
+    )
+    assert_true(
+        not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
+    )
+    var plain = lhs.lazy().join(lhs.lazy(), on=["a"], how="semi")
+    assert_true(Bool(plan_semijoin(plain)))
+    var retained = plain.copy()
+    retained._plan._nodes[0].set_scan_projection(["a"])
+    retained._plan._nodes[1].set_scan_projection(["a"])
+    assert_true(Bool(plan_semijoin(retained)))
+    for side in range(2):
+        var projected = plain.copy()
+        projected._plan._nodes[side].set_scan_projection(["b"])
+        assert_true(not plan_semijoin(projected))
+        var failed = plain.copy()
+        failed._plan._nodes[side].source_failure = "failed test source"
+        assert_true(not plan_semijoin(failed))
+
+
+def _repeat_fixture(bitmap: Bool) raises -> DataFrame:
+    from dataframe.storage.buffer import _Buffer
+
+    # One ordinary leading chunk prevents a schema-only check of its first
+    # chunk from detecting the encoded second chunk.
+    var tail = Column[Int32]([7, 7, 7, 7], [True, False, True, True])
+    if bitmap:
+        tail._bits = _Buffer[UInt8].repeating(UInt8(0), 1)
+    else:
+        tail._data = _Buffer[Int32].repeating(Int32(7), 4)
+    return DataFrame(
+        [
+            Series._from_chunks(
+                [Series("k", Column[Int32]([-1, 2])), Series("k", tail^)]
+            )
+        ]
+    )
+
+
+def _was_filled(frame: DataFrame, bitmap: Bool) raises -> Bool:
+    var chunks = frame.column("k").chunks()
+    ref tail = chunks[1]._data[Column[Int32]]
+    if bitmap:
+        return tail._bits[].repeat.value()[].is_filled()
+    return tail._data[].repeat.value()[].is_filled()
+
+
+# requires: metal
+def test_metal_membership_declines_repeat_storage_on_either_key_before_mapping() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var regular = DataFrame([Series("k", Column[Int32]([-1, 7, 4]))])
+    var plain = regular.lazy().join(
+        regular.slice(0, 2).lazy(), on=["k"], how="semi"
+    )
+    var bound = plan_semijoin(plain)
+    assert_true(Bool(bound))
+    for bitmap in [False, True]:
+        for preserved in [False, True]:
+            var repeated = _repeat_fixture(bitmap)
+            var reference = _repeat_fixture(bitmap)
+            var query = (
+                repeated.lazy()
+                .join(
+                    regular.lazy(), on=["k"], how="semi"
+                ) if preserved else regular.lazy()
+                .join(repeated.lazy(), on=["k"], how="semi")
+            )
+            var cpu_query = (
+                reference.lazy()
+                .join(
+                    regular.lazy(), on=["k"], how="semi"
+                ) if preserved else regular.lazy()
+                .join(reference.lazy(), on=["k"], how="semi")
+            )
+            assert_true(not _was_filled(repeated, bitmap))
+            assert_true(not plan_semijoin(query))
+            # Even a caller reusing a prior plan cannot sample this buffer.
+            assert_true(not semijoin_layout_keys(query, bound.value())[0])
+            with assert_raises(contains="Unsupported Metal semi/anti join"):
+                _ = execute_semijoin(query)
+            assert_true(not _was_filled(repeated, bitmap))
+            var expected = cpu_query.collect(engine="cpu")
+            var result = query.profile(accelerator=runtime)
+            for row in range(result[1].height()):
+                assert_equal(
+                    result[1].item(row, "gpu_completed_launches").int64(),
+                    Int64(0),
+                )
+            # The CPU executor may legitimately materialize a key for its
+            # hash table. Offering that join to Metal must add no expansion.
+            assert_equal(
+                _was_filled(repeated, bitmap), _was_filled(reference, bitmap)
+            )
+            var wanted: List[Int32] = [-1]
+            if not bitmap:
+                for _ in range(3 if preserved else 1):
+                    wanted.append(7)
+            var wanted_frame = DataFrame([Series("k", Column[Int32](wanted^))])
+            # CPU fallback may build either input and reorder the rows;
+            # compare the complete relation, including duplicate keys.
+            var actual = result[0].sort(["k"])
+            assert_true(
+                actual.equals(wanted_frame.sort(["k"])),
+                String(
+                    "bitmap=",
+                    bitmap,
+                    " preserved=",
+                    preserved,
+                    " actual=",
+                    result[0],
+                    " expected=",
+                    wanted_frame,
+                ),
+            )
+            assert_true(actual.equals(expected.sort(["k"])))
