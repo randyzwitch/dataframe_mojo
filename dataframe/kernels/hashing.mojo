@@ -13,7 +13,7 @@ from dataframe.aggregation.reducer import float_key
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, _validity_at
 from dataframe.storage.allocation import huge_list, release_huge
-from dataframe.dtype import NUMERIC_DTYPES, is_wide
+from dataframe.dtype import CODE_DTYPES, NUMERIC_DTYPES, DataType, is_wide
 from dataframe.kernels.nested_keys import encode_nested_keys
 from dataframe.kernels.wide_bits import signed_bits
 from dataframe.storage.string import StringColumn
@@ -139,14 +139,9 @@ def column_codes(
         # Composite keys can use the same bounded dictionary lookup as a
         # single categorical key. Number the full source, including chunks,
         # and validate codes before directly indexing the dictionary domain.
-        var source = series.rechunk() if series.is_chunked() else series.copy()
-        var keys = _encode_categorical[checked=True](
-            source._data[Column[UInt32]],
-            len(source.dtype().dictionary()[]),
-            False,
-        )
+        var keys = _encode_categorical[checked=True](series, False)
         var count = keys.count()
-        if source.null_count() > 0:
+        if series.null_count() > 0:
             for i in range(len(keys.ids)):
                 nulls[i] = keys.ids[i] < 0
         codes = keys.ids^
@@ -655,17 +650,26 @@ def _encode_dense_parts[
 
 def _encode_categorical[
     checked: Bool = False
-](column: Column[UInt32], domain: Int, nulls_equal: Bool) raises -> RowKeys:
-    """`_encode_categorical_parts` over one contiguous column."""
-    var parts = List[Column[UInt32]]()
-    parts.append(column.copy())
-    return _encode_categorical_parts[checked](parts, domain, nulls_equal)
+](values: Series, nulls_equal: Bool) raises -> RowKeys:
+    """`_encode_categorical_parts` over a categorical's chunks, read in place
+    at the type its codes are stored in."""
+    var domain = len(values.dtype().dictionary()[])
+    comptime for k in range(len(CODE_DTYPES)):
+        comptime C = CODE_DTYPES[k]
+        if values.dtype().code_type() == DataType.of(C):
+            var parts = List[Column[Scalar[C]]]()
+            for chunk in values.chunks():
+                parts.append(chunk._data[Column[Scalar[C]]].copy())
+            return _encode_categorical_parts[C, checked](
+                parts, domain, nulls_equal
+            )
+    raise Error("not categorical codes: " + values.dtype().name())
 
 
 def _encode_categorical_parts[
-    checked: Bool = False
+    C: DType, checked: Bool
 ](
-    parts: List[Column[UInt32]], domain: Int, nulls_equal: Bool
+    parts: List[Column[Scalar[C]]], domain: Int, nulls_equal: Bool
 ) raises -> RowKeys:
     """Ids by direct lookup on a categorical's codes, which already lie in [0,
     dictionary size): no hash and no range scan, as `_encode_dense_int64` does
@@ -776,12 +780,7 @@ def encode_rows(keys: List[Series], nulls_equal: Bool) raises -> RowKeys:
     ):
         # A chunked categorical key by its codes, in place: no range scan
         # (the codes lie in the dictionary) and no rechunk copy.
-        var parts = List[Column[UInt32]]()
-        for chunk in keys[0].chunks():
-            parts.append(chunk._data[Column[UInt32]].copy())
-        return _encode_categorical_parts[checked=True](
-            parts, len(keys[0].dtype().dictionary()[]), nulls_equal
-        )
+        return _encode_categorical[checked=True](keys[0], nulls_equal)
     for key in keys:
         if key.is_chunked():
             if len(keys) == 1:
@@ -804,11 +803,7 @@ def encode_rows(keys: List[Series], nulls_equal: Bool) raises -> RowKeys:
         and keys[0].dtype().has_dictionary()
         and len(keys[0].dtype().dictionary()[]) <= max(n, 4096)
     ):
-        return _encode_categorical(
-            keys[0]._data[Column[UInt32]],
-            len(keys[0].dtype().dictionary()[]),
-            nulls_equal,
-        )
+        return _encode_categorical(keys[0], nulls_equal)
     if len(keys) == 1:
         var dense = _encode_dense(keys[0], nulls_equal)
         if dense:

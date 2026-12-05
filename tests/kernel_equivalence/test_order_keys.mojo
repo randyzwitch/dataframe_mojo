@@ -686,7 +686,7 @@ def test_dictionary_key_specialization_and_decoded_string_views_match_values() r
                         var contiguous = source.rechunk()
                         assert_key_encoding(
                             _encode_categorical[checked=True](
-                                contiguous._data[Column[UInt32]], 5, nulls_equal
+                                contiguous, nulls_equal
                             ),
                             rows,
                             nulls_equal,
@@ -737,16 +737,19 @@ def test_dictionary_key_specialization_and_decoded_string_views_match_values() r
                                 ),
                                 expected,
                             )
-    var malformed = Column[UInt32]([0, 5])
+    var dtype = categorical_fixture(8, 0, 0).dtype()
+    var malformed = Series("", Column[UInt32]([0, 5])).with_dtype(dtype)
     with assert_raises():
-        _ = _encode_categorical[checked=True](malformed, 5, True)
-    var hidden = Column[UInt32]([0, UInt32.max], [True, False])
+        _ = _encode_categorical[checked=True](malformed, True)
+    var hidden = Series(
+        "", Column[UInt32]([0, UInt32.max], [True, False])
+    ).with_dtype(dtype)
     var expected: List[List[KeyCell]] = [
         [KeyCell(0, integer=0)],
         [KeyCell(0, False, integer=0)],
     ]
     assert_key_encoding(
-        _encode_categorical[checked=True](hidden, 5, True), expected, True
+        _encode_categorical[checked=True](hidden, True), expected, True
     )
 
 

@@ -405,7 +405,7 @@ def _format(dtype: DataType) raises -> String:
     if dtype.is_categorical():
         # Arrow dictionary encoding: the format names the index type; the
         # values ride in the schema's and array's `dictionary` (#106).
-        return "I"
+        return _format(dtype.code_type())
     if dtype.is_decimal():
         var format = (
             "d:" + String(dtype.precision()) + "," + String(dtype.scale())

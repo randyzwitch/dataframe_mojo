@@ -18,7 +18,8 @@ null writes its byte alone.
   comes first (no byte of the value can be zero); binary values, whose bytes can
   be 255, escape bytes 0 and 1 with a 1 instead.
 - Categorical keys are first replaced by their value's rank in string
-  order (`sort_ranks`), so they sort as their strings.
+  order (`sort_ranks`), so they sort as their strings; an enum's codes are
+  already in its declared order.
 
 The key goes into a fixed record when its widest form fits, so most sorts move
 fixed-size records with no pointer chasing: with the 8-byte payload, at most 16,
@@ -166,6 +167,14 @@ def _longest(column: Series) -> Int:
     return longest
 
 
+def _ranked(column: Series, ranks: List[UInt32]) raises -> Series:
+    """A categorical key's codes as integers that order as its values do:
+    through `ranks`, or an enum's as they are (no ranks)."""
+    if column.dtype().is_enum():
+        return column.with_dtype(column.dtype().code_type())
+    return codes_to_ranks(column, ranks)
+
+
 struct SortKeyLayout(Copyable, Movable):
     """The key of a sort (Sort's create_sort_key binding plus the key
     TupleDataLayout): its columns, its record form, and the radix sort's
@@ -209,8 +218,9 @@ struct SortKeyLayout(Copyable, Movable):
                 raise Error("sort key columns must have the same length")
             var ranks = List[UInt32]()
             if column.dtype().is_categorical():
-                ranks = dictionary_ranks(column.dtype())
-                column = codes_to_ranks(column, ranks)
+                if not column.dtype().is_enum():
+                    ranks = dictionary_ranks(column.dtype())
+                column = _ranked(column, ranks)
             var encoding = _encoding_of(column)
             var null_byte = _NULL_FIRST_BYTE
             var valid_byte = _NULL_LAST_BYTE
@@ -329,7 +339,7 @@ struct SortKeyLayout(Copyable, Movable):
             var column = keys[k].copy()
             if column.dtype().is_categorical():
                 # The chunk's codes through the ranks found once.
-                column = codes_to_ranks(column, self.columns[k].ranks)
+                column = _ranked(column, self.columns[k].ranks)
             self.columns[k].series = column^
 
     def rebind_vectors(
