@@ -149,6 +149,7 @@ from dataframe.joins.hash_table import (
     JoinHashTable,
     ScanStructure,
     join_build_layout,
+    keys_only_join,
 )
 from dataframe.joins.join_filter import (
     BF_CHECK_N,
@@ -3682,21 +3683,30 @@ def _reading_tasks(
     workers: Int,
 ) -> Int:
     """The tasks to cut a pipeline's source for: one a thread, each with at
-    least a vector of the rows the pipeline reads (`task_count`), the tables
-    its joins probe included. A small join is one task; a few rows that each
-    match many of a large table are still shared out, and so is a source
-    whose rows a cross product or an explode multiplies."""
-    var rows = frame.height()
+    least a vector of the rows the pipeline handles (`task_count`): its
+    source's, its joined tables', and those its joins make when build keys
+    repeat. A small join is one task; a few rows that each match many are
+    still shared out, and so is a source whose rows a cross product or an
+    explode multiplies."""
+    var read = frame.height()
+    # The rows that reach each join, if every row before it matches.
+    var joined = Float64(read)
     for step in steps:
         if _cross_step(step) or step.kind == STEP_EXPLODE:
             return workers
         if step.kind != STEP_JOIN:
             continue
-        rows += max(
-            joins[step.join].height(),
-            indexes[step.join].value().rows_stored if indexes[step.join] else 0,
-        )
-    return task_count(rows, workers)
+        var built = joins[step.join].height()
+        if indexes[step.join]:
+            ref table = indexes[step.join].value()
+            built = max(built, table.rows_stored)
+            if not keys_only_join(step.how):
+                joined *= table.rows_per_key()
+        read += built
+    var rows = max(Float64(read), joined)
+    # More rows than this make no more tasks.
+    var enough = Float64(workers * STANDARD_VECTOR_SIZE)
+    return task_count(Int(min(rows, enough)), workers)
 
 
 def finish_pipeline(mut run: PipelineRun) raises -> PipelineFinish:
