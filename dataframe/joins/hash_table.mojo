@@ -570,9 +570,10 @@ struct _TableData(Movable):
     # (`JoinBuildLayout.from_source`): a join reads its build columns
     # from here by row number. Empty otherwise.
     var source: List[Series]
-    # Whether two inserted rows have equal keys, known once the finalize
-    # tasks ran (`finalized`); every copy of the table reads it here.
-    var duplicate_keys: Bool
+    # Inserted rows whose keys another inserted row has too, beyond each
+    # key's first, counted once the finalize tasks ran (`finalized`); every
+    # copy of the table reads it here.
+    var repeats: Int
     var finalized: Bool
 
     def __init__(
@@ -592,7 +593,7 @@ struct _TableData(Movable):
         self.heaps = TupleDataHeaps()
         self.pending = List[_FinalizeJob]()
         self.source = List[Series]()
-        self.duplicate_keys = False
+        self.repeats = 0
         self.finalized = False
 
     def __deinit__(deinit self):
@@ -1189,17 +1190,18 @@ struct _FinalizeJob(Job):
     """One finalize thread's partitions, filled one after another."""
 
     var regions: List[_InsertJob]
-    var chained: Bool
+    # Rows whose keys an earlier one had.
+    var repeats: Int
 
     def __init__(out self):
         self.regions = List[_InsertJob]()
-        self.chained = False
+        self.repeats = 0
 
     def run(mut self) raises:
         var state = TupleDataChunkState()
         for r in range(len(self.regions)):
             self.regions[r].fill(state)
-            self.chained = self.chained or self.regions[r].chained
+            self.repeats += self.regions[r].repeats
 
 
 struct _InsertJob(Copyable, Job):
@@ -1221,7 +1223,7 @@ struct _InsertJob(Copyable, Job):
     var bloom_words: Int
     var bloom_blocks: Int
     var bloom_shared: Bool
-    var chained: Bool
+    var repeats: Int
     var kinds_at: Int
     var offsets_at: Int
     var widths_at: Int
@@ -1251,7 +1253,7 @@ struct _InsertJob(Copyable, Job):
         self.bloom_words = bloom_words
         self.bloom_blocks = bloom_blocks
         self.bloom_shared = bloom_shared
-        self.chained = False
+        self.repeats = 0
         self.kinds_at = 0
         self.offsets_at = 0
         self.widths_at = 0
@@ -1347,7 +1349,7 @@ struct _InsertJob(Copyable, Job):
                 if self._match(
                     other + self.layout.key_offset, row + self.layout.key_offset
                 ):
-                    self.chained = True
+                    self.repeats += 1
                     if self.duplicates:
                         _store64(next, UInt64(other))
                         table[unsafe_offset=offset] = desired
@@ -1544,7 +1546,6 @@ struct JoinHashTable(Copyable, Movable):
     var capacity: Int
     var parts: Int
     var radix_bits: Int
-    var chains_longer_than_one: Bool
     # Whether a build key is null (a mark join's unknown results).
     var has_null: Bool
     # Whether the build's subplan filters its tables, which the join's bloom
@@ -1697,7 +1698,6 @@ struct JoinHashTable(Copyable, Movable):
         self.perfect_base = 0
         self.perfect_span = 0
         self.key_bits = None
-        self.chains_longer_than_one = False
         self.capacity = 0
         self.parts = 1
         # Each partition's rows and segments, then Unpartition: the
@@ -1863,10 +1863,17 @@ struct JoinHashTable(Copyable, Movable):
         table with no pointer table (no valid key, or keys indexed directly,
         which a repeated key rules out) has no repeat."""
         if self.data[].finalized:
-            return self.data[].duplicate_keys
+            return self.data[].repeats > 0
         if self.inserted == 0 or self.perfect:
             return False
         return None
+
+    def rows_per_key(self) -> Float64:
+        """How many build rows a key in the table has on average: the rows a
+        probe row that matches is joined to. 1 until the finalize tasks have
+        counted the repeated keys."""
+        var keys = self.inserted - self.data[].repeats
+        return Float64(self.inserted) / Float64(keys) if keys > 0 else 1.0
 
     def key_bounds(self, k: Int) -> Optional[Tuple[Int64, Int64]]:
         """Key `k`'s least and greatest valid value, when it is an integer
@@ -1957,10 +1964,7 @@ struct JoinHashTable(Copyable, Movable):
         if len(self.data[].pending) == 0:
             return
         for t in range(len(self.data[].pending)):
-            self.chains_longer_than_one = (
-                self.chains_longer_than_one or self.data[].pending[t].chained
-            )
-        self.data[].duplicate_keys = self.chains_longer_than_one
+            self.data[].repeats += self.data[].pending[t].repeats
         self.data[].finalized = True
         self.data[].pending = List[_FinalizeJob]()
         if self._can_use_dictionary_emission(self.probe_estimate):

@@ -28,7 +28,7 @@ def test_partitioned_build_keeps_every_duplicate_null_and_row() raises:
     var build = Series("k", Column[Int64](values^, valid))
     var table = JoinHashTable([build.copy()])
     assert_equal(table.radix_bits, 4)
-    assert_true(table.chains_longer_than_one)
+    assert_true(table.has_duplicate_keys().value())
     assert_true(table.has_null)
     var probes: List[Int64] = [
         0,
