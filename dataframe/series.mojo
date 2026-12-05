@@ -16,7 +16,7 @@ from dataframe.geo.geometry import (
     bounding_box,
     total_bounds,
 )
-from .dtype import DataType, NUMERIC_DTYPES, CategoricalDictionary
+from .dtype import CODE_DTYPES, CategoricalDictionary, DataType, NUMERIC_DTYPES
 from std.utils import Variant
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, SCALAR_DTYPES, _copy_validity
@@ -1094,12 +1094,16 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             return AnyValue.decimal(self._dtype, self._decimal_raw(index))
         if self._dtype.is_categorical() and self._dtype.has_dictionary():
             # A categorical cell reads as its value, a string.
-            ref codes = self._data[Column[UInt32]]
-            if codes.is_null(index):
-                return AnyValue.null(DataType.STRING)
-            return AnyValue(
-                String(self._dtype.dictionary()[].get(Int(codes._get(index))))
-            )
+            comptime for k in range(len(CODE_DTYPES)):
+                comptime C = CODE_DTYPES[k]
+                if self._data.isa[Column[Scalar[C]]]():
+                    ref codes = self._data[Column[Scalar[C]]]
+                    if codes.is_null(index):
+                        return AnyValue.null(DataType.STRING)
+                    var code = Int(codes._get(index))
+                    return AnyValue(
+                        String(self._dtype.dictionary()[].get(code))
+                    )
         comptime for D in SCALAR_DTYPES:
             if self._data.isa[Column[Scalar[D]]]():
                 ref column = self._data[Column[Scalar[D]]]
@@ -2160,9 +2164,12 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             var target = dtype.copy()
             if not target.has_dictionary():
                 target = DataType.categorical(CategoricalDictionary())
-            return Self(name^, Column[UInt32]._nulls(length, 0)).with_dtype(
-                target
-            )
+            comptime for k in range(len(CODE_DTYPES)):
+                comptime C = CODE_DTYPES[k]
+                if target.code_type() == DataType.of(C):
+                    return Self(
+                        name^, Column[Scalar[C]]._nulls(length, 0)
+                    ).with_dtype(target)
         if dtype.is_temporal():
             return Self(name^, Column[Int64]._nulls(length, 0)).with_dtype(
                 dtype

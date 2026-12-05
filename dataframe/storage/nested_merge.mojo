@@ -3,6 +3,7 @@
 Gather child arrays first
 and merge each child once. Repeated binary append recopies earlier batches.
 """
+from dataframe.categorical import wide_codes
 from dataframe.storage.column import Column, _append_validity
 from dataframe.dtype import DataType, CategoricalDictionary
 from dataframe.storage.nested import ListColumn, StructColumn
@@ -40,8 +41,8 @@ def _child(parts: List[Series]) raises -> Series:
             var bits = List[UInt8](capacity=(length + 7) // 8)
             var rows = 0
             for part in parts:
-                var flat = part.rechunk() if part.is_chunked() else part.copy()
-                var labels = flat.dtype().dictionary()
+                var flat = wide_codes(part)
+                var labels = part.dtype().dictionary()
                 var mapping = List[UInt32](capacity=len(labels[]))
                 for i in range(len(labels[])):
                     mapping.append(seen[String(labels[].get(i))])

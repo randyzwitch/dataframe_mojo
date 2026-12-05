@@ -684,22 +684,19 @@ def _eval[
         return integer_is_in(left, node.text)
     if node.op == CAT_PHYSICAL:
         ref categorical = node.dtypes[0].value()
-        var codes: Series
-        if left.dtype().is_categorical():
-            # The codes are the storage: the same buffers, retyped.
-            codes = left.with_dtype(DataType.UINT32)
-        else:
-            # Read as labels on this route: their codes in the column's
-            # dictionary, which binding recorded.
-            codes = recode(left, categorical).with_dtype(DataType.UINT32)
-        var target = categorical.code_type()
-        if target == DataType.UINT32:
-            return codes^
-        # Stored codes are UInt32; an enum's fit its narrower code type.
-        return cast_series(codes, target, True, 0, List[Bool]())
+        # The codes are the storage: the same buffers, retyped. A column
+        # read as labels on this route takes their codes in the column's
+        # dictionary, which binding recorded.
+        var codes = left.copy() if left.dtype().is_categorical() else recode(
+            left, categorical
+        )
+        return codes.with_dtype(codes.dtype().code_type())
     if node.op == CAT_LABELS:
-        var codes = cast_series(left, DataType.UINT32, True, 0, List[Bool]())
-        return decode(codes.with_dtype(node.dtypes[0].value()))
+        ref categorical = node.dtypes[0].value()
+        var codes = cast_series(
+            left, categorical.code_type(), True, 0, List[Bool]()
+        )
+        return decode(codes.with_dtype(categorical))
     if is_string_op(node.op):
         return string_op(node, left, bound._regex(index))
     if is_text_function(node.op):

@@ -30,6 +30,7 @@ from std.collections import Dict
 from std.memory import ArcPointer, Pointer, bitcast, unsafe_memcpy
 from std.sys import size_of
 
+from dataframe.categorical import wide_codes
 from dataframe.dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES
 from dataframe.series import Series
 from dataframe.storage.boolean import BoolColumn
@@ -119,11 +120,9 @@ struct _Readers(Movable):
                 node.bit = flags.validity_offset()
             node.values = Int(flags.unsafe_values())
             node.value_bit = flags._offset
-        elif (
-            dtype.is_categorical()
-            and dtype.has_dictionary()
-            and series._data.isa[Column[UInt32]]()
-        ):
+        elif dtype.is_categorical() and dtype.has_dictionary():
+            # Codes of any stored width, read as UInt32.
+            series = wide_codes(series)
             ref codes = series._data[Column[UInt32]]
             node.kind = _CATEGORICAL
             if len(codes._bits[]) > 0:
@@ -389,7 +388,11 @@ struct _Builders(Movable):
                 self.nodes[at].children.append(child)
             return at
         if dtype.is_categorical() and dtype.has_dictionary():
-            self.nodes.append(_Builder(dtype, _CATEGORICAL, 4))
+            self.nodes.append(
+                _Builder(
+                    dtype, _CATEGORICAL, dtype.code_type().bit_width() // 8
+                )
+            )
             ref dictionary = dtype.dictionary()[]
             for code in range(len(dictionary)):
                 var label = String(dictionary.get(code))
@@ -458,7 +461,9 @@ struct _Builders(Movable):
             var code = self.nodes[n].codes.get(label)
             if not code:
                 raise Error("nested keys: a label its dictionary lacks")
-            _append_word(self.nodes[n].fixed, UInt64(code.value()), 4)
+            _append_word(
+                self.nodes[n].fixed, UInt64(code.value()), self.nodes[n].width
+            )
             return at + 4 + length
         if kind == _STRING:
             # The bytes as they were: a binary value need not be UTF-8.
