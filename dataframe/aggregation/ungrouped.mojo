@@ -69,6 +69,7 @@ from dataframe.aggregation.state import (
 )
 from dataframe.decimal import add_total, precision_limit
 from dataframe.expr import (
+    APPROX_N_UNIQUE,
     COL,
     CORR,
     COUNT,
@@ -85,6 +86,7 @@ from dataframe.expr import (
     WHEN,
     is_reduction,
     subtree,
+    VALUE_COUNTS,
 )
 from dataframe.dtype import DataType, is_wide
 from dataframe.kernels.canonical_labels import label_map
@@ -216,9 +218,12 @@ def ungrouped_layout(
             if not table_reduction(node.op) or node.op in [
                 EXPR_MAX_BY,
                 EXPR_MIN_BY,
+                VALUE_COUNTS,
+                APPROX_N_UNIQUE,
             ]:
-                # Their buffered rows have no ungrouped finish here: the
-                # reduction rounds pick their rows.
+                # A max_by's or min_by's buffered rows have no ungrouped
+                # finish here, and a value count selected alone is a row per
+                # value: the reduction rounds compute these.
                 return None
             ops.append(node.op)
             if node.left < 0:

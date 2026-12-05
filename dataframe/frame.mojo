@@ -1333,9 +1333,9 @@ struct DataFrame(Copyable, Sized, Writable):
         """Replace a struct column with its fields as top-level columns, in
         its position. Field names must not clash with other columns.
 
-        Runs as the lazy plan's unnest does: a plan of one unnest over this
-        frame, executed through the same pipelines as `LazyFrame.collect`,
-        each morsel's rows unnested on its own worker."""
+        Runs as the lazy plan's unnest does. Without null structs the
+        fields' columns are taken as they are; otherwise each morsel's rows
+        are unnested on its own worker."""
         _ = self._unnest_position(column)
         return (
             self.lazy()
@@ -1360,19 +1360,23 @@ struct DataFrame(Copyable, Sized, Writable):
         unnest step over one morsel, and for a node the plan's executor
         runs over its executed input."""
         var index = self._unnest_position(column)
-        var structs = self._columns[index].struct_column()
-        var out = List[Series](capacity=self.width() + structs.field_count())
+        # Each chunk's fields, where they are.
+        var structs = List[StructColumn]()
+        for part in self._columns[index].chunks():
+            structs.append(part.struct_column())
+        var fields = structs[0].field_count()
+        var out = List[Series](capacity=self.width() + fields)
         for c in range(self.width()):
             if c != index:
                 out.append(self._columns[c].copy())
                 continue
-            for f in range(structs.field_count()):
-                var field = structs.field(f)
-                if structs.null_count() > 0:
-                    var rows = List[Int](capacity=len(structs))
-                    for i in range(len(structs)):
-                        rows.append(i if structs._valid(i) else -1)
-                    field = field.take_or_null(rows)
+            for f in range(fields):
+                var parts = List[Series](capacity=len(structs))
+                for part in structs:
+                    parts.append(_struct_field(part, f))
+                var field = parts[0].copy() if len(
+                    parts
+                ) == 1 else Series._from_chunks(parts)
                 for other in range(self.width()):
                     if (
                         other != index
@@ -3792,6 +3796,17 @@ struct DataFrame(Copyable, Sized, Writable):
                 result = result._broadcast(self._height)
             columns.append(result^)
         return GroupBy(self.copy(), _group_keys(columns), maintain_order)
+
+
+def _struct_field(structs: StructColumn, f: Int) raises -> Series:
+    """Field `f` of the rows, null where the struct is."""
+    var field = structs.field(f)
+    if structs.null_count() == 0:
+        return field^
+    var rows = List[Int](capacity=len(structs))
+    for i in range(len(structs)):
+        rows.append(i if structs._valid(i) else -1)
+    return field.take_or_null(rows)
 
 
 def _pivot_aggregate(values: String, aggregate_function: String) raises -> Expr:

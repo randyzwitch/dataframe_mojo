@@ -16,6 +16,7 @@ from dataframe.expr import (
     LIT_BOOL,
     MAX,
     Node,
+    OVER,
     SELECTOR,
     col,
     node_children,
@@ -64,8 +65,10 @@ from dataframe.optimizer.expressions import (
     _emit_replaced,
     _emit_shared,
     has_window,
+    computed_window_inputs,
     outer_reductions,
     outer_windows,
+    row_steps_over_windows,
     shared_partition_keys,
     top_rows_filter,
     count_shared,
@@ -168,6 +171,7 @@ def plan_optimized(self: QueryContext) raises -> QueryContext:
         plan_fuse_top_k(plan)
         plan_eliminate_common_subexpressions(plan)
         plan_lower_whole_input_filters(plan)
+        plan_lower_row_steps(plan)
         plan_lower_reductions(plan)
         plan_split_windows(plan)
         plan_compute_elementwise_calls(plan)
@@ -399,6 +403,112 @@ def plan_copy_subtree(mut self: QueryContext, root: Int) -> Int:
         node.right = plan_copy_subtree(self, node.right)
     self._nodes.append(node^)
     return len(self._nodes) - 1
+
+
+def _hidden_name(
+    prefix: String, mut hidden: Int, taken: List[String]
+) -> String:
+    """A column name no column in `taken` has, numbered `hidden`."""
+    var name = prefix + String(hidden)
+    hidden += 1
+    while name in taken:
+        name = "_" + name
+    return name^
+
+
+def plan_lower_row_steps(mut self: QueryContext) raises:
+    """Split a projection that applies row-wise steps to window functions
+    or sequence steps (`x.cum_sum() * 2`): the windows become hidden
+    columns of a projection below it, and what they compute from the
+    input's rows (`(x * y).cum_sum()`) hidden columns of one below that.
+    A window reads every row, so a projection holding one runs whole; the
+    row-wise steps need only their own row, and apart from the windows
+    they run morsel by morsel as any projection's do. An over() goes to a
+    projection of its own, which runs by its partition keys
+    (`plan_split_windows`)."""
+    var count = len(self._nodes)
+    var changed = False
+    for i in range(count):
+        var kind = self._nodes[i].kind
+        if not (kind == SELECT or kind == WITH_COLUMNS):
+            continue
+        var left = self._nodes[i].left
+        if left < 0:
+            continue
+        var exprs = self._nodes[i].exprs.copy()
+        var places = List[List[Int]]()
+        var splits = False
+        for e in exprs:
+            var found = row_steps_over_windows(e)
+            if not found:
+                splits = False
+                break
+            splits = splits or found.value()[1]
+            places.append(found.value()[0].copy())
+        if not splits:
+            continue
+        var taken = plan_columns_of(self, left)
+        for e in exprs:
+            taken.append(e._name)
+        var outputs = List[String]()
+        if kind == WITH_COLUMNS:
+            outputs = plan_columns_of(self, i)
+        var hidden = 0
+
+        # The projections below, lowest first: the windows' inputs, the
+        # windows, then the over()s.
+        var computed = List[List[Expr]](length=3, fill=List[Expr]())
+        var rewritten = List[Expr](capacity=len(exprs))
+        for e in range(len(exprs)):
+            var replaced = Dict[Int, Node]()
+            for j in places[e]:
+                var window = subtree(exprs[e], j)
+                var inputs = Dict[Int, Node]()
+                for k in computed_window_inputs(window):
+                    var input = _hidden_name("__window_input_", hidden, taken)
+                    computed[0].append(subtree(window, k).alias(input))
+                    inputs[k] = col(input)._nodes[0].copy()
+                if len(inputs) > 0:
+                    var nodes = List[Node]()
+                    _ = _emit_replaced(
+                        window._nodes, inputs, len(window._nodes) - 1, nodes
+                    )
+                    window = Expr(nodes^, window._name)
+                var name = _hidden_name("__window_step_", hidden, taken)
+                replaced[j] = col(name)._nodes[0].copy()
+                computed[2 if exprs[e]._nodes[j].op == OVER else 1].append(
+                    window.alias(name)
+                )
+            var out = List[Node]()
+            _ = _emit_replaced(
+                exprs[e]._nodes, replaced, len(exprs[e]._nodes) - 1, out
+            )
+            rewritten.append(Expr(out^, exprs[e]._name))
+        var below = left
+        for s in range(len(computed)):
+            if len(computed[s]) == 0:
+                continue
+            self._nodes.append(
+                _with_columns_node(left=below, exprs=computed[s].copy())
+            )
+            below = len(self._nodes) - 1
+        if kind == SELECT:
+            self._nodes[i].exprs = rewritten^
+            self._nodes[i].left = below
+        else:
+            var moved = self._nodes[i].copy()
+            moved.exprs = rewritten^
+            moved.left = below
+            self._nodes.append(moved^)
+            var kept = List[Expr](capacity=len(outputs))
+            for c in outputs:
+                kept.append(col(c))
+            self._nodes[i] = _select_node(left=len(self._nodes) - 1, exprs=kept)
+        plan_forget_schema(self, i)
+        changed = True
+    if changed:
+        trace_path("lazy.lower_row_steps")
+        plan_reorder(self)
 
 
 def plan_lower_reductions(mut self: QueryContext) raises:

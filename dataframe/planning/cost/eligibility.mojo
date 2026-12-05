@@ -12,7 +12,9 @@ from dataframe.expr import (
     MAX,
     MEDIAN,
     MIN,
+    APPROX_N_UNIQUE,
     MODE,
+    VALUE_COUNTS,
     N_UNIQUE,
     QUANTILE,
     SUM,
@@ -145,11 +147,18 @@ def _counts_distinct(expressions: List[Expr]) -> Bool:
 
 
 def _has_quantile(expressions: List[Expr]) -> Bool:
-    """Whether some expression reduces to a median, quantile, mode or
-    implode: a state only the aggregate table holds for groups."""
+    """Whether some expression reduces to a median, quantile, mode,
+    value count, sketched distinct count or implode: a state only the aggregate table holds for groups."""
     for expression in expressions:
         for node in expression._nodes:
-            if node.op in [MEDIAN, QUANTILE, MODE, IMPLODE]:
+            if node.op in [
+                MEDIAN,
+                QUANTILE,
+                MODE,
+                VALUE_COUNTS,
+                APPROX_N_UNIQUE,
+                IMPLODE,
+            ]:
                 return True
     return False
 
