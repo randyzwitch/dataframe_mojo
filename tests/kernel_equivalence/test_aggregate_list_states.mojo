@@ -11,6 +11,7 @@ from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
     DataFrame,
+    DataType,
     Expr,
     Series,
     col,
@@ -312,3 +313,110 @@ def test_expressions_without_states_over_no_rows() raises:
     var result = empty.group_by(["k"]).agg(row_list_expressions())
     assert_equal(result.height(), 0)
     assert_equal(result.width(), 3)
+
+
+def counted_states(workers: Int, rows: Int, groups: Int) raises:
+    """Value counts and sketched distinct counts, against a count of the
+    groups' rows by value and against each group's rows sketched alone.
+    Group 0 holds a third of the rows, so some sketches list few registers
+    and some hold them all."""
+    var threads = ScopedEnvironment("DATAFRAME_THREADS", String(workers))
+    var trace = ScopedEnvironment("DATAFRAME_TRACE_PATHS", "1")
+    var k = List[Int64](capacity=rows)
+    var x = List[Int64](capacity=rows)
+    var xv = List[Bool](capacity=rows)
+    var s = List[String](capacity=rows)
+    var w = List[Int64](capacity=rows)
+    for row in range(rows):
+        k.append(Int64(0 if row % 3 == 0 else group_of(row, groups)))
+        x.append(value(row))
+        xv.append(valid(row))
+        s.append("a value past twelve bytes " + String(value(row)))
+        w.append(Int64(row * 31 % 5_000))
+    var input = DataFrame(
+        [
+            Series("k", Column[Int64](k^)),
+            Series("x", Column[Int64](x^, xv)),
+            Series("s", Column[String](s^)),
+            Series("w", Column[Int64](w^)),
+        ]
+    )
+    var observed = StrategyTrace()
+    var result = (
+        input.group_by(["k"])
+        .agg(
+            [
+                col("x").value_counts(sort=True).alias("c"),
+                col("s").value_counts().alias("t"),
+                col("x").cast(DataType.FLOAT64).value_counts().alias("f"),
+                col("w").approx_n_unique().alias("n"),
+            ]
+        )
+        .sort("k")
+    )
+    assert_true(
+        "dataframe-path: group_by.row_lists\n" not in observed.text(),
+        "the states were not kept in the aggregate table",
+    )
+    _ = observed^
+    var tally = List[List[Int]]()
+    for _ in range(groups):
+        # Five values, then nulls.
+        tally.append(List[Int](length=6, fill=0))
+    for row in range(rows):
+        var g = 0 if row % 3 == 0 else group_of(row, groups)
+        tally[g][Int(value(row)) + 2 if valid(row) else 5] += 1
+    var columns: List[String] = ["c", "f"]
+    for i in range(result.height()):
+        var g = Int(result.column("k").int64().value(i).value())
+        for name in columns:
+            var lists = result.column(name).rechunk().list_column()
+            var fields = lists.child().rechunk().struct_column()
+            var values = fields.field(0).cast(DataType.INT64).int64()
+            var counts = fields.field(1).cast(DataType.INT64).int64()
+            var seen = 0
+            for e in range(lists._start(i), lists._end(i)):
+                var at = Int(values._get(e)) + 2 if values._valid(e) else 5
+                assert_equal(Int(counts._get(e)), tally[g][at])
+                seen += 1
+                if name == "c" and e > lists._start(i):
+                    assert_true(counts._get(e) <= counts._get(e - 1))
+            var distinct = 0
+            for count in tally[g]:
+                distinct += Int(count > 0)
+            assert_equal(seen, distinct)
+        if i % 97 == 0:
+            var alone = input.filter(col("k") == lit(Int64(g))).select_exprs(
+                [col("w").approx_n_unique().alias("n")]
+            )
+            assert_true(
+                result.column("n")
+                .slice(i, 1)
+                .rechunk()
+                .equals(alone.column("n").rechunk())
+            )
+    var texts = result.column("t").rechunk().list_column()
+    var child = texts.child().rechunk().struct_column()
+    for i in range(result.height()):
+        var total = Int64(0)
+        for e in range(texts._start(i), texts._end(i)):
+            total += child.field(1).cast(DataType.INT64).int64()._get(e)
+            if e > texts._start(i):
+                assert_true(
+                    child.field(0).string()._get(e - 1)
+                    < child.field(0).string()._get(e)
+                )
+        var want = 0
+        for count in tally[Int(result.column("k").int64().value(i).value())]:
+            want += count
+        assert_equal(total, Int64(want))
+    _ = trace^
+    _ = threads^
+
+
+def test_counted_states_with_tables_that_clear() raises:
+    counted_states(8, 60_000, 2_000)
+
+
+def test_counted_states_on_one_worker() raises:
+    counted_states(1, 9_000, 300)

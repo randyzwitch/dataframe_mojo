@@ -66,7 +66,9 @@ from dataframe.expr import (
     MEAN,
     MEDIAN,
     MIN,
+    APPROX_N_UNIQUE,
     MODE,
+    VALUE_COUNTS,
     NULL_COUNT,
     PRODUCT,
     QUANTILE,
@@ -173,7 +175,8 @@ def table_reduction(op: Int) -> Bool:
     """Whether the aggregate table holds a reduction's state for groups:
     an `AggregateFunction` of its own (`reduction_supported`), or a state by
     address (`_K_STATE`, `_K_ORDERED`) for the positional, product and
-    moment reductions, mode, implode, max_by and min_by."""
+    moment reductions, mode, value counts, sketched distinct counts, implode,
+    max_by and min_by."""
     return reduction_supported(op) or op in [
         ARG_MIN,
         ARG_MAX,
@@ -181,6 +184,8 @@ def table_reduction(op: Int) -> Bool:
         KURTOSIS,
         PRODUCT,
         MODE,
+        VALUE_COUNTS,
+        APPROX_N_UNIQUE,
         IMPLODE,
         EXPR_MAX_BY,
         EXPR_MIN_BY,
@@ -786,6 +791,8 @@ def _address_kind(op: Int) -> Int:
         CORR,
         COV,
         MODE,
+        VALUE_COUNTS,
+        APPROX_N_UNIQUE,
     ]:
         return _K_STATE
     return -1

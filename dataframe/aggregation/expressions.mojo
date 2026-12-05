@@ -26,7 +26,9 @@ from dataframe.expr import (
     MEAN,
     MEDIAN,
     MIN,
+    APPROX_N_UNIQUE,
     MODE,
+    VALUE_COUNTS,
     NULL_COUNT,
     N_UNIQUE,
     OVER,
@@ -257,7 +259,8 @@ def _stream_reductions(
 ) -> Bool:
     """Whether every expression is reductions of row-local inputs, combined
     row by row. `holistic` admits medians and quantiles; `listed` also
-    mode, implode, max_by and min_by, whose states the aggregate table holds by address;
+    mode, value counts, sketched distinct counts, implode, max_by and min_by,
+    whose states the aggregate table holds by address;
     `filtered` also a reduction of an aggregate filter
     (`reduction_filter`), which the aggregate table applies per
     reduction."""
@@ -295,6 +298,8 @@ def _stream_reductions(
                     pass
                 elif listed and node.op in [
                     MODE,
+                    VALUE_COUNTS,
+                    APPROX_N_UNIQUE,
                     IMPLODE,
                     EXPR_MAX_BY,
                     EXPR_MIN_BY,

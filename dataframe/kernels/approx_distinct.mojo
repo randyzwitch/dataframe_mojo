@@ -16,26 +16,76 @@ from dataframe.series import Series
 from dataframe.storage.string import StringColumn
 
 
+# The registers a sketch lists before it holds all 256.
+comptime _FEW = 16
+
+
 struct CardinalitySketch(Copyable, Movable):
+    """256 registers, held as a list of those set until more than
+    `_FEW` are: a group that meets few values costs no allocation."""
+
+    # The registers set so far, each its index then its rank in the low
+    # byte; unused entries, at the end, are 0 (a set register's rank is not).
+    var few: SIMD[DType.uint16, _FEW]
+    # Every register, once `few` is full; empty before.
     var registers: List[UInt8]
 
     def __init__(out self):
-        self.registers = List[UInt8](length=256, fill=0)
+        self.few = SIMD[DType.uint16, _FEW](0)
+        self.registers = List[UInt8]()
 
     @always_inline
     def insert(mut self, hash: UInt64):
-        var index = Int(hash >> 56)
-        var rank = UInt8(1 + count_leading_zeros((hash << 8) | UInt64(128)))
+        self._set(
+            Int(hash >> 56),
+            UInt8(1 + count_leading_zeros((hash << 8) | UInt64(128))),
+        )
+
+    @always_inline
+    def _set(mut self, index: Int, rank: UInt8):
+        if len(self.registers) == 0:
+            var entry = (UInt16(index) << 8) | UInt16(rank)
+            for k in range(_FEW):
+                var held = self.few[k]
+                if held == 0:
+                    self.few[k] = entry
+                    return
+                if held >> 8 == UInt16(index):
+                    self.few[k] = max(held, entry)
+                    return
+            self.registers = self.dense()
         self.registers[index] = max(self.registers[index], rank)
 
+    def dense(self) -> List[UInt8]:
+        """Every register."""
+        if len(self.registers) > 0:
+            return self.registers.copy()
+        var out = List[UInt8](length=256, fill=0)
+        for k in range(_FEW):
+            if self.few[k] != 0:
+                out[Int(self.few[k] >> 8)] = UInt8(self.few[k] & 255)
+        return out^
+
     def merge(mut self, other: Self):
+        if len(other.registers) == 0:
+            for k in range(_FEW):
+                if other.few[k] == 0:
+                    return
+                self._set(Int(other.few[k] >> 8), UInt8(other.few[k] & 255))
+            return
+        if len(self.registers) == 0:
+            self.registers = self.dense()
+        var into = self.registers.unsafe_ptr()
+        var add = other.registers.unsafe_ptr()
         for k in range(256):
-            self.registers[k] = max(self.registers[k], other.registers[k])
+            into[unsafe_offset=k] = max(
+                into[unsafe_offset=k], add[unsafe_offset=k]
+            )
 
     def estimate(self) -> Int:
         var zeros = 0
         var sum = Float64(0)
-        for rank in self.registers:
+        for rank in self.dense():
             zeros += Int(rank == 0)
             sum += bitcast[DType.float64]((UInt64(1023) - UInt64(rank)) << 52)
         if zeros == 256:
