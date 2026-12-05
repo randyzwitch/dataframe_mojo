@@ -20,6 +20,7 @@ from dataframe.frame import DataFrame, concat
 from dataframe.parallel import (
     Job,
     Rounds,
+    configured_workers,
     partitions,
     round_width,
     run_rounds,
@@ -673,6 +674,8 @@ struct MaterializeFinish(Movable, Rounds):
     var jobs: List[_FrameJob]
     var width: Int
     var ran: Bool
+    # Few rows in few batches: every round is one task.
+    var small: Bool
     var merging: Bool
     # The second round: by merged column, its batch and column and its
     # merge by row ranges (none: rechunked whole); its pieces (merged
@@ -698,6 +701,7 @@ struct MaterializeFinish(Movable, Rounds):
         self.jobs = List[_FrameJob]()
         self.width = 0
         self.ran = False
+        self.small = False
         self.merging = False
         self.merged = List[Tuple[Int, Int]]()
         self.merges = List[Optional[ChunkMerge]]()
@@ -736,7 +740,11 @@ struct MaterializeFinish(Movable, Rounds):
                     )
                 )
                 next[best] += 1
-            self.width = round_width(len(self.jobs))
+            self.small = (
+                worker_count(rows) == 1
+                and len(self.jobs) <= configured_workers()
+            )
+            self.width = self._tasks(len(self.jobs))
             if self.width > 0:
                 return self.width
         if not self.merging:
@@ -746,7 +754,7 @@ struct MaterializeFinish(Movable, Rounds):
                 for c in chunked:
                     self._add_merge(j, c)
             if len(self.pieces) > 0:
-                self.width = round_width(len(self.pieces))
+                self.width = self._tasks(len(self.pieces))
                 return self.width
         if not self.stacking:
             for k in range(len(self.merged)):
@@ -768,7 +776,7 @@ struct MaterializeFinish(Movable, Rounds):
                     ) if width
                     > 0 else List[Series]()
                 )
-                self.width = round_width(width)
+                self.width = self._tasks(width)
                 if self.width > 0:
                     return self.width
         self.done = True
@@ -795,6 +803,10 @@ struct MaterializeFinish(Movable, Rounds):
             self.frame = self.frame.slice(0, self.limit)
         self.jobs = List[_FrameJob]()
         return 0
+
+    def _tasks(self, pieces: Int) -> Int:
+        """The tasks a round of `pieces` pieces of work splits into."""
+        return min(pieces, 1) if self.small else round_width(pieces)
 
     def _add_merge(mut self, j: Int, c: Int) raises:
         """Column `c` of batch `j`'s frame as pieces of the merge round."""
