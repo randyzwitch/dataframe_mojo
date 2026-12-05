@@ -351,8 +351,8 @@ comptime ROLLING_COV = 385
 # struct of the index and then of every column the aggregation reads; text:
 # the aggregation's nodes (`encode_nodes`), reading those fields by name;
 # text2: the joined period, offset and closed side; integer: 1 when the
-# aggregation holds an over(), 2 when it holds both a selector and a
-# horizontal reduction, which would expand into several expressions.
+# aggregation holds both a selector and a horizontal reduction, which would
+# expand into several expressions.
 comptime ROLLING_AGG = 386
 # The struct's fields holding the index and the column a selector matched.
 comptime ROLLING_INDEX = "\x1findex"
@@ -3287,8 +3287,8 @@ struct Expr(Copyable):
         The expression must reduce a window to one value (`implode()`
         collects its rows), and can be used anywhere a column can: in
         arithmetic, beside other windows, in a filter, or under `over()`,
-        where windows stay inside the partition; the expression itself
-        cannot hold an `over()`. The index must be a Date or Datetime
+        where windows stay inside the partition. An `over()` inside the
+        expression partitions each window's rows. The index must be a Date or Datetime
         without nulls, in ascending order (per partition under `over()`);
         any other index raises.
         """
@@ -3298,14 +3298,24 @@ struct Expr(Copyable):
         var names: List[String] = [ROLLING_INDEX]
         var fields: List[Int] = [len(nodes) - 1]
         var body = self._nodes.copy()
-        # What binding refuses (see ROLLING_AGG).
-        var refused = Int64(0)
+        # Binding refuses a selector inside a horizontal reduction (see
+        # ROLLING_AGG).
+        var horizontal = False
         for i in range(len(body)):
             var op = body[i].op
             if op == OVER:
-                refused = 1
-            elif op == HORIZONTAL and refused == 0:
-                refused = 2
+                # The columns it partitions and orders by are read by name.
+                var reads = List[String]()
+                if (body[i].integer & OVER_GLOBAL) == 0:
+                    reads = split_names(body[i].text2)
+                if body[i].min_count > 0:
+                    reads.extend(split_names(body[i].text))
+                for name in reads:
+                    if name not in names:
+                        nodes.append(_node(COL, text=name))
+                        names.append(name)
+                        fields.append(len(nodes) - 1)
+            horizontal = horizontal or op == HORIZONTAL
             if op != COL and op != SELECTOR:
                 continue
             var name = body[i].text if op == COL else String(ROLLING_SELECTED)
@@ -3315,8 +3325,6 @@ struct Expr(Copyable):
                 names.append(name)
                 fields.append(len(nodes) - 1)
             body[i] = _node(COL, text=name)
-        if refused == 2 and ROLLING_SELECTED not in names:
-            refused = 0
         var children = List[String](capacity=len(fields))
         for field in fields:
             children.append(String(field))
@@ -3340,7 +3348,7 @@ struct Expr(Copyable):
                         closed,
                     ]
                 ),
-                integer=refused,
+                integer=Int64(horizontal and ROLLING_SELECTED in names),
             )
         )
         return Self(nodes^, self._name)

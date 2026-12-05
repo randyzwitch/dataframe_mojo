@@ -144,3 +144,61 @@ def test_rolling_frames_match_a_scalar_model() raises:
                         abs(value.float64() - Float64(total) / Float64(count))
                         < 1e-9
                     )
+
+
+def test_over_inside_an_aggregation_stays_in_its_group() raises:
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int64]([1, 0, 3, 4, 5], [True, False, True, True, True]),
+            ),
+            Series("g", Column[Int64]([1, 2, 1, 2, 1])),
+            Series("k", Column[Int64]([7, 7, 7, 8, 8])),
+            Series("o", Column[Int64]([5, 4, 3, 2, 1])),
+        ]
+    )
+    var x = col("x")
+    var expressions: List[Expr] = [
+        x.sum().over("g").sum().alias("sum"),
+        x.cum_sum().over("g", order_by="o").sum().alias("ordered"),
+        x.cum_sum().over(order_by="o").last().alias("global"),
+        x.sum().over("k").sum().alias("own_key"),
+        (x.sum().over("g").sum() + x.sum()).alias("mixed"),
+        x.sum().over("g").sum().over("o").sum().alias("nested"),
+    ]
+    # Polars 2.1: frame.group_by("k", maintain_order=True).agg(...).
+    var expected: List[List[Int64]] = [
+        [8, 9],
+        [7, 9],
+        [3, 5],
+        [12, 18],
+        [12, 18],
+        [4, 9],
+    ]
+    var eager = frame.group_by("k", maintain_order=True).agg(expressions)
+    var lazy = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(expressions)
+        .collect()
+    )
+    for result in [eager^, lazy^]:
+        for c in range(len(expected)):
+            for row in range(2):
+                assert_equal(
+                    result._columns[c + 1].get(row).int64(), expected[c][row]
+                )
+    # An over() inside an over() stays in the outer one's partition.
+    var nested: List[Expr] = [
+        x.sum().over("g").sum().over("k").alias("sum"),
+        x.sum().over("g").cum_sum().over("k").alias("running"),
+    ]
+    var rows: List[List[Int64]] = [[8, 8, 8, 9, 9], [4, 4, 8, 4, 9]]
+    for result in [
+        frame.select_exprs(nested),
+        frame.lazy().select_exprs(nested).collect(),
+    ]:
+        for c in range(2):
+            for row in range(5):
+                assert_equal(result._columns[c].get(row).int64(), rows[c][row])
