@@ -11,7 +11,7 @@ from dataframe.dtype import (
     DataType,
     NUMERIC_DTYPES,
 )
-from dataframe.execution import _total_cast, evaluate
+from dataframe.execution import _row_wise, _total_cast, evaluate
 from dataframe.expr import (
     ADD,
     AND,
@@ -68,9 +68,11 @@ from dataframe.expr import (
     WHEN,
     _SCALAR_SOURCE,
     _set_node_children,
+    changes_length,
     col,
     is_reduction,
     is_sequence,
+    is_udf,
     is_window,
     node_children,
     split_names,
@@ -738,6 +740,80 @@ def outer_windows(expr: Expr) -> Optional[List[Int]]:
                 return None
             outside[child] = True
     found.reverse()
+    return found^
+
+
+def row_steps_over_windows(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
+    """The over()s, window functions and sequence steps of `expr` reached
+    from its root through no other of them, in node order, and whether one
+    that is not an over() has a row-wise step above it. None when some step
+    may return another number of rows than it reads or one value, calls a
+    user's function, or names columns not yet known, or the nodes are not
+    a tree in evaluation order: these steps cannot then be columns of their
+    own."""
+    var found = List[Int]()
+    var above = False
+    var n = len(expr._nodes)
+    if n == 0:
+        return None
+    # By node, whether it has a value per row.
+    var rows = List[Bool](capacity=n)
+    for i in range(n):
+        ref node = expr._nodes[i]
+        if node.op == SELECTOR or node.op == _SCALAR_SOURCE or is_udf(node.op):
+            return None
+        var per_row = node.op == COL or node.op == OVER
+        for child in node_children(node):
+            if child < 0 or child >= i:
+                return None
+            per_row = per_row or rows[child]
+        rows.append(per_row and not is_reduction(node.op))
+    var outside = List[Bool](length=n, fill=False)
+    outside[n - 1] = True
+    # Reached through a reduction: its steps make no row of the result.
+    var reduced = List[Bool](length=n, fill=False)
+    for i in range(n - 1, -1, -1):
+        ref node = expr._nodes[i]
+        if not outside[i]:
+            continue
+        if node.op == OVER or is_window(node.op):
+            if (
+                is_reduction(node.op)
+                or not rows[i]
+                or changes_length(subtree(expr, i))
+            ):
+                return None
+            found.append(i)
+            if node.op != OVER:
+                above = above or (i < n - 1 and not reduced[i])
+            continue
+        for child in node_children(node):
+            outside[child] = True
+            reduced[child] = (
+                reduced[child] or reduced[i] or is_reduction(node.op)
+            )
+    found.reverse()
+    return Tuple(found^, above)
+
+
+def computed_window_inputs(expr: Expr) -> List[Int]:
+    """The inputs of the window function at the root of `expr` that are
+    row-wise steps on columns, rather than columns or literals."""
+    var found = List[Int]()
+    ref root = expr._nodes[len(expr._nodes) - 1]
+    if root.op == OVER or is_sequence(root.op):
+        return found^
+    for child in node_children(root):
+        var input = subtree(expr, child)
+        if len(input._nodes) == 1:
+            continue
+        var reads = False
+        var local = True
+        for node in input._nodes:
+            reads = reads or node.op == COL
+            local = local and (node.op == COL or _row_wise(node.op))
+        if reads and local:
+            found.append(child)
     return found^
 
 
