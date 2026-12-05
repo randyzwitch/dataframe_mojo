@@ -36,7 +36,13 @@ from dataframe.decimal import (
 )
 from dataframe.series import Series, Storage
 from dataframe.parallel import Job, run_jobs, worker_count
-from dataframe.categorical import decode, encode, recode
+from dataframe.categorical import (
+    decode,
+    encode,
+    recode,
+    typed_codes,
+    wide_codes,
+)
 from dataframe.kernels.temporal import cast_temporal
 from dataframe.kernels.physical_input import _has_physical_storage
 from dataframe.kernels.bitmap_input import _bitmap_byte, _write_bitmap_byte
@@ -2408,8 +2414,8 @@ def cast_series(
             # longer fixed.
             var values = source.dictionary()[].copy_values()
             values.fixed = False
-            return input.with_dtype(
-                DataType.categorical(values^, distinct=True)
+            return typed_codes(
+                wide_codes(input), DataType.categorical(values^, distinct=True)
             )
         if not target.has_dictionary() or source == target:
             return input.copy()

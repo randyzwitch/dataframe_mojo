@@ -3,6 +3,7 @@ values sort in the declared order, a value outside the categories raises,
 and the cat() namespace reads codes and labels, eager and lazy."""
 # contract-group: types.enum
 from std.testing import assert_equal, assert_true, assert_raises
+from std.memory import Pointer
 from std.os import getenv
 
 from dataframe import (
@@ -340,6 +341,19 @@ def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
             assert_equal(_int(out, r, "cat_codes"), codes[r])
 
 
+def _format_of(schema: ArrowSchema) -> String:
+    """The first byte of a schema's format string."""
+    var at = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=schema.format)
+    return chr(Int(at[]))
+
+
+def _counted(count: Int) -> Column[Int64]:
+    var values = List[Int64](capacity=count)
+    for i in range(count):
+        values.append(Int64(i))
+    return Column[Int64](values^)
+
+
 def _values(frame: DataFrame, name: String) raises -> String:
     """A column's values joined by spaces, "-" for null."""
     var out = List[String]()
@@ -574,3 +588,73 @@ def test_enum_order_in_pivots_and_lists() raises:
         "M L",
         DataType.STRING,
     )
+
+
+def test_enum_codes_are_stored_narrow() raises:
+    var frame = _ordered()
+    assert_true(frame.column("s").dtype().physical() == DataType.UINT8)
+    var array = ArrowArray()
+    var schema = ArrowSchema()
+    export_arrow_series(frame.column("s").rechunk(), array, schema)
+    # Arrow's format for an index of 8 unsigned bits.
+    assert_equal(_format_of(schema), "C")
+    var back = import_arrow_series(array, schema)
+    assert_equal(_values(DataFrame([back.copy()]), "s"), "M XL - S L M")
+    # Codes of two bytes group, sort, join, filter and compare as labels do.
+    var labels = List[String]()
+    var rows = List[String]()
+    for i in range(300):
+        labels.append("v" + String(299 - i))
+        rows.append("v" + String((i * 7) % 300))
+    var wide = DataType.enum(labels)
+    var f = DataFrame(
+        [Series("e", Column[String](rows^)), Series("i", _counted(300))]
+    ).with_columns([col("e").cast(wide)])
+    assert_true(f.column("e").dtype().physical() == DataType.UINT16)
+    for lazy in [False, True]:
+        var sorted = f.lazy().sort("e").collect() if lazy else f.sort("e")
+        assert_equal(sorted.item(0, "e").string(), "v299")
+        assert_equal(sorted.item(299, "e").string(), "v0")
+        var kept = _run(f, [(col("e") == "v7").sum().alias("n")], lazy)
+        assert_equal(_int(kept, 0, "n"), 1)
+    var both = f.join(f.select_exprs([col("e"), col("i").alias("j")]), on="e")
+    assert_equal(both.height(), 300)
+    assert_equal(f.group_by("e").agg(col("i").sum()).height(), 300)
+
+
+def test_enum_meets_a_categorical_of_the_same_values() raises:
+    # The same labels in the same order, stored at two widths.
+    var text = DataFrame(
+        [
+            Series("k", Column[String](["S", "M", "L", "XL", "M"])),
+            Series("v", Column[Int64]([1, 2, 3, 4, 5])),
+        ]
+    )
+    var cat = text.with_columns([col("k").cast(DataType.CATEGORICAL)])
+    var sized = text.with_columns([col("k").cast(_sizes())])
+    for lazy in [False, True]:
+        var joined = (
+            sized.lazy()
+            .join(cat.lazy(), on="k")
+            .collect() if lazy else sized.join(cat, on="k")
+        )
+        assert_equal(joined.height(), 7)
+        var same = (
+            cat.lazy()
+            .join(sized.lazy(), on="k")
+            .collect() if lazy else cat.join(sized, on="k")
+        )
+        assert_equal(same.height(), 7)
+    var moved = sized.column("k").cast(DataType.CATEGORICAL)
+    assert_true(moved.dtype().physical() == DataType.UINT32)
+    assert_equal(moved.get(3).string(), "XL")
+    var turned = sized.column("k").cast(DataType.enum(["XL", "L", "M", "S"]))
+    assert_equal(turned.get(0).string(), "S")
+
+
+def test_enum_file_round_trips() raises:
+    var frame = _ordered().select(["s", "v"])
+    var path = getenv("COVERAGE_TEST_TMP") + "/enum-narrow.parquet"
+    write_parquet(frame, path)
+    var back = scan_parquet(path).collect()
+    assert_equal(_values(back, "s"), "M XL - S L M")

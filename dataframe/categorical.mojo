@@ -1,7 +1,8 @@
 """Dictionary-encoded strings: the Categorical type (#106).
 
-A categorical column stores one UInt32 code per row, in an ordinary
-`Column[UInt32]`, and its DataType carries the dictionary of distinct values
+A categorical column stores one UInt32 code per row (an enum a narrower one
+when its categories allow: `DataType.code_type`), in an ordinary numeric
+column, and its DataType carries the dictionary of distinct values
 the codes index, as temporal types ride on Int64 storage. This is Arrow's
 dictionary layout (`dictionary<uint32, large_utf8>`), so it exports and
 imports without conversion. Operations that only need equality (grouping,
@@ -22,7 +23,7 @@ from std.memory import ArcPointer
 
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
-from .dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES
+from .dtype import CODE_DTYPES, CategoricalDictionary, DataType, NUMERIC_DTYPES
 from dataframe.kernels.gather import take_parallel
 from dataframe.kernels.hashing import encode_string_rows_parallel
 from .parallel import Job, run_jobs, worker_count
@@ -65,6 +66,48 @@ def encode(values: Series) raises -> Series:
     )
 
 
+def wide_codes(values: Series) raises -> Series:
+    """A categorical's codes as one plain UInt32 column: the stored buffers,
+    or a copy when an enum stores narrower ones."""
+    var flat = values.rechunk() if values.is_chunked() else values.copy()
+    return _codes_as[DType.uint32](flat, DataType.UINT32)
+
+
+def typed_codes(codes: Series, dtype: DataType) raises -> Series:
+    """A plain UInt32 column of codes as a column of the categorical
+    `dtype`, stored at its code type."""
+    comptime for k in range(len(CODE_DTYPES)):
+        comptime C = CODE_DTYPES[k]
+        if dtype.code_type() == DataType.of(C):
+            return _codes_as[C](codes, dtype)
+    raise Error("not a categorical type: " + dtype.name())
+
+
+def _codes_as[C: DType](codes: Series, dtype: DataType) raises -> Series:
+    """One chunk of codes stored as `C`, typed `dtype`."""
+    if codes._data.isa[Column[Scalar[C]]]():
+        return codes.with_dtype(dtype)
+    comptime for k in range(len(CODE_DTYPES)):
+        comptime D = CODE_DTYPES[k]
+        if codes._data.isa[Column[Scalar[D]]]():
+            ref column = codes._data[Column[Scalar[D]]]
+            var n = len(column)
+            var data = column._ptr()
+            var values = List[Scalar[C]](unsafe_uninit_length=n)
+            for i in range(n):
+                values[i] = data[unsafe_offset=i].cast[C]()
+            var bits = (
+                _copy_validity(
+                    column._bits[], column._offset, n
+                ) if column.null_count()
+                > 0 else List[UInt8]()
+            )
+            return Series(
+                codes.name(), Column[Scalar[C]](values=values^, bits=bits^)
+            ).with_dtype(dtype)
+    raise Error("not categorical codes: " + codes.dtype().name())
+
+
 def decode(values: Series) raises -> Series:
     """A categorical column's values as a String column of Arrow string
     views into one copy of the dictionary's bytes: each row's 16-byte view
@@ -73,10 +116,26 @@ def decode(values: Series) raises -> Series:
     if not values.dtype().is_categorical():
         return values.copy()
     var codes = values.rechunk() if values.is_chunked() else values.copy()
-    ref column = codes._data[Column[UInt32]]
-    var dictionary = values.dtype().dictionary()
+    comptime for k in range(len(CODE_DTYPES)):
+        comptime C = CODE_DTYPES[k]
+        if codes._data.isa[Column[Scalar[C]]]():
+            return _decode(
+                values.name(),
+                codes._data[Column[Scalar[C]]],
+                values.dtype().dictionary(),
+            )
+    raise Error("not categorical codes: " + values.dtype().name())
+
+
+def _decode[
+    C: DType
+](
+    name: String,
+    column: Column[Scalar[C]],
+    dictionary: ArcPointer[CategoricalDictionary],
+) raises -> Series:
     if len(dictionary[].bytes) >= Int(UInt32.max):
-        return _decode_copying(values.name(), column, dictionary)
+        return _decode_copying(name, column, dictionary)
     var buffer = dictionary[].bytes.copy()
     var entries = len(dictionary[])
     var table = List[StringView](capacity=entries)
@@ -117,7 +176,7 @@ def decode(values: Series) raises -> Series:
         n,
         size,
     )
-    return Series(values.name(), StringColumn(storage^))
+    return Series(name, StringColumn(storage^))
 
 
 def decode_contiguous(values: Series) raises -> Series:
@@ -127,9 +186,11 @@ def decode_contiguous(values: Series) raises -> Series:
     return decode(values)
 
 
-def _decode_copying(
+def _decode_copying[
+    C: DType
+](
     name: String,
-    column: Column[UInt32],
+    column: Column[Scalar[C]],
     dictionary: ArcPointer[CategoricalDictionary],
 ) raises -> Series:
     var n = len(column)
@@ -197,26 +258,21 @@ def recode(
     Missing observed labels raise in strict mode and become null otherwise.
     Unused source labels and masked-out rows need not occur in the target.
     """
-    var strings = decode(values)
     var dictionary = target.dictionary()
     var lookup = Dict[String, Int]()
     for code in range(len(dictionary[])):
         lookup[String(dictionary[].get(code))] = code
-    var flat = strings.rechunk() if strings.is_chunked() else strings.copy()
-    ref column = flat._data[StringColumn]
-    var n = len(column)
+    var n = len(values)
     var codes = List[UInt32](length=n, fill=0)
     var valid = List[Bool](length=n, fill=False)
     # One lookup per value of the source dictionary, not per row, when the
     # source is categorical.
-    if values.dtype().is_categorical() and values.dtype().has_dictionary():
+    if values.dtype().is_categorical():
         var source = values.dtype().dictionary()
         var mapping = List[Int](capacity=len(source[]))
         for code in range(len(source[])):
             mapping.append(lookup.get(String(source[].get(code)), -1))
-        var original = (
-            values.rechunk() if values.is_chunked() else values.copy()
-        )
+        var original = wide_codes(values)
         ref from_codes = original._data[Column[UInt32]]
         for i in range(n):
             if from_codes._valid(i) and (len(mask) != n or mask[i]):
@@ -228,6 +284,8 @@ def recode(
                 codes[i] = UInt32(mapped)
                 valid[i] = True
     else:
+        var flat = values.rechunk() if values.is_chunked() else values.copy()
+        ref column = flat._data[StringColumn]
         for i in range(n):
             if column._valid(i) and (len(mask) != n or mask[i]):
                 var mapped = lookup.get(String(column._get(i)), -1)
@@ -237,9 +295,9 @@ def recode(
                     continue
                 codes[i] = UInt32(mapped)
                 valid[i] = True
-    var result = Series(
-        values.name(), Column[UInt32](codes^, valid)
-    ).with_dtype(target)
+    var result = typed_codes(
+        Series(values.name(), Column[UInt32](codes^, valid)), target
+    )
     if values.dtype().is_categorical():
         result._field_metadata = values._field_metadata
     return result^
@@ -275,6 +333,9 @@ def share_codes(first: DataType, second: DataType) -> Bool:
     var theirs = second.dictionary()
     if mine.ptr() == theirs.ptr():
         return True
+    if mine[].fixed != theirs[].fixed:
+        # An enum's codes may be stored narrower than a categorical's.
+        return False
     ref a = mine[].scan
     ref b = theirs[].scan
     if a and b and a.value().ptr() == b.value().ptr():
@@ -353,7 +414,7 @@ def dictionary_ranks(dtype: DataType) raises -> List[UInt32]:
 def codes_to_ranks(values: Series, rank: List[UInt32]) raises -> Series:
     """A categorical column's codes mapped through `rank`
     (`dictionary_ranks` of its dtype), as a plain UInt32 column."""
-    var flat = values.rechunk() if values.is_chunked() else values.copy()
+    var flat = wide_codes(values)
     ref column = flat._data[Column[UInt32]]
     var n = len(column)
     var ranks = List[UInt32](length=n, fill=0)
@@ -373,7 +434,7 @@ struct _GatherJob[D: DType, packed: Bool](Job):
     the validity bitmap, and of the values bitmap when `packed` (Booleans,
     whose table holds 0 or 1)."""
 
-    var codes: Column[UInt32]
+    var codes: Series
     var nulls: Bool
     var table: List[Scalar[Self.D]]
     var table_valid: List[UInt8]
@@ -385,7 +446,7 @@ struct _GatherJob[D: DType, packed: Bool](Job):
 
     def __init__(
         out self,
-        codes: Column[UInt32],
+        codes: Series,
         nulls: Bool,
         table: List[Scalar[Self.D]],
         table_valid: List[UInt8],
@@ -405,7 +466,14 @@ struct _GatherJob[D: DType, packed: Bool](Job):
         self.last = last
 
     def run(mut self) raises:
-        var codes = self.codes.unsafe_values()
+        comptime for k in range(len(CODE_DTYPES)):
+            comptime C = CODE_DTYPES[k]
+            if self.codes._data.isa[Column[Scalar[C]]]():
+                self._gather(self.codes._data[Column[Scalar[C]]])
+                return
+
+    def _gather[C: DType](self, column: Column[Scalar[C]]):
+        var codes = column.unsafe_values()
         var table = self.table.unsafe_ptr()
         var table_valid = self.table_valid.unsafe_ptr()
         var bits = Pointer[List[UInt8], MutAnyOrigin](
@@ -418,7 +486,7 @@ struct _GatherJob[D: DType, packed: Bool](Job):
             var packed_values: UInt8 = 0
             for i in range(row, end):
                 var index = Int(codes.unsafe_offset(i)[])
-                if self.nulls and not self.codes._valid(i):
+                if self.nulls and not column._valid(i):
                     index = self.null_index
                 var shift = UInt8(i - row)
                 valid |= table_valid.unsafe_offset(index)[] << shift
@@ -443,7 +511,7 @@ struct _GatherJob[D: DType, packed: Bool](Job):
 def _gather[
     D: DType, packed: Bool
 ](
-    codes: Column[UInt32],
+    codes: Series,
     table: List[Scalar[D]],
     table_valid: List[UInt8],
     mut values: List[Scalar[D]],
@@ -480,8 +548,7 @@ def gather(per_value: Series, codes: Series) raises -> Series:
     var table = (
         per_value.rechunk() if per_value.is_chunked() else per_value.copy()
     )
-    ref column = flat_codes._data[Column[UInt32]]
-    var n = len(column)
+    var n = len(flat_codes)
     var entries = len(table)
     var table_valid = List[UInt8](capacity=entries)
     var all_valid = True
@@ -496,7 +563,9 @@ def gather(per_value: Series, codes: Series) raises -> Series:
         for i in range(entries):
             lookup.append(UInt8(1) if source._get(i) else UInt8(0))
         var values = List[UInt8](length=(n + 7) // 8, fill=0)
-        _gather[DType.uint8, True](column, lookup, table_valid, values, bits)
+        _gather[DType.uint8, True](
+            flat_codes, lookup, table_valid, values, bits
+        )
         if all_valid:
             bits = List[UInt8]()
         var result = Series(
@@ -512,7 +581,7 @@ def gather(per_value: Series, codes: Series) raises -> Series:
             for i in range(entries):
                 lookup.append(source._get(i))
             var values = List[Scalar[D]](unsafe_uninit_length=n)
-            _gather[D, False](column, lookup, table_valid, values, bits)
+            _gather[D, False](flat_codes, lookup, table_valid, values, bits)
             if all_valid:
                 bits = List[UInt8]()
             var result = Series(
@@ -522,6 +591,8 @@ def gather(per_value: Series, codes: Series) raises -> Series:
             return result^
     # Strings and other values: a row gather.
     var rows = List[Int](length=n, fill=entries - 1)
+    var wide = wide_codes(flat_codes)
+    ref column = wide._data[Column[UInt32]]
     for i in range(n):
         if column._valid(i):
             rows[i] = Int(column._get(i))

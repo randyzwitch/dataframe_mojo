@@ -810,7 +810,7 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def physical(self) -> Self`
   The storage type: INT64 for temporal types, STRING for binary (the same offsets-and-bytes layout), list(inner) for an array, otherwise self.
 - `def code_type(self) -> Self`
-  The integer type a categorical's codes read as. An enum's categories are fixed, so a narrow type holds every code it can ever have: UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's dictionary can still grow, so its codes are UInt32. Columns store UInt32 codes either way.
+  The integer type a categorical's codes are stored in: UInt8 for an enum of fewer than 256 categories, UInt16 for one of fewer than 65,536, else UInt32. A plain categorical's dictionary can still grow, so its codes are UInt32.
 - `def is_numeric(self) -> Bool`
 - `def is_integer(self) -> Bool`
 - `def is_float(self) -> Bool`

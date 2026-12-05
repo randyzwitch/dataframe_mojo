@@ -4,7 +4,7 @@ Gather child arrays first
 and merge each child once. Repeated binary append recopies earlier batches.
 """
 from dataframe.storage.column import Column, _append_validity
-from dataframe.dtype import DataType, CategoricalDictionary
+from dataframe.dtype import DataType, CategoricalDictionary, CODE_DTYPES
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.series import Series
 
@@ -41,27 +41,45 @@ def _child(parts: List[Series]) raises -> Series:
             var rows = 0
             for part in parts:
                 var flat = part.rechunk() if part.is_chunked() else part.copy()
-                var labels = flat.dtype().dictionary()
+                var labels = part.dtype().dictionary()
                 var mapping = List[UInt32](capacity=len(labels[]))
                 for i in range(len(labels[])):
                     mapping.append(seen[String(labels[].get(i))])
-                ref column = flat._data[Column[UInt32]]
-                for row in range(len(column)):
-                    codes.append(
-                        mapping[Int(column._get(row))] if column._valid(
-                            row
-                        ) else UInt32(0)
-                    )
-                _append_validity(
-                    bits, rows, column._bits[], column._offset, len(column)
-                )
-                rows += len(column)
+                comptime for k in range(len(CODE_DTYPES)):
+                    comptime C = CODE_DTYPES[k]
+                    if flat._data.isa[Column[Scalar[C]]]():
+                        rows = _append_codes(
+                            codes,
+                            bits,
+                            rows,
+                            flat._data[Column[Scalar[C]]],
+                            mapping,
+                        )
             var result = Series(
                 parts[0].name(), Column[UInt32](values=codes^, bits=bits^)
             ).with_dtype(target)
             result._field_metadata = parts[0]._field_metadata
             return result^
     return Series._from_chunks(parts).rechunk()
+
+
+def _append_codes[
+    C: DType
+](
+    mut codes: List[UInt32],
+    mut bits: List[UInt8],
+    rows: Int,
+    column: Column[Scalar[C]],
+    mapping: List[UInt32],
+) -> Int:
+    """Append one part's codes, stored at any code width, renumbered into
+    the merged dictionary; returns the new row count."""
+    for row in range(len(column)):
+        codes.append(
+            mapping[Int(column._get(row))] if column._valid(row) else UInt32(0)
+        )
+    _append_validity(bits, rows, column._bits[], column._offset, len(column))
+    return rows + len(column)
 
 
 def concatenate_nested(parts: List[Series]) raises -> Series:

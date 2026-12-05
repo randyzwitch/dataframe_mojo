@@ -81,6 +81,15 @@ def is_wide(D: DType) -> Bool:
     return D == DType.int128 or D == DType.uint128
 
 
+# The types a categorical's codes are stored in, narrowest first (see
+# `DataType.code_type`). Kernels that read codes row by row loop over these.
+comptime CODE_DTYPES: Array[DType, 3] = [
+    DType.uint8,
+    DType.uint16,
+    DType.uint32,
+]
+
+
 # Time units for datetime and duration, kept in DataType._unit.
 comptime NS = 1
 comptime US = 2
@@ -236,7 +245,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
     var _code: Int
     var _unit: Int
     # The fixed-width storage type: the numeric DType itself, int64 for
-    # temporal types, _NO_STORAGE for bool, string and nested types.
+    # temporal types, a categorical's code type, _NO_STORAGE for bool, string
+    # and nested types.
     var _storage: DType
     var _nested: Optional[ArcPointer[_NestedSpec]]
     # A categorical's dictionary; None for other types, and for the bare
@@ -470,15 +480,20 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
         caller built it from distinct labels, so no repeat is looked for."""
         if not distinct:
             dictionary.find_repeated_labels()
-        var dtype = DataType(_CATEGORICAL, 0)
-        dtype._dictionary = ArcPointer(dictionary^)
-        return dtype^
+        return DataType.categorical(ArcPointer(dictionary^))
 
     @staticmethod
     def categorical(dictionary: ArcPointer[CategoricalDictionary]) -> DataType:
         """A categorical whose codes index `dictionary`, shared rather than
         copied: columns typed by it compare equal by pointer."""
         var dtype = DataType(_CATEGORICAL, 0)
+        if dictionary[].fixed:
+            # An enum's categories are fixed, so a narrow type holds every
+            # code it can ever have.
+            var count = len(dictionary[])
+            dtype._storage = DType.uint8 if count < 256 else (
+                DType.uint16 if count < 65536 else DType.uint32
+            )
         dtype._dictionary = dictionary
         return dtype^
 
@@ -750,11 +765,7 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return False
 
     def __eq__(self, other: Self) -> Bool:
-        if (
-            self._code != other._code
-            or self._unit != other._unit
-            or self._storage != other._storage
-        ):
+        if self._code != other._code or self._unit != other._unit:
             return False
         if self._code == _CATEGORICAL:
             # A categorical without a dictionary (a cast target or schema
@@ -780,6 +791,8 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             return self._dictionary.value()[].same_values(
                 other._dictionary.value()[]
             )
+        if self._storage != other._storage:
+            return False
         if not self._nested and not other._nested:
             return True
         if not self._nested or not other._nested:
@@ -964,24 +977,17 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
         if self._is_bytes():
             return DataType.STRING
         if self._code == _CATEGORICAL:
-            return DataType.of(DType.uint32)
+            return DataType.of(self._storage)
         if self.is_decimal():
             return DataType.of(_decimal_storage(self._unit))
         return self
 
     def code_type(self) -> DataType:
-        """The integer type a categorical's codes read as. An enum's
-        categories are fixed, so a narrow type holds every code it can ever
-        have: UInt8 for fewer than 256 categories, UInt16 for fewer than
-        65,536, else UInt32. A categorical's dictionary can still grow, so
-        its codes are UInt32. Columns store UInt32 codes either way."""
-        if self.is_enum():
-            var count = len(self._dictionary.value()[])
-            if count < 256:
-                return DataType.UINT8
-            if count < 65536:
-                return DataType.UINT16
-        return DataType.UINT32
+        """The integer type a categorical's codes are stored in: UInt8 for an
+        enum of fewer than 256 categories, UInt16 for one of fewer than
+        65,536, else UInt32. A plain categorical's dictionary can still
+        grow, so its codes are UInt32."""
+        return self.physical() if self.is_categorical() else DataType.UINT32
 
     def is_numeric(self) -> Bool:
         return self.is_integer() or self.is_float() or self.is_decimal()
