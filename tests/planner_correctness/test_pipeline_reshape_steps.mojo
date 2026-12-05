@@ -7,11 +7,13 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Expr,
     LazyFrame,
     ListColumn,
     Series,
     as_struct,
     col,
+    concat,
     lit,
 )
 from tests.support.group_strategy_reference import (
@@ -283,6 +285,31 @@ def test_explodes_and_unnests_run_in_the_pipeline() raises:
             .explode("xs"),
             records.unnest("r").filter(col("k") > lit(Int64(1))).explode("xs"),
         )
+
+
+def test_unnest_of_a_tables_structs_keeps_its_rows() raises:
+    """With and without null structs, the column whole and in chunks."""
+    var rows = 6000
+    var first = _probe(rows)
+    var columns = first.columns()
+    var exprs = List[Expr]()
+    for name in columns:
+        exprs.append(col(name))
+    var records = first.with_columns([as_struct(exprs, "r")]).select(["r"])
+    var chunked = concat([records.slice(0, 1000), records.slice(1000, 5000)])
+    for input in [records.copy(), chunked.copy()]:
+        _check(input.lazy().unnest("r"), first)
+        assert_true(input.unnest("r").equals(first))
+    # A left join leaves null structs where no key matches.
+    var keyed = records.with_columns([lit(Int64(1)).alias("id")])
+    var ids = DataFrame(
+        [Series("id", Column[Int64]([Int64(2), Int64(1), Int64(3)]))]
+    )
+    var joined = ids.join(keyed.slice(0, 1), on="id", how="left")
+    var flat = joined.unnest("r")
+    assert_equal(flat.height(), 3)
+    for name in columns:
+        assert_equal(flat.column(name).null_count(), 2)
 
 
 def test_struct_key_joins_probe_each_morsel() raises:
