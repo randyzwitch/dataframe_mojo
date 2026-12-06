@@ -109,6 +109,11 @@ the oracle is adjusted, or the error is allowed:
 - Hashes differ from Polars' by design, so `hash(seed)` is checked through
   `hash(seed).n_unique()`: equal values must hash equal and distinct ones
   apart.
+- `approx_quantile(q)` is checked in each engine against that engine's
+  exact quantiles at q -/+ 0.05 (`lower` and `higher`): the plan computes
+  whether the sketch's answer lies between them, which must be true here
+  and in Polars (whose sketch is a different one). The documented bound
+  is pi * sqrt(q(1 - q)) / 100 of the count.
 - `entropy` is checked normalized, on absolute values, against its
   definition written as Polars expressions (`-sum(p * log(p))` over the
   nonzero values) rather than Polars' `entropy()`: that gives NaN for

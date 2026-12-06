@@ -9,6 +9,7 @@ from .expr import (
     NAN_MAX,
     NAN_MIN,
     ENTROPY,
+    APPROX_QUANTILE,
     is_value_reduction,
     _bits_float,
     BIT_AND,
@@ -656,6 +657,8 @@ def op_name(op: Int) -> String:
         return "nan_min"
     if op == ENTROPY:
         return "entropy"
+    if op == APPROX_QUANTILE:
+        return "approx_quantile"
     if op == BITWISE_OR:
         return "bitwise_or"
     if op == BITWISE_XOR:
@@ -1279,6 +1282,15 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
         if not input.is_float():
             # Binding reads it as max or min (`_bind`).
             return input
+        return input
+    if op == APPROX_QUANTILE:
+        if not _numeric(input):
+            raise Error(
+                "approx_quantile requires a numeric expression, found "
+                + input.name()
+            )
+        if not (node.floating >= 0 and node.floating <= 1):
+            raise Error("quantile must be between 0 and 1")
         return input
     if op == ENTROPY:
         if not _numeric(input):

@@ -73,6 +73,7 @@ from dataframe.expr import (
     NAN_MAX,
     NAN_MIN,
     ENTROPY,
+    APPROX_QUANTILE,
     MODE,
     VALUE_COUNTS,
     NULL_COUNT,
@@ -195,6 +196,7 @@ def table_reduction(op: Int) -> Bool:
         NAN_MAX,
         NAN_MIN,
         ENTROPY,
+        APPROX_QUANTILE,
         MODE,
         VALUE_COUNTS,
         APPROX_N_UNIQUE,
@@ -811,6 +813,7 @@ def _address_kind(op: Int) -> Int:
         NAN_MAX,
         NAN_MIN,
         ENTROPY,
+        APPROX_QUANTILE,
     ]:
         return _K_STATE
     return -1
