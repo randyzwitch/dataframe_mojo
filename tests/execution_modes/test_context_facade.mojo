@@ -39,8 +39,14 @@ def _handoff(context: QueryContext) raises -> DataFrame:
 def test_context_facade_preserves_callbacks_state_and_input_owners() raises:
     var expected = DataFrame([Series("v", Column[Int64]([11, 22, 33]))])
     var context = QueryContext(
-        [_frame_scan_node(slot=0)], [expected.copy()],
-        [Optional[CsvSchema]()], _execute, _collect, _supports, _estimate, _handoff,
+        [_frame_scan_node(slot=0)],
+        [expected.copy()],
+        [Optional[CsvSchema]()],
+        _execute,
+        _collect,
+        _supports,
+        _estimate,
+        _handoff,
     )
     context._optimized = True
     context._handoff = HANDOFF_FORCED
@@ -54,7 +60,9 @@ def test_context_facade_preserves_callbacks_state_and_input_owners() raises:
     assert_equal(plan.device_memory_limit(), 4096)
     assert_equal(plan._frames[0].item(0, "v").int64(), Int64(11))
     assert_equal(plan._executor(plan, 0, False, True, 123).height(), 3)
-    assert_equal(plan._collector(plan, False, True, 456).item(0, "v").int64(), Int64(22))
+    assert_equal(
+        plan._collector(plan, False, True, 456).item(0, "v").int64(), Int64(22)
+    )
     assert_equal(plan._supports(plan), True)
     assert_equal(plan._estimate(plan, 5), (String("29"), Float64(8)))
     assert_equal(plan._handoff_execute(plan).item(0, "v").int64(), Int64(33))
