@@ -4,6 +4,24 @@ from regex_mojo import Regex
 from dataframe.text.regex_adapter import compile_pattern, is_literal_pattern
 from dataframe.text.parse import parse_integer
 from .expr import (
+    BIT_AND,
+    BIT_OR,
+    BIT_XOR,
+    BIT_NOT,
+    SHIFT_LEFT,
+    SHIFT_RIGHT,
+    BIT_COUNT_ONES,
+    BIT_COUNT_ZEROS,
+    BIT_LEADING_ZEROS,
+    BIT_TRAILING_ZEROS,
+    BIT_LEADING_ONES,
+    BIT_TRAILING_ONES,
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
+    is_bitwise,
+    is_bit_count,
+    is_bitwise_reduction,
     MAP_BATCHES,
     MAP_ELEMENTS,
     is_udf,
@@ -595,8 +613,36 @@ def op_name(op: Int) -> String:
         return "product"
     if op == CUM_PROD:
         return "cum_prod"
-    if op == AND:
+    if op == AND or op == BIT_AND:
         return "and"
+    if op == OR or op == BIT_OR:
+        return "or"
+    if op == XOR or op == BIT_XOR:
+        return "xor"
+    if op == BIT_NOT:
+        return "not"
+    if op == SHIFT_LEFT:
+        return "shift_left"
+    if op == SHIFT_RIGHT:
+        return "shift_right"
+    if op == BIT_COUNT_ONES:
+        return "bitwise_count_ones"
+    if op == BIT_COUNT_ZEROS:
+        return "bitwise_count_zeros"
+    if op == BIT_LEADING_ZEROS:
+        return "bitwise_leading_zeros"
+    if op == BIT_TRAILING_ZEROS:
+        return "bitwise_trailing_zeros"
+    if op == BIT_LEADING_ONES:
+        return "bitwise_leading_ones"
+    if op == BIT_TRAILING_ONES:
+        return "bitwise_trailing_ones"
+    if op == BITWISE_AND:
+        return "bitwise_and"
+    if op == BITWISE_OR:
+        return "bitwise_or"
+    if op == BITWISE_XOR:
+        return "bitwise_xor"
     if op == OR:
         return "or"
     if op == XOR:
@@ -1050,6 +1096,18 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         if op == FILL_NULL:
             return common_decimal(left, right)
         raise Error(op_name(op) + " is not supported for decimal operands")
+    if (is_logical(op) or is_bitwise(op)) and (
+        (left == DataType.BOOL and right.is_integer())
+        or (left.is_integer() and right == DataType.BOOL)
+    ):
+        raise Error(
+            op_name(op)
+            + " does not mix Bool and integer operands, found "
+            + left.name()
+            + " and "
+            + right.name()
+            + "; cast one side"
+        )
     if left != right:
         raise Error(
             op_name(op)
@@ -1063,7 +1121,24 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         return DataType.BOOL
     if is_comparison(op):
         return DataType.BOOL
+    if is_bitwise(op):
+        if not _bit_integer(left):
+            raise Error(
+                op_name(op)
+                + " requires integer operands of at most 64 bits, found "
+                + left.name()
+            )
+        return left
     if is_logical(op):
+        if left.is_integer():
+            # Bitwise on integers (binding rewrites the op to BIT_*).
+            if not _bit_integer(left):
+                raise Error(
+                    op_name(op)
+                    + " requires integers of at most 64 bits, found "
+                    + left.name()
+                )
+            return left
         if left != DataType.BOOL:
             raise Error(
                 op_name(op) + " requires bool operands, found " + left.name()
@@ -1087,7 +1162,21 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
     return left
 
 
+def _bit_integer(dtype: DataType) -> Bool:
+    """Whether the integer bit operations take `dtype`: an integer of at
+    most 64 bits."""
+    return dtype.is_integer() and dtype.bit_width() <= 64
+
+
 def _unary_dtype(op: Int, input: DataType) raises -> DataType:
+    if op == BIT_NOT or is_bit_count(op) or (op == NOT and input.is_integer()):
+        if not _bit_integer(input):
+            raise Error(
+                op_name(op)
+                + " requires an integer operand of at most 64 bits, found "
+                + input.name()
+            )
+        return DataType.UINT32 if is_bit_count(op) else input
     if (op == NEG or op == ABS) and input.is_duration():
         return input
     if op == IS_NULL or op == IS_NOT_NULL:
@@ -1167,6 +1256,14 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
         return input.product_type()
     if op == APPROX_N_UNIQUE:
         return DataType.UINT32
+    if is_bitwise_reduction(op):
+        if input != DataType.BOOL and not _bit_integer(input):
+            raise Error(
+                op_name(op)
+                + " requires an integer or Bool expression of at most 64"
+                " bits, found " + input.name()
+            )
+        return input
     if op == N_UNIQUE:
         return DataType.INT64
     if op == ANY or op == ALL:
@@ -3060,6 +3157,8 @@ def _bind(
             else:
                 _default(nodes, types, node.left)
                 dtype = _unary_dtype(node.op, types[node.left])
+                if node.op == NOT and dtype.is_integer():
+                    nodes[i].op = BIT_NOT
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
         elif node.op == ARCTAN2:
@@ -3090,6 +3189,33 @@ def _bind(
                 shape = ROWS
             elif has_aggregate:
                 shape = AGGREGATE
+        elif node.op == SHIFT_LEFT or node.op == SHIFT_RIGHT:
+            if (
+                node.left < 0
+                or node.right < 0
+                or node.left >= i
+                or node.right >= i
+            ):
+                raise Error("Invalid shift inputs")
+            # The shift amount is a count of places, whatever the shifted
+            # value's type: a bare number takes Int64.
+            _default(nodes, types, node.left)
+            _default(nodes, types, node.right)
+            dtype = types[node.left]
+            if not _bit_integer(dtype) or not types[node.right].is_integer():
+                raise Error(
+                    op_name(node.op)
+                    + " requires an integer of at most 64 bits and an"
+                    " integer shift, found "
+                    + dtype.name()
+                    + " and "
+                    + types[node.right].name()
+                )
+            has_aggregate = aggregated[node.left] or aggregated[node.right]
+            if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
+                shape = ROWS
+            elif has_aggregate:
+                shape = AGGREGATE
         elif is_binary(node.op):
             if (
                 node.left < 0
@@ -3112,6 +3238,13 @@ def _bind(
                     )
             else:
                 var promotes = _promotes(node.op)
+                if (is_logical(node.op) or is_bitwise(node.op)) and (
+                    (left.is_integer() or left == DataType.UNTYPED_INT)
+                    and (right.is_integer() or right == DataType.UNTYPED_INT)
+                ):
+                    # Integer operands of a bitwise operation meet in their
+                    # common integer type.
+                    promotes = 0
                 var elementwise = (
                     promotes == 1
                     and node.op != POW
@@ -3188,6 +3321,8 @@ def _bind(
                     dtype = _binary_dtype(
                         node.op, types[node.left], types[node.right]
                     )
+            if is_logical(node.op) and dtype.is_integer():
+                nodes[i].op = BIT_AND + (node.op - AND)
             has_aggregate = aggregated[node.left] or aggregated[node.right]
             if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                 shape = ROWS

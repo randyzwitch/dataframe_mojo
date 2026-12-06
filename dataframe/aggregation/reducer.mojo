@@ -8,6 +8,7 @@ median/quantile keep every valid value of a group.
 """
 from std.bit import bit_width
 from std.collections import Dict, Optional
+from std.sys import size_of
 from std.math import ceil, floor, isnan, sqrt
 from std.memory import ArcPointer, Pointer, bitcast
 from dataframe.kernels.approx_distinct import CardinalitySketch, update_sketches
@@ -62,6 +63,9 @@ from dataframe.expr import (
     COV,
     VALUE_COUNTS,
     PRODUCT,
+    BITWISE_AND,
+    BITWISE_OR,
+    is_bitwise_reduction,
     split_names,
 )
 from dataframe.aggregation.scalar_states import (
@@ -1366,6 +1370,12 @@ struct Reducer(Movable):
     # its lists' child keeps, as the evaluator's implode keeps it.
     var metadata: Optional[ArcPointer[List[UInt8]]]
     var sketches: List[CardinalitySketch]
+    # bitwise_and, bitwise_or and bitwise_xor: each group's folded bits
+    # (values widened to 64 bits, signed ones with copies of their sign bit,
+    # and cut back to the input's width at the finish) and whether a valid
+    # value reached it.
+    var bit_values: List[UInt64]
+    var bit_seen: List[Bool]
 
     def __init__(
         out self,
@@ -1525,6 +1535,12 @@ struct Reducer(Movable):
         if op == APPROX_N_UNIQUE:
             for _ in range(n):
                 self.sketches.append(CardinalitySketch())
+        var bits = is_bitwise_reduction(op)
+        # AND starts from every bit set, OR and XOR from none.
+        self.bit_values = List[UInt64](
+            length=n if bits else 0, fill=~UInt64(0) if op == BITWISE_AND else 0
+        )
+        self.bit_seen = List[Bool](length=n if bits else 0, fill=False)
 
     def sum_group_rows[
         I: DType
@@ -1723,6 +1739,9 @@ struct Reducer(Movable):
         if self.op == APPROX_N_UNIQUE:
             update_sketches(self.sketches, chunk, offset, grouped, groups)
             return
+        if is_bitwise_reduction(self.op):
+            self._update_bits(chunk, offset, grouped, groups)
+            return
         if self.op == PRODUCT:
             self._update_product(chunk, offset, grouped, groups)
             return
@@ -1869,6 +1888,38 @@ struct Reducer(Movable):
                         )
                     return
         self._update(_canonical(chunk), offset, grouped, groups)
+
+    @always_inline
+    def _fold_bits(mut self, g: Int, value: UInt64):
+        if self.op == BITWISE_AND:
+            self.bit_values[g] &= value
+        elif self.op == BITWISE_OR:
+            self.bit_values[g] |= value
+        else:
+            self.bit_values[g] ^= value
+
+    def _update_bits(
+        mut self, chunk: Series, offset: Int, grouped: Bool, groups: List[Int]
+    ) raises:
+        """Fold each valid value's bits into its group's."""
+        var values = chunk.copy()
+        if values._data.isa[BoolColumn]():
+            values = values.cast(DataType.UINT8)
+        comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime D = NUMERIC_DTYPES[k]
+            comptime if D.is_integral() and size_of[Scalar[D]]() <= 8:
+                if values._data.isa[Column[Scalar[D]]]():
+                    ref column = values._data[Column[Scalar[D]]]
+                    for i in range(len(column)):
+                        if not column._valid(i):
+                            continue
+                        var g = _group(grouped, groups, offset + i)
+                        self._fold_bits(g, column._get(i).cast[DType.uint64]())
+                        self.bit_seen[g] = True
+                    return
+        raise Error(
+            "bitwise reductions require integers of at most 64 bits or Bool"
+        )
 
     def _update_product(
         mut self, chunk: Series, offset: Int, grouped: Bool, groups: List[Int]
@@ -2843,6 +2894,10 @@ struct Reducer(Movable):
                 g = groups[source] if len(groups) else source
             if op == APPROX_N_UNIQUE:
                 self.sketches[g].merge(other.sketches[source])
+            elif is_bitwise_reduction(op):
+                if other.bit_seen[source]:
+                    self._fold_bits(g, other.bit_values[source])
+                    self.bit_seen[g] = True
             elif op == COUNT or op == NULL_COUNT or op == LEN:
                 self.counts[g] += other.counts[source]
             elif op == PRODUCT:
@@ -3017,6 +3072,8 @@ struct Reducer(Movable):
             self.logical,
         )
         self.sketches.extend(added.sketches.copy())
+        self.bit_values.extend(added.bit_values.copy())
+        self.bit_seen.extend(added.bit_seen.copy())
         self.counts.extend(added.counts.copy())
         self.int_sums.extend(added.int_sums.copy())
         self.float_sums.extend(added.float_sums.copy())
@@ -3106,6 +3163,8 @@ struct Reducer(Movable):
             for sketch in self.sketches:
                 counts.append(UInt32(min(Int(UInt32.max), sketch.estimate())))
             return Series("", Column[UInt32](counts^))
+        if is_bitwise_reduction(op):
+            return self._finish_bits()
         if op == PRODUCT:
             # Never null: an empty or all-null group's product is 1.
             var dtype = self.logical.product_type()
@@ -3154,6 +3213,27 @@ struct Reducer(Movable):
         if op == SUM or op == MIN or op == MAX or op == FIRST or op == LAST:
             return _from_canonical(result, self.input)
         return result^
+
+    def _finish_bits(self) raises -> Series:
+        """Each group's folded bits in the input's type; null where no
+        valid value reached the group."""
+        var target = self.logical
+        var storage = DataType.UINT8 if target == DataType.BOOL else target
+        comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime D = NUMERIC_DTYPES[k]
+            comptime if D.is_integral() and size_of[Scalar[D]]() <= 8:
+                if storage == DataType.of(D):
+                    var values = List[Scalar[D]](capacity=self.group_count)
+                    for g in range(self.group_count):
+                        # The narrowing cast keeps the input's own bits.
+                        values.append(self.bit_values[g].cast[D]())
+                    var result = Series(
+                        "", Column[Scalar[D]](values^, self.bit_seen.copy())
+                    )
+                    if target == DataType.BOOL:
+                        return result.cast(DataType.BOOL)
+                    return result^
+        raise Error("Unsupported bitwise reduction type: " + target.name())
 
     def _finish_mode(self) raises -> Series:
         """Each group's most frequent values as a list: ascending, NaN above
