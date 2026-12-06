@@ -1,0 +1,374 @@
+"""Materialized integer, floating-point and coded-string equality joins on Metal."""
+
+from std.time import perf_counter_ns
+from max.gpu.host import DeviceBuffer
+from dataframe import DataFrame, LazyFrame, Series
+from dataframe.join_type import JOIN_INNER, JOIN_RIGHT
+from dataframe.joins.validate import check_side_unique, key_columns
+from .accelerator.faults import data_fault
+from .accelerator.gpu.equijoin import (
+    encode_join_field,
+    locate_join_ranges,
+    emit_join_pairs,
+)
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
+from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.target import METAL_TARGET, MetalContext
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .equijoin_inputs import JoinInputs
+from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
+from .row_selection import gather_row_tickets
+from .row_selection_layout import row_scan_frame
+from .ticket_sort import sort_tickets, ticket_capacity
+from .equijoin_cost import equijoin_layout_keys
+
+
+def _emit(
+    ctx: MetalContext,
+    scope: Scope,
+    starts: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+    sorted_build: DeviceBuffer[DType.uint32],
+    mut lengths: List[UInt32],
+    nbuild: Int,
+    outer: Bool,
+) raises -> Tuple[List[UInt32], List[UInt32]]:
+    # Prefix ends alone cannot distinguish an unmatched outer row from a
+    # single match. Preserve that distinction until both tickets are checked.
+    var unmatched = List[UInt8](
+        length=(len(lengths) + 7) // 8 if outer else 0, fill=0
+    )
+    var total = 0
+    for row in range(len(lengths)):
+        var count = Int(lengths[row])
+        if count > nbuild:
+            raise Error("Incomplete Metal equijoin range")
+        if outer and count == 0:
+            unmatched[row // 8] |= UInt8(1) << UInt8(row % 8)
+        total = checked_add(total, max(Int(outer), count))
+        if total >= Int(UInt32.max):
+            raise data_fault("equijoin output exceeds UInt32 ticket capacity")
+        lengths[row] = UInt32(total)
+    if not total:
+        return (List[UInt32](), List[UInt32]())
+    var bytes = checked_mul(total, 8)
+    var reserved = _NativeReservation(scope, bytes)
+    var a = ctx.enqueue_create_buffer[DType.uint32](total)
+    var b = ctx.enqueue_create_buffer[DType.uint32](total)
+    var probe = List[UInt32](length=total, fill=UInt32.max)
+    var build = List[UInt32](length=total, fill=UInt32.max)
+    try:
+        ctx.enqueue_copy(counts, lengths.unsafe_ptr())
+        scope.record_upload(4 * len(lengths))
+        ctx.enqueue_memset(a, UInt32.max)
+        ctx.enqueue_function[emit_join_pairs](
+            starts,
+            counts,
+            sorted_build,
+            UInt32(len(lengths)),
+            UInt32(total),
+            a,
+            b,
+            grid_dim=(total + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(probe.unsafe_ptr(), a)
+        ctx.enqueue_copy(build.unsafe_ptr(), b)
+        scope.synchronize()
+        scope.record_download(bytes)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (a^, b^, reserved^, probe^, build^)
+        raise error^
+    _ = (a^, b^, reserved^)
+    var pos = 0
+    for row in range(len(lengths)):
+        var stop = Int(lengths[row])
+        var begin = pos
+        var previous = -1
+        var missing = outer and Bool(
+            unmatched[row // 8] & (UInt8(1) << UInt8(row % 8))
+        )
+        while pos < stop:
+            if probe[pos] != UInt32(row):
+                raise Error("Invalid preserved equijoin ticket")
+            var no_build = build[pos] == UInt32.max
+            if no_build != missing or (no_build and stop - begin != 1):
+                raise Error("Invalid null equijoin ticket")
+            if not no_build:
+                var ticket = Int(build[pos])
+                if ticket >= nbuild or ticket <= previous:
+                    raise Error("Invalid build equijoin ticket")
+                previous = ticket
+            pos += 1
+    return (probe^, build^)
+
+
+def _pairs(
+    probe: DataFrame,
+    build: DataFrame,
+    probe_keys: List[String],
+    build_keys: List[String],
+    scope: Scope,
+    zero_copy: Bool,
+    outer: Bool,
+    mut timings: HandoffTimings,
+) raises -> Tuple[List[UInt32], List[UInt32]]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal equijoins require an Apple compilation target")
+    else:
+        var p = probe.height()
+        var b = build.height()
+        var fields = len(probe_keys)
+        var planes = checked_mul(2, fields)
+        var capacity = ticket_capacity(b, b)
+        var key_count = checked_mul(planes, checked_add(p, b))
+        var bytes = checked_add(
+            checked_mul(key_count, 8), checked_mul(checked_add(p, capacity), 8)
+        )
+        var fixed = _NativeReservation(scope, checked_add(bytes, 5))
+        var ctx = scope.context()
+        var t = Int(perf_counter_ns())
+        var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = JoinInputs()
+        for k in range(fields):
+            inputs.bind_pair(
+                probe.column(probe_keys[k]),
+                build.column(build_keys[k]),
+                k,
+                scope,
+                zero_copy,
+                empty,
+            )
+        var lut_words = max(1, len(inputs.lut))
+        var lut_res = _NativeReservation(scope, checked_mul(lut_words, 8))
+        var lut = ctx.enqueue_create_buffer[DType.uint64](lut_words)
+        var probe_codes = ctx.enqueue_create_buffer[DType.uint64](planes * p)
+        var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
+        var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var starts = ctx.enqueue_create_buffer[DType.uint32](p)
+        var counts = ctx.enqueue_create_buffer[DType.uint32](p)
+        var fault = ctx.enqueue_create_buffer[DType.uint32](1)
+        var status = List[UInt32](length=1, fill=UInt32.max)
+        var lengths = List[UInt32](length=p, fill=UInt32.max)
+        timings.upload_ns += Int(perf_counter_ns()) - t
+        t = Int(perf_counter_ns())
+        var result: Tuple[List[UInt32], List[UInt32]]
+        try:
+            ctx.enqueue_memset(fault, UInt32(0))
+            ctx.enqueue_memset(counts, UInt32.max)
+            if inputs.lut:
+                ctx.enqueue_copy(lut, inputs.lut.unsafe_ptr())
+                scope.record_upload(8 * len(inputs.lut))
+            for window in inputs.windows:
+                ref v = window.view
+                var output = (
+                    build_codes.copy() if window.build else probe_codes.copy()
+                )
+                ctx.enqueue_function[encode_join_field](
+                    v.values,
+                    v.bits,
+                    lut,
+                    window.descriptor,
+                    window.domain,
+                    window.lookup,
+                    UInt32(v.rows),
+                    UInt32(window.base),
+                    UInt32(b if window.build else p),
+                    UInt32(window.field),
+                    output,
+                    fault,
+                    grid_dim=(v.rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches(1)
+            var order = sort_tickets(
+                ctx, scope, build_codes, b, planes, b, first, second
+            )
+            ctx.enqueue_function[locate_join_ranges](
+                probe_codes,
+                build_codes,
+                order,
+                UInt32(p),
+                UInt32(b),
+                UInt32(fields),
+                starts,
+                counts,
+                grid_dim=(p + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            ctx.enqueue_copy(status.unsafe_ptr(), fault)
+            ctx.enqueue_copy(lengths.unsafe_ptr(), counts)
+            scope.synchronize()
+            scope.record_download(4 * (p + 1))
+            if status[0]:
+                raise data_fault("dictionary code exceeds equijoin key domain")
+            result = _emit(ctx, scope, starts, counts, order, lengths, b, outer)
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                inputs^,
+                empty^,
+                lut^,
+                lut_res^,
+                probe_codes^,
+                build_codes^,
+                first^,
+                second^,
+                starts^,
+                counts^,
+                fault^,
+                status^,
+                lengths^,
+                fixed^,
+            )
+            raise error^
+        _ = (
+            inputs^,
+            empty^,
+            lut^,
+            lut_res^,
+            probe_codes^,
+            build_codes^,
+            first^,
+            second^,
+            starts^,
+            counts^,
+            fault^,
+            status^,
+            lengths^,
+            fixed^,
+        )
+        timings.kernel_ns += Int(perf_counter_ns()) - t
+        return result^
+
+
+def _gather(
+    source: DataFrame, names: List[String], rows: List[UInt32]
+) raises -> List[Series]:
+    if not names:
+        return List[Series]()
+    var frame = source.select(names)
+    if UInt32.max not in rows:
+        return gather_row_tickets(frame, rows, ordered=False)._columns.copy()
+    # Gather sparse matches from each native payload owner first. Only this
+    # result-sized intermediate needs nullable indexing for unmatched rows.
+    var valid = List[UInt32]()
+    var indices = List[Int](capacity=len(rows))
+    for row in rows:
+        if row == UInt32.max:
+            indices.append(-1)
+        else:
+            indices.append(len(valid))
+            valid.append(row)
+    var matched = gather_row_tickets(frame, valid, ordered=False)
+    var result = List[Series](capacity=matched.width())
+    for column in matched._columns:
+        result.append(column.take_or_null(indices))
+    return result^
+
+
+def execute_equijoin(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal equijoins require an Apple compilation target")
+    else:
+        var bound = plan_equijoin(region)
+        if not bound:
+            raise Error("Unsupported Metal materialized equijoin")
+        var plan = bound.take()
+        var left = row_scan_frame(region, plan.left_scan)
+        var right = row_scan_frame(region, plan.right_scan)
+        var timings = HandoffTimings()
+        var t = Int(perf_counter_ns())
+        if plan.validation:
+            # Retain the CPU's existing uniqueness rules and diagnostics. If
+            # both sides fail, adjudication determines the public error order.
+            try:
+                check_side_unique(
+                    key_columns(right, plan.right_keys),
+                    plan.right_keys,
+                    plan.validation,
+                    True,
+                )
+                check_side_unique(
+                    key_columns(left, plan.left_keys),
+                    plan.left_keys,
+                    plan.validation,
+                    False,
+                )
+            except error:
+                if String(error).startswith("join keys did not fulfill "):
+                    raise data_fault(String(error))
+                raise error^
+        timings.upload_ns = Int(perf_counter_ns()) - t
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        var outer = plan.how != JOIN_INNER
+        var flipped = plan.how == JOIN_RIGHT
+        var a = List[UInt32]()
+        var b = List[UInt32]()
+        if left.height() and right.height():
+            t = Int(perf_counter_ns())
+            _ = scope.context()
+            timings.context_ns = Int(perf_counter_ns()) - t
+            var pairs: Tuple[List[UInt32], List[UInt32]]
+            if flipped:
+                pairs = _pairs(
+                    right,
+                    left,
+                    plan.right_keys,
+                    plan.left_keys,
+                    scope,
+                    zero_copy,
+                    True,
+                    timings,
+                )
+            else:
+                pairs = _pairs(
+                    left,
+                    right,
+                    plan.left_keys,
+                    plan.right_keys,
+                    scope,
+                    zero_copy,
+                    outer,
+                    timings,
+                )
+            swap(a, pairs[0])
+            swap(b, pairs[1])
+            if flipped:
+                swap(a, b)
+        elif outer:
+            var n = right.height() if flipped else left.height()
+            for i in range(n):
+                a.append(UInt32.max if flipped else UInt32(i))
+                b.append(UInt32(i) if flipped else UInt32.max)
+        t = Int(perf_counter_ns())
+        var columns = _gather(left, plan.left_output, a)
+        var extra = _gather(right, plan.right_output, b)
+        for i in range(len(extra)):
+            columns.append(extra[i].renamed(plan.right_names[i]))
+        var result = DataFrame(columns^, height=len(a))
+        timings.finish_ns = Int(perf_counter_ns()) - t
+        if scope.initialized():
+            scope.mark_success()
+        return (result^, timings^)
