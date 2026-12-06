@@ -997,6 +997,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __init__(out self, value: Int)`
 - `def __neg__(self) -> Self`
 - `def __invert__(self) -> Self`
+  Logical NOT; for a selector from the `selectors` module, every column it does not select.
 - `def __lt__(self, other: Self) -> Self`
 - `def __lt__(self, other: String) -> Self`
 - `def __le__(self, other: Self) -> Self`
@@ -1013,6 +1014,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __ge__(self, other: String) -> Self`
 - `def __add__(self, other: Self) -> Self`
 - `def __sub__(self, other: Self) -> Self`
+  Subtraction; for two selectors from the `selectors` module, the columns of the first that the second does not select.
 - `def __mul__(self, other: Self) -> Self`
 - `def __truediv__(self, other: Self) -> Self`
   True division; always Float64, including for Int64 operands.
@@ -1022,10 +1024,11 @@ A flat, topologically ordered tree; composition never evaluates data.
   Remainder with the divisor's sign; Int64 modulo zero yields null.
 - `def __pow__(self, other: Self) -> Self`
 - `def __and__(self, other: Self) -> Self`
-  Kleene AND: false wins over null; otherwise null propagates.
+  Kleene AND: false wins over null; otherwise null propagates. For two selectors from the `selectors` module, their intersection.
 - `def __or__(self, other: Self) -> Self`
-  Kleene OR: true wins over null; otherwise null propagates.
+  Kleene OR: true wins over null; otherwise null propagates. For two selectors from the `selectors` module, their union.
 - `def __xor__(self, other: Self) -> Self`
+  Exclusive OR; for two selectors from the `selectors` module, the columns exactly one of them selects.
 - `def __radd__(self, other: Self) -> Self`
 - `def __rsub__(self, other: Self) -> Self`
 - `def __rmul__(self, other: Self) -> Self`
@@ -1037,10 +1040,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __ror__(self, other: Self) -> Self`
 - `def __rxor__(self, other: Self) -> Self`
 - `def alias(self, name: String) -> Self`
-- `def name_prefix(self, prefix: String) -> Self`
-  Prefix the output name; for selectors, every expanded name.
-- `def name_suffix(self, suffix: String) -> Self`
-  Suffix the output name; for selectors, every expanded name.
+- `def name(self) -> NameNamespace`
+  Output name operations: `all().name().suffix("_x")`.
 - `def pow(self, exponent: Self) -> Self`
 - `def eq(self, other: Self) -> Self`
 - `def eq(self, other: String) -> Self`
@@ -2112,6 +2113,30 @@ Least input in each row, at the inputs' common type. Nulls and NaN are skipped; 
 def min_horizontal(exprs: List[Expr]) -> Expr
 ```
 
+## `NameNamespace`
+
+Output name operations.
+
+On an expression with a selector that names its outputs after the
+columns it matches, the operation is applied to each matched column's
+name when the selector expands. Otherwise it is applied to the
+expression's current output name, an alias included:
+`col("a").alias("b").name().suffix("_x")` is named "b_x". The
+operations compose in the order they are written.
+
+- `def keep(self) -> Expr`
+  Name the output after the column the expression starts from, undoing aliases and earlier name operations. A selector's outputs take their columns' names again. An expression that starts from no column keeps its name.
+- `def map(self, function: def(String) raises thin -> String) -> Expr`
+  Name each output `function(name)`.
+- `def prefix(self, prefix: String) -> Expr`
+- `def suffix(self, suffix: String) -> Expr`
+- `def to_lowercase(self) -> Expr`
+  Lowercase each output name.
+- `def to_uppercase(self) -> Expr`
+  Uppercase each output name.
+- `def replace(self, pattern: String, value: String, *, literal: Bool = False) -> Expr`
+  Replace every match of the regex `pattern` in each output name with `value`, where `$1` or `${name}` insert a capture group; with `literal`, both are plain text.
+
 ## `nth`
 
 The column at a position; negative positions count from the end.
@@ -2851,3 +2876,36 @@ Write a local Parquet file, replacing it if it exists.
 ```mojo
 def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), partition_by: List[String] = List())
 ```
+
+## `selectors` module
+
+- `def all() -> Expr`
+  Every column.
+- `def boolean() -> Expr`
+  Boolean columns.
+- `def by_dtype(*dtypes: String) -> Expr`
+  `by_dtype` with the dtypes as separate arguments.
+- `def by_dtype(dtypes: List[String]) -> Expr`
+  Columns of any of the listed dtypes, given by name as in `cast` (`"int64"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
+- `def categorical() -> Expr`
+  Categorical columns. An enum, whose categories are fixed, is selected by `enum` instead.
+- `def datetime(time_unit: List[String]) -> Expr`
+  Datetime columns in any of the listed time units, with or without a time zone.
+- `def datetime(time_unit: List[String], *, time_zone: List[Optional[String]]) -> Expr`
+  Datetime columns in any of the listed time units and time zones.
+- `def datetime(time_unit: List[String], *, time_zone: Optional[String]) -> Expr`
+  Datetime columns in any of the listed time units and `time_zone` (None for no time zone, "*" for any).
+- `def datetime(time_unit: Optional[String] = None) -> Expr`
+  Datetime columns in `time_unit` ("ns", "us" or "ms"; any when None), with or without a time zone.
+- `def datetime(time_unit: Optional[String] = None, *, time_zone: List[Optional[String]]) -> Expr`
+  Datetime columns in `time_unit` (any when None) and any of the time zones listed, where None stands for no time zone and "*" for any.
+- `def datetime(time_unit: Optional[String] = None, *, time_zone: Optional[String]) -> Expr`
+  Datetime columns in `time_unit` (any when None) and `time_zone`: None selects columns without a time zone and "*" columns with any time zone.
+- `def enum() -> Expr`
+  Enum columns.
+- `def matches(pattern: String) -> Expr`
+  Columns whose names the regular expression `pattern` matches. It searches anywhere in the name; anchor it with ^ and $.
+- `def numeric() -> Expr`
+  Integer, float and decimal columns.
+- `def string() -> Expr`
+  String columns (not categoricals; see `categorical`).

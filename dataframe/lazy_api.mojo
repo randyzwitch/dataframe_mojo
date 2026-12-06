@@ -186,6 +186,7 @@ from dataframe.planning.context import (
     _ReadyIndex,
 )
 from dataframe.planning.explain import (
+    plan_expand_selectors,
     plan_describe,
     plan_label,
 )
@@ -2335,6 +2336,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
             plan_compute_elementwise_calls(plan._plan)
+        plan_expand_selectors(plan._plan)
         var out = String()
         if engine != "cpu":
             out = backend.describe()

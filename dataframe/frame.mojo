@@ -100,7 +100,7 @@ from dataframe.kernels.transpose import (
     transpose_columns,
 )
 from dataframe.kernels.binary import validity
-from .selectors import expand, expand_all
+from .selector_expansion import expand, expand_all
 from dataframe.planning.expression_inputs import _references
 from .lazy import LazyFrame, _concat_plans
 from .lazy_api import LazyTimeGroupBy

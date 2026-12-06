@@ -49,7 +49,7 @@ from dataframe.expr import (
     node_children,
     subtree,
 )
-from dataframe.selectors import (
+from dataframe.selector_expansion import (
     expand_all,
 )
 from dataframe.series import (
