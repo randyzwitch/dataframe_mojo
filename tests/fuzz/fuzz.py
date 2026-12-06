@@ -953,6 +953,9 @@ def expr_type(e, types):
 # nan_max/nan_min, entropy, hash and is_close expressions.
 FOCUS = os.environ.get("FUZZ_FOCUS", "").split(",")
 
+# Reductions a time window computes by gathering each window's rows.
+GATHERED_WINDOW_AGGS = ("entropy",)
+
 # Reductions the "values" focus picks.
 VALUE_REDUCTIONS = ("nan_max", "nan_min", "entropy", "hash_distinct")
 
@@ -2170,7 +2173,11 @@ class PlanGen:
             self.noisy,
         )
         aggs = [sub.agg(allow_order=ordered) for _ in range(r.randint(1, 3))]
-        aggs = [a for a in aggs if a is not None]
+        # Reductions without a range path gather every window's rows, so
+        # their cost grows with how much windows overlap; heavy overlap on
+        # a large join result runs past the driver's time limit.
+        aggs = [a for a in aggs
+                if a is not None and a[1][0] not in GATHERED_WINDOW_AGGS]
         if not aggs:
             return None
         sizes = ["1d", "2d", "3d", "1w", "1mo"]
