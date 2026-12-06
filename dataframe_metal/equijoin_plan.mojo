@@ -52,7 +52,7 @@ def _key_supported(source: Series) -> Bool:
             if not part._data.isa[BoolColumn]():
                 return False
             ref col = part._data[BoolColumn]
-            if col._data.repeats() or col._bits.repeats():
+            if len(part) and (col._data.repeats() or col._bits.repeats()):
                 return False
         else:
             var accepted = False
@@ -64,7 +64,7 @@ def _key_supported(source: Series) -> Bool:
                         and part._data.isa[Column[Scalar[D]]]()
                     ):
                         ref col = part._data[Column[Scalar[D]]]
-                        accepted = (
+                        accepted = not len(part) or (
                             not col._data.repeats() and not col._bits.repeats()
                         )
             if not accepted:
