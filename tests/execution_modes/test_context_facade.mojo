@@ -29,7 +29,7 @@ def _supports(context: QueryContext) -> Bool:
 
 
 def _estimate(context: QueryContext, rows: Int) -> Tuple[String, Float64]:
-    return (String(context._origin_rows[0]), Float64(rows + 3))
+    return (String(context._origin_rows.get(0, -1)), Float64(rows + 3))
 
 
 def _handoff(context: QueryContext) raises -> DataFrame:
