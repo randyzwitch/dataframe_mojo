@@ -569,6 +569,8 @@ def to_pl_expr(e, types):
         "bitwise_and": lambda a: a.bitwise_and(),
         "bitwise_or": lambda a: a.bitwise_or(),
         "bitwise_xor": lambda a: a.bitwise_xor(),
+        "nan_max": lambda a: a.nan_max(),
+        "nan_min": lambda a: a.nan_min(),
         "sum": lambda a: a.sum(),
         "mean": lambda a: a.mean(),
         "min": lambda a: a.min(),
@@ -622,6 +624,24 @@ def to_pl_expr(e, types):
             # Our string functions read a categorical's labels.
             a = a.cast(pl.String)
         return unary[op](a)
+    if op == "entropy":
+        # Of absolute values in both engines (a negative value is NaN
+        # here, while Polars' normalized entropy of all-negative values is
+        # finite), computed from its definition: Polars' entropy() gives
+        # any one-row input 0.0 and 0 * log(0) NaN, where zeros add nothing
+        # here (dropping them leaves the distribution unchanged).
+        a = E(1).abs()
+        b = a.filter(a != 0)
+        p = b / b.sum() if e[3] else b
+        return -(p * p.log(e[2])).sum()
+    if op == "hash_distinct":
+        # Hashes differ between engines; equal values hashing equal (and
+        # distinct ones apart) does not.
+        return E(1).hash(e[2]).n_unique()
+    if op == "is_close":
+        return E(1).is_close(
+            E(2), abs_tol=e[3], rel_tol=e[4], nans_equal=e[5]
+        )
     if op == "shl":
         # Polars has no shift; the generator shifts values small enough
         # that no bit leaves the type, where a shift is a product.
@@ -917,14 +937,24 @@ def expr_type(e, types):
         return "int64"
     if op in BIT_COUNTS:
         return "uint32"
+    if op in ("nan_max", "nan_min"):
+        return expr_type(e[1], types)
+    if op == "entropy":
+        return "float32" if expr_type(e[1], types) == "float32" else "float64"
+    if op == "hash_distinct":
+        return "int64"
     if op in ("shl", "shr", "bitwise_and", "bitwise_or", "bitwise_xor"):
         return expr_type(e[1], types)
     return None
 
 
 # Expression families FUZZ_FOCUS can name besides plan steps: "bits" makes
-# integer bit operations and reductions much more likely.
+# integer bit operations and reductions much more likely, "values" the
+# nan_max/nan_min, entropy, hash and is_close expressions.
 FOCUS = os.environ.get("FUZZ_FOCUS", "").split(",")
+
+# Reductions the "values" focus picks.
+VALUE_REDUCTIONS = ("nan_max", "nan_min", "entropy", "hash_distinct")
 
 # Integer bit counts (UInt32 results).
 BIT_COUNTS = (
@@ -1258,6 +1288,11 @@ class Gen:
                 return None
             e, t = n
             same = [k for k, _ in promotable_with(self.schema, t, False)]
+            close = 0.9 if "values" in FOCUS else 0.3
+            if same and is_float(t) and r.random() < close:
+                return ("is_close", e, ("col", r.choice(same)),
+                        r.choice([0.0, 0.5, 2.0]), r.choice([0.0, 1e-9, 0.1]),
+                        r.random() < 0.5)
             if same:
                 return (r.choice(["lt", "gt", "eq", "le"]), e, ("col", r.choice(same)))
             return ("gt", e, 0 if is_int(t) else 0.0)
@@ -1461,6 +1496,15 @@ class Gen:
             fns += ["min", "max"]
         elif t == "bool":
             fns += ["sum", "any", "all"]
+        if is_float(t):
+            fns += ["nan_max", "nan_min"]
+        if t in INTS or t == "float64":
+            fns += ["entropy"]
+        if t in INTS or t == "string":
+            fns += ["hash_distinct"]
+        if "values" in FOCUS:
+            picked = [f for f in fns if f in VALUE_REDUCTIONS]
+            fns = picked or fns
         if t in INTS and "bits" in FOCUS:
             fns = ["bitwise_and", "bitwise_or", "bitwise_xor"]
         if t in INTS:
@@ -1474,6 +1518,12 @@ class Gen:
         f = r.choice(fns)
         if f in ("std", "var"):
             e = (f, base, r.choice([0, 1]))
+        elif f == "entropy":
+            # Normalized only: Polars gives any one-row input 0.0, where
+            # the unnormalized -x log(x) of one value is kept here.
+            e = (f, base, r.choice([2.0, 2.718281828459045, 10.0]), True)
+        elif f == "hash_distinct":
+            e = (f, base, r.choice([0, 1, 42]))
         elif f == "len_rows":
             e = ("len",)
         else:
@@ -1519,7 +1569,7 @@ class Gen:
 NOISY_FLOAT_OPS = {
     "sum", "mean", "median", "std", "var", "quantile", "cum_sum",
     "udf.batch_cum", "udf.batch_sum", "list.sum", "list.median", "list.std",
-    "list.var", "list.agg", "list.eval", "arr.sum",
+    "list.var", "list.agg", "list.eval", "arr.sum", "entropy",
 }
 NOISY_FLOAT_PREFIXES = ("rolling", "ewm", "interpolate")
 
@@ -2827,7 +2877,8 @@ def is_scalar_agg(e):
     return e[0] in ("sum", "mean", "min", "max", "median", "count", "null_count",
                     "n_unique", "first", "last", "std", "var", "elen", "any",
                     "all", "arg_min", "arg_max", "len", "quantile",
-                    "bitwise_and", "bitwise_or", "bitwise_xor")
+                    "bitwise_and", "bitwise_or", "bitwise_xor", "nan_max",
+                    "nan_min", "entropy", "hash_distinct")
 
 
 def order_safe(case):

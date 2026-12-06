@@ -70,6 +70,9 @@ from dataframe.expr import (
     BITWISE_AND,
     BITWISE_OR,
     BITWISE_XOR,
+    NAN_MAX,
+    NAN_MIN,
+    ENTROPY,
     MODE,
     VALUE_COUNTS,
     NULL_COUNT,
@@ -189,6 +192,9 @@ def table_reduction(op: Int) -> Bool:
         BITWISE_AND,
         BITWISE_OR,
         BITWISE_XOR,
+        NAN_MAX,
+        NAN_MIN,
+        ENTROPY,
         MODE,
         VALUE_COUNTS,
         APPROX_N_UNIQUE,
@@ -802,6 +808,9 @@ def _address_kind(op: Int) -> Int:
         BITWISE_AND,
         BITWISE_OR,
         BITWISE_XOR,
+        NAN_MAX,
+        NAN_MIN,
+        ENTROPY,
     ]:
         return _K_STATE
     return -1

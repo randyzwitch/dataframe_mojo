@@ -4,6 +4,13 @@ from regex_mojo import Regex
 from dataframe.text.regex_adapter import compile_pattern, is_literal_pattern
 from dataframe.text.parse import parse_integer
 from .expr import (
+    HASH,
+    IS_CLOSE,
+    NAN_MAX,
+    NAN_MIN,
+    ENTROPY,
+    is_value_reduction,
+    _bits_float,
     BIT_AND,
     BIT_OR,
     BIT_XOR,
@@ -639,6 +646,16 @@ def op_name(op: Int) -> String:
         return "bitwise_trailing_ones"
     if op == BITWISE_AND:
         return "bitwise_and"
+    if op == HASH:
+        return "hash"
+    if op == IS_CLOSE:
+        return "is_close"
+    if op == NAN_MAX:
+        return "nan_max"
+    if op == NAN_MIN:
+        return "nan_min"
+    if op == ENTROPY:
+        return "entropy"
     if op == BITWISE_OR:
         return "bitwise_or"
     if op == BITWISE_XOR:
@@ -1169,6 +1186,8 @@ def _bit_integer(dtype: DataType) -> Bool:
 
 
 def _unary_dtype(op: Int, input: DataType) raises -> DataType:
+    if op == HASH:
+        return DataType.UINT64
     if op == BIT_NOT or is_bit_count(op) or (op == NOT and input.is_integer()):
         if not _bit_integer(input):
             raise Error(
@@ -1256,6 +1275,19 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
         return input.product_type()
     if op == APPROX_N_UNIQUE:
         return DataType.UINT32
+    if op == NAN_MAX or op == NAN_MIN:
+        if not input.is_float():
+            # Binding reads it as max or min (`_bind`).
+            return input
+        return input
+    if op == ENTROPY:
+        if not _numeric(input):
+            raise Error(
+                "entropy requires a numeric expression, found " + input.name()
+            )
+        return DataType.FLOAT32 if input == DataType.FLOAT32 else (
+            DataType.FLOAT64
+        )
     if is_bitwise_reduction(op):
         if input != DataType.BOOL and not _bit_integer(input):
             raise Error(
@@ -2258,6 +2290,11 @@ def _bind(
                 dtype = DataType.FLOAT64
             else:
                 dtype = _reduction_dtype(node, types[node.left])
+                if (node.op == NAN_MAX or node.op == NAN_MIN) and not types[
+                    node.left
+                ].is_float():
+                    # Without NaN values it is max or min.
+                    nodes[i].op = MAX if node.op == NAN_MAX else MIN
             shape = AGGREGATE
             has_aggregate = True
         elif is_conditional(node.op):
@@ -3184,6 +3221,36 @@ def _bind(
             dtype = DataType.FLOAT32 if y == DataType.FLOAT32 else (
                 DataType.FLOAT64
             )
+            has_aggregate = aggregated[node.left] or aggregated[node.right]
+            if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
+                shape = ROWS
+            elif has_aggregate:
+                shape = AGGREGATE
+        elif node.op == IS_CLOSE:
+            if (
+                node.left < 0
+                or node.right < 0
+                or node.left >= i
+                or node.right >= i
+            ):
+                raise Error("Invalid is_close inputs")
+            _default(nodes, types, node.left)
+            _default(nodes, types, node.right)
+            if not _numeric(types[node.left]) or not _numeric(
+                types[node.right]
+            ):
+                raise Error(
+                    "is_close requires numeric operands, found "
+                    + types[node.left].name()
+                    + " and "
+                    + types[node.right].name()
+                )
+            var rel_tol = _bits_float(node.text)
+            if not (node.floating >= 0):
+                raise Error("is_close: abs_tol must be nonnegative")
+            if not (rel_tol >= 0 and rel_tol < 1):
+                raise Error("is_close: rel_tol must be in [0, 1)")
+            dtype = DataType.BOOL
             has_aggregate = aggregated[node.left] or aggregated[node.right]
             if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                 shape = ROWS
