@@ -54,8 +54,8 @@ def _element_arithmetic(op: Int, left: Series, right: Series) raises -> Series:
     from dataframe.frame import DataFrame
 
     return (
-        DataFrame([left.renamed("l"), right.renamed("r")])
+        DataFrame([left.rename("l"), right.rename("r")])
         ._select_exprs([col("l")._binary(col("r"), op)])
         ._columns[0]
-        .renamed("item")
+        .rename("item")
     )

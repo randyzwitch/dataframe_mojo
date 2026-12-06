@@ -209,7 +209,7 @@ def finish_logical(plan: LogicalPlan, result: DataFrame) raises -> DataFrame:
     for output in plan.outputs:
         if output.op == 0:
             columns.append(
-                result.column(output.total).renamed(output.name.copy())
+                result.column(output.total).rename(output.name.copy())
             )
             continue
         var values = List[Int64]()

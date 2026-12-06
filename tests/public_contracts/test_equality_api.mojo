@@ -102,7 +102,7 @@ def test_dataframe_and_series_equals_compare_structure_and_valid_cells() raises:
                 ),
                 False,
             )
-            var renamed = right.column("x").renamed("other")
+            var renamed = right.column("x").rename("other")
             assert_equal(left.column("x").equals(renamed), True)
             assert_equal(
                 left.column("x").equals(renamed, check_names=True), False

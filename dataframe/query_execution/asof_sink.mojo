@@ -182,7 +182,7 @@ struct AsofSink(Movable, Rounds):
                 self.gathered[c] = (
                     self.right._columns[output[0]]
                     .take_or_null(self.matched)
-                    .renamed(output[1])
+                    .rename(output[1])
                 )
 
     def _build(mut self) raises -> Int:

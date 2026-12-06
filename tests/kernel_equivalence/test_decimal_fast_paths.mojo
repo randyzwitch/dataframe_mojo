@@ -262,7 +262,7 @@ def test_decimal128_comparisons_match_row_by_row() raises:
     var x = wide_decimals(ROWS, 0, 4)
     var y = wide_decimals(ROWS, 7, 4)
     var z = wide_decimals(ROWS, 7, 2)
-    var frame = DataFrame([x.copy(), y.copy(), z.renamed("z")])
+    var frame = DataFrame([x.copy(), y.copy(), z.rename("z")])
     var found = frame.select_exprs(
         [
             (col("w0") > col("w7")).alias("gt"),

@@ -364,10 +364,10 @@ def test_asof_nearest_null_positions_follow_pinned_external_scan_fixtures() rais
 def test_asof_payloads_preserve_nested_values_and_logical_metadata() raises:
     for payload in typed_join_values():
         var left = DataFrame(
-            [Series("k", Column[Int64]([0, 1, 2, 3, 4])), payload.renamed("p")]
+            [Series("k", Column[Int64]([0, 1, 2, 3, 4])), payload.rename("p")]
         )
         var right = DataFrame(
-            [Series("k", Column[Int64]([1, 2, 3, 4, 5])), payload.renamed("p")]
+            [Series("k", Column[Int64]([1, 2, 3, 4, 5])), payload.rename("p")]
         )
         for layout in range(3):
             _check(

@@ -371,7 +371,7 @@ def _whole_original_rows() raises -> Series:
         1,
     )
     assert_true(Bool(result))
-    return result.take().renamed("r")
+    return result.take().rename("r")
 
 
 def test_normal_published_cache_and_original_whole_rows_are_distinct_owned_sources() raises:

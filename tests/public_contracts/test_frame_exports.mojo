@@ -30,7 +30,7 @@ from tests.support.reduction_types_reference import (
 def _source() raises -> DataFrame:
     var columns = typed_reduction_columns(reduction_validity(1))
     for i in range(len(columns)):
-        columns[i] = columns[i].renamed("c" + String(i))
+        columns[i] = columns[i].rename("c" + String(i))
     columns.append(
         Series(
             "list",

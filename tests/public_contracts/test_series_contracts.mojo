@@ -236,7 +236,7 @@ def test_series_elementwise_access_and_apply_preserve_names_validity_and_bounds(
     for index in [-4, 3]:
         with assert_raises():
             _ = source[index]
-    var values = source.to_values()
+    var values = source.to_list()
     assert_equal(len(values), 3)
     for row in range(3):
         assert_value(values[row].copy(), source.get(row))

@@ -51,7 +51,7 @@ def side(kase: Case, rows: Int, right: Bool) raises -> DataFrame:
         flat.append(Int64(row % 2))
     return DataFrame(
         [
-            kase.patterns.take(picks).renamed("key"),
+            kase.patterns.take(picks).rename("key"),
             Series("c", Column[Int64](classes^, valid)),
             Series("rid" if right else "id", Column[Int64](ids^)),
             Series("f", Column[Int64](flat^)),

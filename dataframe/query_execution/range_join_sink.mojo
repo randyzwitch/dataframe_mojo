@@ -607,7 +607,7 @@ struct RangeJoinSink(Movable, Rounds):
         var columns = self.gathered_left^
         self.gathered_left = List[Series]()
         for k in range(len(right_columns)):
-            columns.append(right_columns[k].renamed(self.right_names[k]))
+            columns.append(right_columns[k].rename(self.right_names[k]))
         self.result = DataFrame(columns^, height=len(self.left_rows))
         self.left_rows = List[Int]()
         self.right_rows = List[Int]()
@@ -639,7 +639,7 @@ def range_join_schema(
     var columns = left.clear()._columns.copy()
     var empty = right.clear()
     for k in range(empty.width()):
-        columns.append(empty._columns[k].renamed(names[k]))
+        columns.append(empty._columns[k].rename(names[k]))
     return DataFrame(columns^, height=0)
 
 

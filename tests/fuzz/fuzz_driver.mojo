@@ -912,6 +912,37 @@ struct Inputs(Movable):
         raise Error("unknown input format " + format)
 
 
+def series_route(t: Tree, alias: Int, df: DataFrame) raises -> Series:
+    """The Series method for an `(alias (OP (col C) ...) NAME)` node."""
+    var body = t.kid(alias, 1)
+    var op = t.head(body)
+    var s = df.column(t.text(t.kid(t.kid(body, 1), 1)))
+    var out: Series
+    if op == "sqrt":
+        out = s.sqrt()
+    elif op == "floor":
+        out = s.floor()
+    elif op == "ceil":
+        out = s.ceil()
+    elif op == "abs":
+        out = s.abs()
+    elif op == "is_null":
+        out = s.is_null()
+    elif op == "is_nan":
+        out = s.is_nan()
+    elif op == "cum_sum":
+        out = s.cum_sum(reverse=t.flag(t.kid(body, 2)))
+    elif op == "shift":
+        out = s.shift(t.int(t.kid(body, 2)))
+    elif op == "diff":
+        out = s.diff(t.int(t.kid(body, 2)))
+    elif op == "str.to_uppercase":
+        out = s.str().to_uppercase()
+    else:
+        raise Error("series route has no method " + op)
+    return out.rename(t.text(t.kid(alias, 2)))
+
+
 def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
     var op = t.head(i)
     if op == "src":
@@ -927,6 +958,14 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
     if op == "select":
         return df.select_exprs(build_exprs(t, t.kid(i, 2)))
     if op == "with_columns":
+        if t.nkids(i) > 3 and t.text(t.kid(i, 3)) == "series":
+            # (with_columns P (list (alias (OP (col C) ...) NAME)) "series"):
+            # the method called on the Series.
+            var out = df.copy()
+            var items = t.kid(i, 2)
+            for k in range(1, t.nkids(items)):
+                out = out.with_column(series_route(t, t.kid(items, k), df))
+            return out^
         return df.with_columns(build_exprs(t, t.kid(i, 2)))
     if op == "group_by":
         # (group_by P (list KEYS) MAINTAIN (list AGGS))

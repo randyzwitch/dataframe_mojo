@@ -135,7 +135,7 @@ def call_function(node: Node, input: Series) raises -> Series:
     """A map_batches or map_elements node's function applied to `input`,
     named as the node's input expression (`input`'s own name when that was
     not known, under a selector)."""
-    var named = input.renamed(node.text) if node.text.byte_length() > 0 else (
+    var named = input.rename(node.text) if node.text.byte_length() > 0 else (
         input.copy()
     )
     # Plans find their schemas by running on zero rows, so a function is
@@ -155,7 +155,7 @@ def call_function(node: Node, input: Series) raises -> Series:
         named = named.cast(argument)
     return call_elements(
         node.integer, Int64(Int(node.text2)), node.min_count, named
-    ).renamed(named.name())
+    ).rename(named.name())
 
 
 def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
@@ -199,7 +199,7 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
         # Renaming avoids collisions with the count output. This uses the
         # existing exact grouping equality, including null/NaN equivalence.
         return (
-            input.renamed("__value")
+            input.rename("__value")
             .value_counts(sort=False, name="__count")
             .column("__count")
         )

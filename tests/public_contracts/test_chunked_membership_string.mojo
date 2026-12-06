@@ -188,7 +188,7 @@ def _check(source: Series, kind: Int, first: Int, cold: Bool = True) raises:
     assert_true(actual.dtype() == DataType.BOOL)
     assert_false(Bool(actual._field_metadata))
     assert_frame(
-        DataFrame([actual.renamed("result")]),
+        DataFrame([actual.rename("result")]),
         DataFrame([_expected(kind, first, len(source))]),
     )
     for chunk in actual.chunks():
@@ -226,7 +226,7 @@ def test_string_membership_results_outlive_sources_and_lookup_owners_and_reuse_r
     var results = _owned_answers()
     for kind in range(4):
         assert_frame(
-            DataFrame([results[kind].renamed("result")]),
+            DataFrame([results[kind].rename("result")]),
             DataFrame([_expected(kind, 13, 41)]),
         )
     var source = _source(2, 41, 13)
@@ -300,7 +300,7 @@ def test_string_membership_parallel_global_bytes_and_existing_literal_dispatch_a
     comptime for k in range(len(ops)):
         var actual = string_op(_node(ops[k], text="é", integer=0), source)
         assert_frame(
-            DataFrame([actual.renamed("result")]),
+            DataFrame([actual.rename("result")]),
             DataFrame([_expected(4, 7, n)]),
         )
         assert_equal(source._chunked.value()[].cache[].state.load(), Int64(0))

@@ -22,7 +22,7 @@ def test_unpivot_orders_columns_then_rows_and_preserves_nulls() raises:
             for layout in range(3):
                 var frame = frame_from_model(left, 7 if layout == 1 else 0)
                 frame = frame.with_column(
-                    frame_from_model(right).column("i").renamed("j")
+                    frame_from_model(right).column("i").rename("j")
                 )
                 if layout == 2:
                     frame = chunk_layout(frame)
@@ -303,7 +303,7 @@ def test_explode_repeats_other_columns_and_distinguishes_null_lists_from_childre
             if validity[row]:
                 assert_equal(actual.item(row, "list").int64(), values[row])
         assert_equal(input.clear().explode("list").shape(), (0, 3))
-        var paired = input.with_column(input.column("list").renamed("other"))
+        var paired = input.with_column(input.column("list").rename("other"))
         var both = paired.explode(["list", "other"])
         assert_equal(both.height(), 5)
         for row in range(5):

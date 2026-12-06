@@ -341,7 +341,7 @@ struct _Ranked(Movable):
     def __init__(out self, column: Series, starts: List[Int]) raises:
         var n = len(column)
         var parts = len(starts) - 1
-        var order = column.argsort()
+        var order = column.arg_sort()
         var valid_rows = n - column.null_count()
         var part = List[Int32]()
         if parts > 1:
@@ -461,7 +461,7 @@ def _visit_order(
     var keys = List[Int64](capacity=f1 - f0)
     for j in range(f0, f1):
         keys.append(Int64(begins[j] - lo) * span + Int64(ends[j] - lo))
-    var order = Series("", Column[Int64](keys^)).argsort()
+    var order = Series("", Column[Int64](keys^)).arg_sort()
     for k in range(len(order)):
         order[k] += f0
     return order^

@@ -141,7 +141,7 @@ def test_arrow_opaque_metadata_agrees_by_binary_pairs_across_row_operations_and_
     var source = opaque_series()
     var reordered = opaque_series(True)
     assert_opaque(source, [0, 1, 2, 3])
-    assert_opaque(source.renamed("renamed"), [0, 1, 2, 3])
+    assert_opaque(source.rename("renamed"), [0, 1, 2, 3])
     assert_opaque(source.slice(1, 3), [1, 2, 3])
     assert_opaque(source.take([3, 1, 0, 3]), [3, 1, 0, 3])
     assert_opaque(source.take_or_null([2, -1, 0]), [2, -1, 0])

@@ -13,7 +13,7 @@ def _selected() raises -> SelectionBatch:
     var other = Series("b", Column[Int32]([7, 8, 9]))
     var batch = SelectionBatch()
     batch.morsel = 3
-    batch.columns = [source.copy(), other.copy(), source.renamed("c")]
+    batch.columns = [source.copy(), other.copy(), source.rename("c")]
     batch.starts = [0, 0, 0]
     batch.lists = [0, 1, 0]
     batch.rows.append([UInt32(3), 1, 3, 0])

@@ -160,9 +160,9 @@ def test_frame_insert_column_and_callable_rename_validate_schema_and_height() ra
             with assert_raises():
                 _ = frame.lazy().insert_column(index, added)
         with assert_raises():
-            _ = frame.insert_column(1, added.renamed("x"))
+            _ = frame.insert_column(1, added.rename("x"))
         with assert_raises():
-            _ = frame.lazy().insert_column(1, added.renamed("x"))
+            _ = frame.lazy().insert_column(1, added.rename("x"))
         var short = added.slice(0, 2)
         with assert_raises():
             _ = frame.insert_column(0, short)

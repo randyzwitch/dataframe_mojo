@@ -339,7 +339,7 @@ def selection_frame(
     )
     for kind in range(SELECTION_TYPES):
         columns.append(
-            selection_column(kind, n, offset, mode).renamed("v" + String(kind))
+            selection_column(kind, n, offset, mode).rename("v" + String(kind))
         )
     var frame = DataFrame(columns^)
     return chunk_layout(frame) if chunked else frame^

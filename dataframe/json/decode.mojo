@@ -677,7 +677,7 @@ def _finish(mut nodes: List[_Builder], index: Int) raises -> Series:
         for k in range(len(nodes[index].children)):
             var child = nodes[index].children[k]
             if nodes[child].selected:
-                fields.append(_finish(nodes, child).renamed(nodes[child].name))
+                fields.append(_finish(nodes, child).rename(nodes[child].name))
         return Series(
             "",
             StructColumn(

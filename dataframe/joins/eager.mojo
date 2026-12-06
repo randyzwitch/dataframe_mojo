@@ -193,7 +193,7 @@ def join_frames(
                 columns.append(
                     right._columns[key]
                     .with_dtype(column.dtype())
-                    .renamed(column.name())
+                    .rename(column.name())
                 )
             else:
                 # Null, but the same field as the left column, metadata
@@ -203,7 +203,7 @@ def join_frames(
                 columns.append(nulls^)
         for k in range(len(right_output)):
             columns.append(
-                right._columns[right_output[k]].renamed(right_names[k])
+                right._columns[right_output[k]].rename(right_names[k])
             )
         return DataFrame(columns^, height=m)
     # A right join probes the right input against a left build; other kinds
@@ -321,7 +321,7 @@ def join_frames(
             right_sources, right_rows^, gather_workers, or_null=False
         )
         for k in range(len(right_output)):
-            columns.append(gathered[k].renamed(right_names[k]))
+            columns.append(gathered[k].rename(right_names[k]))
         return DataFrame(columns^, height=len(left_rows))
     # Assembling the output is about half of a join, and it used to
     # gather one column at a time on the calling thread. take_parallel
@@ -382,12 +382,12 @@ def join_frames(
         var key = (
             _coalesced(use_left, columns[c], from_right[j])
             .with_dtype(self._columns[c].dtype())
-            .renamed(self._columns[c].name())
+            .rename(self._columns[c].name())
         )
         key._field_metadata = self._columns[c]._field_metadata
         columns[c] = key^
     for k in range(len(right_output)):
-        columns.append(from_right[len(coalesced) + k].renamed(right_names[k]))
+        columns.append(from_right[len(coalesced) + k].rename(right_names[k]))
     return DataFrame(columns^, height=len(left_rows))
 
 
@@ -482,6 +482,6 @@ def cross_join_frames(
         columns.append(column.take(left_rows))
     for k in range(right.width()):
         columns.append(
-            right._columns[k].take(right_rows).renamed(right_names[k])
+            right._columns[k].take(right_rows).rename(right_names[k])
         )
     return DataFrame(columns^, height=total)

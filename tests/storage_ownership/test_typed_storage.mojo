@@ -453,7 +453,7 @@ def escaped_nested_native(structure: Bool, destroyed: Int) raises -> Series:
         )
         return parent.series.slice(1, 3).slice(0, 3)
     var number = TypedStorageOwner(
-        selection_column(7, 17, 1, 1).renamed("number"), destroyed
+        selection_column(7, 17, 1, 1).rename("number"), destroyed
     )
     var bits: List[UInt8] = [0b01101101, 0b11011011, 0]
     var parent = TypedStorageOwner(

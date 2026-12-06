@@ -179,7 +179,7 @@ def test_shift_fill_only_replaces_vacated_partition_positions() raises:
                     [True, True, False, True, True, False],
                 ),
             ),
-            frame.column("x").renamed("same"),
+            frame.column("x").rename("same"),
             Series("outside", Column[Int64]([-1, -1, -1, -1, -1, -1])),
         ]
     )
