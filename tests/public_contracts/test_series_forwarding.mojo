@@ -297,3 +297,102 @@ def test_list_cat_and_struct_namespaces() raises:
     assert_equal(field.name(), "i")
     assert_equal(field.get(0).int64(), 3)
     assert_true(field.get(4).is_null())
+
+
+def test_remaining_methods_equal_their_expressions() raises:
+    var frame = _frame()
+    var i = frame.column("i")
+    var f = frame.column("f")
+    var l = frame.column("l")
+    _same(frame, f.is_not_nan(), col("f").is_not_nan())
+    _same(frame, f.is_infinite(), col("f").is_infinite())
+    _same(frame, f.drop_nans(), col("f").drop_nans())
+    _same(frame, i.forward_fill(), col("i").forward_fill())
+    _same(frame, i.backward_fill(1), col("i").backward_fill(1))
+    _same(frame, i.unique_counts(), col("i").unique_counts())
+    _same(frame, i.pct_change(), col("i").pct_change())
+    _same(frame, f.interpolate(), col("f").interpolate())
+    _same(frame, i.top_k(2), col("i").top_k(2))
+    _same(frame, i.bottom_k(2), col("i").bottom_k(2))
+    _same(frame, i.gather([0, 2]), col("i").gather([0, 2]))
+    _same(frame, f.log10(), col("f").log10())
+    _same(frame, f.log1p(), col("f").log1p())
+    _same(frame, f.sign(), col("f").sign())
+    _same(frame, f.cbrt(), col("f").cbrt())
+    _same(frame, f.truncate(), col("f").truncate())
+    _same(frame, f.tan(), col("f").tan())
+    _same(frame, f.arctan(), col("f").arctan())
+    _same(frame, f.sinh(), col("f").sinh())
+    _same(frame, f.degrees(), col("f").degrees())
+    _same(frame, f.radians(), col("f").radians())
+    _same(frame, f.clip_min(lit(0.0)), col("f").clip_min(lit(0.0)))
+    _same(frame, f.clip_max(lit(2.0)), col("f").clip_max(lit(2.0)))
+    _same(frame, f.pow(lit(2.0)), col("f").pow(lit(2.0)))
+    _same(frame, f.rolling_min(2), col("f").rolling_min(2))
+    _same(frame, f.rolling_max(3, 1), col("f").rolling_max(3, 1))
+    _same(frame, f.rolling_median(3, 1), col("f").rolling_median(3, 1))
+    _same(frame, f.ewm_var(com=1.0), col("f").ewm_var(com=1.0))
+    _same(frame, f.ewm_std(alpha=0.5), col("f").ewm_std(alpha=0.5))
+    _same(frame, f.ewm_sum(span=3.0), col("f").ewm_sum(span=3.0))
+    _same(frame, f.cut([0.0, 3.0]), col("f").cut([0.0, 3.0]))
+    _same(frame, f.qcut([0.5]), col("f").qcut([0.5]))
+    _same(frame, i.replace(3, 30), col("i").replace(lit(3), lit(30)))
+    _same(
+        frame,
+        frame.column("s").replace("Ab,c", "x"),
+        col("s").replace("Ab,c", "x"),
+    )
+    _same(frame, i.eq_missing(lit(3)), col("i").eq_missing(lit(3)))
+    _same(frame, i.ne_missing(lit(3)), col("i").ne_missing(lit(3)))
+    _same(frame, i.implode(), col("i").implode())
+    _same(frame, l.explode(), col("l").explode())
+    assert_equal(i.has_nulls(), True)
+    assert_equal(i.drop_nulls().has_nulls(), False)
+    assert_equal(
+        i.approx_n_unique(),
+        Int(frame.select_exprs([col("i").approx_n_unique()]).item().uint32()),
+    )
+    assert_equal(
+        i.product().int64(),
+        frame.select_exprs([col("i").product()]).item().int64(),
+    )
+
+
+def test_bare_scalars_on_the_right_and_left() raises:
+    var frame = _frame()
+    var i = frame.column("i")
+    var f = frame.column("f")
+    _same(frame, 1 + i, (lit(1) + col("i")).alias("i"))
+    _same(frame, 10 - i, (lit(10) - col("i")).alias("i"))
+    _same(frame, 2 * i, (lit(2) * col("i")).alias("i"))
+    _same(frame, 1.0 / f, (lit(1.0) / col("f")).alias("f"))
+    _same(frame, 7 // i, (lit(7) // col("i")).alias("i"))
+    _same(frame, i + 1, col("i") + lit(1))
+    _same(frame, i > 3, col("i") > lit(3))
+    _same(frame, i.fill_null(0), col("i").fill_null(lit(0)))
+    var s = frame.column("s")
+    _same(frame, s.eq("q"), col("s").eq("q"))
+    _same(frame, s.ne("q"), col("s").ne("q"))
+    _same(frame, s.fill_null("none"), col("s").fill_null("none"))
+
+
+def test_array_and_binary_namespaces() raises:
+    var words = DataFrame(
+        [Series("w", Column[String](["a,b", "c,d", "e,f"]))]
+    ).with_columns(
+        [
+            col("w").str().split(",").list().to_array(2).alias("a"),
+            col("w").cast(DataType.BINARY).alias("b"),
+        ]
+    )
+    var a = words.column("a")
+    var b = words.column("b")
+    _same(words, a.arr().len(), col("a").arr().len())
+    _same(words, a.arr().first(), col("a").arr().first())
+    _same(words, a.arr().join("-"), col("a").arr().join("-"))
+    _same(words, a.arr().contains("c"), col("a").arr().contains("c"))
+    _same(words, a.arr().n_unique(), col("a").arr().n_unique())
+    _same(words, b.bin().size(), col("b").bin().size())
+    _same(words, b.bin().starts_with("a"), col("b").bin().starts_with("a"))
+    _same(words, b.bin().ends_with("b"), col("b").bin().ends_with("b"))
+    _same(words, b.bin().encode("hex"), col("b").bin().encode("hex"))
