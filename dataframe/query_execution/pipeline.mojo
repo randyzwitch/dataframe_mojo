@@ -122,7 +122,6 @@ from dataframe.planning.context import (
     QueryContext,
     SharedResults,
     _ReadyIndex,
-    _context_supports,
     plan_computed_slot,
     plan_shared_id,
     plan_slot_table,
@@ -142,7 +141,7 @@ from dataframe.query_execution.reduction_sink import (
 )
 from dataframe.query_execution.handoff_plan import (
     plan_handoff_input,
-    plan_handoff_plan,
+    plan_supported_handoff,
 )
 from dataframe.query_execution.sort_sink import SortSink
 from dataframe.query_execution.top_rows_sink import (
@@ -597,8 +596,10 @@ def _decide_head(
             var found = plan_handoff_input(self, cursor)
             if found[0] >= 0:
                 var schema = self._execute(found[0], True, True, batch_size)
-                var offered = plan_handoff_plan(self, cursor, found[1], schema)
-                if _context_supports(offered):
+                var filters = found[1].copy()
+                if plan_supported_handoff(
+                    self, cursor, filters, schema, allow_split_sort=True
+                ):
                     # Let SLICE execute its SORT child through ordinary handoff.
                     # Taking the sort into this stream would bypass that offer.
                     return _HeadOutcome()
