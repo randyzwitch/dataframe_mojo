@@ -443,7 +443,7 @@ def test_filter_typed_column_comparisons_follow_values_and_independent_null_mask
 
 
 def test_decimal_bare_filter_literals_adopt_numeric_column_type() raises:
-    # Bare numeric literals adopt the operand dtype per docs/expressions.md.
+    # Bare numeric literals adopt the operand dtype per docs/dev/expressions.md.
     # Check every storage width before reporting the shared execution defect.
     var unsupported = 0
     for kind in [14, 15, 16]:

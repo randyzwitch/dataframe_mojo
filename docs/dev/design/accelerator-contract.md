@@ -3,7 +3,7 @@
 This note says what an accelerator backend must provide to the core, what the
 core promises in return, and how a backend is attached. It is written against
 the tree at `12980823`. It supersedes the draft in the private extensions
-repository (`dataframe_mojo_extensions/docs/accelerator-contract.md`) for
+repository (`dataframe_mojo_extensions/docs/dev/accelerator-contract.md`) for
 everything about the core boundary. That draft still holds the NVIDIA-side
 memory, ownership and calibration design.
 

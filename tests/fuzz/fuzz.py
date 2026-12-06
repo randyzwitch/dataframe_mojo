@@ -173,7 +173,7 @@ def _holds(wide, narrow):
 
 
 def int_promotion(a, b, arithmetic):
-    """Our type for two integer specs combined (docs/expressions.md): the
+    """Our type for two integer specs combined (docs/dev/expressions.md): the
     one that holds the other; otherwise Int64 for arithmetic and the
     narrowest signed type holding both for comparisons and branches; Int128
     for UInt64 beside a signed type."""
@@ -707,7 +707,7 @@ def to_pl_expr(e, types):
         )
     if op == "udf.batch_sum":
         # A function is never called on zero rows here; the result is
-        # then null (docs/expressions.md).
+        # then null (docs/dev/expressions.md).
         return E(1).map_batches(
             lambda s: s.cast(pl.Float64).sum() if len(s) else None,
             return_dtype=pl.Float64,
@@ -1105,7 +1105,7 @@ def to_pl_plan(p, srcs):
 
 # ---------------------------------------------------------------------------
 # Random expressions and plans. The generator mixes integer widths, which
-# promote (docs/expressions.md), keeps other operand types equal, and only
+# promote (docs/dev/expressions.md), keeps other operand types equal, and only
 # uses order-dependent operations where the input order is defined.
 
 
@@ -1188,7 +1188,7 @@ class Gen:
         if choice == 0:
             return ("add", e, self.small_int(t)), t
         if choice == 1:
-            # Integers of different widths promote (docs/expressions.md).
+            # Integers of different widths promote (docs/dev/expressions.md).
             k, p = r.choice(promotable_with(self.schema, t, True))
             return (r.choice(["add", "sub", "mul"]), e, ("col", k)), p
         if choice == 2 and is_int(t):

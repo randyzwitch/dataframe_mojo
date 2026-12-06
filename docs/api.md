@@ -2059,7 +2059,7 @@ Expressions on list columns. A null list gives a null result.
 
 ## `lit`
 
-A typed scalar literal; it keeps its type, and mixed numeric operands promote as described in docs/expressions.md.
+A typed scalar literal; it keeps its type, and mixed numeric operands promote as described in docs/dev/expressions.md.
 
 ```mojo
 def lit(value: AnyValue) -> Expr
@@ -3152,7 +3152,7 @@ String expressions. Character operations work on Unicode code points; there is n
 
 `contains`, `count_matches`, `extract`, `extract_all`, `replace`,
 `replace_all` and `split(literal=False)` take regular expressions in
-the supported syntax documented in docs/expressions.md. A pattern that is plain text
+the supported syntax documented in docs/dev/expressions.md. A pattern that is plain text
 is searched as a substring.
 
 - `def len_chars(self) -> Expr`

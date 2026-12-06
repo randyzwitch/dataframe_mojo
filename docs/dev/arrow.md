@@ -119,8 +119,8 @@ The historical import timings above use copying imports. They do not measure
 
 ## Testing
 
-[`test_arrow.mojo`](../tests/interchange/test_arrow.mojo) and
-[`test_arrow_edges.mojo`](../tests/interchange/test_arrow_edges.mojo) exercise typed
+[`test_arrow.mojo`](../../tests/interchange/test_arrow.mojo) and
+[`test_arrow_edges.mojo`](../../tests/interchange/test_arrow_edges.mojo) exercise typed
 cells, offset buffers, nested/dictionary layouts, arbitrary field metadata,
 malformed inputs and exactly-once release callbacks. Expected values come from
 independent fixtures and typed literals. Run `pixi run test --contracts io.arrow`.

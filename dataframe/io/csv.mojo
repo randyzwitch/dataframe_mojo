@@ -56,7 +56,7 @@ def read_csv(
     is controlled by the options; CsvField.nullable is metadata, not a
     parsing guard.
     buffer_size remains a positive compatibility argument; mapped reads use
-    the pipeline's row-aligned chunk sizing. See docs/csv.md.
+    the pipeline's row-aligned chunk sizing. See docs/dev/csv.md.
     """
     var dataset_options = DatasetOptions(
         hive_partitioning=hive_partitioning,
@@ -257,7 +257,7 @@ def read_csv(
 
     Sample 100 rows by default; -1 scans all rows for inference. Temporal
     inference is enabled by try_parse_dates. schema_overrides sets explicit
-    output dtypes. See docs/csv.md for the inference rules.
+    output dtypes. See docs/dev/csv.md for the inference rules.
     """
     var dataset_options = DatasetOptions(
         hive_partitioning=hive_partitioning,
@@ -354,7 +354,7 @@ def read_csv(
     is controlled by the options; CsvField.nullable is metadata, not a
     parsing guard.
     The source is decoded synchronously. buffer_size remains a validated
-    compatibility argument. See docs/csv.md.
+    compatibility argument. See docs/dev/csv.md.
     """
     var table = read_csv_buffer_explicit(
         source,
@@ -442,7 +442,7 @@ def read_csv(
 
     Sample 100 rows by default; -1 scans all rows for inference. Temporal
     inference is enabled by try_parse_dates. schema_overrides sets explicit
-    output dtypes. See docs/csv.md for the inference rules.
+    output dtypes. See docs/dev/csv.md for the inference rules.
     """
     var table = read_csv_buffer_inferred(
         source,

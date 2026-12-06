@@ -66,14 +66,14 @@ the input row counts, with linear auxiliary storage.
 
 ## Validation and measurement
 
-[`test_asof.mojo`](../tests/public_contracts/test_asof.mojo) compares public joins
+[`test_asof.mojo`](../../tests/public_contracts/test_asof.mojo) compares public joins
 with independently enumerated nearest-match pairs, including strategies, ties,
 exact-match settings, grouped/null keys, tolerances and numeric/temporal types.
-[`test_asof_errors.mojo`](../tests/public_contracts/test_asof_errors.mojo) checks
+[`test_asof_errors.mojo`](../../tests/public_contracts/test_asof_errors.mojo) checks
 that an empty input still joins when the other side is unsorted, and
-[`test_asof_unsorted.mojo`](../tests/public_contracts/test_asof_unsorted.mojo)
+[`test_asof_unsorted.mojo`](../../tests/public_contracts/test_asof_unsorted.mojo)
 compares unsorted inputs with the same joins on presorted inputs. The planner's
-[`test_asof_boundaries.mojo`](../tests/planner_correctness/test_asof_boundaries.mojo)
+[`test_asof_boundaries.mojo`](../../tests/planner_correctness/test_asof_boundaries.mojo)
 holds execution fixed while checking filter/slice boundaries and lazy errors.
 Run `pixi run test --contracts table.join planner.relational`. The
 [coverage guide](design/test-coverage-plan.md) describes the reference and dimension

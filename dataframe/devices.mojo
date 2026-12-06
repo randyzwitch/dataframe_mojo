@@ -4,7 +4,7 @@ Placement is written against memory models and capabilities, never against
 a vendor. A backend reports each device it can run on (`DeviceInfo`), what
 moving data to and from it costs (`TransferModel`), and, per pipeline,
 whether it runs it and its estimated time (`pipeline_supports`,
-`pipeline_estimate` in `docs/design/accelerator-contract.md`). The planner
+`pipeline_estimate` in `docs/dev/design/accelerator-contract.md`). The planner
 adds transfer costs itself, from the transfer model and where each input
 buffer already lives (`dataframe/storage/residence.mojo`).
 

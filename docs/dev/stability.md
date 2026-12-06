@@ -38,6 +38,6 @@ removed in the next major release.
 Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: it runs the tests,
 checks public docstrings, precompiles `dist/dataframe.mojoc`, runs an example
 from outside the source tree against only that package, regenerates
-[api.md](api.md), and publishes a GitHub release with the package, the API
+[api.md](../api.md), and publishes a GitHub release with the package, the API
 reference, and notes generated from the merged pull requests. Consumers put the
 package directory on the import path: `mojo run -I path/to/dist app.mojo`.

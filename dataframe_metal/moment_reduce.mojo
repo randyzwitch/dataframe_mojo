@@ -1,7 +1,7 @@
 """Fused global moment scans with bounded mathematical finishing.
 
 Integer statistical inputs use Float64 conversion; exact moments avoid
-cancellation before the final Float64 operations. See docs/design/metal-moments.md.
+cancellation before the final Float64 operations. See docs/dev/design/metal-moments.md.
 """
 from std.time import perf_counter_ns
 from std.math import sqrt

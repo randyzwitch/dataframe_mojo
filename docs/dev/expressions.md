@@ -119,7 +119,7 @@ beside an integer or decimal is Float64; promotion then applies, so
 | `//` | numeric | same | floor division; integer by zero is null; signed `MIN // -1` raises |
 | `%` | numeric | same | remainder takes the divisor's sign; integer modulo zero is null; float `x % 0`, `inf % y`, and NaN operands give NaN |
 | `**`, `.pow()` | numeric | same | integers are checked and raise on a negative exponent |
-| `<`, `<=`, `>`, `>=` | any | Bool | floats in sort order: NaN is greater than every number (docs/semantics.md); strings byte-lexicographic, as in sort; `false < true` |
+| `<`, `<=`, `>`, `>=` | any | Bool | floats in sort order: NaN is greater than every number (docs/dev/semantics.md); strings byte-lexicographic, as in sort; `false < true` |
 | `==`, `!=`, `.eq()`, `.ne()` | any | Bool | NaN `==` NaN is true and `-0.0 == 0.0` |
 | unary `-`, `.abs()` | numeric | same | signed `MIN` raises; unsigned negation raises unless zero |
 | `.sqrt()`, `.exp()`, `.log()` | numeric | Float64 (Float32 and Float16 keep their type) | natural log; IEEE results for negative inputs and zero |

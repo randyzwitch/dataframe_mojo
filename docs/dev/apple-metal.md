@@ -549,7 +549,7 @@ at commit `d51540d4` (`dataframe_metal/`) for reference.
   validates its arguments and owns a lazy device service. Constructing it
   does not create a GPU context.
 - `dataframe_metal/provider.mojo`: the provider functions the core calls
-  (docs/design/accelerator-contract.md), including the three for hand-off.
+  (docs/dev/design/accelerator-contract.md), including the three for hand-off.
 - `dataframe_metal/handoff.mojo`: which regions Metal accepts, their
   calibration keys and estimates, and their execution;
   `dataframe_metal/accelerator/gpu/filter_sum.mojo`: the kernels. The core never imports

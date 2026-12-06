@@ -27,7 +27,7 @@ cases report explicit capability skips and require actual device execution when 
 groups, failure signatures and capability gates are marker comments in the test
 modules they describe (`# contract-group:`, `# expected-failure:`,
 `# requires:`), read by
-[`tests/tooling/suite_policy.mojo`](../tests/tooling/suite_policy.mojo), so a
+[`tests/tooling/suite_policy.mojo`](../../tests/tooling/suite_policy.mojo), so a
 change adding tests edits only its own files.
 
 Run metadata and compile/execute logs are written under `build/contract-tests/`.

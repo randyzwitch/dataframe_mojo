@@ -90,7 +90,7 @@ writer open/write/close/abort entry points in addition to the eager writer.
 
 ## Validation
 
-[`test_parquet.mojo`](../tests/interchange/test_parquet.mojo) covers numeric widths, temporal
+[`test_parquet.mojo`](../../tests/interchange/test_parquet.mojo) covers numeric widths, temporal
 units, nested data, nulls, chunked/sliced input, all three codecs, row-group
 sizes, empty typed frames, invalid options, I/O errors and release counts.
 After `pixi run test --areas interchange`, run

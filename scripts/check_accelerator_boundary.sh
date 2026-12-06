@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the core/backend boundary (docs/design/accelerator-contract.md).
+# Check the core/backend boundary (docs/dev/design/accelerator-contract.md).
 #
 # A backend is a package outside the core (dataframe_metal). The root
 # `dataframe_provider` package makes Metal the default; a build can put another
@@ -117,7 +117,7 @@ done < <(find tests -name '*.mojo' | sort)
 
 if ((failures > 0)); then
   echo "Accelerator boundary check failed: $failures violation(s)." >&2
-  echo "See docs/design/accelerator-contract.md." >&2
+  echo "See docs/dev/design/accelerator-contract.md." >&2
   exit 1
 fi
 echo "Accelerator boundary holds."
