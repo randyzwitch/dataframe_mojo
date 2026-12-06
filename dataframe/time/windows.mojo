@@ -155,7 +155,7 @@ def sort_time_groups(index: Series, mut groups: List[List[Int]]) raises:
                 break
         if ordered:
             continue
-        var order = index.take(rows).argsort()
+        var order = index.take(rows).arg_sort()
         var sorted = List[Int](capacity=len(rows))
         for k in order:
             sorted.append(rows[k])

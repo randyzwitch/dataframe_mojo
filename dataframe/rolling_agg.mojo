@@ -58,7 +58,7 @@ def rolling_agg(node: Node, input: Series, ids: List[Int]) raises -> Series:
     var result = (
         time_window(DataFrame(columns^, height=n), plan)
         .column(_VALUE)
-        .renamed("")
+        .rename("")
     )
     if len(parts.order) == 0:
         return result^

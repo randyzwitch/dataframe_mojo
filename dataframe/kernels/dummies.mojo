@@ -97,7 +97,7 @@ def indicator_columns(
             continue
         kept.append(g)
         labels.append(column.name() + separator + String(values[g]))
-    var order = Series("", StringColumn(labels)).argsort()
+    var order = Series("", StringColumn(labels)).arg_sort()
     var slots = List[Int](length=count, fill=-1)
     for k in range(len(order)):
         slots[kept[order[k]]] = k

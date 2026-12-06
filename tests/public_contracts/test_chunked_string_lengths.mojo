@@ -83,7 +83,7 @@ def test_direct_chunk_lengths_own_outputs_without_merging_source() raises:
             assert_equal(chars.name(), "")
             _ = source^
             assert_frame(
-                DataFrame([bytes.renamed("bytes"), chars.renamed("chars")]),
+                DataFrame([bytes.rename("bytes"), chars.rename("chars")]),
                 _expected(mode),
             )
 

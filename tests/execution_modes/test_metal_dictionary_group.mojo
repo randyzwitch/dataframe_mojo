@@ -762,7 +762,7 @@ def test_metal_chunk_local_dictionary_domains() raises:
         [True, True, True, True, False],
     )
     var key = Series._from_chunks([a.slice(1, 3), b.slice(1, 4), a.slice(3, 2)])
-    var right = Series._from_chunks([b.slice(0, 5), a.slice(0, 4)]).renamed("r")
+    var right = Series._from_chunks([b.slice(0, 5), a.slice(0, 4)]).rename("r")
     var values = Series(
         "v",
         Column[Int32](
@@ -1115,8 +1115,8 @@ def test_dictionary_ranges_filter_before_group_claim_and_extrema_replay() raises
                 query.collect(accelerator=MetalRuntime()).equals(answer)
             )
     # A predicate-only column can be bound beside four aggregate inputs.
-    var full = frame.with_column(frame.column("n").renamed("x"))
-    full = full.with_column(frame.column("v").renamed("y"))
+    var full = frame.with_column(frame.column("n").rename("x"))
+    full = full.with_column(frame.column("v").rename("y"))
     var four = (
         full.lazy()
         .filter(col("p") == 2)
@@ -1215,9 +1215,9 @@ def test_metal_resident_chunk_dictionary_translation() raises:
     keys._retained_buffers(warm)
     assert_true(warm.bytes > cold.bytes)
     var allocated = warm.bytes
-    keys.renamed("another")._retained_buffers(warm)
+    keys.rename("another")._retained_buffers(warm)
     assert_equal(warm.bytes, allocated)
-    var reused = group_dictionary_domain(keys.renamed("another")).value().copy()
+    var reused = group_dictionary_domain(keys.rename("another")).value().copy()
     assert_equal(Int(reused[1].value().ptr()), Int(original[1].value().ptr()))
     assert_equal(
         Int(reused[0].dictionary().ptr()), Int(original[0].dictionary().ptr())

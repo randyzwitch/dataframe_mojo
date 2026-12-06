@@ -2989,7 +2989,7 @@ struct _Finalizer(Movable):
             state.finished = (
                 Series._from_chunks(self.picked).rechunk() if len(self.picked)
                 > 1 else self.picked[0].copy()
-            ).renamed("")
+            ).rename("")
             return state^
         if self.mode == _F_LIST:
             if len(self.list_counts) == 0:
@@ -3002,7 +3002,7 @@ struct _Finalizer(Movable):
                 offsets.append(Int64(total))
             var child = _gather_rows(
                 self.pick_owners, self.pick_owner, self.pick_rows
-            ).renamed("item")
+            ).rename("item")
             child._field_metadata = state.metadata
             state.finished = Series("", ListColumn(offsets^, child^))
             return state^

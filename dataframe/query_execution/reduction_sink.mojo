@@ -240,7 +240,7 @@ struct ReductionSink(Movable, Rounds):
                 if self.at[k] >= 0 and self.rows[r] == self.at[k]:
                     row = r
             if self.at[k] < 0:
-                value = self.input.column(expr._nodes[0].text).renamed(
+                value = self.input.column(expr._nodes[0].text).rename(
                     expr._name
                 )
             elif row >= 0:

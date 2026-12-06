@@ -404,9 +404,9 @@ def _integer_comparison_unary[D: DType]() raises:
             ),
             DataFrame(
                 [
-                    frame.column("a").renamed("floor"),
-                    frame.column("a").renamed("ceil"),
-                    frame.column("a").renamed("round"),
+                    frame.column("a").rename("floor"),
+                    frame.column("a").rename("ceil"),
+                    frame.column("a").rename("round"),
                 ]
             ),
         )

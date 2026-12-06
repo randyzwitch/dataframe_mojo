@@ -44,7 +44,7 @@ def assert_ordered_groups(
     var expected = DataFrame(
         [
             Series("g", Column[Int64]([0, 1])),
-            Series("out", ListColumn(offsets.copy(), values.renamed("item"))),
+            Series("out", ListColumn(offsets.copy(), values.rename("item"))),
         ]
     )
     assert_frame(

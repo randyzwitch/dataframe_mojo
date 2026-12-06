@@ -68,7 +68,7 @@ def list_eval(left: Series, node: Node, dtype: DataType) raises -> Series:
     if len(elements) != m:
         # Null rows hide stored elements; leave them out.
         elements = elements.take(every.positions)
-    elements = elements.renamed(ELEMENT)
+    elements = elements.rename(ELEMENT)
     var body_expr = order_enums(
         Expr(decode_nodes(node.text), ELEMENT), [elements.slice(0, 0)]
     )
@@ -116,14 +116,14 @@ def list_eval(left: Series, node: Node, dtype: DataType) raises -> Series:
                 "",
                 ListColumn(
                     offsets^,
-                    elements.take(kept).renamed("item"),
+                    elements.take(kept).rename("item"),
                     _row_bits(lists),
                 ),
             )
         return Series(
             "",
             ListColumn(
-                every.offsets.copy(), values.renamed("item"), _row_bits(lists)
+                every.offsets.copy(), values.rename("item"), _row_bits(lists)
             ),
         )
     # Otherwise group the elements by row (rows without elements form no
@@ -167,7 +167,7 @@ def list_eval(left: Series, node: Node, dtype: DataType) raises -> Series:
             if index[i] < 0 and lists._valid(i):
                 index[i] = groups
         if mode == LIST_EVAL_AGG:
-            return combined.take_or_null(index).renamed("")
+            return combined.take_or_null(index).rename("")
         # eval keeps an aggregation as a one-element list.
         var offsets = List[Int64](length=n + 1, fill=0)
         var chosen = List[Int]()
@@ -177,7 +177,7 @@ def list_eval(left: Series, node: Node, dtype: DataType) raises -> Series:
             offsets[i + 1] = Int64(len(chosen))
         return Series(
             "",
-            ListColumn(offsets^, combined.take(chosen).renamed("item"), valid^),
+            ListColumn(offsets^, combined.take(chosen).rename("item"), valid^),
         )
     # A list per group; a valid row with no elements gives an empty list.
     var picked = values.take_or_null(index).list_column()

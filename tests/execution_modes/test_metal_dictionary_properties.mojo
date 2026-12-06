@@ -18,7 +18,7 @@ def test_metal_dictionary_layout_tracks_code_and_validity_spans() raises:
     var shared = Series._from_chunks([source.slice(0, 2), source.slice(2, 2)])
     var split = Series._from_chunks([source.slice(0, 2), other.slice(2, 2)])
     var frame = DataFrame(
-        [shared^, source.renamed("r"), Series("v", Column[Int32]([1, 2, 3, 4]))]
+        [shared^, source.rename("r"), Series("v", Column[Int32]([1, 2, 3, 4]))]
     )
     var independent = frame.with_column(split^)
     var total = col("v").sum()

@@ -94,7 +94,7 @@ def test_wkb_metadata_and_row_operations_preserve_crs_bytes_and_reject_incompati
     assert_equal(DataType.geometry(), DataType.geometry('{"crs":null}'))
     var raw: List[List[UInt8]] = [family(1), family(2), family(3)]
     var shape = from_wkb(Series.binary("shape", raw), '{"crs":"EPSG:4326"}')
-    var selected = shape.take([2, 0, 2]).renamed("renamed")
+    var selected = shape.take([2, 0, 2]).rename("renamed")
     assert_equal(selected.dtype(), dtype)
     assert_equal(selected.crs(), '"EPSG:4326"')
     for row in range(3):

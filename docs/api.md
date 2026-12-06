@@ -997,7 +997,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __init__(out self, value: Int)`
 - `def __neg__(self) -> Self`
 - `def __invert__(self) -> Self`
-  NOT of a Boolean, or the bitwise complement of an integer in its own type.
+  NOT of a Boolean, or the bitwise complement of an integer in its own type. For a selector from the `selectors` module, every column it does not select.
 - `def __lt__(self, other: Self) -> Self`
 - `def __lt__(self, other: String) -> Self`
 - `def __le__(self, other: Self) -> Self`
@@ -1014,6 +1014,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __ge__(self, other: String) -> Self`
 - `def __add__(self, other: Self) -> Self`
 - `def __sub__(self, other: Self) -> Self`
+  Subtraction; for two selectors from the `selectors` module, the columns of the first that the second does not select.
 - `def __mul__(self, other: Self) -> Self`
 - `def __truediv__(self, other: Self) -> Self`
   True division; always Float64, including for Int64 operands.
@@ -1027,11 +1028,11 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __rshift__(self, other: Self) -> Self`
   `shift_right(other)`.
 - `def __and__(self, other: Self) -> Self`
-  Kleene AND of Booleans: false wins over null; otherwise null propagates. Bitwise AND of integers, in their common integer type; a null operand gives null. Mixing Bool and integers raises.
+  Kleene AND of Booleans: false wins over null; otherwise null propagates. Bitwise AND of integers, in their common integer type; a null operand gives null. Mixing Bool and integers raises. For two selectors from the `selectors` module, their intersection.
 - `def __or__(self, other: Self) -> Self`
-  Kleene OR of Booleans: true wins over null; otherwise null propagates. Bitwise OR of integers, as `&`.
+  Kleene OR of Booleans: true wins over null; otherwise null propagates. Bitwise OR of integers, as `&`. For two selectors from the `selectors` module, their union.
 - `def __xor__(self, other: Self) -> Self`
-  XOR of Booleans, or bitwise XOR of integers, as `&`; a null operand gives null.
+  XOR of Booleans, or bitwise XOR of integers, as `&`; a null operand gives null. For two selectors from the `selectors` module, the columns exactly one of them selects.
 - `def __radd__(self, other: Self) -> Self`
 - `def __rsub__(self, other: Self) -> Self`
 - `def __rmul__(self, other: Self) -> Self`
@@ -1045,10 +1046,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __ror__(self, other: Self) -> Self`
 - `def __rxor__(self, other: Self) -> Self`
 - `def alias(self, name: String) -> Self`
-- `def name_prefix(self, prefix: String) -> Self`
-  Prefix the output name; for selectors, every expanded name.
-- `def name_suffix(self, suffix: String) -> Self`
-  Suffix the output name; for selectors, every expanded name.
+- `def name(self) -> NameNamespace`
+  Output name operations: `all().name().suffix("_x")`.
 - `def pow(self, exponent: Self) -> Self`
 - `def eq(self, other: Self) -> Self`
 - `def eq(self, other: String) -> Self`
@@ -2142,6 +2141,30 @@ Least input in each row, at the inputs' common type. Nulls and NaN are skipped; 
 def min_horizontal(exprs: List[Expr]) -> Expr
 ```
 
+## `NameNamespace`
+
+Output name operations.
+
+On an expression with a selector that names its outputs after the
+columns it matches, the operation is applied to each matched column's
+name when the selector expands. Otherwise it is applied to the
+expression's current output name, an alias included:
+`col("a").alias("b").name().suffix("_x")` is named "b_x". The
+operations compose in the order they are written.
+
+- `def keep(self) -> Expr`
+  Name the output after the column the expression starts from, undoing aliases and earlier name operations. A selector's outputs take their columns' names again. An expression that starts from no column keeps its name.
+- `def map(self, function: def(String) raises thin -> String) -> Expr`
+  Name each output `function(name)`.
+- `def prefix(self, prefix: String) -> Expr`
+- `def suffix(self, suffix: String) -> Expr`
+- `def to_lowercase(self) -> Expr`
+  Lowercase each output name.
+- `def to_uppercase(self) -> Expr`
+  Uppercase each output name.
+- `def replace(self, pattern: String, value: String, *, literal: Bool = False) -> Expr`
+  Replace every match of the regex `pattern` in each output name with `value`, where `$1` or `${name}` insert a capture group; with `literal`, both are plain text.
+
 ## `nth`
 
 The column at a position; negative positions count from the end.
@@ -2467,7 +2490,7 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def cast(self, dtype: DataType, strict: Bool = True) -> Self`
   Convert to another dtype; see Expr.cast.
 - `def cast(self, dtype: String, strict: Bool = True) -> Self`
-- `def renamed(self, var name: String) -> Self`
+- `def rename(self, var name: String) -> Self`
 - `def dtype(self) -> DataType`
 - `def __len__(self) -> Int`
 - `def null_count(self) -> Int`
@@ -2514,7 +2537,167 @@ A named column of one supported dtype, plus expression-backed methods.
   One UInt8 indicator column per distinct value; see DataFrame.to_dummies.
 - `def value_counts(self, sort: Bool = True, name: String = "count") -> DataFrame`
   Distinct values and their row counts (nulls included), most frequent first when sort=True; ties keep first-occurrence order.
-- `def to_values(self) -> List[AnyValue]`
+- `def alias(self, name: String) -> Self`
+  The same values under another name; `rename` is the same.
+- `def to_frame(self) -> DataFrame`
+  A one-column frame holding this series.
+- `def from_iterable(var name: String, var values: List[Bool], dtype: Optional[DataType] = None) -> Self`
+  A series from values, cast to `dtype` when given.
+- `def from_iterable(var name: String, var values: List[Float64], dtype: Optional[DataType] = None) -> Self`
+  A series from values, cast to `dtype` when given.
+- `def from_iterable(var name: String, var values: List[Int64], dtype: Optional[DataType] = None) -> Self`
+  A series from values, cast to `dtype` when given.
+- `def from_iterable(var name: String, var values: List[String], dtype: Optional[DataType] = None) -> Self`
+  A series from values, cast to `dtype` when given.
+- `def len(self) -> Int`
+  The number of values, nulls included.
+- `def shape(self) -> Tuple[Int]`
+  The number of values, as a one-element tuple.
+- `def is_empty(self) -> Bool`
+  Whether there are no values.
+- `def item(self, index: Optional[Int] = None) -> AnyValue`
+  The value at `index`, or the only value when none is given.
+- `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
+  Call `function` on this series and return its result.
+- `def is_in(self, values: List[Expr]) -> Self`
+  Whether each value is one of `values`.
+- `def is_in(self, values: List[Int]) -> Self`
+  Whether each value is one of `values`.
+- `def is_in(self, values: List[String]) -> Self`
+  Whether each value is one of `values`.
+- `def is_between(self, lower_bound: Expr, upper_bound: Expr, closed: String = "both") -> Self`
+  Whether each value lies between the bounds.
+- `def fill_nan(self, value: Expr) -> Self`
+  Replace NaN with `value`.
+- `def clip(self, lower_bound: Expr, upper_bound: Expr) -> Self`
+  Limit values to the bounds.
+- `def cum_sum(self, *, reverse: Bool = False) -> Self`
+  Running sum; see `Expr.cum_sum`.
+- `def cum_prod(self, *, reverse: Bool = False) -> Self`
+  Running product; see `Expr.cum_prod`.
+- `def cum_min(self, *, reverse: Bool = False) -> Self`
+  Running minimum; see `Expr.cum_min`.
+- `def cum_max(self, *, reverse: Bool = False) -> Self`
+  Running maximum; see `Expr.cum_max`.
+- `def cum_count(self, *, reverse: Bool = False) -> Self`
+  Running count of non-null values; see `Expr.cum_count`.
+- `def rank(self, method: String = "average", *, descending: Bool = False) -> Self`
+  Ranks of the values; see `Expr.rank`.
+- `def arg_min(self) -> Int`
+  Position of the first minimum.
+- `def arg_max(self) -> Int`
+  Position of the first maximum.
+- `def arg_true(self) -> Self`
+  Positions of the true values, as UInt32.
+- `def gather_every(self, n: Int, offset: Int = Int(0)) -> Self`
+  Every nth value, starting at `offset`.
+- `def filter(self, predicate: Expr) -> Self`
+  The values where `predicate`, written against this series' name, is true.
+- `def filter(self, predicate: Self) -> Self`
+  The values where the Boolean series `predicate` is true.
+- `def is_sorted(self, *, descending: Bool = False) -> Bool`
+  Whether the values are in order; nulls count as smallest.
+- `def zip_with(self, mask: Self, other: Self) -> Self`
+  Values of this series where `mask` is true, of `other` elsewhere.
+- `def scatter(self, indices: List[Int], values: Self) -> Self`
+  A copy with `values` written at `indices`; a negative index counts from the end and the last write to a position wins.
+- `def skew(self, bias: Bool = True) -> AnyValue`
+  Skewness; see `Expr.skew`.
+- `def kurtosis(self, fisher: Bool = True, bias: Bool = True) -> AnyValue`
+  Kurtosis; see `Expr.kurtosis`.
+- `def any_value(self, *, ignore_nulls: Bool = False) -> AnyValue`
+  One value of the series: the first, or the first non-null.
+- `def rolling_sum(self, window_size: Int, *, min_samples: Optional[Int] = None, center: Bool = False) -> Self`
+  Moving sum; see `Expr.rolling_sum`.
+- `def rolling_mean(self, window_size: Int, *, min_samples: Optional[Int] = None, center: Bool = False) -> Self`
+  Moving mean; see `Expr.rolling_mean`.
+- `def rolling_var(self, window_size: Int, *, min_samples: Optional[Int] = None, ddof: Int = Int(1), center: Bool = False) -> Self`
+  Moving variance; see `Expr.rolling_var`.
+- `def rolling_std(self, window_size: Int, *, min_samples: Optional[Int] = None, ddof: Int = Int(1), center: Bool = False) -> Self`
+  Moving standard deviation; see `Expr.rolling_std`.
+- `def ewm_mean(self, *, com: Optional[Float64] = None, span: Optional[Float64] = None, half_life: Optional[Float64] = None, alpha: Optional[Float64] = None, adjust: Bool = True, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  Exponentially weighted mean; see `Expr.ewm_mean`.
+- `def str(self) -> SeriesStr`
+  Text operations: `series.str().to_uppercase()`.
+- `def dt(self) -> SeriesDt`
+  Temporal operations: `series.dt().year()`.
+- `def list(self) -> SeriesList`
+  List operations: `series.list().len()`.
+- `def cat(self) -> SeriesCat`
+  Categorical operations.
+- `def field(self, name: String) -> Self`
+  One field of a struct series, named after the field.
+- `def sqrt(self) -> Self`
+  See `Expr.sqrt`.
+- `def exp(self) -> Self`
+  See `Expr.exp`.
+- `def log(self) -> Self`
+  See `Expr.log`.
+- `def log(self, base: Float64) -> Self`
+  See `Expr.log`.
+- `def sin(self) -> Self`
+  See `Expr.sin`.
+- `def cos(self) -> Self`
+  See `Expr.cos`.
+- `def floor(self) -> Self`
+  See `Expr.floor`.
+- `def ceil(self) -> Self`
+  See `Expr.ceil`.
+- `def is_nan(self) -> Self`
+  See `Expr.is_nan`.
+- `def is_finite(self) -> Self`
+  See `Expr.is_finite`.
+- `def replace_strict(self, mapping: Dict[Int, Int], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, mapping: Dict[Int, String], *, default: String, return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, mapping: Dict[Int, String], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, mapping: Dict[String, Int], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, mapping: Dict[String, String], *, default: String, return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, mapping: Dict[String, String], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: Expr, new: Expr, default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[Expr], new: List[Expr], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[Expr], new: List[String], *, default: String, return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[Expr], new: List[String], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[String], new: List[Expr], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[String], new: List[String], *, default: String, return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def replace_strict(self, old: List[String], new: List[String], default: Expr = _no_default(), return_dtype: Optional[DataType] = None) -> Self`
+  See `Expr.replace_strict`.
+- `def drop_nulls(self) -> Self`
+  See `Expr.drop_nulls`.
+- `def is_duplicated(self) -> Self`
+  See `Expr.is_duplicated`.
+- `def is_unique(self) -> Self`
+  See `Expr.is_unique`.
+- `def is_first_distinct(self) -> Self`
+  See `Expr.is_first_distinct`.
+- `def is_last_distinct(self) -> Self`
+  See `Expr.is_last_distinct`.
+- `def shift(self, fill_value: Expr, *, ignore_nulls: Bool = False) -> Self`
+  See `Expr.shift`.
+- `def shift(self, fill_value: String, *, ignore_nulls: Bool = False) -> Self`
+  See `Expr.shift`.
+- `def shift(self, n: Int = Int(1), *, ignore_nulls: Bool = False) -> Self`
+  See `Expr.shift`.
+- `def shift(self, n: Int, fill_value: Expr, *, ignore_nulls: Bool = False) -> Self`
+  See `Expr.shift`.
+- `def shift(self, n: Int, fill_value: String, *, ignore_nulls: Bool = False) -> Self`
+  See `Expr.shift`.
+- `def diff(self, n: Int = Int(1)) -> Self`
+  See `Expr.diff`.
+- `def mode(self) -> Self`
+  See `Expr.mode`.
+- `def to_list(self) -> List[AnyValue]`
 - `def int64(self) -> Column[Int64]`
   Return an owned typed copy, raising on a dtype mismatch.
 - `def float64(self) -> Column[Float64]`
@@ -2542,7 +2725,7 @@ A named column of one supported dtype, plus expression-backed methods.
   The (shared, immutable) struct column, raising on a mismatch.
 - `def take(self, indices: List[Int]) -> Self`
 - `def take_or_null(self, indices: List[Int]) -> Self`
-- `def argsort(self, descending: Bool = False, nulls_last: Bool = True) -> List[Int]`
+- `def arg_sort(self, descending: Bool = False, nulls_last: Bool = True) -> List[Int]`
   Stable sort order (`dataframe.sorting`, keeping input order among equal values).
 - `def slice(self, offset: Int, length: Int) -> Self`
 - `def full_null(var name: String, dtype: DataType, length: Int) -> Self`
@@ -2551,6 +2734,306 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def append(self, other: Self) -> Self`
   Return a new series with other's rows after this one's.
 - `def reverse(self) -> Self`
+
+## `SeriesCat`
+
+Categorical operations: the `Expr.cat()` methods over this series.
+
+- `def physical(self) -> Series`
+  See `Expr.cat().physical`.
+- `def len_bytes(self) -> Series`
+  See `Expr.cat().len_bytes`.
+- `def len_chars(self) -> Series`
+  See `Expr.cat().len_chars`.
+- `def starts_with(self, prefix: String) -> Series`
+  See `Expr.cat().starts_with`.
+- `def ends_with(self, suffix: String) -> Series`
+  See `Expr.cat().ends_with`.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
+  See `Expr.cat().slice`.
+
+## `SeriesDt`
+
+Temporal operations: the `Expr.dt()` methods over this series.
+
+- `def quarter(self) -> Series`
+  See `Expr.dt().quarter`.
+- `def week(self) -> Series`
+  See `Expr.dt().week`.
+- `def iso_year(self) -> Series`
+  See `Expr.dt().iso_year`.
+- `def millisecond(self) -> Series`
+  See `Expr.dt().millisecond`.
+- `def microsecond(self) -> Series`
+  See `Expr.dt().microsecond`.
+- `def century(self) -> Series`
+  See `Expr.dt().century`.
+- `def millennium(self) -> Series`
+  See `Expr.dt().millennium`.
+- `def month_start(self) -> Series`
+  See `Expr.dt().month_start`.
+- `def month_end(self) -> Series`
+  See `Expr.dt().month_end`.
+- `def days_in_month(self) -> Series`
+  See `Expr.dt().days_in_month`.
+- `def is_leap_year(self) -> Series`
+  See `Expr.dt().is_leap_year`.
+- `def epoch(self, time_unit: String = "us") -> Series`
+  See `Expr.dt().epoch`.
+- `def timestamp(self, time_unit: String = "us") -> Series`
+  See `Expr.dt().timestamp`.
+- `def round(self, every: String) -> Series`
+  See `Expr.dt().round`.
+- `def with_time_unit(self, time_unit: String) -> Series`
+  See `Expr.dt().with_time_unit`.
+- `def combine(self, time: Expr, time_unit: String = "us") -> Series`
+  See `Expr.dt().combine`.
+- `def replace(self, year: Expr = _no_default(), month: Expr = _no_default(), day: Expr = _no_default(), hour: Expr = _no_default(), minute: Expr = _no_default(), second: Expr = _no_default(), microsecond: Expr = _no_default(), ambiguous: String = "raise") -> Series`
+  See `Expr.dt().replace`.
+- `def is_business_day(self, week_mask: List[Bool] = List(True, True, True, True, True, False, False, __list_literal__=NoneType(None)), holidays: List[String] = List()) -> Series`
+  See `Expr.dt().is_business_day`.
+- `def add_business_days(self, n: Expr, week_mask: List[Bool] = List(True, True, True, True, True, False, False, __list_literal__=NoneType(None)), holidays: List[String] = List(), roll: String = "raise") -> Series`
+  See `Expr.dt().add_business_days`.
+- `def year(self) -> Series`
+  See `Expr.dt().year`.
+- `def month(self) -> Series`
+  See `Expr.dt().month`.
+- `def day(self) -> Series`
+  See `Expr.dt().day`.
+- `def hour(self) -> Series`
+  See `Expr.dt().hour`.
+- `def minute(self) -> Series`
+  See `Expr.dt().minute`.
+- `def second(self) -> Series`
+  See `Expr.dt().second`.
+- `def nanosecond(self) -> Series`
+  See `Expr.dt().nanosecond`.
+- `def weekday(self) -> Series`
+  See `Expr.dt().weekday`.
+- `def ordinal_day(self) -> Series`
+  See `Expr.dt().ordinal_day`.
+- `def date(self) -> Series`
+  See `Expr.dt().date`.
+- `def time(self) -> Series`
+  See `Expr.dt().time`.
+- `def truncate(self, every: String) -> Series`
+  See `Expr.dt().truncate`.
+- `def offset_by(self, by: String) -> Series`
+  See `Expr.dt().offset_by`.
+- `def total(self, unit: String) -> Series`
+  See `Expr.dt().total`.
+- `def total_days(self) -> Series`
+  See `Expr.dt().total_days`.
+- `def total_hours(self) -> Series`
+  See `Expr.dt().total_hours`.
+- `def total_minutes(self) -> Series`
+  See `Expr.dt().total_minutes`.
+- `def total_seconds(self) -> Series`
+  See `Expr.dt().total_seconds`.
+- `def total_milliseconds(self) -> Series`
+  See `Expr.dt().total_milliseconds`.
+- `def strftime(self, format: String) -> Series`
+  See `Expr.dt().strftime`.
+- `def replace_time_zone(self, time_zone: String, ambiguous: String = "raise", non_existent: String = "raise") -> Series`
+  See `Expr.dt().replace_time_zone`.
+- `def convert_time_zone(self, time_zone: String) -> Series`
+  See `Expr.dt().convert_time_zone`.
+
+## `SeriesList`
+
+List operations: the `Expr.list()` methods over this series.
+
+- `def len(self) -> Series`
+  See `Expr.list().len`.
+- `def get(self, index: Int) -> Series`
+  See `Expr.list().get`.
+- `def first(self) -> Series`
+  See `Expr.list().first`.
+- `def last(self) -> Series`
+  See `Expr.list().last`.
+- `def contains(self, item: Expr) -> Series`
+  See `Expr.list().contains`.
+- `def contains(self, value: Bool) -> Series`
+  See `Expr.list().contains`.
+- `def contains(self, value: Float64) -> Series`
+  See `Expr.list().contains`.
+- `def contains(self, value: Int) -> Series`
+  See `Expr.list().contains`.
+- `def contains(self, value: Int64) -> Series`
+  See `Expr.list().contains`.
+- `def contains(self, value: String) -> Series`
+  See `Expr.list().contains`.
+- `def join(self, separator: String, ignore_nulls: Bool = True) -> Series`
+  See `Expr.list().join`.
+- `def sum(self) -> Series`
+  See `Expr.list().sum`.
+- `def min(self) -> Series`
+  See `Expr.list().min`.
+- `def max(self) -> Series`
+  See `Expr.list().max`.
+- `def mean(self) -> Series`
+  See `Expr.list().mean`.
+- `def median(self) -> Series`
+  See `Expr.list().median`.
+- `def std(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.list().std`.
+- `def var(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.list().var`.
+- `def any(self) -> Series`
+  See `Expr.list().any`.
+- `def all(self) -> Series`
+  See `Expr.list().all`.
+- `def arg_min(self) -> Series`
+  See `Expr.list().arg_min`.
+- `def arg_max(self) -> Series`
+  See `Expr.list().arg_max`.
+- `def count_matches(self, item: Expr) -> Series`
+  See `Expr.list().count_matches`.
+- `def count_matches(self, value: String) -> Series`
+  See `Expr.list().count_matches`.
+- `def eval(self, expr: Expr) -> Series`
+  See `Expr.list().eval`.
+- `def filter(self, predicate: Expr) -> Series`
+  See `Expr.list().filter`.
+- `def agg(self, expr: Expr) -> Series`
+  See `Expr.list().agg`.
+- `def to_struct(self, fields: List[String]) -> Series`
+  See `Expr.list().to_struct`.
+- `def to_array(self, width: Int) -> Series`
+  See `Expr.list().to_array`.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Series`
+  See `Expr.list().explode`.
+- `def set_union(self, other: Expr) -> Series`
+  See `Expr.list().set_union`.
+- `def set_intersection(self, other: Expr) -> Series`
+  See `Expr.list().set_intersection`.
+- `def set_difference(self, other: Expr) -> Series`
+  See `Expr.list().set_difference`.
+- `def set_symmetric_difference(self, other: Expr) -> Series`
+  See `Expr.list().set_symmetric_difference`.
+- `def unique(self, maintain_order: Bool = False) -> Series`
+  See `Expr.list().unique`.
+- `def n_unique(self) -> Series`
+  See `Expr.list().n_unique`.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Series`
+  See `Expr.list().sort`.
+- `def reverse(self) -> Series`
+  See `Expr.list().reverse`.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
+  See `Expr.list().slice`.
+- `def head(self, n: Int = Int(5)) -> Series`
+  See `Expr.list().head`.
+- `def tail(self, n: Int = Int(5)) -> Series`
+  See `Expr.list().tail`.
+- `def gather(self, indices: List[Int], null_on_oob: Bool = False) -> Series`
+  See `Expr.list().gather`.
+- `def gather_every(self, n: Int, offset: Int = Int(0)) -> Series`
+  See `Expr.list().gather_every`.
+- `def drop_nulls(self) -> Series`
+  See `Expr.list().drop_nulls`.
+- `def shift(self, n: Int = Int(1)) -> Series`
+  See `Expr.list().shift`.
+- `def diff(self, n: Int = Int(1)) -> Series`
+  See `Expr.list().diff`.
+- `def concat(self, other: Expr) -> Series`
+  See `Expr.list().concat`.
+- `def concat(self, other: List[Expr]) -> Series`
+  See `Expr.list().concat`.
+
+## `SeriesStr`
+
+Text operations: the `Expr.str()` methods over this series.
+
+- `def len_chars(self) -> Series`
+  See `Expr.str().len_chars`.
+- `def len_bytes(self) -> Series`
+  See `Expr.str().len_bytes`.
+- `def to_uppercase(self) -> Series`
+  See `Expr.str().to_uppercase`.
+- `def to_lowercase(self) -> Series`
+  See `Expr.str().to_lowercase`.
+- `def strip_chars(self, characters: String = "") -> Series`
+  See `Expr.str().strip_chars`.
+- `def strip_chars_start(self, characters: String = "") -> Series`
+  See `Expr.str().strip_chars_start`.
+- `def strip_chars_end(self, characters: String = "") -> Series`
+  See `Expr.str().strip_chars_end`.
+- `def starts_with(self, prefix: String) -> Series`
+  See `Expr.str().starts_with`.
+- `def ends_with(self, suffix: String) -> Series`
+  See `Expr.str().ends_with`.
+- `def contains(self, pattern: String, literal: Bool = False, strict: Bool = True) -> Series`
+  See `Expr.str().contains`.
+- `def extract(self, pattern: String, group_index: Int = Int(1)) -> Series`
+  See `Expr.str().extract`.
+- `def extract_groups(self, pattern: String) -> Series`
+  See `Expr.str().extract_groups`.
+- `def escape_regex(self) -> Series`
+  See `Expr.str().escape_regex`.
+- `def extract_all(self, pattern: String) -> Series`
+  See `Expr.str().extract_all`.
+- `def like(self, pattern: String) -> Series`
+  See `Expr.str().like`.
+- `def replace(self, pattern: String, value: String, literal: Bool = False, n: Int = Int(1)) -> Series`
+  See `Expr.str().replace`.
+- `def replace_all(self, pattern: String, value: String, literal: Bool = False) -> Series`
+  See `Expr.str().replace_all`.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
+  See `Expr.str().slice`.
+- `def head(self, n: Int) -> Series`
+  See `Expr.str().head`.
+- `def tail(self, n: Int) -> Series`
+  See `Expr.str().tail`.
+- `def reverse(self) -> Series`
+  See `Expr.str().reverse`.
+- `def pad_start(self, width: Int, fill_char: String = " ") -> Series`
+  See `Expr.str().pad_start`.
+- `def pad_end(self, width: Int, fill_char: String = " ") -> Series`
+  See `Expr.str().pad_end`.
+- `def strptime(self, dtype: String, format: String = "", strict: Bool = True) -> Series`
+  See `Expr.str().strptime`.
+- `def to_date(self, format: String = "") -> Series`
+  See `Expr.str().to_date`.
+- `def to_datetime(self, format: String = "", unit: String = "us", time_zone: String = "") -> Series`
+  See `Expr.str().to_datetime`.
+- `def zfill(self, width: Int) -> Series`
+  See `Expr.str().zfill`.
+- `def split(self, by: String, inclusive: Bool = False, literal: Bool = True, strict: Bool = True) -> Series`
+  See `Expr.str().split`.
+- `def split_exact(self, by: String, n: Int, inclusive: Bool = False) -> Series`
+  See `Expr.str().split_exact`.
+- `def splitn(self, by: String, n: Int) -> Series`
+  See `Expr.str().splitn`.
+- `def to_titlecase(self) -> Series`
+  See `Expr.str().to_titlecase`.
+- `def strip_prefix(self, prefix: String) -> Series`
+  See `Expr.str().strip_prefix`.
+- `def strip_suffix(self, suffix: String) -> Series`
+  See `Expr.str().strip_suffix`.
+- `def find(self, pattern: String, literal: Bool = False) -> Series`
+  See `Expr.str().find`.
+- `def count_matches(self, pattern: String, literal: Bool = False) -> Series`
+  See `Expr.str().count_matches`.
+- `def contains_any(self, patterns: List[String], ascii_case_insensitive: Bool = False) -> Series`
+  See `Expr.str().contains_any`.
+- `def replace_many(self, patterns: List[String], replace_with: List[String], ascii_case_insensitive: Bool = False, leftmost: Bool = False) -> Series`
+  See `Expr.str().replace_many`.
+- `def replace_many(self, patterns: List[String], replace_with: String, ascii_case_insensitive: Bool = False, leftmost: Bool = False) -> Series`
+  See `Expr.str().replace_many`.
+- `def encode(self, encoding: String) -> Series`
+  See `Expr.str().encode`.
+- `def decode(self, encoding: String, strict: Bool = True) -> Series`
+  See `Expr.str().decode`.
+- `def json_path_match(self, path: String) -> Series`
+  See `Expr.str().json_path_match`.
+- `def json_decode(self, dtype: DataType) -> Series`
+  See `Expr.str().json_decode`.
+- `def normalize(self, form: String = "NFC") -> Series`
+  See `Expr.str().normalize`.
+- `def to_integer(self, base: Int = Int(10), strict: Bool = True) -> Series`
+  See `Expr.str().to_integer`.
+- `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Series`
+  See `Expr.str().join`.
 
 ## `set_memory_limit`
 
@@ -2881,3 +3364,36 @@ Write a local Parquet file, replacing it if it exists.
 ```mojo
 def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), partition_by: List[String] = List())
 ```
+
+## `selectors` module
+
+- `def all() -> Expr`
+  Every column.
+- `def boolean() -> Expr`
+  Boolean columns.
+- `def by_dtype(*dtypes: String) -> Expr`
+  `by_dtype` with the dtypes as separate arguments.
+- `def by_dtype(dtypes: List[String]) -> Expr`
+  Columns of any of the listed dtypes, given by name as in `cast` (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
+- `def categorical() -> Expr`
+  Categorical columns. An enum, whose categories are fixed, is selected by `enum` instead.
+- `def datetime(time_unit: List[String]) -> Expr`
+  Datetime columns in any of the listed time units, with or without a time zone.
+- `def datetime(time_unit: List[String], *, time_zone: List[Optional[String]]) -> Expr`
+  Datetime columns in any of the listed time units and time zones.
+- `def datetime(time_unit: List[String], *, time_zone: Optional[String]) -> Expr`
+  Datetime columns in any of the listed time units and `time_zone` (None for no time zone, "*" for any).
+- `def datetime(time_unit: Optional[String] = None) -> Expr`
+  Datetime columns in `time_unit` ("ns", "us" or "ms"; any when None), with or without a time zone.
+- `def datetime(time_unit: Optional[String] = None, *, time_zone: List[Optional[String]]) -> Expr`
+  Datetime columns in `time_unit` (any when None) and any of the time zones listed, where None stands for no time zone and "*" for any.
+- `def datetime(time_unit: Optional[String] = None, *, time_zone: Optional[String]) -> Expr`
+  Datetime columns in `time_unit` (any when None) and `time_zone`: None selects columns without a time zone and "*" columns with any time zone.
+- `def enum() -> Expr`
+  Enum columns.
+- `def matches(pattern: String) -> Expr`
+  Columns whose names the regular expression `pattern` matches. It searches anywhere in the name; anchor it with ^ and $.
+- `def numeric() -> Expr`
+  Integer, float and decimal columns.
+- `def string() -> Expr`
+  String columns (not categoricals; see `categorical`).

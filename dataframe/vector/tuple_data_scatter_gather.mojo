@@ -981,7 +981,7 @@ def gather_rows_series(
             SelectionVector(),
             arena,
         )
-        return _typed(arena.columns[chunk.data[0].source].renamed(name^), dtype)
+        return _typed(arena.columns[chunk.data[0].source].rename(name^), dtype)
     var bits = List[UInt8](length=(count + 7) // 8 + 1, fill=255)
     var bits_at = Int(bits.unsafe_ptr())
     var valid_of = bits_at if top.can_have_null else 0

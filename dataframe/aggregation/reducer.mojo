@@ -3156,7 +3156,7 @@ struct Reducer(Movable):
                 Series._from_chunks(used).rechunk() if len(used)
                 > 1 else used[0].copy()
             )
-            return values.take_or_null(rows).renamed("")
+            return values.take_or_null(rows).rename("")
         var op = self.op
         if op == APPROX_N_UNIQUE:
             var counts = List[UInt32](capacity=self.group_count)
@@ -3245,7 +3245,7 @@ struct Reducer(Movable):
             picks.extend(self.values.most_frequent(g))
             offsets.append(Int64(len(picks)))
         return Series(
-            "", ListColumn(offsets^, self._counted(picks).renamed("item"))
+            "", ListColumn(offsets^, self._counted(picks).rename("item"))
         )
 
     def _finish_value_counts(self) raises -> Series:
@@ -3277,11 +3277,11 @@ struct Reducer(Movable):
             names[1], Column[Float64](shares^)
         ) if normalize else Series(names[1], Column[UInt32](counts^))
         var fields: List[Series] = [
-            self._counted(picks).renamed(names[0]),
+            self._counted(picks).rename(names[0]),
             tally^,
         ]
         var structs = Series("", StructColumn(fields^))
-        return Series("", ListColumn(offsets^, structs.renamed("item")))
+        return Series("", ListColumn(offsets^, structs.rename("item")))
 
     def _counted(self, picks: List[Int]) raises -> Series:
         """The values of the pairs `picks` of `values` (-1 a null), in the

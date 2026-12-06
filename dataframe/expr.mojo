@@ -1,9 +1,10 @@
 """Immutable-by-convention expression IR. No data access or execution here."""
 from std.collections import Dict, Optional
-from std.memory import bitcast
+from std.memory import Pointer, bitcast
 from std.math import isnan, exp, log
 from .dtype import DataType, is_wide
 from .value import AnyValue
+from regex_mojo import Matcher, Template, cached_pattern, escape
 from .udf import (
     BATCH_ELEMENTWISE,
     BATCH_SCALAR,
@@ -35,8 +36,10 @@ comptime COUNT = 11
 # A typed null literal; the dtype name is kept in `text`.
 comptime LIT_NULL = 12
 # A column selector leaf, expanded into one expression per matched column
-# before binding. min_count: kind (SELECT_*); text: prefix and suffix joined
-# by SEP; text2: SEP-joined names or dtypes; integer: nth index.
+# before binding. min_count: kind (SELECT_*); text: the name operations
+# applied to each matched column's name (see `apply_name_ops`), empty for
+# none; text2: SEP-joined names or dtypes, or a SELECT_SET's spec;
+# integer: nth index.
 comptime SELECTOR = 13
 comptime SELECT_ALL = 0
 comptime SELECT_COLS = 1
@@ -44,6 +47,12 @@ comptime SELECT_EXCLUDE = 2
 comptime SELECT_DTYPE = 3
 comptime SELECT_NTH = 4
 comptime SELECT_REGEX = 5
+# A selector from the `selectors` module. Its text2 is a spec: a tree of
+# column predicates and set operations written in prefix order as one SEP-
+# joined list of items (see `selector_expansion._evaluate`). Every node of
+# the tree says how many items follow it, so two specs combine by plain
+# concatenation behind an operator item.
+comptime SELECT_SET = 6
 comptime SEP = "\x1f"
 # Lists of names (and labels, dtypes, numbers) are kept in one String,
 # joined by SEP. A name may hold any character, SEP included (#438), so
@@ -1144,25 +1153,20 @@ struct Expr(Copyable):
         result._name = name
         return result^
 
-    def _rename_selector(self, prefix: String, suffix: String) -> Self:
-        var result = self.copy()
-        for i in range(len(result._nodes)):
-            if result._nodes[i].op == SELECTOR:
-                var parts = split_names(result._nodes[i].text)
-                result._nodes[i].text = join_names(
-                    [prefix + parts[0], parts[1] + suffix]
-                )
-                return result^
-        result._name = prefix + result._name + suffix
-        return result^
+    def name(self) -> NameNamespace:
+        """Output name operations: `all().name().suffix("_x")`."""
+        return NameNamespace(self.copy())
 
-    def name_prefix(self, prefix: String) -> Self:
-        """Prefix the output name; for selectors, every expanded name."""
-        return self._rename_selector(prefix, "")
-
-    def name_suffix(self, suffix: String) -> Self:
-        """Suffix the output name; for selectors, every expanded name."""
-        return self._rename_selector("", suffix)
+    def _set_operation(self, other: Self, operator: String) -> Optional[Self]:
+        """The selector `self operator other` when both are bare selectors
+        from the `selectors` module, else None."""
+        var left = _set_spec(self)
+        var right = _set_spec(other)
+        if not left or not right:
+            return None
+        return selector_set(
+            encode_name(operator) + SEP + left.value() + SEP + right.value()
+        )
 
     def _binary(self, other: Self, op: Int) -> Self:
         var nodes = self._nodes.copy()
@@ -1180,6 +1184,11 @@ struct Expr(Copyable):
         return self._binary(other, ADD)
 
     def __sub__(self, other: Self) -> Self:
+        """Subtraction; for two selectors from the `selectors` module, the
+        columns of the first that the second does not select."""
+        var selector = self._set_operation(other, _SET_SUB)
+        if selector:
+            return selector.value().copy()
         return self._binary(other, SUB)
 
     def __mul__(self, other: Self) -> Self:
@@ -1453,22 +1462,38 @@ struct Expr(Copyable):
     def __and__(self, other: Self) -> Self:
         """Kleene AND of Booleans: false wins over null; otherwise null
         propagates. Bitwise AND of integers, in their common integer type;
-        a null operand gives null. Mixing Bool and integers raises."""
+        a null operand gives null. Mixing Bool and integers raises. For two
+        selectors from the `selectors` module, their intersection."""
+        var selector = self._set_operation(other, _SET_AND)
+        if selector:
+            return selector.value().copy()
         return self._binary(other, AND)
 
     def __or__(self, other: Self) -> Self:
         """Kleene OR of Booleans: true wins over null; otherwise null
-        propagates. Bitwise OR of integers, as `&`."""
+        propagates. Bitwise OR of integers, as `&`. For two selectors from
+        the `selectors` module, their union."""
+        var selector = self._set_operation(other, _SET_OR)
+        if selector:
+            return selector.value().copy()
         return self._binary(other, OR)
 
     def __xor__(self, other: Self) -> Self:
         """XOR of Booleans, or bitwise XOR of integers, as `&`; a null
-        operand gives null."""
+        operand gives null. For two selectors from the `selectors` module,
+        the columns exactly one of them selects."""
+        var selector = self._set_operation(other, _SET_XOR)
+        if selector:
+            return selector.value().copy()
         return self._binary(other, XOR)
 
     def __invert__(self) -> Self:
         """NOT of a Boolean, or the bitwise complement of an integer in its
-        own type."""
+        own type. For a selector from the `selectors` module, every column
+        it does not select."""
+        var spec = _set_spec(self)
+        if spec:
+            return selector_set(encode_name(_SET_NOT) + SEP + spec.value())
         return self._unary(NOT)
 
     def __lshift__(self, other: Self) -> Self:
@@ -3747,7 +3772,6 @@ def _selector(
         [
             _node(
                 SELECTOR,
-                text=SEP,
                 min_count=kind,
                 text2=items,
                 integer=Int64(index),
@@ -3756,6 +3780,116 @@ def _selector(
         ],
         "",
     )
+
+
+# Operator items of a SELECT_SET spec.
+comptime _SET_OR = "|"
+comptime _SET_AND = "&"
+comptime _SET_SUB = "-"
+comptime _SET_XOR = "^"
+comptime _SET_NOT = "~"
+
+
+def selector_set(spec: String) -> Expr:
+    """A selector from the `selectors` module, given its spec."""
+    return _selector(SELECT_SET, spec)
+
+
+def _set_spec(expression: Expr) -> Optional[String]:
+    """The spec of a selector from the `selectors` module that nothing has
+    been applied to yet, or None.
+
+    `|`, `&`, `-`, `^` and `~` are set operations only between such
+    selectors. Once a selector is part of a larger expression, renamed or
+    aliased, it stands for its columns' values and those operators are
+    Boolean or arithmetic again. Each set operation makes one selector
+    node, so the rule that an expression holds at most one selector still
+    applies after any number of them."""
+    if len(expression._nodes) != 1 or expression._name.byte_length() > 0:
+        return None
+    ref node = expression._nodes[0]
+    if (
+        node.op != SELECTOR
+        or node.min_count != SELECT_SET
+        or node.text.byte_length() > 0
+    ):
+        return None
+    return node.text2
+
+
+# Name operations, as items of a selector node's `text`; each is followed
+# by its arguments.
+comptime _NAME_PREFIX = "p"  # prefix
+comptime _NAME_SUFFIX = "s"  # suffix
+comptime _NAME_LOWER = "l"
+comptime _NAME_UPPER = "u"
+comptime _NAME_REPLACE = "r"  # pattern, value, "1" when literal
+comptime _NAME_MAP = "m"  # function address
+
+comptime NameFunction = def(String) raises thin -> String
+"""The function `Expr.name().map` calls on each output name."""
+
+
+def _name_function_address(function: NameFunction) -> Int64:
+    var held = function
+    return Pointer(to=held).unsafe_bitcast[Int64]()[]
+
+
+def _call_name_function(address: Int64, name: String) raises -> String:
+    var held = address
+    var function = Pointer(to=held).unsafe_bitcast[NameFunction]()[]
+    return function(name)
+
+
+def _replace_name(
+    name: String, pattern: String, value: String, literal: Bool
+) raises -> String:
+    """`name` with every match of `pattern` replaced by `value`; unless
+    `literal`, the pattern is a regex and `$1`/`${name}` in value expand."""
+    var regex = cached_pattern(escape(pattern) if literal else pattern)
+    var template = Template(regex, value, not literal)
+    var matcher = Matcher(regex)
+    var out = List[UInt8]()
+    var bytes = Span[UInt8, ImmutAnyOrigin](
+        unsafe_ptr=name.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+        length=name.byte_length(),
+    )
+    _ = matcher.replace(bytes, template, -1, out)
+    return String(unsafe_from_utf8=out)
+
+
+def apply_name_ops(ops: String, name: String) raises -> String:
+    """`name` after the name operations in `ops`, in order."""
+    if ops.byte_length() == 0:
+        return name
+    var items = split_names(ops)
+    var result = name
+    var at = 0
+    while at < len(items):
+        var op = items[at]
+        if op == _NAME_PREFIX:
+            result = items[at + 1] + result
+            at += 2
+        elif op == _NAME_SUFFIX:
+            result = result + items[at + 1]
+            at += 2
+        elif op == _NAME_LOWER:
+            result = result.lower()
+            at += 1
+        elif op == _NAME_UPPER:
+            result = result.upper()
+            at += 1
+        elif op == _NAME_REPLACE:
+            result = _replace_name(
+                result, items[at + 1], items[at + 2], items[at + 3] == "1"
+            )
+            at += 4
+        elif op == _NAME_MAP:
+            result = _call_name_function(Int64(atol(items[at + 1])), result)
+            at += 2
+        else:
+            raise Error("Unknown name operation: " + op)
+    return result^
 
 
 def _joined(items: List[String]) -> String:
@@ -4347,6 +4481,97 @@ struct BinNamespace(Copyable):
         """Bytes holding "hex" or "base64" text, decoded. Invalid text
         raises when strict, or is null otherwise."""
         return self._op(BIN_DECODE, encoding, Int64(strict))
+
+
+@fieldwise_init
+struct NameNamespace(Copyable):
+    """Output name operations.
+
+    On an expression with a selector that names its outputs after the
+    columns it matches, the operation is applied to each matched column's
+    name when the selector expands. Otherwise it is applied to the
+    expression's current output name, an alias included:
+    `col("a").alias("b").name().suffix("_x")` is named "b_x". The
+    operations compose in the order they are written.
+    """
+
+    var _expr: Expr
+
+    def _selector_at(self) -> Int:
+        """The selector naming this expression's outputs, or -1 when the
+        expression has a name of its own."""
+        if self._expr._name.byte_length() > 0:
+            return -1
+        for i in range(len(self._expr._nodes)):
+            if self._expr._nodes[i].op == SELECTOR:
+                return i
+        return -1
+
+    def _with(self, var items: List[String]) raises -> Expr:
+        var result = self._expr.copy()
+        var at = self._selector_at()
+        var ops = join_names(items)
+        if at < 0:
+            result._name = apply_name_ops(ops, result._name)
+            return result^
+        ref node = result._nodes[at]
+        node.text = ops if node.text.byte_length() == 0 else (
+            node.text + SEP + ops
+        )
+        return result^
+
+    def _total(self, var items: List[String]) -> Expr:
+        """`_with` for operations that cannot fail."""
+        try:
+            return self._with(items^)
+        except:
+            return self._expr.copy()
+
+    def keep(self) -> Expr:
+        """Name the output after the column the expression starts from,
+        undoing aliases and earlier name operations. A selector's outputs
+        take their columns' names again. An expression that starts from no
+        column keeps its name."""
+        var result = self._expr.copy()
+        if len(result._nodes) == 0:
+            return result^
+        var op = result._nodes[0].op
+        if op == COL:
+            result._name = result._nodes[0].text
+        elif op == SELECTOR:
+            result._nodes[0].text = ""
+            result._name = ""
+        return result^
+
+    def map(self, function: NameFunction) raises -> Expr:
+        """Name each output `function(name)`."""
+        return self._with([_NAME_MAP, String(_name_function_address(function))])
+
+    def prefix(self, prefix: String) -> Expr:
+        return self._total([_NAME_PREFIX, prefix])
+
+    def suffix(self, suffix: String) -> Expr:
+        return self._total([_NAME_SUFFIX, suffix])
+
+    def to_lowercase(self) -> Expr:
+        """Lowercase each output name."""
+        return self._total([_NAME_LOWER])
+
+    def to_uppercase(self) -> Expr:
+        """Uppercase each output name."""
+        return self._total([_NAME_UPPER])
+
+    def replace(
+        self, pattern: String, value: String, *, literal: Bool = False
+    ) raises -> Expr:
+        """Replace every match of the regex `pattern` in each output name
+        with `value`, where `$1` or `${name}` insert a capture group; with
+        `literal`, both are plain text."""
+        # Check the pattern now, so a selector's error is not deferred.
+        _ = cached_pattern(escape(pattern) if literal else pattern)
+        return self._with(
+            [_NAME_REPLACE, pattern, value, "1" if literal else "0"]
+        )
 
 
 @fieldwise_init

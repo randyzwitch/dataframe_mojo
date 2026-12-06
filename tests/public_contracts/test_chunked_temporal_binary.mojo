@@ -55,7 +55,7 @@ def _assert(
         Column[Int64](values.copy()) if len(valid)
         == 0 else Column[Int64](values.copy(), valid),
     ).with_dtype(dtype)
-    assert_frame(DataFrame([actual.renamed("result")]), DataFrame([expected^]))
+    assert_frame(DataFrame([actual.rename("result")]), DataFrame([expected^]))
     var output = actual.rechunk()
     ref column = output._data[Column[Int64]]
     for row in range(len(values)):

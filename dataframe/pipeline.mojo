@@ -201,7 +201,7 @@ from dataframe.table_scan import ScanFilterInfo, scan_filter_info
 from dataframe.kernels.hashing import encode_rows
 from dataframe.storage.string import StringColumn
 from .trace import trace_path
-from .selectors import expand
+from .selector_expansion import expand
 from .expr import LIT_BOOL, conjuncts
 from dataframe.aggregation.expressions import (
     _bind_all,
@@ -859,7 +859,7 @@ struct _Columns(Copyable, Movable):
             for k in range(self.height):
                 out[unsafe_offset=k] = Int(at[unsafe_offset=k])
             result = column.take(picked)
-        return result.renamed(name^)
+        return result.rename(name^)
 
     def frame(
         self, arena: ColumnArena, schema: DataFrame, names: List[String]
@@ -882,7 +882,7 @@ struct _Columns(Copyable, Movable):
             columns.append(
                 arena.columns[self.handles[c]]
                 .take(picked[l].value())
-                .renamed(name)
+                .rename(name)
             )
         return DataFrame(columns^, height=self.height)
 
@@ -1197,7 +1197,7 @@ struct _Collector(Movable):
         var picked = List[Int](capacity=self.height)
         for r in self.rows[c]:
             picked.append(Int(r))
-        result = column.take(picked).renamed(name)
+        result = column.take(picked).rename(name)
         return result^
 
     def finish(mut self, mut arena: ColumnArena) raises -> _Columns:
@@ -1761,7 +1761,7 @@ struct _ChunkRunner(Movable):
         batch.count = columns.height
         for c in range(columns.width()):
             batch.columns.append(
-                self.arena.columns[columns.handles[c]].renamed(
+                self.arena.columns[columns.handles[c]].rename(
                     collector.schema._columns[c].name()
                 )
             )
@@ -3397,7 +3397,7 @@ struct _PipelineJob(Job):
             gathered._field_metadata = right._columns[i]._field_metadata
             columns.append(gathered^)
         for c in range(len(columns)):
-            columns[c] = columns[c].renamed(schema._columns[c].name())
+            columns[c] = columns[c].rename(schema._columns[c].name())
         return DataFrame(columns^, height=n)
 
 
@@ -4463,7 +4463,7 @@ def _having_keep(context: Int, states: List[Reducer]) raises -> List[Int]:
             states[i]
             .finish()
             .with_dtype(having.dtypes[i])
-            .renamed(having.names[i])
+            .rename(having.names[i])
         )
     var height = len(columns[0])
     var values = DataFrame(columns^, height=height)._select_exprs(

@@ -215,11 +215,11 @@ struct OrderedWindowSink(Movable, Rounds):
             ref expr = self.exprs[e]
             var value: Series
             if len(expr._nodes) == 1:
-                value = self.input.column(expr._nodes[0].text).renamed(
+                value = self.input.column(expr._nodes[0].text).rename(
                     expr._name
                 )
             else:
-                value = self.values[e].renamed(expr._name)
+                value = self.values[e].rename(expr._name)
             if self.select:
                 columns.append(value^)
                 continue

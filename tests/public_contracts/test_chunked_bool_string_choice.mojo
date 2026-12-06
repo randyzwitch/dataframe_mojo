@@ -505,6 +505,6 @@ def test_choice_nested_masks_binding_errors_and_checked_branch_observation() rai
         Series("b", Column[Int64]([2])),
     )
     assert_frame(
-        DataFrame([numeric.renamed("x")]),
+        DataFrame([numeric.rename("x")]),
         DataFrame([Series("x", Column[Int64]([7, 2, 9]))]),
     )

@@ -94,7 +94,7 @@ def _contains(
     var node = _node(
         STR_CONTAINS_ANY, text=pack_literals(patterns), integer=Int64(fold)
     )
-    return text_function(node, source).renamed("result")
+    return text_function(node, source).rename("result")
 
 
 def _replace(
@@ -121,7 +121,7 @@ def _replace(
         text2=pack_literals(replacements),
         integer=Int64(2 if leftmost else 0),
     )
-    return text_function(node, source).renamed("result")
+    return text_function(node, source).rename("result")
 
 
 def test_chunked_contains_matches_literal_bytes_ascii_fold_and_nulls() raises:

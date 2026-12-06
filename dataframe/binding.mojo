@@ -822,7 +822,7 @@ def _rolling_agg_type(
     for k in range(len(names)):
         var source = sources[packed[k]] if k < len(packed) else -1
         if source >= 0:
-            fields.append(columns[source].slice(0, 0).renamed(names[k]))
+            fields.append(columns[source].slice(0, 0).rename(names[k]))
         else:
             fields.append(Series.full_null(names[k], dtypes[k], 0))
     var body = bind(Expr(decode_nodes(node.text), "rolling"), fields)

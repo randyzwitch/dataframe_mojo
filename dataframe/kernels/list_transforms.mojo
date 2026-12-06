@@ -1003,7 +1003,7 @@ def _ordered[
             if _long(count):
                 var start = view.start(i)
                 var at = Int(chosen.offsets[i])
-                var rows = child.slice(start, count).argsort(
+                var rows = child.slice(start, count).arg_sort(
                     descending, nulls_last
                 )
                 for j in range(count):
@@ -1106,7 +1106,7 @@ def _encoded(lists: ListColumn, op: Int, flag: Int) raises -> Series:
             )
         return _gathered(lists, every^)
     var owners = Series("row", Column[Int64](rows^))
-    var elements = _elements(lists).take(every.positions).renamed("v")
+    var elements = _elements(lists).take(every.positions).rename("v")
     if op == LIST_SORT:
         var order = sort_rows(
             [owners^, elements^],
@@ -1176,7 +1176,7 @@ def _diff(lists: ListColumn, n: Int) raises -> Series:
     var target = list_diff_inner(child.dtype())
     var current = child.take(every.positions).cast(target)
     var previous = child.take_or_null(earlier.positions).cast(target)
-    var difference = (current - previous).renamed(child.name())
+    var difference = (current - previous).rename(child.name())
     return Series(
         "", ListColumn(every^.into_offsets(), difference^, _row_bits(lists))
     )
@@ -1195,7 +1195,7 @@ def _as_lists(value: Series, inner: DataType, rows: Int) raises -> ListColumn:
         for i in range(count + 1):
             offsets[i] = Int64(i)
         var child = value.rechunk() if value.is_chunked() else value.copy()
-        lists = ListColumn(offsets^, child.renamed("item"))
+        lists = ListColumn(offsets^, child.rename("item"))
     if lists.child().dtype() != inner:
         var count = len(lists)
         var base = lists._start(0)
@@ -1332,7 +1332,7 @@ def list_concat(operands: List[Series], dtype: DataType) raises -> Series:
         _run(jobs)
     var name = children[0].name()
     var stacked = Series._from_chunks(children).rechunk()
-    var elements = stacked.take(positions).renamed(name)
+    var elements = stacked.take(positions).rename(name)
     var bits = List[UInt8]()
     if not all_valid:
         var valid = List[Bool](length=rows, fill=True)
@@ -1372,7 +1372,7 @@ def _explode_rows(lists: ListColumn, flags: Int) raises -> Series:
         total += count
     var elements = _elements(lists)
     if not nulls and total == len(elements):
-        return elements.renamed("")
+        return elements.rename("")
     var positions = List[Int](unsafe_uninit_length=total)
     var at = 0
     for i in range(n):
@@ -1388,8 +1388,8 @@ def _explode_rows(lists: ListColumn, flags: Int) raises -> Series:
             positions[at + j] = start + j
         at += count
     if nulls:
-        return elements.take_or_null(positions).renamed("")
-    return elements.take(positions).renamed("")
+        return elements.take_or_null(positions).rename("")
+    return elements.take(positions).rename("")
 
 
 struct _ExplodeJob(Job):
@@ -1445,7 +1445,7 @@ def _to_struct(lists: ListColumn, names: List[String]) raises -> Series:
         var rows = List[Int](unsafe_uninit_length=n)
         for i in range(n):
             rows[i] = view.start(i) + f if f < view.count(i) else -1
-        fields.append(elements.take_or_null(rows).renamed(names[f]))
+        fields.append(elements.take_or_null(rows).rename(names[f]))
     return Series("", StructColumn(fields^, _row_bits(lists), n))
 
 

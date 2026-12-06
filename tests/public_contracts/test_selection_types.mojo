@@ -389,7 +389,7 @@ def test_filter_typed_column_comparisons_follow_values_and_independent_null_mask
                 var offset = 7 if layout == 1 else 0
                 var original = selection_frame(65, offset, mode, layout == 2)
                 var source = original.with_column(
-                    selection_column(kind, 65, offset + 1, mode).renamed("rhs")
+                    selection_column(kind, 65, offset + 1, mode).rename("rhs")
                 )
                 var key = col("v" + String(kind))
                 var rhs = col("rhs")

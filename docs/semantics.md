@@ -219,7 +219,7 @@ output size.
 `fill_null`, `abs`, `round`), reductions returning an `AnyValue` (`sum`, `mean`,
 `min`, `max`, `median`, `quantile`, `std`, `var`, `first`, `last`, `any`,
 `all`) or an `Int` (`count`, `n_unique`), `sort`, `unique`, `value_counts`,
-`head`, `tail`, `to_values`, `apply(expr)`, and `series[i]` (negative indices
+`head`, `tail`, `to_list`, `apply(expr)`, and `series[i]` (negative indices
 count from the end). `frame["name"]` returns a column as a Series.
 
 Every one of these evaluates the matching expression over a one-column frame,
@@ -231,6 +231,28 @@ name; the other operand may also be a scalar expression such as `lit(...)` or
 a bare number.
 The cost is a small constant for building the frame and binding the
 expression, plus the usual copies.
+
+`Series` follows Narwhals' names and argument names. Beyond the methods above
+it has `alias`/`rename`, `to_frame`, `from_iterable`, `len`, `shape`,
+`is_empty`, `item`, `pipe`, null and NaN tests, distinctness tests, `mode`,
+order-dependent methods (`shift`, `diff`, `rank`, `cum_*`, `arg_min`,
+`arg_max`, `arg_true`, `gather_every`, `filter`, `is_sorted`), `zip_with`,
+`scatter`, `replace_strict`, `clip`, math, `skew`, `kurtosis`, `any_value`,
+`rolling_sum/mean/var/std`, `ewm_mean`, and the `str()`, `dt()`, `list()` and
+`cat()` namespaces, each of which calls the expression of the same name.
+`struct` is a Mojo keyword, so a struct series has `field(name)` directly.
+A namespace method that takes another expression (`list().contains(expr)`,
+`dt().combine(time_expr)`) takes an `Expr` written against the series' name.
+
+Expression methods with no `Series` form, and why:
+
+- Methods that need a second column: `over`, `rolling` (and the other
+  `*_by` forms), `sort_by`, `top_k_by`, `bottom_k_by`, `max_by`, `min_by`,
+  `interpolate_by`. Use `series.apply(expr)` on a frame, or the expression.
+- Methods of a grouped or windowed context: `over` and the group-only forms.
+- Selectors and naming helpers that work on many columns (`name_prefix`,
+  `name_suffix`).
+- `map_batches`, whose function takes and returns a series already.
 
 ## Filtering, arithmetic, and grouping
 

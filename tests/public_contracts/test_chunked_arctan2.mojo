@@ -211,9 +211,7 @@ def _physical_answers[D: DType]() raises:
     var flat = arctan2_series(
         _fixture[D](False), _fixture[D](True), DataType.of(D)
     )
-    assert_frame(
-        DataFrame([direct.renamed("a")]), DataFrame([flat.renamed("a")])
-    )
+    assert_frame(DataFrame([direct.rename("a")]), DataFrame([flat.rename("a")]))
     var public_result = (
         DataFrame([y.copy(), x.copy()])
         .lazy()
@@ -306,7 +304,7 @@ def test_arctan2_whole_scalars_and_ready_cache_keep_physical_row_order() raises:
 
 def _decimal_case(value: Series) raises:
     var frame = DataFrame(
-        [value.renamed("d"), Series("f", Column[Float32]([1, 1, 1]))]
+        [value.rename("d"), Series("f", Column[Float32]([1, 1, 1]))]
     )
     var result = frame.select_exprs(
         [

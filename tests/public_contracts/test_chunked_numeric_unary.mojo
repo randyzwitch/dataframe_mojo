@@ -73,7 +73,7 @@ def test_chunked_integer_unary_masks_use_global_rows_and_hide_overflow() raises:
     var output = unary[ABS](input, 0, observed)
     _assert_unmerged(input)
     assert_frame(
-        DataFrame([output.renamed("x")]),
+        DataFrame([output.rename("x")]),
         DataFrame(
             [
                 Series(
@@ -130,7 +130,7 @@ def _integer_width[D: DType]() raises:
     var root = unary[SQRT](input, 0)
     _assert_unmerged(input)
     assert_frame(
-        DataFrame([root.renamed("x")]),
+        DataFrame([root.rename("x")]),
         DataFrame(
             [
                 Series(
@@ -156,7 +156,7 @@ def _integer_width[D: DType]() raises:
     var sign = math_unary[4](SIGN, input, 0)
     _assert_unmerged(input)
     assert_frame(
-        DataFrame([sign.renamed("x")]),
+        DataFrame([sign.rename("x")]),
         DataFrame(
             [
                 Series(
@@ -182,7 +182,7 @@ def _integer_width[D: DType]() raises:
     var truncated = math_unary[4](TRUNCATE, input, 0)
     _assert_unmerged(input)
     assert_frame(
-        DataFrame([truncated.renamed("x")]), DataFrame([source.slice(3, 9)])
+        DataFrame([truncated.rename("x")]), DataFrame([source.slice(3, 9)])
     )
     var sine = math_unary[4](SIN, input, 0)
     assert_equal(sine.dtype(), DataType.FLOAT64)
@@ -191,7 +191,7 @@ def _integer_width[D: DType]() raises:
     assert_equal(absolute.dtype(), DataType.of(D))
     _assert_unmerged(input)
     assert_frame(
-        DataFrame([absolute.renamed("x")]), DataFrame([source.slice(3, 9)])
+        DataFrame([absolute.rename("x")]), DataFrame([source.slice(3, 9)])
     )
 
 
@@ -239,7 +239,7 @@ def test_chunked_float_unary_owns_values_and_validity_after_sources_drop() raise
         comptime D = DType.float32 if k == 0 else DType.float64
         var output = _owned_float[D]()
         assert_frame(
-            DataFrame([output.renamed("x")]),
+            DataFrame([output.rename("x")]),
             DataFrame(
                 [
                     Series(
@@ -308,10 +308,10 @@ def test_chunked_math_preserves_signed_zero_nan_infinity_and_warm_sources() rais
     _assert_unmerged(input)
     var flat = input.rechunk()
     var warm = math_unary[4](SIN, input, 0)
-    assert_frame(DataFrame([cold.renamed("x")]), DataFrame([warm.renamed("x")]))
+    assert_frame(DataFrame([cold.rename("x")]), DataFrame([warm.rename("x")]))
     assert_frame(
-        DataFrame([math_unary[4](TRUNCATE, input, 0).renamed("x")]),
-        DataFrame([math_unary[4](TRUNCATE, flat, 0).renamed("x")]),
+        DataFrame([math_unary[4](TRUNCATE, input, 0).rename("x")]),
+        DataFrame([math_unary[4](TRUNCATE, flat, 0).rename("x")]),
     )
 
 
@@ -342,7 +342,7 @@ def _mixed_validity[D: DType]() raises:
         True,
     ]
     assert_frame(
-        DataFrame([unary[ABS](input, 0).renamed("x")]),
+        DataFrame([unary[ABS](input, 0).rename("x")]),
         DataFrame(
             [
                 Series(
@@ -355,7 +355,7 @@ def _mixed_validity[D: DType]() raises:
         ),
     )
     assert_frame(
-        DataFrame([math_unary[4](SIGN, input, 0).renamed("x")]),
+        DataFrame([math_unary[4](SIGN, input, 0).rename("x")]),
         DataFrame(
             [
                 Series(

@@ -117,7 +117,7 @@ def test_extended_group_keys_preserve_metadata_and_complete_null_groups() raises
                     members.append(List[Int]())
                     found = len(leaders) - 1
                 members[found].append(row)
-            var source = original.renamed("g")
+            var source = original.rename("g")
             var raw = DataFrame(
                 [source.copy(), Series("v", Column[Int64](assignments.copy()))]
             )

@@ -177,7 +177,7 @@ struct ListColumn(Copyable, Deinitable, Movable, Sized):
             total += len(row)
             offsets.append(Int64(total))
             if len(row) > 0:
-                parts.append(row.renamed("item"))
+                parts.append(row.rename("item"))
         var child: Series
         if len(parts) == 0:
             child = Series.full_null("item", inner, 0)

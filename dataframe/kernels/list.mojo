@@ -234,7 +234,7 @@ def _get(lists: ListColumn, index: Int) raises -> Series:
             rows.append(-1)
         else:
             rows.append(lists._start(i) + at)
-    return lists.child().take_or_null(rows).renamed("")
+    return lists.child().take_or_null(rows).rename("")
 
 
 def _contains(lists: ListColumn, node: Node) raises -> Series:
@@ -413,8 +413,8 @@ def _struct_field(input: Series, name: String) raises -> Series:
 def _struct_field_column(structs: StructColumn, name: String) raises -> Series:
     var field = structs.field(name)
     if structs.null_count() == 0:
-        return field.renamed("")
+        return field.rename("")
     var rows = List[Int](capacity=len(structs))
     for i in range(len(structs)):
         rows.append(i if structs._valid(i) else -1)
-    return field.take_or_null(rows).renamed("")
+    return field.take_or_null(rows).rename("")
