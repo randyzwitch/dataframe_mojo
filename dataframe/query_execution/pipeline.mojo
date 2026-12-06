@@ -306,6 +306,19 @@ def plan_stream_execute(
             ArcPointer(Dict[Int, _ReadyIndex]())
         )
         return plan_stream_execute(plan, index, batch_size, sink)
+    ref node = self._nodes[index]
+    if (
+        sink == 0
+        and self._handoff != HANDOFF_OFF
+        and node.kind == SELECT
+        and node.left >= 0
+        and self._nodes[node.left].kind == SORT
+        and _column_projection(node)
+    ):
+        # The executor offers the sort before taking its fused CPU path.
+        # A projection stream would schedule the sort as a whole input and
+        # materialize keys that the fused path can drop without gathering.
+        return None
     if sink == 0 and _renames_frame(self, index):
         # Columns of an in-memory table, renamed or reordered, or a struct
         # column's fields in its place: no row is
