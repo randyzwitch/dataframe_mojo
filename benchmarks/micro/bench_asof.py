@@ -95,7 +95,7 @@ def main():
             "build",
             "-I",
             ".",
-            "benchmarks/bench_asof.mojo",
+            "benchmarks/micro/bench_asof.mojo",
             "-o",
             str(executable),
         ],

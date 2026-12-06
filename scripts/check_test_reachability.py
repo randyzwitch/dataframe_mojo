@@ -39,7 +39,7 @@ AREA_DIRECTORIES = [
 IMPORT_LINE = re.compile(r"^\s*(import|from)\s")
 CHECKED_SUFFIXES = {".mojo", ".py", ".sh"}
 # A concrete program path as a task, script or workflow would spell it.
-DANGLING = re.compile(r"tests/[A-Za-z0-9_./-]+\.(?:mojo|py|sh)")
+DANGLING = re.compile(r"(?<![A-Za-z0-9_./-])tests/[A-Za-z0-9_./-]+\.(?:mojo|py|sh)")
 
 
 def tracked(*prefixes):

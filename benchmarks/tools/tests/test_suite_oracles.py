@@ -3,10 +3,10 @@ from pathlib import Path
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "benchmarks/suites"))
 sys.path.insert(0, str(ROOT / "benchmarks/tools"))
-sys.path.insert(0, str(ROOT / "tests/tooling"))
+sys.path.insert(0, str(ROOT / "benchmarks/tools/tests"))
 from oracle_sql import full_relation
 from suite_answers import compare_selection, tolerant_ranks
 from suite_answer_fixture import rows_answer

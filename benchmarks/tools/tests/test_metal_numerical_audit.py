@@ -7,7 +7,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 TOOL = ROOT / "benchmarks" / "tools" / "metal_numerical_audit.py"
 spec = importlib.util.spec_from_file_location("metal_numerical_audit", TOOL)
 audit = importlib.util.module_from_spec(spec)

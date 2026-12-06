@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
     "apple_performance", ROOT / "benchmarks/tools/bench_apple_performance.py"
 )

@@ -13,7 +13,7 @@ useful going forward, while acknowledging prior exposure.
 1. **Headline numbers come from external suites.** Their queries and data
    generators are defined upstream, so a path that only helps a shape we
    invented shows no gain there. The in-repo micro-benchmarks
-   (`benchmarks/bench_*.mojo`) remain development tools for one mechanism at
+   (`benchmarks/micro/bench_*.mojo`) remain development tools for one mechanism at
    a time; they are not evidence of general performance.
 2. **Benchmarks and engine changes go in separate PRs.** A PR that changes
    `dataframe/` must not also add or change a suite,
@@ -461,7 +461,7 @@ live in `benchmarks/tools/`.
 | Benchmark | What it measures |
 |---|---|
 | `bench_csv` | CSV ingestion; the suites load data untimed, so this is the only parsing coverage |
-| `bench_parquet_stream`, `bench_arrow_import` | Parquet reads and Arrow import, with their drivers in `benchmarks/tools/` |
+| `bench_parquet_stream`, `bench_arrow_import` | Parquet reads and Arrow import, with their drivers in `benchmarks/micro/` |
 
 ## Operator parity harness
 

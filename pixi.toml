@@ -55,7 +55,7 @@ example = "mojo run -I . examples/sales.mojo && mojo run -I . examples/expressio
 format = "mblack --target-version mojo --line-length 80 dataframe dataframe_metal dataframe_provider providers tests examples benchmarks"
 format-check = "mblack --check --target-version mojo --line-length 80 dataframe dataframe_metal dataframe_provider providers tests examples benchmarks"
 build = "mkdir -p build && mojo build -I . examples/sales.mojo -o build/sales && mojo build -I . examples/expressions.mojo -o build/expressions && mojo build -I . examples/read_csv.mojo -o build/read_csv"
-bench-csv = "mojo run -I . benchmarks/bench_csv.mojo"
+bench-csv = "mojo run -I . benchmarks/micro/bench_csv.mojo"
 package = "python3 scripts/build_package.py --output dist"
 test-metal-cpu-compile = "mkdir -p build && mojo build --target-accelerator=unknown -I . tests/tooling/mojo_gpu_cpu_compile.mojo -o build/cpu-compile && build/cpu-compile"
 check-parquet-abi = "mojo run -I . tests/tooling/check_parquet_abi.mojo"
@@ -73,6 +73,7 @@ pyproj = ">=3.5,<4"
 
 [feature.oracle.tasks]
 regenerate-compressed-csv-fixtures = "python3 tests/support/compressed_csv_oracle.py"
+regenerate-json-string-fixtures = "python3 tests/support/json_decode_corpus.py && python3 tests/support/json_strings_corpus.py"
 bench-suites = "python3 benchmarks/tools/bench_suites.py"
 bench-operators = "python3 benchmarks/tools/bench_operators.py"
 report-apple = "bash benchmarks/tools/report_apple.sh"
@@ -106,4 +107,4 @@ gpu = { features = ["gpu"] }
 platforms = ["osx-arm64"]
 
 [feature.gpu.tasks]
-test-metal-suite-checks = { cmd = "mkdir -p build/answer-probe && mojo run -I . -I benchmarks tests/tooling/mojo_cpu_metal_suite_diagnostics_probe.mojo && mojo run -I . -I benchmarks tests/tooling/mojo_cpu_metal_answer_exports_probe.mojo", env = { DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX = "build/answer-probe/answer" } }
+test-metal-suite-checks = { cmd = "mkdir -p build/answer-probe && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_suite_diagnostics_probe.mojo && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_answer_exports_probe.mojo", env = { DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX = "build/answer-probe/answer" } }

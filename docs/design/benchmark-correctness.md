@@ -24,7 +24,7 @@ summaries proves equality, even when all summary fields agree. That behavior
 now survives only as `legacy_summary_agrees`, a diagnostic regression witness
 which neither CPU nor Apple performance admission calls.
 
-Regression cases in `tests/tooling/test_answer_checks.py` preserve concrete
+Regression cases in `benchmarks/tools/tests/test_answer_checks.py` preserve concrete
 counterexamples. These tests initially document false acceptance by the
 legacy checker; complete-result tests must require rejection of the same
 wrong answers. Summary-only historical reports cannot become newly verified
