@@ -153,7 +153,11 @@ def plan_handoff_region(
         return result^
     var filters = found[1].copy()
     var offered = plan_supported_handoff(
-        self, index, filters, schema, build_schema,
+        self,
+        index,
+        filters,
+        schema,
+        build_schema,
         allow_split_sort=self._handoff == HANDOFF_FORCED,
     )
     if found[1] and not filters:
@@ -450,9 +454,11 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
         if kind == JOIN:
             build = plan._execute(plan._nodes[index].right, True)
         var filters = found[1].copy()
-        var accepted = Bool(plan_supported_handoff(
-            plan, index, filters, schema, build, allow_split_sort=True
-        ))
+        var accepted = Bool(
+            plan_supported_handoff(
+                plan, index, filters, schema, build, allow_split_sort=True
+            )
+        )
         if not accepted and kind in [SELECT, AGG]:
             var input = plan._nodes[index].left
             var selected = plan_handoff_plan(

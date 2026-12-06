@@ -245,7 +245,11 @@ def test_filtered_sort_prefers_combined_offer_and_runs_its_child_once() raises:
     for streaming in [False, True]:
         for bounded in [False, True]:
             for fused in [False, True]:
-                var q = frame.lazy().filter(col("k") > 0).sort("k", maintain_order=True)
+                var q = (
+                    frame.lazy()
+                    .filter(col("k") > 0)
+                    .sort("k", maintain_order=True)
+                )
                 if bounded:
                     q = q.slice(1, 2)
                 var plan = q._optimized()._with_handoff(HANDOFF_FORCED)
@@ -253,9 +257,13 @@ def test_filtered_sort_prefers_combined_offer_and_runs_its_child_once() raises:
                 var scans = ArcPointer(Int(0))
                 plan._plan._report = report.copy()
                 plan._plan._nodes[0]._executions = scans.copy()
-                plan._plan._supports = _filter_and_sort if fused else _filter_or_sort
+                plan._plan._supports = (
+                    _filter_and_sort if fused else _filter_or_sort
+                )
                 plan._plan._handoff_execute = _submit_filtered_sort
-                var actual = plan._plan._execute(len(plan._plan._nodes) - 1, False, streaming, 128)
+                var actual = plan._plan._execute(
+                    len(plan._plan._nodes) - 1, False, streaming, 128
+                )
                 var expected: List[Int64] = [1, 2, 3, 4]
                 if bounded:
                     expected = [2, 3]
@@ -263,10 +271,18 @@ def test_filtered_sort_prefers_combined_offer_and_runs_its_child_once() raises:
                 assert_equal(scans[], 1)
                 var sorted = report[].find(2).value().copy()
                 assert_equal(sorted.executions, 1)
-                assert_equal(sorted.device.value()[].completed_launches.load(), Int64(1))
+                assert_equal(
+                    sorted.device.value()[].completed_launches.load(), Int64(1)
+                )
                 assert_equal(sorted.input_rows, 5 if fused else 4)
-                assert_equal(sorted.device.value()[].provider, "test fused sort" if fused else "test standalone sort")
+                assert_equal(
+                    sorted.device.value()[].provider,
+                    "test fused sort" if fused else "test standalone sort",
+                )
                 if not fused:
                     var filtered = report[].find(1).value().copy()
                     assert_equal(filtered.executions, 1)
-                    assert_equal(filtered.device.value()[].completed_launches.load(), Int64(1))
+                    assert_equal(
+                        filtered.device.value()[].completed_launches.load(),
+                        Int64(1),
+                    )
