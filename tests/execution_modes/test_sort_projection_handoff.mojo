@@ -177,7 +177,9 @@ def test_sort_projection_consumes_prefetch_and_keeps_outer_slice_offset() raises
     assert_equal(len(query._plan._prefetched.value()[]), 0)
 
     for streaming in [False, True]:
-        var context = String("streaming=true" if streaming else "streaming=false")
+        var context = String(
+            "streaming=true" if streaming else "streaming=false"
+        )
         var sliced = (
             _projection(frame).slice(2, 2)._with_handoff(HANDOFF_FORCED)
         )
