@@ -85,7 +85,7 @@ def _is_sorted[
 def _sorted_order(key: Series, ids: List[Int]) raises -> List[Int]:
     """Stable row order by (group, key), null keys last in each group."""
     if len(ids) == 0:
-        return key.argsort(nulls_last=True)
+        return key.arg_sort(nulls_last=True)
     return sort_indices([ids.copy(), key._sort_ranks(False, True)])
 
 

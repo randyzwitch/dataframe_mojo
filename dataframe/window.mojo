@@ -1034,7 +1034,7 @@ def _interpolate_by_axis[
             if by_valid[row]:
                 rows.append(row)
         if not ordered:
-            var order = by.take(rows).argsort()
+            var order = by.take(rows).arg_sort()
             var sorted = List[Int](capacity=len(rows))
             for k in order:
                 sorted.append(rows[k])
@@ -1178,7 +1178,7 @@ def _bins(input: Series, groups: List[List[Int]], node: Node) raises -> Series:
             ) / Float64(0)
     var labels = Series("category", StringColumn(categories, out_valid.copy()))
     if (node.integer & 2) == 0:
-        return labels.renamed("")
+        return labels.rename("")
     var breaks = Series(
         "breakpoint", Column[Float64](breakpoints^, out_valid.copy())
     )
@@ -1428,7 +1428,7 @@ def ewm_by_op(
             var rows = List[Int](capacity=hi - lo)
             for k in range(lo, hi):
                 rows.append(visit[k])
-            var by_time = stamps.take(rows).argsort()
+            var by_time = stamps.take(rows).arg_sort()
             for k in range(len(by_time)):
                 visit[lo + k] = rows[by_time[k]]
     return ewm_by_frames(

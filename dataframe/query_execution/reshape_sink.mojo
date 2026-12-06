@@ -277,7 +277,7 @@ struct ReshapeSink(Movable, Rounds):
                     self.gathered[c] = (
                         self.input.column(self.node.pivot_values())
                         .take_or_null(self.picks[c - len(index)])
-                        .renamed(self.labels[c - len(index)])
+                        .rename(self.labels[c - len(index)])
                     )
 
     # Unpivot.
@@ -300,7 +300,7 @@ struct ReshapeSink(Movable, Rounds):
         self.columns.append(Series(output[0], StringBuilder().finish()))
         var values = List[Series](capacity=repeats)
         for name in self.names:
-            values.append(self.input.column(name).renamed(output[1]))
+            values.append(self.input.column(name).rename(output[1]))
         self.columns.append(Series._from_chunks(values))
         for c in range(len(self.columns)):
             if not self.columns[c].is_chunked():
@@ -450,7 +450,7 @@ struct ReshapeSink(Movable, Rounds):
         for k in range(len(self.column_firsts)):
             order.append(k)
         if self.node.pivot_sorts_columns():
-            order = on.take(self.column_firsts).argsort()
+            order = on.take(self.column_firsts).arg_sort()
         # Every `on` value's name, checked against the index and the
         # names before it.
         var taken = Dict[String, Bool]()

@@ -36,7 +36,8 @@ from .parallel import (
 from std.atomic import Atomic
 from std.memory import ArcPointer, Pointer, unsafe_memcpy
 from dataframe.kernels.cast import cast_series
-from .expr import Expr, col
+from .expr import Expr, _no_default, col, lit, when
+from .series_namespaces import SeriesCat, SeriesDt, SeriesList, SeriesStr
 from .frame import DataFrame
 from .trace import trace_path
 from dataframe.kernels.comparison_sort import KeyOrder, comparison_arg_sort
@@ -136,6 +137,13 @@ struct _SeriesChunks(Copyable, Deinitable, Movable):
         self.arrays = arrays^
         self.ends = ends^
         self.cache = ArcPointer(_MergedCache())
+
+
+def _int_literals(values: List[Int]) -> List[Expr]:
+    var literals = List[Expr](capacity=len(values))
+    for value in values:
+        literals.append(lit(value))
+    return literals^
 
 
 def _storage_shares_buffers(a: Storage, b: Storage) -> Bool:
@@ -893,7 +901,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             raise Error("Unknown cast dtype: " + dtype)
         return self.cast(DataType.parse(dtype), strict)
 
-    def renamed(self, var name: String) -> Self:
+    def rename(self, var name: String) -> Self:
         var result = self.copy()
         result._name = name^
         return result^
@@ -1268,7 +1276,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
                 + " and "
                 + String(len(other))
             )
-        var frame = DataFrame([self.copy(), other.renamed("__right")])
+        var frame = DataFrame([self.copy(), other.rename("__right")])
         var left = col(self._name)
         var right = col("__right")
         var e: Expr
@@ -1522,7 +1530,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def sort(
         self, descending: Bool = False, nulls_last: Bool = True
     ) raises -> Self:
-        return self.take(self.argsort(descending, nulls_last))
+        return self.take(self.arg_sort(descending, nulls_last))
 
     def unique(self, maintain_order: Bool = False) raises -> Self:
         """Distinct values, null counted once, in first-occurrence order
@@ -1556,7 +1564,620 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             return counts._sorted([name], [True], [True], False)
         return counts^
 
-    def to_values(self) raises -> List[AnyValue]:
+    def alias(self, name: String) -> Self:
+        """The same values under another name; `rename` is the same."""
+        return self.rename(name)
+
+    def to_frame(self) raises -> DataFrame:
+        """A one-column frame holding this series."""
+        return self._frame()
+
+    @staticmethod
+    def from_iterable(
+        var name: String,
+        var values: List[Int64],
+        dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """A series from values, cast to `dtype` when given."""
+        return Self._typed(Self(name^, Column[Int64](values^)), dtype)
+
+    @staticmethod
+    def from_iterable(
+        var name: String,
+        var values: List[Float64],
+        dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """A series from values, cast to `dtype` when given."""
+        return Self._typed(Self(name^, Column[Float64](values^)), dtype)
+
+    @staticmethod
+    def from_iterable(
+        var name: String,
+        var values: List[Bool],
+        dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """A series from values, cast to `dtype` when given."""
+        return Self._typed(Self(name^, Column[Bool](values^)), dtype)
+
+    @staticmethod
+    def from_iterable(
+        var name: String,
+        var values: List[String],
+        dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """A series from values, cast to `dtype` when given."""
+        return Self._typed(Self(name^, Column[String](values^)), dtype)
+
+    @staticmethod
+    def _typed(var series: Self, dtype: Optional[DataType]) raises -> Self:
+        if dtype:
+            return series.cast(dtype.value())
+        return series^
+
+    def len(self) -> Int:
+        """The number of values, nulls included."""
+        return len(self)
+
+    def shape(self) -> Tuple[Int]:
+        """The number of values, as a one-element tuple."""
+        return (len(self),)
+
+    def is_empty(self) -> Bool:
+        """Whether there are no values."""
+        return len(self) == 0
+
+    def item(self, index: Optional[Int] = None) raises -> AnyValue:
+        """The value at `index`, or the only value when none is given."""
+        if index:
+            return self[index.value()]
+        if len(self) != 1:
+            raise Error(
+                "item() needs an index unless the series has one value; it"
+                " has " + String(len(self))
+            )
+        return self.get(0)
+
+    def pipe[
+        R: Copyable & Deinitable
+    ](self, function: def(Self) raises thin -> R) raises -> R:
+        """Call `function` on this series and return its result."""
+        return function(self.copy())
+
+    def is_in(self, values: List[Int]) raises -> Self:
+        """Whether each value is one of `values`."""
+        return self._apply(col(self._name).is_in(_int_literals(values)))
+
+    def is_in(self, values: List[Expr]) raises -> Self:
+        """Whether each value is one of `values`."""
+        return self._apply(col(self._name).is_in(values))
+
+    def is_in(self, values: List[String]) raises -> Self:
+        """Whether each value is one of `values`."""
+        return self._apply(col(self._name).is_in(values))
+
+    def is_between(
+        self, lower_bound: Expr, upper_bound: Expr, closed: String = "both"
+    ) raises -> Self:
+        """Whether each value lies between the bounds."""
+        return self._apply(
+            col(self._name).is_between(lower_bound, upper_bound, closed)
+        )
+
+    def fill_nan(self, value: Expr) raises -> Self:
+        """Replace NaN with `value`."""
+        return self._apply(col(self._name).fill_nan(value))
+
+    def clip(self, lower_bound: Expr, upper_bound: Expr) raises -> Self:
+        """Limit values to the bounds."""
+        return self._apply(col(self._name).clip(lower_bound, upper_bound))
+
+    def cum_sum(self, *, reverse: Bool = False) raises -> Self:
+        """Running sum; see `Expr.cum_sum`."""
+        return self._apply(col(self._name).cum_sum(reverse))
+
+    def cum_prod(self, *, reverse: Bool = False) raises -> Self:
+        """Running product; see `Expr.cum_prod`."""
+        return self._apply(col(self._name).cum_prod(reverse))
+
+    def cum_min(self, *, reverse: Bool = False) raises -> Self:
+        """Running minimum; see `Expr.cum_min`."""
+        return self._apply(col(self._name).cum_min(reverse))
+
+    def cum_max(self, *, reverse: Bool = False) raises -> Self:
+        """Running maximum; see `Expr.cum_max`."""
+        return self._apply(col(self._name).cum_max(reverse))
+
+    def cum_count(self, *, reverse: Bool = False) raises -> Self:
+        """Running count of non-null values; see `Expr.cum_count`."""
+        return self._apply(col(self._name).cum_count(reverse))
+
+    def rank(
+        self, method: String = "average", *, descending: Bool = False
+    ) raises -> Self:
+        """Ranks of the values; see `Expr.rank`."""
+        return self._apply(col(self._name).rank(method, descending))
+
+    def arg_min(self) raises -> Int:
+        """Position of the first minimum."""
+        return Int(self._scalar(col(self._name).arg_min()).uint32())
+
+    def arg_max(self) raises -> Int:
+        """Position of the first maximum."""
+        return Int(self._scalar(col(self._name).arg_max()).uint32())
+
+    def arg_true(self) raises -> Self:
+        """Positions of the true values, as UInt32."""
+        return (
+            self._frame()
+            .with_row_index("__arg_true")
+            .filter(col(self._name))
+            .column("__arg_true")
+            .cast("uint32")
+            .rename(self._name)
+        )
+
+    def gather_every(self, n: Int, offset: Int = 0) raises -> Self:
+        """Every nth value, starting at `offset`."""
+        return self._frame().gather_every(n, offset).column(self._name)
+
+    def filter(self, predicate: Self) raises -> Self:
+        """The values where the Boolean series `predicate` is true."""
+        return (
+            DataFrame([self.copy(), predicate.rename("__predicate")])
+            .filter(col("__predicate"), keep=[self._name])
+            .column(self._name)
+        )
+
+    def filter(self, predicate: Expr) raises -> Self:
+        """The values where `predicate`, written against this series' name,
+        is true."""
+        return self._frame().filter(predicate).column(self._name)
+
+    def is_sorted(self, *, descending: Bool = False) raises -> Bool:
+        """Whether the values are in order; nulls count as smallest."""
+        var order = self.arg_sort(descending, descending)
+        for i in range(len(order)):
+            if order[i] != i:
+                return False
+        return True
+
+    def zip_with(self, mask: Self, other: Self) raises -> Self:
+        """Values of this series where `mask` is true, of `other` elsewhere."""
+        var frame = DataFrame(
+            [
+                self.copy(),
+                mask.rename("__mask"),
+                other.rename("__other"),
+            ]
+        )
+        return frame._select_exprs(
+            [
+                when(col("__mask"))
+                .then(col(self._name))
+                .otherwise(col("__other"))
+                .alias(self._name)
+            ]
+        ).column(self._name)
+
+    def scatter(self, indices: List[Int], values: Self) raises -> Self:
+        """A copy with `values` written at `indices`; a negative index counts
+        from the end and the last write to a position wins."""
+        if len(indices) != len(values):
+            raise Error("scatter needs as many values as indices")
+        var rows = len(self)
+        var take = List[Int](capacity=rows)
+        for i in range(rows):
+            take.append(i)
+        for j in range(len(indices)):
+            var at = indices[j] + rows if indices[j] < 0 else indices[j]
+            if at < 0 or at >= rows:
+                raise Error(
+                    "scatter index out of bounds: " + String(indices[j])
+                )
+            take[at] = rows + j
+        return self.append(values.cast(self.dtype())).take(take)
+
+    def skew(self, bias: Bool = True) raises -> AnyValue:
+        """Skewness; see `Expr.skew`."""
+        return self._scalar(col(self._name).skew(bias))
+
+    def kurtosis(
+        self, fisher: Bool = True, bias: Bool = True
+    ) raises -> AnyValue:
+        """Kurtosis; see `Expr.kurtosis`."""
+        return self._scalar(col(self._name).kurtosis(fisher, bias))
+
+    def any_value(self, *, ignore_nulls: Bool = False) raises -> AnyValue:
+        """One value of the series: the first, or the first non-null."""
+        return self._scalar(col(self._name).first(ignore_nulls=ignore_nulls))
+
+    def rolling_sum(
+        self,
+        window_size: Int,
+        *,
+        min_samples: Optional[Int] = None,
+        center: Bool = False,
+    ) raises -> Self:
+        """Moving sum; see `Expr.rolling_sum`."""
+        return self._apply(
+            col(self._name).rolling_sum(
+                window_size, min_samples.or_else(-1), center=center
+            )
+        )
+
+    def rolling_mean(
+        self,
+        window_size: Int,
+        *,
+        min_samples: Optional[Int] = None,
+        center: Bool = False,
+    ) raises -> Self:
+        """Moving mean; see `Expr.rolling_mean`."""
+        return self._apply(
+            col(self._name).rolling_mean(
+                window_size, min_samples.or_else(-1), center=center
+            )
+        )
+
+    def rolling_var(
+        self,
+        window_size: Int,
+        *,
+        min_samples: Optional[Int] = None,
+        ddof: Int = 1,
+        center: Bool = False,
+    ) raises -> Self:
+        """Moving variance; see `Expr.rolling_var`."""
+        return self._apply(
+            col(self._name).rolling_var(
+                window_size, min_samples.or_else(-1), ddof, center=center
+            )
+        )
+
+    def rolling_std(
+        self,
+        window_size: Int,
+        *,
+        min_samples: Optional[Int] = None,
+        ddof: Int = 1,
+        center: Bool = False,
+    ) raises -> Self:
+        """Moving standard deviation; see `Expr.rolling_std`."""
+        return self._apply(
+            col(self._name).rolling_std(
+                window_size, min_samples.or_else(-1), ddof, center=center
+            )
+        )
+
+    def ewm_mean(
+        self,
+        *,
+        com: Optional[Float64] = None,
+        span: Optional[Float64] = None,
+        half_life: Optional[Float64] = None,
+        alpha: Optional[Float64] = None,
+        adjust: Bool = True,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """Exponentially weighted mean; see `Expr.ewm_mean`."""
+        return self._apply(
+            col(self._name).ewm_mean(
+                com=com.or_else(Float64(FloatLiteral.nan)),
+                span=span.or_else(Float64(FloatLiteral.nan)),
+                half_life=half_life.or_else(Float64(FloatLiteral.nan)),
+                alpha=alpha.or_else(Float64(FloatLiteral.nan)),
+                adjust=adjust,
+                min_samples=min_samples,
+                ignore_nulls=ignore_nulls,
+            )
+        )
+
+    def str(self) -> SeriesStr:
+        """Text operations: `series.str().to_uppercase()`."""
+        return SeriesStr(self.copy())
+
+    def dt(self) -> SeriesDt:
+        """Temporal operations: `series.dt().year()`."""
+        return SeriesDt(self.copy())
+
+    def list(self) -> SeriesList:
+        """List operations: `series.list().len()`."""
+        return SeriesList(self.copy())
+
+    def cat(self) -> SeriesCat:
+        """Categorical operations."""
+        return SeriesCat(self.copy())
+
+    def field(self, name: String) raises -> Self:
+        """One field of a struct series, named after the field."""
+        return (
+            self._frame()
+            ._select_exprs([col(self._name).field(name)])
+            .column(name)
+        )
+
+    def sqrt(self) raises -> Self:
+        """See `Expr.sqrt`."""
+        return self._apply(col(self._name).sqrt())
+
+    def exp(self) raises -> Self:
+        """See `Expr.exp`."""
+        return self._apply(col(self._name).exp())
+
+    def log(self) raises -> Self:
+        """See `Expr.log`."""
+        return self._apply(col(self._name).log())
+
+    def log(self, base: Float64) raises -> Self:
+        """See `Expr.log`."""
+        return self._apply(col(self._name).log(base))
+
+    def sin(self) raises -> Self:
+        """See `Expr.sin`."""
+        return self._apply(col(self._name).sin())
+
+    def cos(self) raises -> Self:
+        """See `Expr.cos`."""
+        return self._apply(col(self._name).cos())
+
+    def floor(self) raises -> Self:
+        """See `Expr.floor`."""
+        return self._apply(col(self._name).floor())
+
+    def ceil(self) raises -> Self:
+        """See `Expr.ceil`."""
+        return self._apply(col(self._name).ceil())
+
+    def is_nan(self) raises -> Self:
+        """See `Expr.is_nan`."""
+        return self._apply(col(self._name).is_nan())
+
+    def is_finite(self) raises -> Self:
+        """See `Expr.is_finite`."""
+        return self._apply(col(self._name).is_finite())
+
+    def replace_strict(
+        self,
+        old: List[Expr],
+        new: List[Expr],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(old, new, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        old: List[String],
+        new: List[String],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(old, new, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        old: List[String],
+        new: List[String],
+        *,
+        default: String,
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(
+                old, new, default=default, return_dtype=return_dtype
+            )
+        )
+
+    def replace_strict(
+        self,
+        old: List[String],
+        new: List[Expr],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(old, new, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        old: List[Expr],
+        new: List[String],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(old, new, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        old: List[Expr],
+        new: List[String],
+        *,
+        default: String,
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(
+                old, new, default=default, return_dtype=return_dtype
+            )
+        )
+
+    def replace_strict(
+        self,
+        old: Expr,
+        new: Expr,
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(old, new, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[String, String],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(mapping, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[String, String],
+        *,
+        default: String,
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(
+                mapping, default=default, return_dtype=return_dtype
+            )
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[String, Int],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(mapping, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[Int, String],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(mapping, default, return_dtype)
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[Int, String],
+        *,
+        default: String,
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(
+                mapping, default=default, return_dtype=return_dtype
+            )
+        )
+
+    def replace_strict(
+        self,
+        mapping: Dict[Int, Int],
+        default: Expr = _no_default(),
+        return_dtype: Optional[DataType] = None,
+    ) raises -> Self:
+        """See `Expr.replace_strict`."""
+        return self._apply(
+            col(self._name).replace_strict(mapping, default, return_dtype)
+        )
+
+    def drop_nulls(self) raises -> Self:
+        """See `Expr.drop_nulls`."""
+        return self._apply(col(self._name).drop_nulls())
+
+    def is_duplicated(self) raises -> Self:
+        """See `Expr.is_duplicated`."""
+        return self._apply(col(self._name).is_duplicated())
+
+    def is_unique(self) raises -> Self:
+        """See `Expr.is_unique`."""
+        return self._apply(col(self._name).is_unique())
+
+    def is_first_distinct(self) raises -> Self:
+        """See `Expr.is_first_distinct`."""
+        return self._apply(col(self._name).is_first_distinct())
+
+    def is_last_distinct(self) raises -> Self:
+        """See `Expr.is_last_distinct`."""
+        return self._apply(col(self._name).is_last_distinct())
+
+    def shift(self, n: Int = 1, *, ignore_nulls: Bool = False) raises -> Self:
+        """See `Expr.shift`."""
+        return self._apply(col(self._name).shift(n, ignore_nulls=ignore_nulls))
+
+    def shift(
+        self,
+        n: Int,
+        fill_value: Expr,
+        *,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.shift`."""
+        return self._apply(
+            col(self._name).shift(n, fill_value, ignore_nulls=ignore_nulls)
+        )
+
+    def shift(
+        self,
+        fill_value: Expr,
+        *,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.shift`."""
+        return self._apply(
+            col(self._name).shift(fill_value, ignore_nulls=ignore_nulls)
+        )
+
+    def shift(
+        self,
+        n: Int,
+        fill_value: String,
+        *,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.shift`."""
+        return self._apply(
+            col(self._name).shift(n, fill_value, ignore_nulls=ignore_nulls)
+        )
+
+    def shift(
+        self,
+        fill_value: String,
+        *,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.shift`."""
+        return self._apply(
+            col(self._name).shift(fill_value, ignore_nulls=ignore_nulls)
+        )
+
+    def diff(self, n: Int = 1) raises -> Self:
+        """See `Expr.diff`."""
+        return self._apply(col(self._name).diff(n))
+
+    def mode(self) raises -> Self:
+        """See `Expr.mode`."""
+        return self._apply(col(self._name).mode())
+
+    def to_list(self) raises -> List[AnyValue]:
         var values = List[AnyValue](capacity=len(self))
         for i in range(len(self)):
             values.append(self.get(i))
@@ -1856,7 +2477,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             self._data[StringColumn].take_or_null(indices, String("")),
         )
 
-    def argsort(
+    def arg_sort(
         self, descending: Bool = False, nulls_last: Bool = True
     ) raises -> List[Int]:
         """Stable sort order (`dataframe.sorting`, keeping input order

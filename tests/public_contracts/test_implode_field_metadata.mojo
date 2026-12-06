@@ -161,12 +161,12 @@ def test_implode_field_metadata_grouped_over_full_and_worker_accumulators() rais
         states.append(Series.full_null("", dtype, 0))
     for at in range(len(bound.expr._nodes)):
         if bound.expr._nodes[at].op == OVER:
-            states[at] = aligned.renamed("")
+            states[at] = aligned.rename("")
     var full = _full[8](
         bound, frame._columns, states, len(bound.expr._nodes) - 1, 4, 1, False
     )
     _owner(full.list_column().child(), owner)
-    assert_true(full.equals(aligned.renamed("")))
+    assert_true(full.equals(aligned.rename("")))
     var pieces = List[Series]()
     for start in [0, 2]:
         var job = _RowsJob[8](
@@ -185,7 +185,7 @@ def test_implode_field_metadata_grouped_over_full_and_worker_accumulators() rais
         pieces.append(part^)
     var combined = Series._from_chunks(pieces)
     _owner(combined.rechunk().list_column().child(), owner)
-    assert_true(combined.equals(aligned.renamed("")))
+    assert_true(combined.equals(aligned.rename("")))
 
 
 def test_implode_field_metadata_seed_does_not_evaluate_inactive_payloads() raises:

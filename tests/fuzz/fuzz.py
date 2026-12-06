@@ -1540,9 +1540,9 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample", "map_frame"]
+                 "transpose", "upsample", "map_frame", "series_route"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2]
+                   2, 1, 2, 2, 3]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1552,6 +1552,27 @@ class PlanGen:
             if p is None:
                 return None
             return ("filter", plan, p), ordered
+        if kind == "series_route":
+            # One Series method on one column. The eager driver mode calls
+            # the Series method; the others run the same expression.
+            cs = g.cols(lambda s: s in ("int32", "int64", "float32", "float64", "string"))
+            if not cs:
+                return None
+            c = r.choice(cs)
+            spec = schema[c]
+            x = ("col", c)
+            if spec == "string":
+                ops = [("str.to_uppercase", x), ("is_null", x)]
+            else:
+                ops = [("is_null", x)]
+                if is_float(spec):
+                    ops += [(o, x) for o in ("sqrt", "floor", "ceil", "abs", "is_nan")]
+                if ordered:
+                    ops += [("cum_sum", x, r.random() < 0.3),
+                            ("shift", x, r.choice([1, -1, 2])),
+                            ("diff", x, r.choice([1, 2]))]
+            e = r.choice(ops)
+            return ("with_columns", plan, ("list", ("alias", e, g.name())), "series"), ordered
         if kind == "with_columns":
             es = [g.row_expr() for _ in range(r.randint(1, 3))]
             es = [e for e in es if e is not None]

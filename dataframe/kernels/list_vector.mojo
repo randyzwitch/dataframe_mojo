@@ -205,7 +205,7 @@ def list_product(
         x = x.cast(inner)
     if y.dtype() != inner:
         y = y.cast(inner)
-    var product = binary[MUL](x, y).renamed("item")
+    var product = binary[MUL](x, y).rename("item")
     return Series(
         "", ListColumn(paired.offsets.copy(), product^, paired.bits.copy())
     )

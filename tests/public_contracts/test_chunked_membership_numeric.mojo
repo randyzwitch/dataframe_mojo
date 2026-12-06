@@ -46,8 +46,8 @@ def _pieces(source: Series) raises -> Series:
 
 def _same(actual: Series, expected: Series) raises:
     assert_frame(
-        DataFrame([actual.renamed("answer")]),
-        DataFrame([expected.renamed("answer")]),
+        DataFrame([actual.rename("answer")]),
+        DataFrame([expected.rename("answer")]),
     )
 
 

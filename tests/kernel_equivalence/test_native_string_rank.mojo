@@ -62,7 +62,7 @@ def test_native_inline_external_string_rank_specialization_and_partition_fallbac
                                 var actual = (
                                     DataFrame(
                                         [
-                                            source.renamed("x"),
+                                            source.rename("x"),
                                             Series("p", Column[Int64](ids^)),
                                         ]
                                     )

@@ -550,7 +550,7 @@ def reduce_indexed_batches(
         var i = positions[r]
         var name = "__indexed_reduction_" + String(i)
         results.append(
-            reducers[r].finish().with_dtype(local.dtypes[i]).renamed(name)
+            reducers[r].finish().with_dtype(local.dtypes[i]).rename(name)
         )
         rewritten._nodes[i] = col(name)._nodes[0].copy()
     var output = subtree(rewritten, len(rewritten._nodes) - 1)

@@ -340,9 +340,7 @@ struct ColumnDataCollection(Movable):
             return
         for c in range(len(self.modes)):
             var mode = self.modes[c]
-            var piece = frame._columns[c].renamed(
-                self.schema._columns[c].name()
-            )
+            var piece = frame._columns[c].rename(self.schema._columns[c].name())
             if self.count == 0:
                 self.modes[c] = _COPY_VALUES
                 self.values[c] = [piece^]
@@ -366,7 +364,7 @@ struct ColumnDataCollection(Movable):
         return (
             self.windows[c]
             .slice(self.starts[c], self.count)
-            .renamed(self.schema._columns[c].name())
+            .rename(self.schema._columns[c].name())
         )
 
     def _constant_piece(
@@ -402,7 +400,7 @@ struct ColumnDataCollection(Movable):
         return (
             self.windows[c]
             ._constant_resized(self.count)
-            .renamed(self.schema._columns[c].name())
+            .rename(self.schema._columns[c].name())
         )
 
     def _raw_column(self, c: Int) raises -> Series:

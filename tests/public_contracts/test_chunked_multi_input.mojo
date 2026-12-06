@@ -69,7 +69,7 @@ def _numeric_choice[D: DType](offset: Int = 13) raises:
     assert_equal(left._chunked.value()[].cache[].state.load(), Int64(0))
     assert_equal(right._chunked.value()[].cache[].state.load(), Int64(0))
     assert_frame(
-        DataFrame([actual.renamed("x")]),
+        DataFrame([actual.rename("x")]),
         DataFrame([Series("x", Column[Scalar[D]](want^, valid))]),
     )
 
@@ -104,7 +104,7 @@ def _owned_choice() raises -> Series:
 def test_numeric_choice_broadcasts_whole_operands_and_owns_output() raises:
     var actual = _owned_choice()
     assert_frame(
-        DataFrame([actual.renamed("x")]),
+        DataFrame([actual.rename("x")]),
         DataFrame(
             [
                 Series(
@@ -192,7 +192,7 @@ def test_horizontal_numeric_windows_preserve_global_bitmap_neighbors() raises:
                     want.append(value)
                     valid.append(present)
                 assert_frame(
-                    DataFrame([actual.renamed("x")]),
+                    DataFrame([actual.rename("x")]),
                     DataFrame([Series("x", Column[Float64](want^, valid))]),
                 )
     assert_equal(left._chunked.value()[].cache[].state.load(), Int64(0))
@@ -251,17 +251,17 @@ def _binary_numeric_width[D: DType](offset: Int = 13) raises:
                 for value in floating:
                     singles.append(value.cast[DType.float32]())
                 assert_frame(
-                    DataFrame([actual.renamed("x")]),
+                    DataFrame([actual.rename("x")]),
                     DataFrame([Series("x", Column[Float32](singles^, valid))]),
                 )
             else:
                 assert_frame(
-                    DataFrame([actual.renamed("x")]),
+                    DataFrame([actual.rename("x")]),
                     DataFrame([Series("x", Column[Float64](floating^, valid))]),
                 )
         else:
             assert_frame(
-                DataFrame([actual.renamed("x")]),
+                DataFrame([actual.rename("x")]),
                 DataFrame([Series("x", Column[Scalar[D]](want^, valid))]),
             )
     comptime predicates = (GT, LT, GE, LE, EQ, NE)
@@ -292,7 +292,7 @@ def _binary_numeric_width[D: DType](offset: Int = 13) raises:
                 present = present and observed[row]
             valid.append(present)
         assert_frame(
-            DataFrame([actual.renamed("x")]),
+            DataFrame([actual.rename("x")]),
             DataFrame([Series("x", BoolColumn(want, valid))]),
         )
     assert_equal(left._chunked.value()[].cache[].state.load(), Int64(0))
@@ -359,24 +359,24 @@ def test_chunked_binary_zero_divisors_powers_and_one_row_physical_chunks() raise
     var remainder = binary[MOD](left, right)
     var valid: List[Bool] = [True, False, True, False, True]
     assert_frame(
-        DataFrame([quotient.renamed("x")]),
+        DataFrame([quotient.rename("x")]),
         DataFrame([Series("x", Column[Int64]([5, 0, 3, 0, 6], valid))]),
     )
     assert_frame(
-        DataFrame([remainder.renamed("x")]),
+        DataFrame([remainder.rename("x")]),
         DataFrame([Series("x", Column[Int64]([0, 0, 2, 0, 0], valid))]),
     )
     var base = _pieces(Series("x", Column[Int64]([2, -3, 4, 5])), [1, 0, 3])
     var exponent = _pieces(Series("x", Column[Int64]([3, 2, 0, 1])), [2, 2])
     assert_frame(
-        DataFrame([binary[POW](base, exponent).renamed("x")]),
+        DataFrame([binary[POW](base, exponent).rename("x")]),
         DataFrame([Series("x", Column[Int64]([8, 9, 1, 5]))]),
     )
     var poison = _pieces(Series("x", Column[Int64]([3, Int64.min, 5])), [1, 2])
     var minus_one = Series("x", Column[Int64]([-1]))
     var safe = binary[FLOORDIV](poison, minus_one, [True, False, True])
     assert_frame(
-        DataFrame([safe.renamed("x")]),
+        DataFrame([safe.rename("x")]),
         DataFrame(
             [Series("x", Column[Int64]([-3, 0, -5], [True, False, True]))]
         ),
@@ -414,14 +414,14 @@ def _dense_numeric_windows[D: DType]() raises:
                     )
                 )
             assert_frame(
-                DataFrame([binary[op](a, b).renamed("x")]),
+                DataFrame([binary[op](a, b).rename("x")]),
                 DataFrame([Series("x", Column[Scalar[D]](want^))]),
             )
     var comparisons = List[Bool]()
     for row in range(41):
         comparisons.append(3 + (row + 13) % 5 > 2 + (row + 13) % 3)
     assert_frame(
-        DataFrame([binary[GT](a, b).renamed("x")]),
+        DataFrame([binary[GT](a, b).rename("x")]),
         DataFrame([Series("x", BoolColumn(comparisons))]),
     )
     for chunk_a in [False, True]:
@@ -448,7 +448,7 @@ def _dense_numeric_windows[D: DType]() raises:
                         Scalar[D](min(x, y) if kind == H_MIN else max(x, y))
                     )
                 assert_frame(
-                    DataFrame([actual.renamed("x")]),
+                    DataFrame([actual.rename("x")]),
                     DataFrame([Series("x", Column[Scalar[D]](want^))]),
                 )
     assert_equal(a._chunked.value()[].cache[].state.load(), Int64(0))
@@ -509,11 +509,11 @@ def _mixed_bitmap_inputs[D: DType]() raises:
         picked.append(Scalar[D](x if take else y))
         pick_valid.append(av if take else bv)
     assert_frame(
-        DataFrame([binary[ADD](a, b).renamed("x")]),
+        DataFrame([binary[ADD](a, b).rename("x")]),
         DataFrame([Series("x", Column[Scalar[D]](sum_values^, sum_valid))]),
     )
     assert_frame(
-        DataFrame([choose(selected, a, b).renamed("x")]),
+        DataFrame([choose(selected, a, b).rename("x")]),
         DataFrame([Series("x", Column[Scalar[D]](picked^, pick_valid))]),
     )
     var null = Series("x", Column[Scalar[D]]([Scalar[D](99)], [False]))
@@ -565,8 +565,8 @@ def _floating_multi_edges[D: DType]() raises:
     comptime for k in range(len(ops)):
         comptime op = ops[k]
         assert_frame(
-            DataFrame([binary[op](a, b).renamed("x")]),
-            DataFrame([binary[op](flat_a, flat_b).renamed("x")]),
+            DataFrame([binary[op](a, b).rename("x")]),
+            DataFrame([binary[op](flat_a, flat_b).rename("x")]),
         )
     var neq = List[Bool]()
     for row in range(33):
@@ -574,7 +574,7 @@ def _floating_multi_edges[D: DType]() raises:
         # NaN equals NaN (slot 0) and -0.0 equals 0.0 (slots 3 and 4).
         neq.append(slot != 0 and slot != 3 and slot != 4)
     assert_frame(
-        DataFrame([binary[NE](a, b).renamed("x")]),
+        DataFrame([binary[NE](a, b).rename("x")]),
         DataFrame([Series("x", BoolColumn(neq))]),
     )
     var selected = List[Bool]()
@@ -584,7 +584,7 @@ def _floating_multi_edges[D: DType]() raises:
         selected.append(take)
         picked.append(xs[(row + 1) % 8] if take else ys[(row + 1) % 8])
     assert_frame(
-        DataFrame([choose(selected, a, b).renamed("x")]),
+        DataFrame([choose(selected, a, b).rename("x")]),
         DataFrame([Series("x", Column[Scalar[D]](picked^))]),
     )
     var mins: List[Scalar[D]] = [nan, 0.5, -inf, -0.0, 0.0, -2, 0, 1]
@@ -606,7 +606,7 @@ def _floating_multi_edges[D: DType]() raises:
             List[Bool](),
         )
         assert_frame(
-            DataFrame([actual.renamed("x")]),
+            DataFrame([actual.rename("x")]),
             DataFrame([Series("x", Column[Scalar[D]](want^))]),
         )
     assert_equal(a._chunked.value()[].cache[].state.load(), Int64(0))

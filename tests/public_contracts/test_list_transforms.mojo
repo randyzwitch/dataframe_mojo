@@ -119,7 +119,7 @@ def check(frame: DataFrame, expr: Expr, expected: Series) raises:
         var lazy = (
             source.lazy().select_exprs([expr.alias("r")]).collect().column("r")
         )
-        var want = expected.renamed("r")
+        var want = expected.rename("r")
         assert_true(eager.equals(want))
         assert_true(lazy.equals(want))
         # Small batches evaluate windows onto the shared child.
