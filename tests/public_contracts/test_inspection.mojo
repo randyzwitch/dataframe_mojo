@@ -116,7 +116,7 @@ def test_selectors_expand_names_in_schema_order_and_validate_empty_frames() rais
                     expected.project([model.names[position]]),
                 )
             var renamed = input.select(
-                col(["s", "i"]).name_prefix("pre_").name_suffix("_post")
+                col(["s", "i"]).name().prefix("pre_").name().suffix("_post")
             )
             assert_equal(renamed.columns(), ["pre_s_post", "pre_i_post"])
             assert_equal(renamed.height(), input.height())

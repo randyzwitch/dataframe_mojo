@@ -4,7 +4,8 @@ Usage:
     python3 scripts/api_docs.py API_JSON OUTPUT_MD
     python3 scripts/api_docs.py API_JSON --check
 
-The public API is exactly the names imported in dataframe/__init__.mojo. The
+The public API is exactly the names imported in dataframe/__init__.mojo, plus
+the modules users import whole (MODULES, such as `selectors`). The
 check fails when an exported struct or function has no docstring summary, and
 reports (without failing) the share of public methods that have one.
 """
@@ -24,6 +25,17 @@ def exported_names() -> list[str]:
             if name:
                 names.append(name)
     return names
+
+
+# Modules imported whole: `from dataframe import selectors as cs`.
+MODULES = ["selectors"]
+
+
+def module_functions(decl: dict, name: str) -> list[dict]:
+    for module in decl["modules"]:
+        if module["name"] == name:
+            return [f for f in module["functions"] if not f["name"].startswith("_")]
+    return []
 
 
 def index(decl: dict, found: dict[str, tuple[str, dict]] | None = None) -> dict[str, tuple[str, dict]]:
@@ -90,6 +102,14 @@ def render(decl: dict, names: list[str], table: dict) -> str:
             continue
         for method in public_methods(item):
             for overload in overloads(method):
+                lines.append(f"- `{overload['signature']}`")
+                if overload.get("summary"):
+                    lines.append(f"  {overload['summary']}")
+        lines.append("")
+    for module in MODULES:
+        lines += [f"## `{module}` module", ""]
+        for function in sorted(module_functions(decl, module), key=lambda f: f["name"].lower()):
+            for overload in overloads(function):
                 lines.append(f"- `{overload['signature']}`")
                 if overload.get("summary"):
                     lines.append(f"  {overload['summary']}")

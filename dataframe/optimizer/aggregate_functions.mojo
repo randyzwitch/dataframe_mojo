@@ -28,7 +28,7 @@ from dataframe.planning.context import QueryContext
 from dataframe.planning.graph import plan_forget_schema, plan_reorder
 from dataframe.planning.model import AGG
 from dataframe.planning.node_builders import _with_columns_node
-from dataframe.selectors import expand_all
+from dataframe.selector_expansion import expand_all
 from dataframe.trace import trace_path
 from dataframe.udf import UDF_SCHEMA_ONLY
 from std.collections import Dict, Optional

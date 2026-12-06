@@ -15,7 +15,7 @@ def test_opaque_names_survive_selectors_windows_struct_fields_and_group_keys() r
                 Series("value", Column[Int64]([5, 7, 11, 13, 17, 19])),
             ]
         )
-        var picked = frame.select(col([second, name]).name_prefix("p\x1f"))
+        var picked = frame.select(col([second, name]).name().prefix("p\x1f"))
         assert_equal(
             picked.columns(), [String("p\x1f") + second, String("p\x1f") + name]
         )
