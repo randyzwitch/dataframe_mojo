@@ -36,6 +36,9 @@ from dataframe.expr import (
     BITWISE_AND,
     BITWISE_OR,
     BITWISE_XOR,
+    NAN_MAX,
+    NAN_MIN,
+    ENTROPY,
     QUANTILE,
     ROW_LEN,
     SELECTOR,
@@ -333,6 +336,9 @@ def _stream_reductions(
                     BITWISE_AND,
                     BITWISE_OR,
                     BITWISE_XOR,
+                    NAN_MAX,
+                    NAN_MIN,
+                    ENTROPY,
                 ]:
                     return False
                 if filtered and reduction_filter(expression, i):

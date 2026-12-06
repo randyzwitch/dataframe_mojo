@@ -1144,6 +1144,16 @@ A flat, topologically ordered tree; composition never evaluates data.
   OR of the valid values, as `bitwise_and`.
 - `def bitwise_xor(self) -> Self`
   XOR of the valid values, as `bitwise_and`.
+- `def hash(self, seed: Int = Int(0)) -> Self`
+  A UInt64 hash of each value, never null.
+- `def is_close(self, other: Self, *, abs_tol: Float64 = 0, rel_tol: Float64 = 1.0000000000000001E-9, nans_equal: Bool = False) -> Self`
+  Whether two numbers are equal within a tolerance: `|a - b| <= max(rel_tol * max(|a|, |b|), abs_tol)`, read as Float64. Equal infinities are close; NaN is close only to NaN and only with `nans_equal`. Null where either side is null. Binding raises for a negative `abs_tol` or a `rel_tol` outside [0, 1).
+- `def nan_max(self) -> Self`
+  Largest non-null value, or NaN if any value is NaN (`max` skips NaN). For non-float input it is `max`.
+- `def nan_min(self) -> Self`
+  Smallest non-null value, or NaN if any value is NaN; see `nan_max`.
+- `def entropy(self, base: Float64 = 2.7182818284590451, normalize: Bool = True) -> Self`
+  Entropy `-sum(p * log(p)) / log(base)` of the non-null values read as a distribution, as Float64 (Float32 stays Float32).
 - `def and_(self, other: Self) -> Self`
 - `def or_(self, other: Self) -> Self`
 - `def xor(self, other: Self) -> Self`
