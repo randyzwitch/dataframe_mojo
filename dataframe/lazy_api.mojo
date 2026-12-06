@@ -381,6 +381,11 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self._layout = None
         self._plan = _new_context(nodes^, frames^, schemas^)
 
+    def __init__(out self, *, var _context: QueryContext):
+        # Internal rewrapping already has its execution callbacks and state.
+        self._layout = None
+        self._plan = _context^
+
     def _resident_layout(
         self, physical: Bool
     ) -> Optional[ArcPointer[_ResidentLayout]]:
@@ -4302,12 +4307,7 @@ def _from_context(
     layout: Optional[ArcPointer[_ResidentLayout]] = None,
 ) -> LazyFrame:
     """Move internal plan state into the public facade without copying buffers."""
-    # Initialize through the existing constructor, then transfer the context
-    # whole. Empty lists need no source storage or intermediate plan copies.
-    var result = LazyFrame(
-        List[PlanNode](), List[DataFrame](), List[Optional[CsvSchema]]()
-    )
-    result._plan = context^
+    var result = LazyFrame(_context=context^)
     if layout and layout.value()[].accepts_input(result._plan._frames):
         result._layout = ArcPointer(
             _BoundResidentLayout(
