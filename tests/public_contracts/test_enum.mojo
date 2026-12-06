@@ -658,3 +658,47 @@ def test_enum_file_round_trips() raises:
     write_parquet(frame, path)
     var back = scan_parquet(path).collect()
     assert_equal(_values(back, "s"), "M XL - S L M")
+
+
+def test_implode_keeps_the_enum() raises:
+    # Polars 2.1 gives every answer here: an imploded enum or categorical
+    # column is a list of it, grouped or not, and explodes back to it.
+    var e = _sizes()
+    var f = _ordered()
+    var lists = DataType.list(e)
+    for lazy in [False, True]:
+        var whole = _run(f, [col("s").implode()], lazy)
+        assert_true(whole.column("s").dtype() == lists)
+        var back = whole.explode("s")
+        assert_true(back.column("s").dtype() == e)
+        assert_equal(_values(back, "s"), "M XL - S L M")
+        var grouped = (
+            f.lazy()
+            .group_by("g", maintain_order=True)
+            .agg([col("s").implode(), col("text").implode()])
+            .collect() if lazy else f.group_by("g", maintain_order=True)
+            .agg([col("s").implode(), col("text").implode()])
+        )
+        assert_true(grouped.column("s").dtype() == lists)
+        assert_equal(_values(grouped.explode("s"), "s"), "M XL - S L M")
+        # The same column read as its labels elsewhere in the query.
+        var both = _run(
+            f,
+            [
+                col("s").implode(),
+                col("s").str().len_chars().sum().alias("n"),
+            ],
+            lazy,
+        )
+        assert_true(both.column("s").dtype() == lists)
+        assert_equal(_values(both, "n"), "6")
+        var empty = _run(f.filter(col("v") > 10), [col("s").implode()], lazy)
+        assert_true(empty.column("s").dtype() == lists)
+    var cat = f.with_columns([col("text").cast(DataType.CATEGORICAL)])
+    var grouped = cat.group_by("g", maintain_order=True).agg(
+        [col("text").implode()]
+    )
+    assert_true(
+        grouped.column("text").dtype() == DataType.list(DataType.CATEGORICAL)
+    )
+    assert_equal(_values(grouped.explode("text"), "text"), "L S M S S S")
