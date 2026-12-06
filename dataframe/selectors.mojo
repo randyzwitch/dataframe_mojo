@@ -157,3 +157,144 @@ def matches(pattern: String) -> Expr:
     """Columns whose names the regular expression `pattern` matches. It
     searches anywhere in the name; anchor it with ^ and $."""
     return selector_set(join_names(["regex", pattern]))
+
+
+# Beyond Narwhals, under Polars' names.
+
+
+def integer() -> Expr:
+    """Signed and unsigned integer columns."""
+    return _kind("integer")
+
+
+def signed_integer() -> Expr:
+    """Signed integer columns."""
+    return _kind("signed_integer")
+
+
+def unsigned_integer() -> Expr:
+    """Unsigned integer columns."""
+    return _kind("unsigned_integer")
+
+
+def float() -> Expr:
+    """Float columns."""
+    return _kind("float")
+
+
+def decimal() -> Expr:
+    """Decimal columns of any precision and scale."""
+    return _kind("decimal")
+
+
+def temporal() -> Expr:
+    """Date, datetime, duration and time columns."""
+    return _kind("temporal")
+
+
+def date() -> Expr:
+    """Date columns."""
+    return _kind("date")
+
+
+def time() -> Expr:
+    """Time-of-day columns."""
+    return _kind("time")
+
+
+def duration(time_unit: Optional[String] = None) -> Expr:
+    """Duration columns in `time_unit` ("ns", "us" or "ms"; any when
+    None)."""
+    return selector_set(_with_count("duration", _units(time_unit)))
+
+
+def duration(time_unit: List[String]) -> Expr:
+    """Duration columns in any of the listed time units."""
+    return selector_set(_with_count("duration", time_unit))
+
+
+def nested() -> Expr:
+    """List, array and struct columns."""
+    return _kind("nested")
+
+
+def binary() -> Expr:
+    """Binary columns."""
+    return _kind("binary")
+
+
+def starts_with(prefixes: List[String]) -> Expr:
+    """Columns whose names start with any of the prefixes."""
+    return selector_set(_with_count("starts_with", prefixes))
+
+
+def starts_with(*prefixes: String) -> Expr:
+    """`starts_with` with the prefixes as separate arguments."""
+    var listed = List[String](capacity=len(prefixes))
+    for prefix in prefixes:
+        listed.append(prefix)
+    return starts_with(listed)
+
+
+def ends_with(suffixes: List[String]) -> Expr:
+    """Columns whose names end with any of the suffixes."""
+    return selector_set(_with_count("ends_with", suffixes))
+
+
+def ends_with(*suffixes: String) -> Expr:
+    """`ends_with` with the suffixes as separate arguments."""
+    var listed = List[String](capacity=len(suffixes))
+    for suffix in suffixes:
+        listed.append(suffix)
+    return ends_with(listed)
+
+
+def contains(substrings: List[String]) -> Expr:
+    """Columns whose names contain any of the substrings (plain text; see
+    `matches` for a regex)."""
+    return selector_set(_with_count("contains", substrings))
+
+
+def contains(*substrings: String) -> Expr:
+    """`contains` with the substrings as separate arguments."""
+    var listed = List[String](capacity=len(substrings))
+    for substring in substrings:
+        listed.append(substring)
+    return contains(listed)
+
+
+def by_name(names: List[String], *, require_all: Bool = True) -> Expr:
+    """The named columns, in the order listed. A name the schema lacks
+    raises, or with `require_all=False` is skipped. Inside a set
+    operation, the result is in schema order like every other."""
+    var items: List[String] = ["names", "1" if require_all else "0"]
+    items.append(String(len(names)))
+    items.extend(names.copy())
+    return selector_set(join_names(items))
+
+
+def by_name(*names: String, require_all: Bool = True) -> Expr:
+    """`by_name` with the names as separate arguments."""
+    var listed = List[String](capacity=len(names))
+    for name in names:
+        listed.append(name)
+    return by_name(listed, require_all=require_all)
+
+
+def by_index(indices: List[Int], *, require_all: Bool = True) -> Expr:
+    """The columns at the listed positions, in the order listed; negative
+    positions count from the end. A position out of range raises, or with
+    `require_all=False` is skipped."""
+    var items: List[String] = ["index", "1" if require_all else "0"]
+    items.append(String(len(indices)))
+    for index in indices:
+        items.append(String(index))
+    return selector_set(join_names(items))
+
+
+def by_index(*indices: Int, require_all: Bool = True) -> Expr:
+    """`by_index` with the positions as separate arguments."""
+    var listed = List[Int](capacity=len(indices))
+    for index in indices:
+        listed.append(index)
+    return by_index(listed, require_all=require_all)
