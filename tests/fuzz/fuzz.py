@@ -624,6 +624,15 @@ def to_pl_expr(e, types):
             # Our string functions read a categorical's labels.
             a = a.cast(pl.String)
         return unary[op](a)
+    if op == "approx_quantile_within":
+        # Each engine's own sketch, checked against its exact quantiles
+        # either side of q (APPROX_SLACK, a rank fraction, covers the
+        # sketch's bound); both answers must be true (or null when empty).
+        a, q = E(1), e[2]
+        approx = a.approx_quantile(q)
+        return (approx >= a.quantile(max(q - APPROX_SLACK, 0.0), "lower")) & (
+            approx <= a.quantile(min(q + APPROX_SLACK, 1.0), "higher")
+        )
     if op == "entropy":
         # Of absolute values in both engines (a negative value is NaN
         # here, while Polars' normalized entropy of all-negative values is
@@ -943,6 +952,8 @@ def expr_type(e, types):
         return "float32" if expr_type(e[1], types) == "float32" else "float64"
     if op == "hash_distinct":
         return "int64"
+    if op == "approx_quantile_within":
+        return "bool"
     if op in ("shl", "shr", "bitwise_and", "bitwise_or", "bitwise_xor"):
         return expr_type(e[1], types)
     return None
@@ -954,10 +965,15 @@ def expr_type(e, types):
 FOCUS = os.environ.get("FUZZ_FOCUS", "").split(",")
 
 # Reductions a time window computes by gathering each window's rows.
-GATHERED_WINDOW_AGGS = ("entropy",)
+GATHERED_WINDOW_AGGS = ("entropy", "approx_quantile_within")
+
+# How far, as a rank fraction, approx_quantile may land from q: its
+# documented bound is pi * sqrt(q(1 - q)) / 100, at most 0.016.
+APPROX_SLACK = 0.05
 
 # Reductions the "values" focus picks.
-VALUE_REDUCTIONS = ("nan_max", "nan_min", "entropy", "hash_distinct")
+VALUE_REDUCTIONS = ("nan_max", "nan_min", "entropy", "hash_distinct",
+                    "approx_quantile_within")
 
 # Integer bit counts (UInt32 results).
 BIT_COUNTS = (
@@ -1505,6 +1521,8 @@ class Gen:
             fns += ["entropy"]
         if t in INTS or t == "string":
             fns += ["hash_distinct"]
+        if t in INTS:
+            fns += ["approx_quantile_within"]
         if "values" in FOCUS:
             picked = [f for f in fns if f in VALUE_REDUCTIONS]
             fns = picked or fns
@@ -1527,6 +1545,8 @@ class Gen:
             e = (f, base, r.choice([2.0, 2.718281828459045, 10.0]), True)
         elif f == "hash_distinct":
             e = (f, base, r.choice([0, 1, 42]))
+        elif f == "approx_quantile_within":
+            e = (f, base, r.choice([0.0, 0.1, 0.5, 0.9, 1.0]))
         elif f == "len_rows":
             e = ("len",)
         else:
@@ -2885,7 +2905,8 @@ def is_scalar_agg(e):
                     "n_unique", "first", "last", "std", "var", "elen", "any",
                     "all", "arg_min", "arg_max", "len", "quantile",
                     "bitwise_and", "bitwise_or", "bitwise_xor", "nan_max",
-                    "nan_min", "entropy", "hash_distinct")
+                    "nan_min", "entropy", "hash_distinct",
+                    "approx_quantile_within")
 
 
 def order_safe(case):
