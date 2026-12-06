@@ -2256,6 +2256,15 @@ def _bind(
                 if node.op == COV and node.integer < 0:
                     raise Error("ddof must be nonnegative")
                 dtype = DataType.FLOAT64
+            elif (
+                node.op == IMPLODE
+                and nodes[node.left].op == COL
+                and sources[node.left] >= 0
+                and columns[sources[node.left]].dtype().is_categorical()
+            ):
+                # Imploding a bare column keeps its type, as the bare column
+                # does, so the lists hold the categorical, not its strings.
+                dtype = DataType.list(columns[sources[node.left]].dtype())
             else:
                 dtype = _reduction_dtype(node, types[node.left])
             shape = AGGREGATE
