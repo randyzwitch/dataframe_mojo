@@ -186,6 +186,7 @@ from dataframe.planning.context import (
     RetainedReduction,
     _ReadyIndex,
 )
+from dataframe.selector_expansion import selected_names
 from dataframe.planning.explain import (
     plan_describe,
     plan_label,
@@ -808,6 +809,11 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     def drop(self, names: List[String]) -> Self:
         return self._push(_drop_node(columns=names))
 
+    def drop(self, columns: Expr) raises -> Self:
+        """Remove the columns a selector (or `col`) names, resolved against
+        this plan's schema while the plan is built."""
+        return self.drop(selected_names(columns, self._input_schema()._columns))
+
     def rename(
         self, mapping: Dict[String, String], *, strict: Bool = True
     ) raises -> Self:
@@ -855,6 +861,16 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         for name in self._input_schema().columns():
             mapping[name] = function(name)
         return self.rename(mapping)
+
+    def cast(
+        self, columns: Expr, dtype: String, *, strict: Bool = True
+    ) raises -> Self:
+        """Cast the columns a selector (or `col`) names to `dtype`, resolved
+        against this plan's schema while the plan is built."""
+        var dtypes = Dict[String, String]()
+        for name in selected_names(columns, self._input_schema()._columns):
+            dtypes[name] = dtype
+        return self.cast(dtypes, strict=strict)
 
     def cast(
         self, dtypes: Dict[String, String], *, strict: Bool = True
@@ -1081,6 +1097,24 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def unpivot(
         self,
+        on: Expr,
+        index: List[String] = List[String](),
+        *,
+        variable_name: String = "variable",
+        value_name: String = "value",
+    ) raises -> Self:
+        """Unpivot the columns a selector (or `col`) names, resolved against
+        this plan's schema while the plan is built; it must match at least
+        one column."""
+        var names = selected_names(on, self._input_schema()._columns)
+        if len(names) == 0:
+            raise Error("unpivot: the `on` selector matched no columns")
+        return self.unpivot(
+            names, index, variable_name=variable_name, value_name=value_name
+        )
+
+    def unpivot(
+        self,
         on: List[String] = List[String](),
         index: List[String] = List[String](),
         *,
@@ -1105,6 +1139,19 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         the methods below that choose columns by type or take every
         column, by expanding selectors against the input schema."""
         return self._execute(len(self._plan._nodes) - 1, True).clear()
+
+    def fill_null(self, value: Expr, subset: Expr) raises -> Self:
+        """Fill nulls in the columns a selector (or `col`) names, resolved
+        against this plan's schema while the plan is built. A selector
+        matching nothing changes nothing."""
+        var names = selected_names(subset, self._input_schema()._columns)
+        if len(names) == 0:
+            return self.copy()
+        return self.fill_null(value, names)
+
+    def fill_null(self, value: String, subset: Expr) raises -> Self:
+        """Fill nulls in the selected string columns with a string."""
+        return self.fill_null(lit(value), subset)
 
     def fill_null(
         self, value: String, subset: List[String] = List[String]()
