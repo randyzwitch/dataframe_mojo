@@ -655,6 +655,8 @@ comptime NAN_MIN = 395
 # Entropy of the values read as a distribution: the base in `floating`,
 # normalize in `integer`.
 comptime ENTROPY = 396
+# A quantile read from a t-digest sketch; the quantile in `floating`.
+comptime APPROX_QUANTILE = 397
 
 
 def is_value_reduction(op: Int) -> Bool:
@@ -820,6 +822,7 @@ def is_reduction(op: Int) -> Bool:
         or op == APPROX_N_UNIQUE
         or is_bitwise_reduction(op)
         or is_value_reduction(op)
+        or op == APPROX_QUANTILE
         or op == EXPR_GET
         or op == EXPR_MAX_BY
         or op == EXPR_MIN_BY
@@ -1619,6 +1622,22 @@ struct Expr(Copyable):
                 text=_float_bits(rel_tol),
             )
         )
+        return Self(nodes^, self._name)
+
+    def approx_quantile(self, quantile: Float64) -> Self:
+        """An approximate quantile from a fixed-size, mergeable sketch (a
+        t-digest of compression 100), in the input's type: integers are
+        rounded to the nearest, as are decimals at their scale.
+
+        Its rank is within `pi * sqrt(q * (1 - q)) / 100` of the count from
+        `quantile` (at most 1.6% of the values at the median, less toward
+        the ends); small groups are read almost exactly. Nulls and NaN are
+        skipped; null when nothing is left. A group's sketch keeps at most
+        about 200 centroids and 800 buffered values whatever its size, and
+        sketches merge across workers, so unlike `quantile` it does not
+        hold every value."""
+        var nodes = self._nodes.copy()
+        nodes.append(_node(APPROX_QUANTILE, len(nodes) - 1, floating=quantile))
         return Self(nodes^, self._name)
 
     def nan_max(self) -> Self:

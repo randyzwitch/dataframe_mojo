@@ -1148,6 +1148,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   A UInt64 hash of each value, never null.
 - `def is_close(self, other: Self, *, abs_tol: Float64 = 0, rel_tol: Float64 = 1.0000000000000001E-9, nans_equal: Bool = False) -> Self`
   Whether two numbers are equal within a tolerance: `|a - b| <= max(rel_tol * max(|a|, |b|), abs_tol)`, read as Float64. Equal infinities are close; NaN is close only to NaN and only with `nans_equal`. Null where either side is null. Binding raises for a negative `abs_tol` or a `rel_tol` outside [0, 1).
+- `def approx_quantile(self, quantile: Float64) -> Self`
+  An approximate quantile from a fixed-size, mergeable sketch (a t-digest of compression 100), in the input's type: integers are rounded to the nearest, as are decimals at their scale.
 - `def nan_max(self) -> Self`
   Largest non-null value, or NaN if any value is NaN (`max` skips NaN). For non-float input it is `max`.
 - `def nan_min(self) -> Self`

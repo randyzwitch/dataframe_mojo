@@ -979,6 +979,7 @@ columns outside grouping.
 | `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | integer (up to 64 bits) or Bool | same | null | yes (one word of bits) |
 | `nan_max()`, `nan_min()` | numeric | same | null | yes (extreme + NaN flag) |
 | `entropy(base=e, normalize=True)` | numeric | Float64 (Float32 stays Float32) | 0.0 | yes (sum and sum of `x log x`) |
+| `approx_quantile(q)` | numeric | same (integers and decimals rounded) | null | yes (t-digest of compression 100) |
 | `arg_min()`, `arg_max()` | any | UInt32 | null | needs partition order |
 | `mode()` | any | list of the input type | empty | yes (value counts) |
 | `value_counts(sort=False, name="count", normalize=False)` | any | list of struct {input, UInt32 or Float64} | empty | yes (value counts) |
@@ -991,6 +992,15 @@ value is NaN (#816). `nan_max` and `nan_min` are NaN when any valid
 value is NaN, as NumPy's `max` is; for integers they are `max` and `min`.
 `sort`, `rank` and `top_k` still put NaN above
 every number. Ties keep the first value.
+`approx_quantile(q)` reads a t-digest sketch: centroids (a mean and a
+weight each) that are small near either end of the distribution and larger
+in the middle. A centroid around rank fraction q holds at most
+`pi * sqrt(q * (1 - q)) / 100` of the values, which bounds the rank error:
+at most 1.6% of the count at the median, less toward the ends, and groups
+of up to a few hundred values are read almost exactly. Nulls and NaN are
+skipped. The state is fixed in size (about 200 centroids plus a buffer of
+800 values) and merges across workers, so a streaming aggregation stays
+streaming, where `median` and `quantile` keep every value.
 `entropy` is `-sum(p * log(p)) / log(base)` over the valid values, divided
 by their sum first when `normalize` is set. A zero value adds nothing (the
 limit of `p log p`; Polars gives NaN there), a negative value makes the
