@@ -177,6 +177,7 @@ def test_sort_projection_consumes_prefetch_and_keeps_outer_slice_offset() raises
     assert_equal(len(query._plan._prefetched.value()[]), 0)
 
     for streaming in [False, True]:
+        var context = String("streaming=true" if streaming else "streaming=false")
         var sliced = (
             _projection(frame).slice(2, 2)._with_handoff(HANDOFF_FORCED)
         )
@@ -194,6 +195,12 @@ def test_sort_projection_consumes_prefetch_and_keeps_outer_slice_offset() raises
                 DataFrame([Series("ranked_ticket", Column[Int64]([20, 30]))])
             )
         )
-        assert_equal(scans[], 1)
-        assert_equal(report[].find(1).value().executions, 1)
-        assert_equal(report[].find(1).value().executor, "accel")
+        assert_equal(scans[], 1, context)
+        var record = report[].find(1).value().copy()
+        assert_equal(record.executions, 1, context)
+        assert_equal(record.executor, "accel", context)
+        assert_equal(record.input_rows, 5, context)
+        assert_equal(record.output_rows, 4, context)
+        var observed = record.device.value().copy()
+        assert_equal(observed[].launches.load(), Int64(1), context)
+        assert_equal(observed[].completed_launches.load(), Int64(1), context)

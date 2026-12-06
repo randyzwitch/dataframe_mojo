@@ -2640,6 +2640,14 @@ def _probe_start(
         plan._schemas.append(Optional[CsvSchema]())
         plan._computed_slots.append(len(plan._frames) - 1)
         plan._nodes[first] = _frame_scan_node(slot=len(plan._frames) - 1)
+        # The restarted pipeline reads a materialized result at the same
+        # logical node index. Keep the execution already recorded for it.
+        if self._report:
+            var recorded = self._report.value()[].find(
+                first + self._report_node_base
+            )
+            if recorded and recorded.value().executions > 0:
+                plan._reported_materializations.append(first)
         return _probe_restart(plan^, index, batch_size, sink, head^, build)
     while cursor >= 0:
         ref node = self._nodes[cursor]
