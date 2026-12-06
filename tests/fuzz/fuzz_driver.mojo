@@ -397,6 +397,26 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).bitwise_or()
     if op == "bitwise_xor":
         return ea(t, i, 1).bitwise_xor()
+    if op == "nan_max":
+        return ea(t, i, 1).nan_max()
+    if op == "nan_min":
+        return ea(t, i, 1).nan_min()
+    if op == "entropy":
+        # Of absolute values, as the oracle (see fuzz.py).
+        return (
+            ea(t, i, 1)
+            .abs()
+            .entropy(t.nodes[t.kid(i, 2)].fval, t.flag(t.kid(i, 3)))
+        )
+    if op == "hash_distinct":
+        return ea(t, i, 1).hash(t.int(t.kid(i, 2))).n_unique()
+    if op == "is_close":
+        return ea(t, i, 1).is_close(
+            ea(t, i, 2),
+            abs_tol=t.nodes[t.kid(i, 3)].fval,
+            rel_tol=t.nodes[t.kid(i, 4)].fval,
+            nans_equal=t.flag(t.kid(i, 5)),
+        )
     # Reductions.
     if op == "sum":
         return ea(t, i, 1).sum()

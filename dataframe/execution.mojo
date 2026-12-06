@@ -161,7 +161,9 @@ from .expr import (
 )
 from dataframe.kernels.horizontal import horizontal
 from dataframe.kernels.bitwise import bitwise_binary, bitwise_unary
-from .expr import is_bitwise
+from .expr import is_bitwise, HASH, IS_CLOSE, _bits_float
+from dataframe.kernels.value_hash import hash_values
+from dataframe.kernels.closeness import is_close
 from dataframe.text.kernels import string_op, concat_strings
 from dataframe.text.functions import text_function
 from dataframe.kernels.binary import integer_is_in
@@ -800,6 +802,26 @@ def _eval[
             node, left, bound.dtypes[node.left], bound._regex(index)
         )
         return decode(value) if value.dtype().is_categorical() else value^
+    if node.op == HASH:
+        return hash_values(left, UInt64(node.integer))
+    if node.op == IS_CLOSE:
+        var other = _eval[width](
+            bound,
+            columns,
+            aggregates,
+            node.right,
+            offset,
+            length,
+            grouped,
+            mask,
+        )
+        return is_close(
+            _logical(left, bound.dtypes[node.left]),
+            _logical(other, bound.dtypes[node.right]),
+            node.floating,
+            _bits_float(node.text),
+            node.integer != 0,
+        )
     if is_bitwise(node.op):
         if node.right < 0:
             return bitwise_unary(node.op, left, fit_mask(mask, len(left)))
