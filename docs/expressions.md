@@ -185,13 +185,53 @@ happens for `select`, `select_exprs`, `with_columns`, `agg`, and `group_by`
 key expressions; `filter` requires exactly one match. An empty expansion adds
 no columns.
 
-Each expanded output is named after its column. `name_prefix(p)` and
-`name_suffix(s)` transform those names (or, on ordinary expressions, the one
-output name). An `alias` gives every expansion the same name, so it only works
-when one column matches; duplicate output names raise. An expression may hold
-at most one selector. Unknown names, unknown dtypes, and out-of-range `nth`
-positions raise at bind time, even on empty frames. Sibling expressions in one
-`with_columns` still see the original input, not each other's outputs.
+The `selectors` module picks columns by kind of dtype or by name, under
+the Narwhals names:
+
+```mojo
+from dataframe import selectors as cs
+
+frame.select(cs.numeric().sum())
+frame.select(cs.numeric() - cs.matches("^id$"))
+frame.with_columns(cs.string().str().to_uppercase())
+```
+
+| Selector | Columns |
+|---|---|
+| `cs.all()` | every column |
+| `cs.numeric()` | integers, floats and decimals |
+| `cs.string()` | String |
+| `cs.boolean()` | Boolean |
+| `cs.categorical()` | categoricals (not enums) |
+| `cs.enum()` | enums |
+| `cs.datetime(time_unit=None, time_zone=...)` | datetimes in the unit (or list of units; any when None) and time zone: by default any zone or none; `time_zone=None` only naive columns, `"*"` any zone, a zone name that zone, or a list of these |
+| `cs.by_dtype(dtypes)` | the listed dtypes by name (`"int64"`, `"datetime[ms]"`); a family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects the whole family |
+| `cs.matches(pattern)` | names the regex searches successfully (anchor with `^` and `$`) |
+
+They combine as sets: `a | b` (union), `a & b` (intersection), `a - b`
+(difference), `a ^ b` (symmetric difference) and `~a` (complement). Those
+operators are set operations only while both sides are selectors from the
+module with nothing applied to them; `cs.numeric() | col("s")`,
+`cs.numeric().abs() - cs.numeric()` and `~all()` are ordinary Boolean or
+arithmetic expressions. A combined selector is still one selector, so the
+one-selector rule below applies after any number of set operations. Every
+module selector and set operation gives its columns in schema order.
+
+Each expanded output is named after its column. The `name()` namespace
+changes output names: `keep()`, `map(function)` (a `def(String) -> String`),
+`prefix(p)`, `suffix(s)`, `to_lowercase()`, `to_uppercase()`, and
+`replace(pattern, value, literal=False)` (every regex match replaced; `$1`
+and `${name}` insert groups). On an expression whose outputs are named by a
+selector they apply to each matched column's name; otherwise to the one
+output name, an alias included (`col("a").alias("b").name().suffix("_x")` is
+`b_x`). They compose in order. `keep()` names the output after the column the
+expression starts from, undoing aliases and earlier renames. An `alias` gives
+every expansion the same name, so it only works when one column matches;
+duplicate output names raise. An expression may hold at most one selector.
+Unknown names, unknown dtypes, and out-of-range `nth` positions raise at bind
+time, even on empty frames. Sibling expressions in one `with_columns` still
+see the original input, not each other's outputs. `LazyFrame.explain()` lists
+the expanded output names.
 
 ### Order-dependent and window expressions
 

@@ -18,7 +18,7 @@ from dataframe.aggregation.state import (
     table_specs,
 )
 from dataframe.row_expressions import len as row_len
-from dataframe.selectors import expand_all
+from dataframe.selector_expansion import expand_all
 from dataframe.planning.expression_inputs import _references
 from dataframe.binding import (
     AGGREGATE,

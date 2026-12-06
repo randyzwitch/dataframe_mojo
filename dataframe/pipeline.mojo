@@ -201,7 +201,7 @@ from dataframe.table_scan import ScanFilterInfo, scan_filter_info
 from dataframe.kernels.hashing import encode_rows
 from dataframe.storage.string import StringColumn
 from .trace import trace_path
-from .selectors import expand
+from .selector_expansion import expand
 from .expr import LIT_BOOL, conjuncts
 from dataframe.aggregation.expressions import (
     _bind_all,

@@ -391,7 +391,7 @@ def test_regex_selectors_expand_in_schema_order_and_compose_with_expressions() r
             Series("x\x1f.y", Column[Int64]([19, 23])),
         ]
     )
-    var expr = (col("^cost_.*$") + 1).name_suffix("_plus")
+    var expr = (col("^cost_.*$") + 1).name().suffix("_plus")
     var expected = DataFrame(
         [
             Series("cost_b_plus", Column[Int64]([4, 6])),

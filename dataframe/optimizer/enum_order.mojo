@@ -20,7 +20,7 @@ from dataframe.planning.model import (
     SELECT,
     WITH_COLUMNS,
 )
-from dataframe.selectors import expand_all
+from dataframe.selector_expansion import expand_all
 from dataframe.series import Series
 
 
