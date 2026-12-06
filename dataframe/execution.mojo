@@ -240,6 +240,17 @@ from std.sys import size_of
 comptime FUSED_CONTIGUOUS_ROWS = 200_000
 
 
+def _implodes_codes(bound: BoundExpr, index: Int) -> Bool:
+    """Whether node `index` implodes a categorical as it is stored: its
+    lists hold the categorical, not its strings."""
+    if bound.expr._nodes[index].op != IMPLODE:
+        return False
+    try:
+        return bound.dtypes[index].inner().is_categorical()
+    except:
+        return False
+
+
 def _reads_codes_only(bound: BoundExpr, column: Int) -> Bool:
     """Whether every node reading the column node at `column` reads only
     a categorical's codes (`cat().physical()`), so the column need not be
@@ -248,7 +259,7 @@ def _reads_codes_only(bound: BoundExpr, column: Int) -> Bool:
     for j in range(len(bound.expr._nodes)):
         ref node = bound.expr._nodes[j]
         if node.left == column:
-            if node.op != CAT_PHYSICAL:
+            if node.op != CAT_PHYSICAL and not _implodes_codes(bound, j):
                 return False
             read = True
         elif node.right == column or node.extra == column:
@@ -351,7 +362,14 @@ def _empty_output(
         ):
             return _empty_output(bound, columns, node.left)
     if node.op == IMPLODE:
-        var child = _empty_output(bound, columns, node.left).rename("item")
+        var inner = bound.dtypes[index].inner()
+        var child = Series.full_null(
+            "item", inner, 0
+        ) if inner.is_categorical() else _empty_output(
+            bound, columns, node.left
+        ).rename(
+            "item"
+        )
         return Series("", ListColumn([Int64(0)], child^))
     if node.op == CAST and bound.dtypes[index] == bound.dtypes[node.left]:
         return _empty_output(bound, columns, node.left)
@@ -1001,18 +1019,33 @@ def _implode[
     group_count: Int,
 ) raises -> Series:
     """One list per group (or one list of every row): the input rows in
-    input order, nulls included."""
-    var input = _full[width](
-        bound,
-        columns,
-        states,
-        node.left,
-        height,
-        batch_size,
-        False,
-    )
-    if input.dtype() != bound.dtypes[node.left]:
-        input = input.with_dtype(bound.dtypes[node.left])
+    input order, nulls included. A bare categorical column is imploded as
+    it is stored, codes and dictionary, as binding types it."""
+    var input: Series
+    var source = bound.sources[node.left]
+    var kept = _reduction_input(bound, node)
+    if (
+        kept.is_categorical()
+        and source >= 0
+        and columns[source].dtype().is_categorical()
+        and len(columns[source]) == height
+    ):
+        input = columns[source].copy()
+    else:
+        input = _full[width](
+            bound,
+            columns,
+            states,
+            node.left,
+            height,
+            batch_size,
+            False,
+        )
+        if kept.is_categorical() and not input.dtype().is_categorical():
+            # The column was decoded for another reader of it.
+            input = cast_series(input, kept, True, 0, List[Bool]())
+        elif input.dtype() != kept:
+            input = input.with_dtype(kept)
     if not grouped:
         var offsets = List[Int64](capacity=2)
         offsets.append(0)
@@ -1645,16 +1678,34 @@ def _conditional[
     return choose(selected, then, other)
 
 
+def _reduction_input(bound: BoundExpr, node: Node) -> DataType:
+    """The type a reduction reads its input as. Expressions read a
+    categorical as its strings, but an implode of a bare categorical column
+    keeps the column's type (binding types its lists so)."""
+    if node.op == IMPLODE:
+        for i in range(len(bound.expr._nodes)):
+            ref other = bound.expr._nodes[i]
+            if other.op == IMPLODE and other.left == node.left:
+                if _implodes_codes(bound, i):
+                    try:
+                        return bound.dtypes[i].inner()
+                    except:
+                        pass
+                break
+    return bound.dtypes[node.left]
+
+
 def _new_reducer(bound: BoundExpr, node: Node, group_count: Int) -> Reducer:
+    var input = _reduction_input(bound, node)
     return Reducer(
         node.op,
-        bound.dtypes[node.left].physical(),
+        input.physical(),
         group_count,
         node.min_count,
         node.integer,
         node.floating,
         node.text,
-        Optional(bound.dtypes[node.left]),
+        Optional(input),
     )
 
 
@@ -1684,11 +1735,12 @@ def _feed[
         chunk = _batch[width](
             bound, columns, states, node.left, offset, length, False
         )
-    if (
-        chunk.dtype().is_categorical()
-        and bound.dtypes[node.left] == DataType.STRING
-    ):
+    var reads = _reduction_input(bound, node)
+    if chunk.dtype().is_categorical() and reads == DataType.STRING:
         chunk = decode(chunk)
+    elif reads.is_categorical() and not chunk.dtype().is_categorical():
+        # The column was decoded for another reader of it.
+        chunk = cast_series(chunk, reads, True, 0, List[Bool]())
     if is_pair_reduction(node.op):
         var other = _batch[width](
             bound, columns, states, node.right, offset, length, False
