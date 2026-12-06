@@ -129,7 +129,7 @@ def _kind_matches(kind: String, dtype: DataType) raises -> Bool:
     """Whether a column of `dtype` belongs to the named kind of dtype."""
     if kind == "numeric":
         return dtype.is_numeric()
-    if kind == "string":
+    if kind == "strings":
         return dtype == DataType.STRING
     if kind == "boolean":
         return dtype == DataType.BOOL
