@@ -997,6 +997,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __init__(out self, value: Int)`
 - `def __neg__(self) -> Self`
 - `def __invert__(self) -> Self`
+  NOT of a Boolean, or the bitwise complement of an integer in its own type.
 - `def __lt__(self, other: Self) -> Self`
 - `def __lt__(self, other: String) -> Self`
 - `def __le__(self, other: Self) -> Self`
@@ -1021,11 +1022,16 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __mod__(self, other: Self) -> Self`
   Remainder with the divisor's sign; Int64 modulo zero yields null.
 - `def __pow__(self, other: Self) -> Self`
+- `def __lshift__(self, other: Self) -> Self`
+  `shift_left(other)`.
+- `def __rshift__(self, other: Self) -> Self`
+  `shift_right(other)`.
 - `def __and__(self, other: Self) -> Self`
-  Kleene AND: false wins over null; otherwise null propagates.
+  Kleene AND of Booleans: false wins over null; otherwise null propagates. Bitwise AND of integers, in their common integer type; a null operand gives null. Mixing Bool and integers raises.
 - `def __or__(self, other: Self) -> Self`
-  Kleene OR: true wins over null; otherwise null propagates.
+  Kleene OR of Booleans: true wins over null; otherwise null propagates. Bitwise OR of integers, as `&`.
 - `def __xor__(self, other: Self) -> Self`
+  XOR of Booleans, or bitwise XOR of integers, as `&`; a null operand gives null.
 - `def __radd__(self, other: Self) -> Self`
 - `def __rsub__(self, other: Self) -> Self`
 - `def __rmul__(self, other: Self) -> Self`
@@ -1033,6 +1039,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __rfloordiv__(self, other: Self) -> Self`
 - `def __rmod__(self, other: Self) -> Self`
 - `def __rpow__(self, other: Self) -> Self`
+- `def __rlshift__(self, other: Self) -> Self`
+- `def __rrshift__(self, other: Self) -> Self`
 - `def __rand__(self, other: Self) -> Self`
 - `def __ror__(self, other: Self) -> Self`
 - `def __rxor__(self, other: Self) -> Self`
@@ -1115,6 +1123,28 @@ A flat, topologically ordered tree; composition never evaluates data.
   Bound values to [lower, upper]; nulls and NaN pass through.
 - `def clip_min(self, lower: Self) -> Self`
 - `def clip_max(self, upper: Self) -> Self`
+- `def shift_left(self, n: Self) -> Self`
+  The integer's bits moved `n` places toward the high end, in its own type; bits moved past the top are dropped and zeros fill in (so a value can change sign or wrap). `n` is an integer expression or number; `n` at or above the bit width gives 0, and a negative `n` raises. Null where either side is null.
+- `def shift_right(self, n: Self) -> Self`
+  The integer's bits moved `n` places toward the low end, in its own type: signed integers copy their sign bit in (a floor division by 2^n), unsigned ones zeros. `n` at or above the bit width gives 0, or -1 for a negative signed value; a negative `n` raises. Null where either side is null.
+- `def bitwise_count_ones(self) -> Self`
+  Set bits of each integer (of its two's-complement form), as UInt32.
+- `def bitwise_count_zeros(self) -> Self`
+  Clear bits of each integer within its own width, as UInt32.
+- `def bitwise_leading_zeros(self) -> Self`
+  Clear bits above the highest set bit, as UInt32; the bit width for 0.
+- `def bitwise_trailing_zeros(self) -> Self`
+  Clear bits below the lowest set bit, as UInt32; the bit width for 0.
+- `def bitwise_leading_ones(self) -> Self`
+  Set bits above the highest clear bit, as UInt32.
+- `def bitwise_trailing_ones(self) -> Self`
+  Set bits below the lowest clear bit, as UInt32.
+- `def bitwise_and(self) -> Self`
+  AND of the valid values of an integer or Bool column, in its type; null when there are none.
+- `def bitwise_or(self) -> Self`
+  OR of the valid values, as `bitwise_and`.
+- `def bitwise_xor(self) -> Self`
+  XOR of the valid values, as `bitwise_and`.
 - `def and_(self, other: Self) -> Self`
 - `def or_(self, other: Self) -> Self`
 - `def xor(self, other: Self) -> Self`

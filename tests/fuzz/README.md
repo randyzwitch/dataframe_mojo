@@ -99,6 +99,13 @@ the oracle is adjusted, or the error is allowed:
   (`[-0.5, 0, 0]` with weights `[1, 0.5, 3]` gives 0.0, with `[1, 3, 0.5]`
   gives -0.25; #1540). The oracle computes these with Polars' formula in
   Python (`weighted_rolling_quantile`), ties in row order.
+- Polars has no bit shift. `shift_right(n)` is checked against `x // 2**n`
+  (an arithmetic shift is floor division), and `shift_left(n)` only on
+  values masked to four bits (`(x & 15) << n`, n up to 3), against
+  `x * 2**n`, so no bit leaves even an Int8.
+- `bitwise_and`/`or`/`xor` of an all-null Bool group is the fold's identity
+  in Polars (true for `and`) and null here, as for integers; the generator
+  reduces only integer columns with them.
 - A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
   in one pass as E[x²] − E[x]², which cancels when the values are large and
   close together (near 5e4 with a spread under 1 it is off in the 7th
@@ -155,7 +162,9 @@ pixi run -e oracle python3 tests/fuzz/fuzz.py replay build/fuzz/failures/seed123
 
 Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
-`interpolate,time_window`) to make those steps 20 times as likely. Join
+`interpolate,time_window`) to make those steps 20 times as likely. The expression family
+`bits` (integer bit operations and reductions) can be named the same way.
+Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most
 joins); use them with `join`. Set `FUZZ_UDF` (default 0.04) to how often an

@@ -160,6 +160,8 @@ from .expr import (
     horizontal_inputs,
 )
 from dataframe.kernels.horizontal import horizontal
+from dataframe.kernels.bitwise import bitwise_binary, bitwise_unary
+from .expr import is_bitwise
 from dataframe.text.kernels import string_op, concat_strings
 from dataframe.text.functions import text_function
 from dataframe.kernels.binary import integer_is_in
@@ -798,6 +800,20 @@ def _eval[
             node, left, bound.dtypes[node.left], bound._regex(index)
         )
         return decode(value) if value.dtype().is_categorical() else value^
+    if is_bitwise(node.op):
+        if node.right < 0:
+            return bitwise_unary(node.op, left, fit_mask(mask, len(left)))
+        var amounts = _eval[width](
+            bound,
+            columns,
+            aggregates,
+            node.right,
+            offset,
+            length,
+            grouped,
+            mask,
+        )
+        return bitwise_binary(node.op, left, amounts, mask)
     if node.right < 0:
         if is_math(node.op):
             return math_unary[width](

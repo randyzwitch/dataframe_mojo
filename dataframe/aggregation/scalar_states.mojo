@@ -164,6 +164,11 @@ struct MomentState(Copyable):
         self.m3 = 0
         self.m4 = 0
 
+    # Mojo lets LLVM fuse a float multiply and add into one FMA, and an
+    # inlined copy of this update fuses its many products differently in
+    # each caller, so two routes over the same rows rounded apart. One
+    # compiled body gives every caller the same rounding.
+    @no_inline
     def add(mut self, value: Float64):
         var before = Float64(self.count)
         self.count += 1

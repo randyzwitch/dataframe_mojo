@@ -595,6 +595,45 @@ comptime H_MEAN = 3
 comptime H_ANY = 4
 comptime H_ALL = 5
 
+# Integer bit operations. `&`, `|`, `^` and `~` build AND, OR, XOR and NOT;
+# binding turns them into BIT_AND, BIT_OR, BIT_XOR and BIT_NOT when the
+# operands are integers. BIT_AND..SHIFT_RIGHT are binary, BIT_NOT and the
+# bit counts unary; the bit counts return UInt32.
+comptime BIT_AND = 40
+comptime BIT_OR = 41
+comptime BIT_XOR = 42
+comptime SHIFT_LEFT = 43
+comptime SHIFT_RIGHT = 44
+comptime BIT_NOT = 58
+comptime BIT_COUNT_ONES = 210
+comptime BIT_COUNT_ZEROS = 211
+comptime BIT_LEADING_ZEROS = 212
+comptime BIT_TRAILING_ZEROS = 213
+comptime BIT_LEADING_ONES = 214
+comptime BIT_TRAILING_ONES = 215
+# Reductions folding a group's valid values with AND, OR or XOR.
+comptime BITWISE_AND = 391
+comptime BITWISE_OR = 392
+comptime BITWISE_XOR = 393
+
+
+def is_bitwise(op: Int) -> Bool:
+    """Whether op is an elementwise integer bit operation."""
+    return (
+        (op >= BIT_AND and op <= SHIFT_RIGHT)
+        or op == BIT_NOT
+        or is_bit_count(op)
+    )
+
+
+def is_bit_count(op: Int) -> Bool:
+    """Whether op counts bits of an integer (a UInt32 result)."""
+    return op >= BIT_COUNT_ONES and op <= BIT_TRAILING_ONES
+
+
+def is_bitwise_reduction(op: Int) -> Bool:
+    return op >= BITWISE_AND and op <= BITWISE_XOR
+
 
 def horizontal_name(kind: Int) -> String:
     if kind == H_SUM:
@@ -733,7 +772,7 @@ def is_binary(op: Int) -> Bool:
 
 
 def is_unary(op: Int) -> Bool:
-    return (op >= 50 and op < 80) or is_math(op)
+    return (op >= 50 and op < 80) or is_math(op) or is_bit_count(op)
 
 
 def is_math(op: Int) -> Bool:
@@ -750,6 +789,7 @@ def is_reduction(op: Int) -> Bool:
         or op == VALUE_COUNTS
         or op == PRODUCT
         or op == APPROX_N_UNIQUE
+        or is_bitwise_reduction(op)
         or op == EXPR_GET
         or op == EXPR_MAX_BY
         or op == EXPR_MIN_BY
@@ -1193,6 +1233,12 @@ struct Expr(Copyable):
     def __rxor__(self, other: Self) -> Self:
         return other._binary(self, XOR)
 
+    def __rlshift__(self, other: Self) -> Self:
+        return other._binary(self, SHIFT_LEFT)
+
+    def __rrshift__(self, other: Self) -> Self:
+        return other._binary(self, SHIFT_RIGHT)
+
     def pow(self, exponent: Self) -> Self:
         return self._binary(exponent, POW)
 
@@ -1405,18 +1451,89 @@ struct Expr(Copyable):
         return self._binary(upper, CLIP_HIGH)
 
     def __and__(self, other: Self) -> Self:
-        """Kleene AND: false wins over null; otherwise null propagates."""
+        """Kleene AND of Booleans: false wins over null; otherwise null
+        propagates. Bitwise AND of integers, in their common integer type;
+        a null operand gives null. Mixing Bool and integers raises."""
         return self._binary(other, AND)
 
     def __or__(self, other: Self) -> Self:
-        """Kleene OR: true wins over null; otherwise null propagates."""
+        """Kleene OR of Booleans: true wins over null; otherwise null
+        propagates. Bitwise OR of integers, as `&`."""
         return self._binary(other, OR)
 
     def __xor__(self, other: Self) -> Self:
+        """XOR of Booleans, or bitwise XOR of integers, as `&`; a null
+        operand gives null."""
         return self._binary(other, XOR)
 
     def __invert__(self) -> Self:
+        """NOT of a Boolean, or the bitwise complement of an integer in its
+        own type."""
         return self._unary(NOT)
+
+    def __lshift__(self, other: Self) -> Self:
+        """`shift_left(other)`."""
+        return self._binary(other, SHIFT_LEFT)
+
+    def __rshift__(self, other: Self) -> Self:
+        """`shift_right(other)`."""
+        return self._binary(other, SHIFT_RIGHT)
+
+    def shift_left(self, n: Self) -> Self:
+        """The integer's bits moved `n` places toward the high end, in its
+        own type; bits moved past the top are dropped and zeros fill in
+        (so a value can change sign or wrap). `n` is an integer expression
+        or number; `n` at or above the bit width gives 0, and a negative
+        `n` raises. Null where either side is null."""
+        return self._binary(n, SHIFT_LEFT)
+
+    def shift_right(self, n: Self) -> Self:
+        """The integer's bits moved `n` places toward the low end, in its
+        own type: signed integers copy their sign bit in (a floor division
+        by 2^n), unsigned ones zeros. `n` at or above the bit width gives
+        0, or -1 for a negative signed value; a negative `n` raises. Null
+        where either side is null."""
+        return self._binary(n, SHIFT_RIGHT)
+
+    def bitwise_count_ones(self) -> Self:
+        """Set bits of each integer (of its two's-complement form), as
+        UInt32."""
+        return self._unary(BIT_COUNT_ONES)
+
+    def bitwise_count_zeros(self) -> Self:
+        """Clear bits of each integer within its own width, as UInt32."""
+        return self._unary(BIT_COUNT_ZEROS)
+
+    def bitwise_leading_zeros(self) -> Self:
+        """Clear bits above the highest set bit, as UInt32; the bit width
+        for 0."""
+        return self._unary(BIT_LEADING_ZEROS)
+
+    def bitwise_trailing_zeros(self) -> Self:
+        """Clear bits below the lowest set bit, as UInt32; the bit width
+        for 0."""
+        return self._unary(BIT_TRAILING_ZEROS)
+
+    def bitwise_leading_ones(self) -> Self:
+        """Set bits above the highest clear bit, as UInt32."""
+        return self._unary(BIT_LEADING_ONES)
+
+    def bitwise_trailing_ones(self) -> Self:
+        """Set bits below the lowest clear bit, as UInt32."""
+        return self._unary(BIT_TRAILING_ONES)
+
+    def bitwise_and(self) -> Self:
+        """AND of the valid values of an integer or Bool column, in its
+        type; null when there are none."""
+        return self._unary(BITWISE_AND)
+
+    def bitwise_or(self) -> Self:
+        """OR of the valid values, as `bitwise_and`."""
+        return self._unary(BITWISE_OR)
+
+    def bitwise_xor(self) -> Self:
+        """XOR of the valid values, as `bitwise_and`."""
+        return self._unary(BITWISE_XOR)
 
     def and_(self, other: Self) -> Self:
         return self._binary(other, AND)
