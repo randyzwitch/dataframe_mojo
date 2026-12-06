@@ -560,6 +560,15 @@ def to_pl_expr(e, types):
         "floor": lambda a: a.floor(),
         "ceil": lambda a: a.ceil(),
         "sign": lambda a: a.sign(),
+        "bitwise_count_ones": lambda a: a.bitwise_count_ones(),
+        "bitwise_count_zeros": lambda a: a.bitwise_count_zeros(),
+        "bitwise_leading_zeros": lambda a: a.bitwise_leading_zeros(),
+        "bitwise_trailing_zeros": lambda a: a.bitwise_trailing_zeros(),
+        "bitwise_leading_ones": lambda a: a.bitwise_leading_ones(),
+        "bitwise_trailing_ones": lambda a: a.bitwise_trailing_ones(),
+        "bitwise_and": lambda a: a.bitwise_and(),
+        "bitwise_or": lambda a: a.bitwise_or(),
+        "bitwise_xor": lambda a: a.bitwise_xor(),
         "sum": lambda a: a.sum(),
         "mean": lambda a: a.mean(),
         "min": lambda a: a.min(),
@@ -613,6 +622,13 @@ def to_pl_expr(e, types):
             # Our string functions read a categorical's labels.
             a = a.cast(pl.String)
         return unary[op](a)
+    if op == "shl":
+        # Polars has no shift; the generator shifts values small enough
+        # that no bit leaves the type, where a shift is a product.
+        return E(1) * (2 ** e[2])
+    if op == "shr":
+        # An arithmetic right shift is floor division by 2^n.
+        return E(1) // (2 ** e[2])
     if op == "round":
         # Our round is half away from zero (documented).
         return E(1).round(e[2], mode="half_away_from_zero")
@@ -899,7 +915,22 @@ def expr_type(e, types):
         return "uint8"
     if op in ("cat.len_bytes", "cat.len_chars"):
         return "int64"
+    if op in BIT_COUNTS:
+        return "uint32"
+    if op in ("shl", "shr", "bitwise_and", "bitwise_or", "bitwise_xor"):
+        return expr_type(e[1], types)
     return None
+
+
+# Expression families FUZZ_FOCUS can name besides plan steps: "bits" makes
+# integer bit operations and reductions much more likely.
+FOCUS = os.environ.get("FUZZ_FOCUS", "").split(",")
+
+# Integer bit counts (UInt32 results).
+BIT_COUNTS = (
+    "bitwise_count_ones", "bitwise_count_zeros", "bitwise_leading_zeros",
+    "bitwise_trailing_zeros", "bitwise_leading_ones", "bitwise_trailing_ones",
+)
 
 
 def to_pl_plan(p, srcs):
@@ -1099,9 +1130,12 @@ class Gen:
             if f == "udf.batch_half":
                 return (f, e, r.choice([0, 1])), "float64"
             return (f, e), "float64"
-        if depth > 1 or r.random() < 0.35:
+        bits = "bits" in FOCUS and t in INTS and r.random() < 0.6
+        if not bits and (depth > 1 or r.random() < 0.35):
             return e, t
-        choice = r.randint(0, 11)
+        choice = r.randint(0, 12)
+        if bits:
+            choice = 12
         if choice == 0:
             return ("add", e, self.small_int(t)), t
         if choice == 1:
@@ -1147,6 +1181,23 @@ class Gen:
             return ("fill_nan", e, 0.0), t
         if choice == 11:
             return ("mul", e, self.small_int(t) if is_int(t) else 1.5), t
+        if choice == 12 and t in INTS:
+            # Integer bit operations.
+            k = r.randint(0, 4)
+            if k == 0:
+                same = [c for c in cs if self.schema[c] == t]
+                other = ("col", r.choice(same)) if r.random() < 0.5 else (
+                    r.randint(0, 5) * r.choice([1, 3, 17])
+                )
+                return (r.choice(["and", "or", "xor"]), e, other), t
+            if k == 1:
+                return ("not", e), t
+            if k == 2:
+                return ("shr", e, r.randint(0, 6)), t
+            if k == 3:
+                # Masked to 4 bits first, so no bit leaves even an Int8.
+                return ("shl", ("and", e, 15), r.randint(0, 3)), t
+            return (r.choice(BIT_COUNTS), e), "uint32"
         return e, t
 
     def string(self, depth=0):
@@ -1410,6 +1461,12 @@ class Gen:
             fns += ["min", "max"]
         elif t == "bool":
             fns += ["sum", "any", "all"]
+        if t in INTS and "bits" in FOCUS:
+            fns = ["bitwise_and", "bitwise_or", "bitwise_xor"]
+        if t in INTS:
+            # Not Bool: Polars gives an all-null Bool group the fold's
+            # identity (true for and), where we give null as for integers.
+            fns += ["bitwise_and", "bitwise_or", "bitwise_xor"]
         if allow_order:
             fns += ["first", "last"]
             if is_numeric(t):
@@ -2790,7 +2847,8 @@ def is_scalar_agg(e):
         return is_scalar_agg(e[1])
     return e[0] in ("sum", "mean", "min", "max", "median", "count", "null_count",
                     "n_unique", "first", "last", "std", "var", "elen", "any",
-                    "all", "arg_min", "arg_max", "len", "quantile")
+                    "all", "arg_min", "arg_max", "len", "quantile",
+                    "bitwise_and", "bitwise_or", "bitwise_xor")
 
 
 def order_safe(case):

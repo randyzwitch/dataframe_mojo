@@ -515,11 +515,31 @@ standing for its UTF-8 bytes, and nulls propagate:
 
 ### Boolean logic and nulls
 
-`&`, `|`, `^`, and `~` (also `and_`, `or_`, `xor`, `not_`) require Bool
-operands and use three-valued Kleene logic: `false & null` is false,
+`&`, `|`, `^`, and `~` (also `and_`, `or_`, `xor`, `not_`) on Bool
+operands use three-valued Kleene logic: `false & null` is false,
 `true | null` is true, and otherwise a null operand yields null. `^` and `~`
 propagate nulls. Mojo cannot overload `and`/`or`/`not`, so use the operators.
-`filter` keeps only true rows, so Kleene nulls are dropped.
+`filter` keeps only true rows, so Kleene nulls are dropped. On integers the
+same operators work on the bits (see below); mixing Bool and integer
+operands raises.
+
+### Integer bits
+
+`&`, `|`, `^` and `~` on integers of up to 64 bits are bitwise AND, OR, XOR
+and complement. Two integer types meet in their common type (`Int8 & UInt8`
+is Int16) and a bare number takes the column's type (`col("flags") & 4`);
+a null operand gives null. Values are read in two's-complement form at
+their own width, so `~` of UInt8 `1` is 254.
+
+| Operation | Result | Notes |
+|---|---|---|
+| `a & b`, `a \| b`, `a ^ b`, `~a` | common integer type | bitwise; `and_`, `or_`, `xor`, `not_` are the same |
+| `shift_left(n)`, `a << n` | input type | bits past the top are dropped, so a value can wrap or change sign; `n` at or above the bit width gives 0; a negative `n` raises |
+| `shift_right(n)`, `a >> n` | input type | signed values copy their sign bit in (floor division by 2^n), unsigned shift in zeros; `n` at or above the width gives 0, or -1 for a negative signed value; a negative `n` raises |
+| `bitwise_count_ones()`, `bitwise_count_zeros()` | UInt32 | set or clear bits within the type's width |
+| `bitwise_leading_zeros()`, `bitwise_trailing_zeros()` | UInt32 | the width for 0 |
+| `bitwise_leading_ones()`, `bitwise_trailing_ones()` | UInt32 | the width for all bits set |
+| `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | input type | reductions over the valid values of an integer or Bool input; null when there are none (see the reduction table) |
 
 `null(dtype)` is a typed null literal; `dtype` is a `DataType` or its name.
 `is_null()`/`is_not_null()` accept any dtype and never return null. `is_nan`,
@@ -946,6 +966,7 @@ columns outside grouping.
 | `var(ddof=1)`, `std(ddof=1)` | numeric | Float64 (Float16 stays Float16) | null when fewer than `ddof + 1` values | yes (Welford/Chan) |
 | `median()`, `quantile(q, interpolation)` | numeric | Float64 (Float32 and Float16 keep their type) | null | no: keeps every valid value |
 | `any()`, `all()` | Bool | Bool | false / true | yes |
+| `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | integer (up to 64 bits) or Bool | same | null | yes (one word of bits) |
 | `arg_min()`, `arg_max()` | any | UInt32 | null | needs partition order |
 | `mode()` | any | list of the input type | empty | yes (value counts) |
 | `value_counts(sort=False, name="count", normalize=False)` | any | list of struct {input, UInt32 or Float64} | empty | yes (value counts) |

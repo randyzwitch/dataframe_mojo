@@ -871,10 +871,11 @@ def test_public_schema_errors_precede_empty_and_inactive_evaluation() raises:
                 Series("b", BoolColumn(List[Bool](length=n, fill=True))),
             ]
         )
+        # Integers take ~ and & as bit operations; floats take neither.
         with assert_raises(contains="bool operand"):
-            _ = frame.select_exprs([~col("i")])
+            _ = frame.select_exprs([~col("f")])
         with assert_raises(contains="bool operands"):
-            _ = frame.select_exprs([col("i") & col("i")])
+            _ = frame.select_exprs([col("f") & col("f")])
         with assert_raises(contains="float operand"):
             _ = frame.select_exprs([col("i").is_finite()])
         with assert_raises(contains="float operands"):

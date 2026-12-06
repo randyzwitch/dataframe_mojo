@@ -33,6 +33,9 @@ from dataframe.expr import (
     N_UNIQUE,
     OVER,
     PRODUCT,
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
     QUANTILE,
     ROW_LEN,
     SELECTOR,
@@ -327,6 +330,9 @@ def _stream_reductions(
                     CORR,
                     COV,
                     PRODUCT,
+                    BITWISE_AND,
+                    BITWISE_OR,
+                    BITWISE_XOR,
                 ]:
                     return False
                 if filtered and reduction_filter(expression, i):

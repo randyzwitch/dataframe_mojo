@@ -375,6 +375,28 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).round(t.int(t.kid(i, 2)))
     if op == "sign":
         return ea(t, i, 1).sign()
+    if op == "shl":
+        return ea(t, i, 1).shift_left(Int(t.int(t.kid(i, 2))))
+    if op == "shr":
+        return ea(t, i, 1).shift_right(Int(t.int(t.kid(i, 2))))
+    if op == "bitwise_count_ones":
+        return ea(t, i, 1).bitwise_count_ones()
+    if op == "bitwise_count_zeros":
+        return ea(t, i, 1).bitwise_count_zeros()
+    if op == "bitwise_leading_zeros":
+        return ea(t, i, 1).bitwise_leading_zeros()
+    if op == "bitwise_trailing_zeros":
+        return ea(t, i, 1).bitwise_trailing_zeros()
+    if op == "bitwise_leading_ones":
+        return ea(t, i, 1).bitwise_leading_ones()
+    if op == "bitwise_trailing_ones":
+        return ea(t, i, 1).bitwise_trailing_ones()
+    if op == "bitwise_and":
+        return ea(t, i, 1).bitwise_and()
+    if op == "bitwise_or":
+        return ea(t, i, 1).bitwise_or()
+    if op == "bitwise_xor":
+        return ea(t, i, 1).bitwise_xor()
     # Reductions.
     if op == "sum":
         return ea(t, i, 1).sum()

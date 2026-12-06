@@ -67,6 +67,9 @@ from dataframe.expr import (
     MEDIAN,
     MIN,
     APPROX_N_UNIQUE,
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
     MODE,
     VALUE_COUNTS,
     NULL_COUNT,
@@ -183,6 +186,9 @@ def table_reduction(op: Int) -> Bool:
         SKEW,
         KURTOSIS,
         PRODUCT,
+        BITWISE_AND,
+        BITWISE_OR,
+        BITWISE_XOR,
         MODE,
         VALUE_COUNTS,
         APPROX_N_UNIQUE,
@@ -793,6 +799,9 @@ def _address_kind(op: Int) -> Int:
         MODE,
         VALUE_COUNTS,
         APPROX_N_UNIQUE,
+        BITWISE_AND,
+        BITWISE_OR,
+        BITWISE_XOR,
     ]:
         return _K_STATE
     return -1
