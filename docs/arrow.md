@@ -132,7 +132,7 @@ and lifetime evidence; a roundtrip alone does not establish interoperability.
 
 Large record batches can copy columns in parallel on Linux. Release remains
 owned by the caller after all jobs finish; Parquet reuses the pool between
-row groups. See [measurements and platform policy](design/arrow-import.md).
+row groups. Apple platforms import serially.
 
 ## Field metadata and extensions
 
