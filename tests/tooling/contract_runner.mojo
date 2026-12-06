@@ -1,8 +1,7 @@
 """Mojo-native suite orchestration; POSIX processes only, no Python runtime.
 
 Source discovery includes every ordinary Mojo test without a registry. The typed
-policy only controls expected failures, capabilities and convenient module groups.
-Process-isolated failures require both a precise diagnostic and exact exit code.
+policy only controls capabilities and convenient module groups.
 """
 from std.ffi import external_call
 from std.os import getenv
@@ -10,7 +9,6 @@ from std.os.path import exists
 from dataframe.json.value import json_quote
 from tests.tooling.suite_policy import SuitePolicy
 
-comptime DEFAULT_PACKAGING = "areas"
 comptime AREAS = (
     "public",
     "storage",
@@ -227,20 +225,6 @@ def validate_policy(policy: SuitePolicy, root: String) raises -> List[String]:
             raise Error("Invalid or duplicate capability: " + capability)
         seen.append(capability.copy())
     seen = List[String]()
-    for failure in policy.failures:
-        if failure.entry in seen:
-            raise Error("Duplicate expected failure: " + failure.entry)
-        if failure.entry not in discovered:
-            raise Error("Stale expected failure: " + failure.entry)
-        if (
-            not failure.reason
-            or not failure.diagnostic
-            or failure.exit_code < 0
-            or failure.exit_code > 255
-        ):
-            raise Error("Invalid expected failure: " + failure.entry)
-        seen.append(failure.entry.copy())
-    seen = List[String]()
     for requirement in policy.requirements:
         if requirement.entry not in discovered:
             raise Error("Stale capability requirement: " + requirement.entry)
@@ -299,7 +283,6 @@ def generate_driver(
     areas: List[String],
     cases: List[List[String]],
     directory: String,
-    policy: SuitePolicy,
 ) raises -> String:
     var result = String(
         "from std.testing import TestSuite\nfrom std.ffi import external_call\n"
@@ -317,30 +300,6 @@ def generate_driver(
                 + " as "
                 + case_alias(entry, areas[i])
                 + "\n"
-            )
-    for i in range(len(areas)):
-        for entry in cases[i]:
-            var index = policy.failure_index(entry)
-            if index < 0:
-                continue
-            ref failure = policy.failures[index]
-            var alias = case_alias(entry, areas[i])
-            result += (
-                "\n\ndef "
-                + alias
-                + "__known_failure() raises:\n    var failed = False\n   "
-                " try:\n        "
-                + alias
-                + "()\n    except error:\n        if "
-                + json_quote(failure.diagnostic)
-                + " not in String(error):\n            raise error\n        print("
-                + json_quote("XFAIL: " + entry + ": " + failure.reason)
-                + ", error)\n        failed = True\n    if not failed:\n       "
-                " raise Error("
-                + json_quote(
-                    "XPASS: " + entry + "; remove known-failure annotation"
-                )
-                + ")\n"
             )
     result += _settings_source()
     result += "\n\ndef main() raises:\n    var failed = List[String]()\n"
@@ -362,10 +321,6 @@ def generate_driver(
                 + area
                 + ".test["
                 + case_alias(entry, area)
-                + (
-                    "__known_failure" if policy.failure_index(entry)
-                    >= 0 else ""
-                )
                 + "]()\n"
             )
         result += (
@@ -384,66 +339,10 @@ def generate_driver(
     return result^
 
 
-def generate_fatal_driver(
-    areas: List[String], cases: List[String], directory: String
-) raises -> String:
-    """Compile cases together while selecting exactly one per fresh process."""
-    if not cases or len(areas) != len(cases):
-        raise Error(
-            "Fatal dispatcher requires matching nonempty areas and cases"
-        )
-    var result = String(
-        "from std.testing import TestSuite\nfrom std.ffi import"
-        " external_call\nfrom std.os import getenv\n"
-    )
-    for i in range(len(cases)):
-        var entry = cases[i]
-        var split = entry.find("::").or_else(-1)
-        if split < 0:
-            raise Error("Invalid entry identifier: " + entry)
-        var module = String(entry[byte = 0 : split - 5]).replace("/", ".")
-        result += (
-            "from "
-            + module
-            + " import "
-            + String(entry[byte = split + 2 :])
-            + " as "
-            + case_alias(entry, areas[i])
-            + "\n"
-        )
-        run_command(
-            ["mkdir", "-p", directory + "/case-" + String(i) + "/" + areas[i]]
-        )
-    result += _settings_source()
-    result += (
-        "\n\ndef main() raises:\n    var selector ="
-        ' getenv("DATAFRAME_FATAL_CASE")\n    _setting("DATAFRAME_THREADS",'
-        ' "1")\n'
-    )
-    for i in range(len(cases)):
-        result += (
-            "    "
-            + ("if" if i == 0 else "elif")
-            + " selector == "
-            + json_quote(cases[i])
-            + ':\n        _setting("COVERAGE_TEST_TMP", '
-            + json_quote(directory + "/case-" + String(i) + "/" + areas[i])
-            + ")\n        var suite = TestSuite()\n        suite.test["
-            + case_alias(cases[i], areas[i])
-            + "]()\n        suite^.run()\n"
-        )
-    result += (
-        '    else:\n        raise Error("Unknown fatal case selector: " +'
-        ' selector)\n    _setting("DATAFRAME_THREADS", "1")\n'
-    )
-    return result^
-
-
 struct RunnerOptions(Copyable, Movable):
     var root: String
     var areas: List[String]
     var contracts: List[String]
-    var packaging: String
     var output: String
     var compiler: String
     var capabilities: List[String]
@@ -459,7 +358,6 @@ struct RunnerOptions(Copyable, Movable):
         root: String,
         areas: List[String],
         contracts: List[String],
-        packaging: String,
         output: String,
         compiler: String,
         capabilities: List[String] = List[String](),
@@ -470,7 +368,6 @@ struct RunnerOptions(Copyable, Movable):
         self.root = root.copy()
         self.areas = areas.copy()
         self.contracts = contracts.copy()
-        self.packaging = packaging.copy()
         self.output = output.copy()
         self.compiler = compiler.copy()
         self.capabilities = capabilities.copy()
@@ -544,8 +441,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
     var selected = selected_modules(policy, options.contracts)
     var areas = List[String]()
     var cases = List[List[String]]()
-    var process_cases = List[String]()
-    var process_areas = List[String]()
     var skipped = List[String]()
     for capability in options.capabilities:
         if capability not in policy.capabilities:
@@ -554,8 +449,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
         options.root + "/providers/" + options.provider
     ):
         raise Error("Unknown provider: " + options.provider)
-    if options.packaging not in ["combined", "areas"]:
-        raise Error("Unknown packaging mode: " + options.packaging)
     var seen_areas = List[String]()
     for area in options.areas:
         if area in seen_areas:
@@ -580,16 +473,11 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
                 print("SKIP(capability):", entry, "requires", missing)
                 skipped.append(entry.copy())
                 continue
-            var index = policy.failure_index(entry)
-            if index >= 0 and policy.failures[index].exit_code != 0:
-                process_cases.append(entry.copy())
-                process_areas.append(area.copy())
-            else:
-                ordinary.append(entry.copy())
+            ordinary.append(entry.copy())
         if ordinary:
             areas.append(area.copy())
             cases.append(ordinary^)
-    if not areas and not process_cases and not skipped:
+    if not areas and not skipped:
         raise Error("Selected contracts have no tests in selected areas")
     var directory = temporary_directory(options.output)
     var version = capture([options.compiler, "--version"])
@@ -600,32 +488,18 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
     var status = capture(["git", "-C", options.root, "status", "--porcelain"])
     var events = List[RunEvent]()
     var failures = List[String]()
-    var expected = 0
-    var programs = List[String]()
-    var program_areas = List[List[String]]()
-    var program_cases = List[List[List[String]]]()
-    if options.packaging == "combined" and areas:
-        programs.append("combined")
-        program_areas.append(areas.copy())
-        program_cases.append(cases.copy())
-    elif options.packaging == "areas":
-        for i in range(len(areas)):
-            programs.append(areas[i].copy())
-            program_areas.append([areas[i].copy()])
-            program_cases.append([cases[i].copy()])
-    for i in range(len(programs)):
-        var name = programs[i]
+    # One program per area, so a build or process failure in one area does
+    # not stop the others.
+    for i in range(len(areas)):
+        var name = areas[i]
         var folder = directory + "/" + name
         run_command(["mkdir", "-p", folder])
         var source = folder + "/driver.mojo"
         var binary = folder + "/suite"
         write_text(
             source,
-            generate_driver(program_areas[i], program_cases[i], folder, policy),
+            generate_driver([areas[i].copy()], [cases[i].copy()], folder),
         )
-        for group in program_cases[i]:
-            for entry in group:
-                expected += Int(policy.failure_index(entry) >= 0)
         for phase in [String("compile"), String("execute")]:
             var command: List[String] = [binary.copy()]
             if phase == "compile":
@@ -645,69 +519,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
             if result[0]:
                 failures.append(name + ":" + phase)
                 break
-    if process_cases:
-        var folder = directory + "/fatal"
-        run_command(["mkdir", "-p", folder])
-        var source = folder + "/driver.mojo"
-        var binary = folder + "/suite"
-        write_text(
-            source,
-            generate_fatal_driver(process_areas, process_cases, folder),
-        )
-        print("Contract compile fatal-bundle")
-        var build_command: List[String] = [options.compiler, "build"]
-        build_command.extend(include_flags(options))
-        build_command.append(source.copy())
-        build_command.append("-o")
-        build_command.append(binary.copy())
-        var build = capture(build_command)
-        write_text(folder + "/compile.log", build[1])
-        events.append(
-            RunEvent(
-                "fatal-bundle", "compile", build[0], folder + "/compile.log"
-            )
-        )
-        if build[0]:
-            failures.append("fatal-bundle:compile")
-            print(build[1])
-        else:
-            for i in range(len(process_cases)):
-                var entry = process_cases[i]
-                var case_folder = directory + "/isolated-" + String(i)
-                run_command(["mkdir", "-p", case_folder])
-                var result = capture(
-                    ["env", "DATAFRAME_FATAL_CASE=" + entry, binary]
-                )
-                write_text(case_folder + "/execute.log", result[1])
-                events.append(
-                    RunEvent(
-                        entry.copy(),
-                        "execute",
-                        result[0],
-                        case_folder + "/execute.log",
-                    )
-                )
-                ref failure = policy.failures[policy.failure_index(entry)]
-                var code = failure.exit_code
-                if result[0] == code and failure.diagnostic in result[1]:
-                    expected += 1
-                    print(
-                        "XFAIL(process):",
-                        entry,
-                        failure.reason,
-                        "exit",
-                        result[0],
-                    )
-                else:
-                    failures.append(entry + ":execute")
-                    print(
-                        "XPASS(process):" if result[0]
-                        == 0 else "Unexpected process failure:",
-                        entry,
-                        "exit",
-                        result[0],
-                    )
-                    print(result[1])
     var data = (
         String('{"runner":"mojo","compiler":')
         + json_quote(String(version[1].strip()))
@@ -715,8 +526,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
         + json_quote(String(revision[1].strip()))
         + ',"dirty":'
         + ("true" if status[1] else "false")
-        + ',"packaging":'
-        + json_quote(options.packaging)
         + ',"shard_index":'
         + String(options.shard_index)
         + ',"shard_count":'
@@ -731,8 +540,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
         + json_strings(skipped)
         + ',"failed":'
         + json_strings(failures)
-        + ',"expected_failures":'
-        + String(expected)
         + ',"source_sha256":'
         + fingerprints
         + ',"cases":{'
@@ -741,7 +548,7 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
         if i:
             data += ","
         data += json_quote(areas[i]) + ":" + json_strings(cases[i])
-    data += '},"process_cases":' + json_strings(process_cases) + ',"events":['
+    data += '},"events":['
     for i in range(len(events)):
         if i:
             data += ","
@@ -763,8 +570,6 @@ def execute_suite(options: RunnerOptions, policy: SuitePolicy) raises -> String:
     print(
         "Contract suite failures:",
         failures,
-        "declared expected failures:",
-        expected,
         "provenance:",
         metadata,
     )

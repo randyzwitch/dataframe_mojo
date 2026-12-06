@@ -20,12 +20,9 @@ own failure checks live in `tests/tooling/`. Test modules exercise production
 imports. Independent reference semantics have no dataframe dependency.
 
 Shared comparators check names, logical types, shapes, ordered cells and validity.
-Known implementation defects run with exact diagnostic matching; an unrelated
-failure or unexpected pass fails the suite. Fatal defects run in isolated
-processes with exact platform-specific exit-status matching. Native hardware
-cases report explicit capability skips and require actual device execution when enabled. Named module
-groups, failure signatures and capability gates are marker comments in the test
-modules they describe (`# contract-group:`, `# expected-failure:`,
+Native hardware cases report explicit capability skips and require actual
+device execution when enabled. Named module groups and capability gates are
+marker comments in the test modules they describe (`# contract-group:`,
 `# requires:`), read by
 [`tests/tooling/suite_policy.mojo`](../tests/tooling/suite_policy.mojo), so a
 change adding tests edits only its own files.
@@ -33,9 +30,8 @@ change adding tests edits only its own files.
 Run metadata and compile/execute logs are written under `build/contract-tests/`.
 They record the compiler, source fingerprints, revision, selected cases, settings
 and capability omissions.
-By default, each area runs in its own executable and later areas still run after
-a build or process failure. `--packaging combined` explicitly selects a shared
-executable when that packaging is useful for investigation.
+Each area runs in its own executable and later areas still run after a build or
+process failure.
 Test functions are discovered automatically. `--contracts` selects named module
 groups; it does not require assigning every test to a coverage registry.
 

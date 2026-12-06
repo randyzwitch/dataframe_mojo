@@ -4,7 +4,6 @@ from tests.tooling.contract_runner import (
     RunnerOptions,
     execute_suite,
     AREAS,
-    DEFAULT_PACKAGING,
 )
 from tests.tooling.suite_policy import production_policy
 
@@ -14,7 +13,6 @@ def main() raises:
     var areas = List[String]()
     var contracts = List[String]()
     var capabilities = List[String]()
-    var packaging = String(DEFAULT_PACKAGING)
     var output = String("build/contract-tests")
     var compiler = String("mojo")
     var provider = String("metal")
@@ -25,7 +23,7 @@ def main() raises:
         var option = String(arguments[i])
         if option == "--help" or option == "-h":
             print(
-                "Usage: mojo run -I . tests/runner.mojo [--areas public storage kernels planner execution interchange] [--contracts CONTRACT ...] [--capabilities CAPABILITY ...] [--provider cpu|metal] [--packaging areas|combined] [--shard-count N --shard-index I] [--output DIRECTORY] [--compiler EXECUTABLE]\nDefault packaging: areas (separate executables; continue after area failures). Shards partition each area's sorted modules; indices start at zero."
+                "Usage: mojo run -I . tests/runner.mojo [--areas public storage kernels planner execution interchange] [--contracts CONTRACT ...] [--capabilities CAPABILITY ...] [--provider cpu|metal] [--shard-count N --shard-index I] [--output DIRECTORY] [--compiler EXECUTABLE]\nEach area is its own executable and the run continues after an area fails. Shards partition each area's sorted modules; indices start at zero."
             )
             return
         i += 1
@@ -52,9 +50,7 @@ def main() raises:
         if i >= len(arguments):
             raise Error("Missing value for " + option)
         var value = String(arguments[i])
-        if option == "--packaging":
-            packaging = value^
-        elif option == "--output":
+        if option == "--output":
             output = value^
         elif option == "--compiler":
             compiler = value^
@@ -83,7 +79,6 @@ def main() raises:
             ".",
             areas,
             contracts,
-            packaging,
             output,
             compiler,
             capabilities,
