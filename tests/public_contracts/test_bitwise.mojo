@@ -4,7 +4,7 @@ from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, DataFrame, DataType, Expr, Series, col, lit
 from tests.support.coverage_generators import chunk_layout, offset_layout
 
-comptime NULL = Int64.MIN
+comptime NULL = Int64.min
 
 
 def _values(series: Series) raises -> List[Int64]:
@@ -98,7 +98,7 @@ def test_bit_operations_edges_and_errors() raises:
     var frame = DataFrame(
         [
             Series("i8", Column[Int8]([-128, 127, -1, 0])),
-            Series("u64", Column[UInt64]([UInt64.MAX, 1, 0, 1 << 63])),
+            Series("u64", Column[UInt64]([UInt64.max, 1, 0, 1 << 63])),
             Series("f", Column[Float64]([1.0, 2.0, 3.0, 4.0])),
             Series("b", Column[Bool]([True, False, True, False])),
         ]
