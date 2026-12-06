@@ -49,7 +49,7 @@ def numeric() -> Expr:
 
 def string() -> Expr:
     """String columns (not categoricals; see `categorical`)."""
-    return _kind("string")
+    return _kind("strings")
 
 
 def boolean() -> Expr:
@@ -139,7 +139,7 @@ def datetime(
 
 def by_dtype(dtypes: List[String]) -> Expr:
     """Columns of any of the listed dtypes, given by name as in `cast`
-    (`"int64"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without
+    (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without
     parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`,
     `"list"`, `"array"`, `"struct"`) selects every dtype in the family."""
     return selector_set(_with_count("dtype", dtypes))

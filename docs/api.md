@@ -2908,7 +2908,7 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
 - `def by_dtype(*dtypes: String) -> Expr`
   `by_dtype` with the dtypes as separate arguments.
 - `def by_dtype(dtypes: List[String]) -> Expr`
-  Columns of any of the listed dtypes, given by name as in `cast` (`"int64"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
+  Columns of any of the listed dtypes, given by name as in `cast` (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
 - `def by_index(*indices: Int, *, require_all: Bool = True) -> Expr`
   `by_index` with the positions as separate arguments.
 - `def by_index(indices: List[Int], *, require_all: Bool = True) -> Expr`
