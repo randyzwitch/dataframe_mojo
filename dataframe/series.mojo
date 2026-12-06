@@ -37,7 +37,14 @@ from std.atomic import Atomic
 from std.memory import ArcPointer, Pointer, unsafe_memcpy
 from dataframe.kernels.cast import cast_series
 from .expr import Expr, _no_default, col, lit, when
-from .series_namespaces import SeriesCat, SeriesDt, SeriesList, SeriesStr
+from .series_namespaces import (
+    SeriesArr,
+    SeriesBin,
+    SeriesCat,
+    SeriesDt,
+    SeriesList,
+    SeriesStr,
+)
 from .frame import DataFrame
 from .trace import trace_path
 from dataframe.kernels.comparison_sort import KeyOrder, comparison_arg_sort
@@ -2176,6 +2183,485 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def mode(self) raises -> Self:
         """See `Expr.mode`."""
         return self._apply(col(self._name).mode())
+
+    def has_nulls(self) raises -> Bool:
+        """Whether any value is null."""
+        return self.null_count() > 0
+
+    def approx_n_unique(self) raises -> Int:
+        """Distinct values, estimated; see `Expr.approx_n_unique`."""
+        return Int(self._scalar(col(self._name).approx_n_unique()).uint32())
+
+    def product(self) raises -> AnyValue:
+        """The product of the values."""
+        return self._scalar(col(self._name).product())
+
+    def arr(self) -> SeriesArr:
+        """Fixed-size array operations: `series.arr().sum()`."""
+        return SeriesArr(self.copy())
+
+    def bin(self) -> SeriesBin:
+        """Binary operations: `series.bin().size()`."""
+        return SeriesBin(self.copy())
+
+    def __radd__(self, other: Int) raises -> Self:
+        return self._apply(lit(other) + col(self._name))
+
+    def __rsub__(self, other: Int) raises -> Self:
+        return self._apply(lit(other) - col(self._name))
+
+    def __rmul__(self, other: Int) raises -> Self:
+        return self._apply(lit(other) * col(self._name))
+
+    def __rtruediv__(self, other: Int) raises -> Self:
+        return self._apply(lit(other) / col(self._name))
+
+    def __rfloordiv__(self, other: Int) raises -> Self:
+        return self._apply(lit(other) // col(self._name))
+
+    def __radd__(self, other: Float64) raises -> Self:
+        return self._apply(lit(other) + col(self._name))
+
+    def __rsub__(self, other: Float64) raises -> Self:
+        return self._apply(lit(other) - col(self._name))
+
+    def __rmul__(self, other: Float64) raises -> Self:
+        return self._apply(lit(other) * col(self._name))
+
+    def __rtruediv__(self, other: Float64) raises -> Self:
+        return self._apply(lit(other) / col(self._name))
+
+    def __rfloordiv__(self, other: Float64) raises -> Self:
+        return self._apply(lit(other) // col(self._name))
+
+    def eq(self, other: String) raises -> Self:
+        return self._apply(col(self._name).eq(other))
+
+    def ne(self, other: String) raises -> Self:
+        return self._apply(col(self._name).ne(other))
+
+    def fill_null(self, value: String) raises -> Self:
+        return self._apply(col(self._name).fill_null(value))
+
+    def pow(self, exponent: Expr) raises -> Self:
+        """See `Expr.pow`."""
+        return self._apply(col(self._name).pow(exponent))
+
+    def eq_missing(self, other: String) raises -> Self:
+        """See `Expr.eq_missing`."""
+        return self._apply(col(self._name).eq_missing(other))
+
+    def ne_missing(self, other: String) raises -> Self:
+        """See `Expr.ne_missing`."""
+        return self._apply(col(self._name).ne_missing(other))
+
+    def eq_missing(self, other: Expr) raises -> Self:
+        """See `Expr.eq_missing`."""
+        return self._apply(col(self._name).eq_missing(other))
+
+    def ne_missing(self, other: Expr) raises -> Self:
+        """See `Expr.ne_missing`."""
+        return self._apply(col(self._name).ne_missing(other))
+
+    def log10(self) raises -> Self:
+        """See `Expr.log10`."""
+        return self._apply(col(self._name).log10())
+
+    def log1p(self) raises -> Self:
+        """See `Expr.log1p`."""
+        return self._apply(col(self._name).log1p())
+
+    def sign(self) raises -> Self:
+        """See `Expr.sign`."""
+        return self._apply(col(self._name).sign())
+
+    def cbrt(self) raises -> Self:
+        """See `Expr.cbrt`."""
+        return self._apply(col(self._name).cbrt())
+
+    def truncate(self) raises -> Self:
+        """See `Expr.truncate`."""
+        return self._apply(col(self._name).truncate())
+
+    def tan(self) raises -> Self:
+        """See `Expr.tan`."""
+        return self._apply(col(self._name).tan())
+
+    def cot(self) raises -> Self:
+        """See `Expr.cot`."""
+        return self._apply(col(self._name).cot())
+
+    def arcsin(self) raises -> Self:
+        """See `Expr.arcsin`."""
+        return self._apply(col(self._name).arcsin())
+
+    def arccos(self) raises -> Self:
+        """See `Expr.arccos`."""
+        return self._apply(col(self._name).arccos())
+
+    def arctan(self) raises -> Self:
+        """See `Expr.arctan`."""
+        return self._apply(col(self._name).arctan())
+
+    def sinh(self) raises -> Self:
+        """See `Expr.sinh`."""
+        return self._apply(col(self._name).sinh())
+
+    def cosh(self) raises -> Self:
+        """See `Expr.cosh`."""
+        return self._apply(col(self._name).cosh())
+
+    def tanh(self) raises -> Self:
+        """See `Expr.tanh`."""
+        return self._apply(col(self._name).tanh())
+
+    def arcsinh(self) raises -> Self:
+        """See `Expr.arcsinh`."""
+        return self._apply(col(self._name).arcsinh())
+
+    def arccosh(self) raises -> Self:
+        """See `Expr.arccosh`."""
+        return self._apply(col(self._name).arccosh())
+
+    def arctanh(self) raises -> Self:
+        """See `Expr.arctanh`."""
+        return self._apply(col(self._name).arctanh())
+
+    def degrees(self) raises -> Self:
+        """See `Expr.degrees`."""
+        return self._apply(col(self._name).degrees())
+
+    def radians(self) raises -> Self:
+        """See `Expr.radians`."""
+        return self._apply(col(self._name).radians())
+
+    def clip_min(self, lower: Expr) raises -> Self:
+        """See `Expr.clip_min`."""
+        return self._apply(col(self._name).clip_min(lower))
+
+    def clip_max(self, upper: Expr) raises -> Self:
+        """See `Expr.clip_max`."""
+        return self._apply(col(self._name).clip_max(upper))
+
+    def is_not_nan(self) raises -> Self:
+        """See `Expr.is_not_nan`."""
+        return self._apply(col(self._name).is_not_nan())
+
+    def is_infinite(self) raises -> Self:
+        """See `Expr.is_infinite`."""
+        return self._apply(col(self._name).is_infinite())
+
+    def replace(self, old: List[Expr], new: List[Expr]) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, old: List[String], new: List[String]) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, old: Expr, new: Expr) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, old: String, new: String) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, old: List[Expr], new: Expr) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, old: List[String], new: String) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(old, new))
+
+    def replace(self, mapping: Dict[String, String]) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(mapping))
+
+    def replace(self, mapping: Dict[Int, Int]) raises -> Self:
+        """See `Expr.replace`."""
+        return self._apply(col(self._name).replace(mapping))
+
+    def gather(self, indices: List[Int]) raises -> Self:
+        """See `Expr.gather`."""
+        return self._apply(col(self._name).gather(indices))
+
+    def gather(self, indices: Expr) raises -> Self:
+        """See `Expr.gather`."""
+        return self._apply(col(self._name).gather(indices))
+
+    def explode(
+        self,
+        *,
+        empty_as_null: Bool = False,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
+        """See `Expr.explode`."""
+        return self._apply(
+            col(self._name).explode(
+                empty_as_null=empty_as_null, keep_nulls=keep_nulls
+            )
+        )
+
+    def unique_counts(self) raises -> Self:
+        """See `Expr.unique_counts`."""
+        return self._apply(col(self._name).unique_counts())
+
+    def top_k(self, k: Int = 5) raises -> Self:
+        """See `Expr.top_k`."""
+        return self._apply(col(self._name).top_k(k))
+
+    def bottom_k(self, k: Int = 5) raises -> Self:
+        """See `Expr.bottom_k`."""
+        return self._apply(col(self._name).bottom_k(k))
+
+    def drop_nans(self) raises -> Self:
+        """See `Expr.drop_nans`."""
+        return self._apply(col(self._name).drop_nans())
+
+    def pct_change(self, n: Int = 1) raises -> Self:
+        """See `Expr.pct_change`."""
+        return self._apply(col(self._name).pct_change(n))
+
+    def rolling_min(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) raises -> Self:
+        """See `Expr.rolling_min`."""
+        return self._apply(
+            col(self._name).rolling_min(
+                window_size, min_samples, center=center, weights=weights
+            )
+        )
+
+    def rolling_max(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) raises -> Self:
+        """See `Expr.rolling_max`."""
+        return self._apply(
+            col(self._name).rolling_max(
+                window_size, min_samples, center=center, weights=weights
+            )
+        )
+
+    def rolling_median(
+        self,
+        window_size: Int,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) raises -> Self:
+        """See `Expr.rolling_median`."""
+        return self._apply(
+            col(self._name).rolling_median(
+                window_size, min_samples, center=center, weights=weights
+            )
+        )
+
+    def rolling_quantile(
+        self,
+        quantile: Float64,
+        interpolation: String = "nearest",
+        window_size: Int = 2,
+        min_samples: Int = -1,
+        *,
+        center: Bool = False,
+        weights: List[Float64] = List[Float64](),
+    ) raises -> Self:
+        """See `Expr.rolling_quantile`."""
+        return self._apply(
+            col(self._name).rolling_quantile(
+                quantile,
+                interpolation,
+                window_size,
+                min_samples,
+                center=center,
+                weights=weights,
+            )
+        )
+
+    def rolling_skew(
+        self,
+        window_size: Int,
+        *,
+        bias: Bool = True,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) raises -> Self:
+        """See `Expr.rolling_skew`."""
+        return self._apply(
+            col(self._name).rolling_skew(
+                window_size, bias=bias, min_samples=min_samples, center=center
+            )
+        )
+
+    def rolling_kurtosis(
+        self,
+        window_size: Int,
+        *,
+        fisher: Bool = True,
+        bias: Bool = True,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) raises -> Self:
+        """See `Expr.rolling_kurtosis`."""
+        return self._apply(
+            col(self._name).rolling_kurtosis(
+                window_size,
+                fisher=fisher,
+                bias=bias,
+                min_samples=min_samples,
+                center=center,
+            )
+        )
+
+    def rolling_rank(
+        self,
+        window_size: Int,
+        method: String = "average",
+        *,
+        seed: Optional[Int] = None,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) raises -> Self:
+        """See `Expr.rolling_rank`."""
+        return self._apply(
+            col(self._name).rolling_rank(
+                window_size,
+                method,
+                seed=seed,
+                min_samples=min_samples,
+                center=center,
+            )
+        )
+
+    def ewm_var(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        adjust: Bool = True,
+        bias: Bool = False,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.ewm_var`."""
+        return self._apply(
+            col(self._name).ewm_var(
+                com=com,
+                span=span,
+                half_life=half_life,
+                alpha=alpha,
+                adjust=adjust,
+                bias=bias,
+                min_samples=min_samples,
+                ignore_nulls=ignore_nulls,
+            )
+        )
+
+    def ewm_std(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        adjust: Bool = True,
+        bias: Bool = False,
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.ewm_std`."""
+        return self._apply(
+            col(self._name).ewm_std(
+                com=com,
+                span=span,
+                half_life=half_life,
+                alpha=alpha,
+                adjust=adjust,
+                bias=bias,
+                min_samples=min_samples,
+                ignore_nulls=ignore_nulls,
+            )
+        )
+
+    def ewm_sum(
+        self,
+        *,
+        com: Float64 = Float64(FloatLiteral.nan),
+        span: Float64 = Float64(FloatLiteral.nan),
+        half_life: Float64 = Float64(FloatLiteral.nan),
+        alpha: Float64 = Float64(FloatLiteral.nan),
+        min_samples: Int = 1,
+        ignore_nulls: Bool = False,
+    ) raises -> Self:
+        """See `Expr.ewm_sum`."""
+        return self._apply(
+            col(self._name).ewm_sum(
+                com=com,
+                span=span,
+                half_life=half_life,
+                alpha=alpha,
+                min_samples=min_samples,
+                ignore_nulls=ignore_nulls,
+            )
+        )
+
+    def forward_fill(self, limit: Int = -1) raises -> Self:
+        """See `Expr.forward_fill`."""
+        return self._apply(col(self._name).forward_fill(limit))
+
+    def backward_fill(self, limit: Int = -1) raises -> Self:
+        """See `Expr.backward_fill`."""
+        return self._apply(col(self._name).backward_fill(limit))
+
+    def interpolate(self, method: String = "linear") raises -> Self:
+        """See `Expr.interpolate`."""
+        return self._apply(col(self._name).interpolate(method))
+
+    def cut(
+        self,
+        breaks: List[Float64],
+        labels: List[String] = List[String](),
+        left_closed: Bool = False,
+        include_breaks: Bool = False,
+    ) raises -> Self:
+        """See `Expr.cut`."""
+        return self._apply(
+            col(self._name).cut(breaks, labels, left_closed, include_breaks)
+        )
+
+    def qcut(
+        self,
+        quantiles: List[Float64],
+        labels: List[String] = List[String](),
+        left_closed: Bool = False,
+        include_breaks: Bool = False,
+        allow_duplicates: Bool = False,
+    ) raises -> Self:
+        """See `Expr.qcut`."""
+        return self._apply(
+            col(self._name).qcut(
+                quantiles, labels, left_closed, include_breaks, allow_duplicates
+            )
+        )
+
+    def implode(self) raises -> Self:
+        """See `Expr.implode`."""
+        return self._apply(col(self._name).implode())
 
     def to_list(self) raises -> List[AnyValue]:
         var values = List[AnyValue](capacity=len(self))

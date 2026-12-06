@@ -857,3 +857,262 @@ struct SeriesCat(Copyable):
         return self._series.apply(
             col(self._series.name()).cat().slice(offset, length)
         )
+
+
+@fieldwise_init
+struct SeriesArr(Copyable):
+    """Fixed-size array operations: the `Expr.arr()` methods over this series."""
+
+    var _series: Series
+
+    def to_list(self) raises -> Series:
+        """See `Expr.arr().to_list`."""
+        return self._series.apply(col(self._series.name()).arr().to_list())
+
+    def len(self) raises -> Series:
+        """See `Expr.arr().len`."""
+        return self._series.apply(col(self._series.name()).arr().len())
+
+    def get(self, index: Int, *, null_on_oob: Bool = False) raises -> Series:
+        """See `Expr.arr().get`."""
+        return self._series.apply(
+            col(self._series.name()).arr().get(index, null_on_oob=null_on_oob)
+        )
+
+    def first(self) raises -> Series:
+        """See `Expr.arr().first`."""
+        return self._series.apply(col(self._series.name()).arr().first())
+
+    def last(self) raises -> Series:
+        """See `Expr.arr().last`."""
+        return self._series.apply(col(self._series.name()).arr().last())
+
+    def contains(self, item: Expr) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(col(self._series.name()).arr().contains(item))
+
+    def contains(self, value: String) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(
+            col(self._series.name()).arr().contains(value)
+        )
+
+    def contains(self, value: Bool) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(
+            col(self._series.name()).arr().contains(value)
+        )
+
+    def contains(self, value: Int) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(
+            col(self._series.name()).arr().contains(value)
+        )
+
+    def contains(self, value: Int64) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(
+            col(self._series.name()).arr().contains(value)
+        )
+
+    def contains(self, value: Float64) raises -> Series:
+        """See `Expr.arr().contains`."""
+        return self._series.apply(
+            col(self._series.name()).arr().contains(value)
+        )
+
+    def count_matches(self, item: Expr) raises -> Series:
+        """See `Expr.arr().count_matches`."""
+        return self._series.apply(
+            col(self._series.name()).arr().count_matches(item)
+        )
+
+    def count_matches(self, value: String) raises -> Series:
+        """See `Expr.arr().count_matches`."""
+        return self._series.apply(
+            col(self._series.name()).arr().count_matches(value)
+        )
+
+    def join(
+        self,
+        separator: String,
+        ignore_nulls: Bool = True,
+    ) raises -> Series:
+        """See `Expr.arr().join`."""
+        return self._series.apply(
+            col(self._series.name()).arr().join(separator, ignore_nulls)
+        )
+
+    def dot(self, other: Expr) raises -> Series:
+        """See `Expr.arr().dot`."""
+        return self._series.apply(col(self._series.name()).arr().dot(other))
+
+    def sort(
+        self,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+    ) raises -> Series:
+        """See `Expr.arr().sort`."""
+        return self._series.apply(
+            col(self._series.name()).arr().sort(descending, nulls_last)
+        )
+
+    def reverse(self) raises -> Series:
+        """See `Expr.arr().reverse`."""
+        return self._series.apply(col(self._series.name()).arr().reverse())
+
+    def shift(self, n: Int = 1) raises -> Series:
+        """See `Expr.arr().shift`."""
+        return self._series.apply(col(self._series.name()).arr().shift(n))
+
+    def sum(self) raises -> Series:
+        """See `Expr.arr().sum`."""
+        return self._series.apply(col(self._series.name()).arr().sum())
+
+    def min(self) raises -> Series:
+        """See `Expr.arr().min`."""
+        return self._series.apply(col(self._series.name()).arr().min())
+
+    def max(self) raises -> Series:
+        """See `Expr.arr().max`."""
+        return self._series.apply(col(self._series.name()).arr().max())
+
+    def mean(self) raises -> Series:
+        """See `Expr.arr().mean`."""
+        return self._series.apply(col(self._series.name()).arr().mean())
+
+    def median(self) raises -> Series:
+        """See `Expr.arr().median`."""
+        return self._series.apply(col(self._series.name()).arr().median())
+
+    def std(self, ddof: Int = 1) raises -> Series:
+        """See `Expr.arr().std`."""
+        return self._series.apply(col(self._series.name()).arr().std(ddof))
+
+    def var(self, ddof: Int = 1) raises -> Series:
+        """See `Expr.arr().var`."""
+        return self._series.apply(col(self._series.name()).arr().var(ddof))
+
+    def any(self) raises -> Series:
+        """See `Expr.arr().any`."""
+        return self._series.apply(col(self._series.name()).arr().any())
+
+    def all(self) raises -> Series:
+        """See `Expr.arr().all`."""
+        return self._series.apply(col(self._series.name()).arr().all())
+
+    def arg_min(self) raises -> Series:
+        """See `Expr.arr().arg_min`."""
+        return self._series.apply(col(self._series.name()).arr().arg_min())
+
+    def arg_max(self) raises -> Series:
+        """See `Expr.arr().arg_max`."""
+        return self._series.apply(col(self._series.name()).arr().arg_max())
+
+    def unique(self, maintain_order: Bool = False) raises -> Series:
+        """See `Expr.arr().unique`."""
+        return self._series.apply(
+            col(self._series.name()).arr().unique(maintain_order)
+        )
+
+    def n_unique(self) raises -> Series:
+        """See `Expr.arr().n_unique`."""
+        return self._series.apply(col(self._series.name()).arr().n_unique())
+
+    def to_struct(self, fields: List[String]) raises -> Series:
+        """See `Expr.arr().to_struct`."""
+        return self._series.apply(
+            col(self._series.name()).arr().to_struct(fields)
+        )
+
+    def explode(
+        self,
+        *,
+        empty_as_null: Bool = False,
+        keep_nulls: Bool = True,
+    ) raises -> Series:
+        """See `Expr.arr().explode`."""
+        return self._series.apply(
+            col(self._series.name())
+            .arr()
+            .explode(empty_as_null=empty_as_null, keep_nulls=keep_nulls)
+        )
+
+
+@fieldwise_init
+struct SeriesBin(Copyable):
+    """Binary operations: the `Expr.bin()` methods over this series."""
+
+    var _series: Series
+
+    def contains(self, literal: List[UInt8]) raises -> Series:
+        """See `Expr.bin().contains`."""
+        return self._series.apply(
+            col(self._series.name()).bin().contains(literal)
+        )
+
+    def contains(self, literal: String) raises -> Series:
+        """See `Expr.bin().contains`."""
+        return self._series.apply(
+            col(self._series.name()).bin().contains(literal)
+        )
+
+    def starts_with(self, prefix: List[UInt8]) raises -> Series:
+        """See `Expr.bin().starts_with`."""
+        return self._series.apply(
+            col(self._series.name()).bin().starts_with(prefix)
+        )
+
+    def starts_with(self, prefix: String) raises -> Series:
+        """See `Expr.bin().starts_with`."""
+        return self._series.apply(
+            col(self._series.name()).bin().starts_with(prefix)
+        )
+
+    def ends_with(self, suffix: List[UInt8]) raises -> Series:
+        """See `Expr.bin().ends_with`."""
+        return self._series.apply(
+            col(self._series.name()).bin().ends_with(suffix)
+        )
+
+    def ends_with(self, suffix: String) raises -> Series:
+        """See `Expr.bin().ends_with`."""
+        return self._series.apply(
+            col(self._series.name()).bin().ends_with(suffix)
+        )
+
+    def size(self, unit: String = "b") raises -> Series:
+        """See `Expr.bin().size`."""
+        return self._series.apply(col(self._series.name()).bin().size(unit))
+
+    def slice(self, offset: Int, length: Int = -1) raises -> Series:
+        """See `Expr.bin().slice`."""
+        return self._series.apply(
+            col(self._series.name()).bin().slice(offset, length)
+        )
+
+    def head(self, n: Int = 5) raises -> Series:
+        """See `Expr.bin().head`."""
+        return self._series.apply(col(self._series.name()).bin().head(n))
+
+    def tail(self, n: Int = 5) raises -> Series:
+        """See `Expr.bin().tail`."""
+        return self._series.apply(col(self._series.name()).bin().tail(n))
+
+    def get(self, index: Int, *, null_on_oob: Bool = False) raises -> Series:
+        """See `Expr.bin().get`."""
+        return self._series.apply(
+            col(self._series.name()).bin().get(index, null_on_oob=null_on_oob)
+        )
+
+    def encode(self, encoding: String) raises -> Series:
+        """See `Expr.bin().encode`."""
+        return self._series.apply(
+            col(self._series.name()).bin().encode(encoding)
+        )
+
+    def decode(self, encoding: String, strict: Bool = True) raises -> Series:
+        """See `Expr.bin().decode`."""
+        return self._series.apply(
+            col(self._series.name()).bin().decode(encoding, strict)
+        )
