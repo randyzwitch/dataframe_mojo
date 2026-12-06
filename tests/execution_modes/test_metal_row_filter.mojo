@@ -214,7 +214,7 @@ def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
         .select_exprs([col("s").alias("label"), col("id")])
     )
     var expected = DataFrame(
-        [frame.column("s").renamed("label"), frame.column("id")]
+        [frame.column("s").rename("label"), frame.column("id")]
     ).take(keep)
     assert_true(q.collect(engine="cpu").equals(expected))
     from dataframe_metal.value_program_metadata import predicate_words

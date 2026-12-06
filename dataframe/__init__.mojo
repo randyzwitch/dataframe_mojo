@@ -4,6 +4,7 @@ from .storage.column import Column
 from .storage.string import StringColumn, StringBuilder
 from .storage.nested import ListColumn, StructColumn
 from .series import Series
+from .series_namespaces import SeriesCat, SeriesDt, SeriesList, SeriesStr
 from .frame import DataFrame, Field, GroupBy, GroupingSets, TimeGroupBy, concat
 from .frame_iter import RowView, RowIterator, ColumnIterator, SliceIterator
 from .groups import GroupIndices

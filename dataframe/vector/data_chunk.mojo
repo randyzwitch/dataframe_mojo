@@ -493,7 +493,7 @@ def to_series(
             result = series.slice(v.source_offset, count)
         else:
             result = series.take(_source_rows(v, count))
-        return _typed(result.renamed(name^), dtype)
+        return _typed(result.rename(name^), dtype)
     var format = chunk.unified(column, arena)
     var result = _from_unified(format, count, name^)
     return _typed(result^, dtype)
@@ -605,9 +605,7 @@ def gather_series(
             out[unsafe_offset=k] = v.source_offset + v.child_row(
                 rows.get_index(k)
             )
-        return _typed(
-            arena.columns[v.source].take(picked).renamed(name^), dtype
-        )
+        return _typed(arena.columns[v.source].take(picked).rename(name^), dtype)
     var format = chunk.unified(column, arena)
     var composed = List[UInt32](unsafe_uninit_length=max(count, 1))
     var at = composed.unsafe_ptr()

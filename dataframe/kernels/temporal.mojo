@@ -1150,9 +1150,7 @@ def cast_temporal(
                 out.append_null()
         return Series(input.name(), out^.finish())
     if source == DataType.STRING:
-        return _strptime(input, target, "", strict, active).renamed(
-            input.name()
-        )
+        return _strptime(input, target, "", strict, active).rename(input.name())
     if (
         source.physical() != DataType.INT64
         or target.physical() != DataType.INT64

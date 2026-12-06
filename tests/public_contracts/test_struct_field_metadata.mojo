@@ -148,7 +148,7 @@ def test_struct_field_metadata_worker_accumulator_interval() raises:
 
 def test_struct_field_metadata_zero_rows_do_not_evaluate_packed_siblings() raises:
     var child = _source().column("record").struct_column().field("value")
-    var source = DataFrame([child.renamed("seed")])
+    var source = DataFrame([child.rename("seed")])
     var expression = (
         as_struct(
             [
@@ -281,7 +281,7 @@ def test_struct_field_identity_cast_worker_and_zero_row_packed_siblings() raises
             assert_false(actual.int64()._valid(0))
             assert_false(actual.int64()._valid(1))
             assert_equal(actual.int64()._get(2), Int64(13))
-    var source = DataFrame([child.renamed("seed")])
+    var source = DataFrame([child.rename("seed")])
     var expression = (
         as_struct(
             [

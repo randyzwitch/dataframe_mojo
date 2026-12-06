@@ -629,7 +629,7 @@ struct DataFrame(Copyable, Sized, Writable):
             if name in seen:
                 raise Error("Rename produces duplicate column name: " + name)
             seen[name] = True
-            columns.append(column.renamed(name))
+            columns.append(column.rename(name))
         return Self(columns^, height=self._height)
 
     def rename(
@@ -1329,7 +1329,7 @@ struct DataFrame(Copyable, Sized, Writable):
                     lists[exploded]
                     .child()
                     .take_or_null(child_rows[exploded])
-                    .renamed(self._columns[c].name())
+                    .rename(self._columns[c].name())
                 )
         return Self(out^, height=len(repeat))
 
@@ -2990,7 +2990,7 @@ struct DataFrame(Copyable, Sized, Writable):
         for k in range(n_cols):
             order.append(k)
         if sort_columns:
-            order = on_column.take(column_keys.representatives).argsort()
+            order = on_column.take(column_keys.representatives).arg_sort()
         var output = List[Series]()
         var names = Dict[String, Bool]()
         for name in index:
@@ -3004,7 +3004,7 @@ struct DataFrame(Copyable, Sized, Writable):
             var picks = List[Int](capacity=n_rows)
             for r in range(n_rows):
                 picks.append(matrix[r * n_cols + k])
-            output.append(aggregated.take_or_null(picks).renamed(label))
+            output.append(aggregated.take_or_null(picks).rename(label))
         return Self(output^, height=n_rows)
 
     def to_dummies(
@@ -3193,7 +3193,7 @@ struct DataFrame(Copyable, Sized, Writable):
         if not _fixed_width(inputs[0]):
             var parts = List[Self](capacity=len(inputs))
             for column in inputs:
-                parts.append(Self([column.renamed("value")]))
+                parts.append(Self([column.rename("value")]))
             stacked = concat(parts, "vertical")._columns[0].rechunk()
         var transposed = transpose_columns(inputs, stacked, names)
         if not include_header:

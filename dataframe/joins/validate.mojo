@@ -35,7 +35,7 @@ def _repeat_error(
     var hidden = List[String](capacity=len(keys))
     for k in range(len(keys)):
         hidden.append("k" + String(k))
-        columns.append(keys[k].renamed(hidden[k]))
+        columns.append(keys[k].rename(hidden[k]))
     var frame = DataFrame(columns^).drop_nulls(hidden)
     var text = String("")
     var counted = frame._key_counts(hidden)

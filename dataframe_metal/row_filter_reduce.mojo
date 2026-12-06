@@ -156,7 +156,7 @@ def execute_row_filter(
         var columns = List[Series](capacity=len(plan.outputs))
         for i in range(len(plan.outputs)):
             columns.append(
-                frame.column(plan.sources[i]).renamed(plan.outputs[i])
+                frame.column(plan.sources[i]).rename(plan.outputs[i])
             )
         var projected = DataFrame(columns^, height=frame.height())
         timings.finish_ns = Int(perf_counter_ns()) - started

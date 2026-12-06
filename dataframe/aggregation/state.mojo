@@ -1082,7 +1082,7 @@ struct _StreamReduction(Movable):
                 self.states[i]
                 .finish()
                 .with_dtype(self.dtypes[i])
-                .renamed(self.names[i])
+                .rename(self.names[i])
             )
         var values = DataFrame(
             reduced^, height=self.keys.height()

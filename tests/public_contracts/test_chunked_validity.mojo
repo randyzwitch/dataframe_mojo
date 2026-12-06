@@ -56,8 +56,8 @@ def _cold(source: Series) raises:
 
 def _same(actual: Series, expected: Series) raises:
     assert_frame(
-        DataFrame([actual.renamed("x")]),
-        DataFrame([expected.renamed("x")]),
+        DataFrame([actual.rename("x")]),
+        DataFrame([expected.rename("x")]),
     )
 
 
@@ -641,12 +641,10 @@ def test_null_predicates_read_parent_validity_across_storage_and_logical_tags() 
         "x", ListColumn(offsets^, child.copy(), _pack_bits(valid))
     )
     _null_windows(nested, seed)
-    var field = _pieces(numeric.renamed("number"), [7, 22, 31])
+    var field = _pieces(numeric.rename("number"), [7, 22, 31])
     var record = Series(
         "x",
-        StructColumn(
-            [field.copy(), nested.renamed("large")], _pack_bits(valid)
-        ),
+        StructColumn([field.copy(), nested.rename("large")], _pack_bits(valid)),
     )
     _null_windows(record, seed)
     _cold(child)
@@ -807,13 +805,13 @@ def test_empty_shapes_validate_lengths_before_returning_empty_results() raises:
 
 def test_eager_and_lazy_complete_validity_expressions_have_literal_outputs() raises:
     var a = _pieces(
-        _numeric_source[DType.int64](False).slice(0, 8).renamed("a"), [3, 1, 4]
+        _numeric_source[DType.int64](False).slice(0, 8).rename("a"), [3, 1, 4]
     )
     var b = _pieces(
-        _numeric_source[DType.int64](True).slice(0, 8).renamed("b"), [1, 5, 2]
+        _numeric_source[DType.int64](True).slice(0, 8).rename("b"), [1, 5, 2]
     )
-    var p = _pieces(_boolean_source(False).slice(0, 8).renamed("p"), [2, 1, 5])
-    var q = _pieces(_boolean_source(True).slice(0, 8).renamed("q"), [4, 4])
+    var p = _pieces(_boolean_source(False).slice(0, 8).rename("p"), [2, 1, 5])
+    var q = _pieces(_boolean_source(True).slice(0, 8).rename("q"), [4, 4])
     var frame = DataFrame([a.copy(), b.copy(), p.copy(), q.copy()])
     var expressions: List[Expr] = [
         col("a").is_null().alias("null"),
@@ -845,10 +843,10 @@ def test_eager_and_lazy_complete_validity_expressions_have_literal_outputs() rai
                     [False, False, False, True, True, False, False, True]
                 ),
             ),
-            _boolean_expected(NOT, 0, 8).renamed("not"),
-            _boolean_expected(AND, 0, 8).renamed("and"),
-            _boolean_expected(OR, 0, 8).renamed("or"),
-            _boolean_expected(XOR, 0, 8).renamed("xor"),
+            _boolean_expected(NOT, 0, 8).rename("not"),
+            _boolean_expected(AND, 0, 8).rename("and"),
+            _boolean_expected(OR, 0, 8).rename("or"),
+            _boolean_expected(XOR, 0, 8).rename("xor"),
         ]
     )
     assert_frame(frame.select_exprs(expressions, batch_size=3), expected)

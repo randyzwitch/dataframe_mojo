@@ -127,7 +127,7 @@ def _check_one_key(
         expected,
     )
     var source = frame.column("x")
-    var order = source.argsort(descending, nulls_last)
+    var order = source.arg_sort(descending, nulls_last)
     var as_ids = List[Int64]()
     for row in order:
         as_ids.append(Int64(row))

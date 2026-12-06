@@ -454,7 +454,7 @@ def _fill_schema(mut schema: ArrowSchema, series: Series) raises:
         var child = _leak(ArrowSchema())
         _fill_schema(
             _at[ArrowSchema](child)[],
-            series.list_column().child().renamed("item"),
+            series.list_column().child().rename("item"),
         )
         state.children.append(child)
     elif dtype.is_struct():

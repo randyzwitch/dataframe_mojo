@@ -278,7 +278,7 @@ def test_a_conditional_over_reductions_of_conditional_inputs() raises:
                 ]
             ).collect(optimize=False)
             var pick = "p" if kept.collect().height() > 500 else "u"
-            parts.append(reduced.column(pick).renamed("b" + String(low)))
+            parts.append(reduced.column(pick).rename("b" + String(low)))
         var expected = DataFrame(parts^)
         var plan = frame.lazy().select_exprs(exprs)
         for optimize in [False, True]:

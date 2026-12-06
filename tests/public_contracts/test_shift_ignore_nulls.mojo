@@ -290,7 +290,7 @@ def test_shift_ignore_nulls_ordered_interleaved_partitions_and_fill() raises:
                     ]
                 ),
             ),
-            frame.column("x").renamed("same"),
+            frame.column("x").rename("same"),
             Series("outside", Column[Int64](List[Int64](length=18, fill=-1))),
         ]
     )
@@ -357,9 +357,9 @@ def test_shift_ignore_nulls_whole_column_zero_default_and_string_fill() raises:
                     ["b", "c", "c", "c", "empty", "empty", "empty", "empty"]
                 ),
             ),
-            frame.column("x").renamed("same"),
+            frame.column("x").rename("same"),
             physical.copy(),
-            physical.renamed("explicit"),
+            physical.rename("explicit"),
         ]
     )
     for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:

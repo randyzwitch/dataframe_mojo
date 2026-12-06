@@ -206,11 +206,11 @@ def test_unpivot_preserves_all_logical_value_types_nested_cells_and_column_major
                 var frame = DataFrame(
                     [
                         Series("id", Column[Int64](ids^)),
-                        selection_column(28, n, 7, mode).renamed(
+                        selection_column(28, n, 7, mode).rename(
                             "index_payload"
                         ),
-                        selection_column(kind, n, 7, mode).renamed("a"),
-                        selection_column(kind, n, 101, mode).renamed("b"),
+                        selection_column(kind, n, 7, mode).rename("a"),
+                        selection_column(kind, n, 101, mode).rename("b"),
                     ]
                 )
                 if n == 65:
@@ -283,7 +283,7 @@ def test_pivot_first_last_missing_cells_and_counts_preserve_all_logical_value_ty
                         Column[Int64](indexes.copy(), index_valid.copy()),
                     ),
                     Series("label", Column[String](labels.copy())),
-                    selection_column(kind, 9, 7, mode).renamed("value"),
+                    selection_column(kind, 9, 7, mode).rename("value"),
                 ]
             )
             for sorted_columns in [False, True]:
@@ -435,7 +435,7 @@ def nullable_pivot_count(kind: Int) raises:
                 "label",
                 Column[String](["a", "a", "a", "b", "b", "b", "a", "b", "a"]),
             ),
-            selection_column(kind, 9, 7, 1).renamed("value"),
+            selection_column(kind, 9, 7, 1).rename("value"),
         ]
     )
     var actual = source.pivot(
@@ -461,7 +461,7 @@ def test_pivot_count_nullable_decimal128_uses_parent_validity() raises:
 def test_pivot_nested_first_last_keep_values_whole() raises:
     for kind in [26, 27]:
         for n in [0, 9]:
-            var value = selection_column(kind, n, 7, 1).renamed("value")
+            var value = selection_column(kind, n, 7, 1).rename("value")
             var source = DataFrame(
                 [
                     Series(
@@ -498,7 +498,7 @@ def test_pivot_nested_counts_use_parent_validity_and_lengths() raises:
                         "label",
                         Column[String](List[String](length=n, fill="a")),
                     ),
-                    selection_column(kind, n, 7, 1).renamed("value"),
+                    selection_column(kind, n, 7, 1).rename("value"),
                 ]
             )
             for function in [String("count"), "len"]:

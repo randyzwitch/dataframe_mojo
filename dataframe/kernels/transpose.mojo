@@ -127,7 +127,7 @@ struct _GatherTransposeJob(Job):
         for r in range(self.first, self.last):
             for c in range(self.width):
                 rows[c] = c * self.height + r
-            self.output.append(stacked.take(rows).renamed(names[r]))
+            self.output.append(stacked.take(rows).rename(names[r]))
 
 
 def fixed_width(column: Series) -> Bool:

@@ -651,7 +651,7 @@ struct WindowSink(Movable, Rounds):
                 empty.append(column.slice(0, 0))
             for argument in self.arguments:
                 typed.append(
-                    evaluate(bind(argument, empty), empty, 0).renamed(
+                    evaluate(bind(argument, empty), empty, 0).rename(
                         argument._name
                     )
                 )
@@ -884,7 +884,7 @@ struct WindowSink(Movable, Rounds):
                 pieces[0].copy() if len(pieces)
                 == 1 else Series._from_chunks(pieces).rechunk()
             )
-            self.reads[c] = whole.renamed(self.arguments[a]._name)
+            self.reads[c] = whole.rename(self.arguments[a]._name)
         self.computed = List[List[Series]]()
         self.sizes = List[Int](length=bins, fill=0)
         self.before = List[List[Int]](
@@ -1189,7 +1189,7 @@ struct WindowSink(Movable, Rounds):
             if self.place[e] < 0:
                 value = self.input._columns[
                     _column_at(self.input._columns, expr._nodes[0].text)
-                ].renamed(expr._name)
+                ].rename(expr._name)
             else:
                 value = self.outputs[self.place[e]].copy()
             if self.select:

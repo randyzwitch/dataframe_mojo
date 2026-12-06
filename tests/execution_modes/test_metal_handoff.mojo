@@ -1002,7 +1002,7 @@ def test_metal_arithmetic_sums_match_cpu_with_literals_nulls_and_chunks() raises
         for frame in [base.slice(5, 10003), DataFrame(columns^)]:
             for name in ["i", "l", "f"]:
                 var input = frame.with_column(
-                    base.column(name).slice(0, 10003).renamed("other")
+                    base.column(name).slice(0, 10003).rename("other")
                 )
                 var expressions: List[Expr] = [
                     col(name) + col("other"),
@@ -1196,7 +1196,7 @@ def test_metal_composition_matches_cpu_for_shared_arithmetic_nulls_and_chunks() 
         for frame in [base.slice(5, 10003), DataFrame(columns^)]:
             for name in ["i", "l", "f"]:
                 var input = frame.with_column(
-                    base.column(name).slice(0, 10003).renamed("other")
+                    base.column(name).slice(0, 10003).rename("other")
                 )
                 for expression in [
                     col(name) + col("other"),
@@ -1242,8 +1242,8 @@ def test_metal_filtered_exact_product_batches_independent_chunks() raises:
         quantities.append(source.slice(7 - i % 8, 30 + 2 * (i % 2)))
     var frame = DataFrame(
         [
-            Series._from_chunks(prices).renamed("price"),
-            Series._from_chunks(quantities).renamed("qty"),
+            Series._from_chunks(prices).rename("price"),
+            Series._from_chunks(quantities).rename("qty"),
             _columns(32 * 31, True).column("i"),
         ]
     )

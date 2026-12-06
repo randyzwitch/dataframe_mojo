@@ -823,7 +823,7 @@ def test_nested_constructors_and_expression_validation_reject_malformed_inputs()
     with assert_raises():
         _ = StructColumn([child.copy(), child.copy()])
     with assert_raises():
-        _ = StructColumn([child.copy(), child.slice(0, 1).renamed("short")])
+        _ = StructColumn([child.copy(), child.slice(0, 1).rename("short")])
     with assert_raises():
         _ = StructColumn(
             [Series("n", Column[Int64](List[Int64](length=9, fill=0)))],

@@ -211,7 +211,7 @@ struct GroupBy(Copyable):
             while name in taken:
                 name += "_"
             taken[name] = True
-            columns.append(self._keys[k].renamed(name))
+            columns.append(self._keys[k].rename(name))
             grouped.append(name)
         var input = DataFrame(columns^, height=self._frame.height())
         var grouping = input.lazy().group_by(
@@ -325,10 +325,10 @@ struct GroupBy(Copyable):
             # faster than the strings, which are then read once per group.
             var codes = key._dictionary_codes()
             if codes:
-                columns.append(canonical_labels(codes.take()).renamed(name))
+                columns.append(canonical_labels(codes.take()).rename(name))
                 coded.append(key.dtype() == DataType.STRING)
             else:
-                columns.append(key.renamed(name))
+                columns.append(key.rename(name))
                 coded.append(False)
             grouped.append(name)
         if len(all_expressions) == 0:
@@ -350,7 +350,7 @@ struct GroupBy(Copyable):
             var key = result._columns[k].copy()
             if coded[k] and key.dtype().is_categorical():
                 key = decode(key)
-            out.append(key.renamed(self._keys[k].name()))
+            out.append(key.rename(self._keys[k].name()))
         for j in range(len(expressions)):
             out.append(result._columns[len(self._keys) + j].copy())
         return DataFrame(out^, height=result.height())
