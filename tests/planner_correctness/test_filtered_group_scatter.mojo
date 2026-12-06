@@ -105,10 +105,10 @@ def test_grouped_first_last_mixed_with_null_skipping_reductions() raises:
                 [
                     frame.column("k").take([0, 1, 6]),
                     frame.column("j").take([0, 1, 6]),
-                    source.take([0, 1, 6]).renamed("first"),
-                    source.take([4, 5, 7]).renamed("last"),
-                    source.take([2, 1, 7]).renamed("nonnull_first"),
-                    source.take([4, 5, 7]).renamed("nonnull_last"),
+                    source.take([0, 1, 6]).rename("first"),
+                    source.take([4, 5, 7]).rename("last"),
+                    source.take([2, 1, 7]).rename("nonnull_first"),
+                    source.take([4, 5, 7]).rename("nonnull_last"),
                 ]
             )
             _check(

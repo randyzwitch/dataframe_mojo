@@ -615,8 +615,8 @@ def _matched_counts(
     # column.
     var stacked = Series._from_chunks(
         [
-            elements.take(every.positions).renamed("v"),
-            value.take(owners).renamed("v"),
+            elements.take(every.positions).rename("v"),
+            value.take(owners).rename("v"),
         ]
     ).rechunk()
     var keys = row_keys([stacked^])

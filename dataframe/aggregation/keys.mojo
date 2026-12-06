@@ -51,7 +51,7 @@ def _expand_struct_keys(columns: List[Series]) raises -> List[Series]:
             if len(visible):
                 field = field.take_or_null(visible)
             out.append(
-                field.renamed(
+                field.rename(
                     _KEY_SEP
                     + encode_name(column.name())
                     + _KEY_SEP
@@ -126,7 +126,7 @@ def _pack_struct_keys(frame: DataFrame) raises -> DataFrame:
                     values.append(flags._get(i))
                 bits = _pack_bits(values)
             else:
-                fields.append(column.renamed(decode_name(suffix)))
+                fields.append(column.rename(decode_name(suffix)))
             k += 1
         columns.append(
             Series(prefix, StructColumn(fields^, bits^, length=frame.height()))

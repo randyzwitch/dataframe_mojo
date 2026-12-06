@@ -270,7 +270,7 @@ def _schema_of(node: PlanNode, input: DataFrame) -> Optional[DataFrame]:
             var source = identity_column_source(b, top)
             if source >= 0 and input._columns[source].dtype() == dtype:
                 produced.append(
-                    input._columns[source].slice(0, 0).renamed(b.expr._name)
+                    input._columns[source].slice(0, 0).rename(b.expr._name)
                 )
             else:
                 produced.append(Series.full_null(b.expr._name, dtype, 0))
@@ -372,7 +372,7 @@ def _join_schema(
         if name in names:
             return None
         names[name] = True
-        columns.append(right._columns[i].slice(0, 0).renamed(name))
+        columns.append(right._columns[i].slice(0, 0).rename(name))
     return DataFrame(columns^, height=0)
 
 

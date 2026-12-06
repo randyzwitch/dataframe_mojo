@@ -1901,7 +1901,7 @@ struct JoinHashTable(Copyable, Movable):
         when the table was built from one, else gathered from the rows
         (every row the table keeps, in no particular order)."""
         if k < len(self.data[].keys):
-            return self.data[].keys[k].renamed(name^)
+            return self.data[].keys[k].rename(name^)
         var pointers = self._row_pointers()
         var column = self.gather_field(
             k,
@@ -2061,9 +2061,9 @@ struct JoinHashTable(Copyable, Movable):
                 DataType.STRING,
                 self.data[].heaps,
             )
-            return decode_nested_keys(
-                bytes, self.key_templates[column]
-            ).renamed(name^)
+            return decode_nested_keys(bytes, self.key_templates[column]).rename(
+                name^
+            )
         return gather_rows_series(
             self.row_layout,
             rows,

@@ -220,7 +220,7 @@ def test_identity_column_metadata_full_worker_and_nested_boundaries() raises:
     assert_false(Bool(running.column("sum")._field_metadata))
     assert_equal(running.item(0, "sum").int64(), Int64(-7))
     assert_equal(running.item(2, "sum").int64(), Int64(4))
-    var child = frame.column("i").renamed("value")
+    var child = frame.column("i").rename("value")
     var nested = DataFrame(
         [
             Series("record", StructColumn([child.copy()])),

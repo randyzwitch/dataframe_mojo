@@ -341,7 +341,7 @@ def _empty_output(
     if node.op == COL and bound.sources[index] >= 0:
         ref column = columns[bound.sources[index]]
         if column.dtype() == bound.dtypes[index]:
-            return column.slice(0, 0).renamed("")
+            return column.slice(0, 0).rename("")
     # Value selections preserve source field owners even when no partition
     # is evaluated. Position/count-generating sequences create fresh fields.
     if node.left >= 0 and bound.dtypes[index] == bound.dtypes[node.left]:
@@ -351,7 +351,7 @@ def _empty_output(
         ):
             return _empty_output(bound, columns, node.left)
     if node.op == IMPLODE:
-        var child = _empty_output(bound, columns, node.left).renamed("item")
+        var child = _empty_output(bound, columns, node.left).rename("item")
         return Series("", ListColumn([Int64(0)], child^))
     if node.op == CAST and bound.dtypes[index] == bound.dtypes[node.left]:
         return _empty_output(bound, columns, node.left)
@@ -363,10 +363,10 @@ def _empty_output(
         and not bound.dtypes[index].is_categorical()
     ):
         var parent = _empty_output(bound, columns, node.left)
-        return parent.list_column().child().slice(0, 0).renamed("")
+        return parent.list_column().child().slice(0, 0).rename("")
     if node.op == STRUCT_FIELD:
         var parent = _empty_output(bound, columns, node.left)
-        var field = parent.struct_column().field(node.text).renamed("")
+        var field = parent.struct_column().field(node.text).rename("")
         return decode(field) if field.dtype().is_categorical() else field^
     if node.op == STRUCT_PACK:
         var names = struct_pack_names(node)
@@ -378,7 +378,7 @@ def _empty_output(
                 value = cast_series(
                     value, bound.dtypes[children[field]], True, 0, List[Bool]()
                 )
-            fields.append(value.renamed(names[field]))
+            fields.append(value.rename(names[field]))
         return Series("", StructColumn(fields^))
     return _empty(bound.dtypes[index])
 
@@ -413,10 +413,10 @@ def _output_seed(
     """Retain prepared List child metadata without evaluating new payloads."""
     var state = _implode_state_origin(bound, index)
     if state >= 0 and states[state].dtype() == bound.dtypes[index]:
-        return states[state].slice(0, 0).renamed("")
+        return states[state].slice(0, 0).rename("")
     var source = identity_column_source(bound, index)
     if source >= 0 and columns[source].dtype() == bound.dtypes[index]:
-        return columns[source].slice(0, 0).renamed("")
+        return columns[source].slice(0, 0).rename("")
     if bound.dtypes[index].is_struct() or _field_output(bound, index):
         return _empty_output(bound, columns, index)
     return _empty(bound.dtypes[index])
@@ -944,7 +944,7 @@ def _pack_struct[
                 )
             else:
                 value = value.with_dtype(bound.dtypes[children[k]])
-        fields.append(value.renamed(names[k]))
+        fields.append(value.rename(names[k]))
     return Series("", StructColumn(fields^))
 
 
@@ -1017,7 +1017,7 @@ def _implode[
         var offsets = List[Int64](capacity=2)
         offsets.append(0)
         offsets.append(Int64(height))
-        return Series("", ListColumn(offsets^, input.renamed("item")))
+        return Series("", ListColumn(offsets^, input.rename("item")))
     var counts = List[Int](length=group_count, fill=0)
     for g in groups:
         counts[g] += 1
@@ -1034,7 +1034,7 @@ def _implode[
         var g = groups[row]
         order[starts[g]] = row
         starts[g] += 1
-    return Series("", ListColumn(offsets^, input.take(order).renamed("item")))
+    return Series("", ListColumn(offsets^, input.take(order).rename("item")))
 
 
 @no_inline
@@ -4275,7 +4275,7 @@ def _project_arguments[
                 collision = collision or column.name() == name
             if collision:
                 name += ":"
-        columns.append(value.renamed(name))
+        columns.append(value.rename(name))
         nodes.append(_node(COL, text=name))
         return len(nodes) - 1
     var children = node_children(node)
@@ -4425,8 +4425,8 @@ def _over_mapping[
         if values.dtype() != dtype:
             values = values.cast(dtype)
         if rows_shaped and join:
-            values = Series("", ListColumn([Int64(0)], values.renamed("item")))
-        return values.renamed(bound.expr._name)
+            values = Series("", ListColumn([Int64(0)], values.rename("item")))
+        return values.rename(bound.expr._name)
     # A nested over() with the same partition keys reads these partitions.
     var known = WindowLayouts()
     known.id_keys.append(node.text2)
@@ -4893,7 +4893,7 @@ def _sequence_emit[
                 collision = collision or column.name() == name
             if collision:
                 name += ":"
-        columns.append(value.renamed(name))
+        columns.append(value.rename(name))
         nodes.append(
             _node(
                 COL if bound.shapes[index] == ROWS else _SCALAR_SOURCE,
@@ -4972,7 +4972,7 @@ def _sequence_value[
             predicate = _sequence_value[width](
                 bound, columns, node.right, height, batch_size
             )
-        return select_sequence(node, input, predicate).renamed(bound.expr._name)
+        return select_sequence(node, input, predicate).rename(bound.expr._name)
     if is_drop(node.op):
         var input = _sequence_value[width](
             bound, columns, node.left, height, batch_size
@@ -4980,7 +4980,7 @@ def _sequence_value[
         if input.dtype() != bound.dtypes[index]:
             input = input.cast(bound.dtypes[index])
         if node.op == DROP_NANS and not input.dtype().is_float():
-            return input.renamed(bound.expr._name)
+            return input.rename(bound.expr._name)
         var valid = validity(input)
         var picks = List[Int](capacity=len(input))
         if node.op == DROP_NULLS:
@@ -5006,7 +5006,7 @@ def _sequence_value[
                 for row in range(len(input)):
                     if not valid[row] or not isnan(values._get(row)):
                         picks.append(row)
-        return take_rows(input, picks^).renamed(bound.expr._name)
+        return take_rows(input, picks^).rename(bound.expr._name)
     var prepared = columns.copy()
     var nodes = List[Node]()
     _ = _sequence_emit[width](
@@ -5142,7 +5142,7 @@ def _lower_grouped[
         if not value:
             return -1
         var name = String("\x1fsequence:") + String(len(columns))
-        columns.append(value.take().renamed(name))
+        columns.append(value.take().rename(name))
         nodes.append(_node(COL, text=name))
         return len(nodes) - 1
     if _elementwise_function(node):
@@ -5181,7 +5181,7 @@ def _lower_grouped[
             values = values.cast(bound.dtypes[node.left])
         trace_path("udf.elementwise_grouped")
         var name = String("\x1fsequence:") + String(len(columns))
-        columns.append(call_function(node, values).renamed(name))
+        columns.append(call_function(node, values).rename(name))
         nodes.append(_node(COL, text=name))
         return len(nodes) - 1
     if is_sequence(node.op) or (
@@ -5270,7 +5270,7 @@ def _sequence_grouped[
             raise Error("Grouped aggregate must return one value per group")
         parts.append(value^)
     if len(parts) == 0:
-        return _empty(bound.dtypes[len(bound.dtypes) - 1]).renamed(
+        return _empty(bound.dtypes[len(bound.dtypes) - 1]).rename(
             bound.expr._name
         )
     var result = Series._from_chunks(parts).rechunk()

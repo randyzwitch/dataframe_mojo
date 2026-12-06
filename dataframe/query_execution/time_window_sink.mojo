@@ -848,7 +848,7 @@ struct TimeWindowSink(Movable, Rounds):
             # A calendar window reduces its rows as a group does; a rolling
             # one interpolates as a rolling quantile does.
             keep_equal=self.node.kind != ROLLING,
-        ).renamed(self.bound[e].expr._name)
+        ).rename(self.bound[e].expr._name)
 
     def _rolling(mut self, p: Int) raises:
         """Piece `p`'s windows: one for each of its rows, from the row's
@@ -1213,7 +1213,7 @@ struct TimeWindowSink(Movable, Rounds):
                     at = self.valid_steps[e][highs[w]]
                     at = at if at >= lows[w] else -1
                 rows.append(self.order[at] if at >= 0 else -1)
-            return self.input._columns[c].take_or_null(rows).renamed(name)
+            return self.input._columns[c].take_or_null(rows).rename(name)
         # Each window's count of values.
         var counts = List[Int](capacity=n)
         for w in range(n):

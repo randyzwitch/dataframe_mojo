@@ -974,7 +974,7 @@ def test_chained_resident_layout_requires_exact_projected_source_views() raises:
         replacement.copy(),
         shifted.copy(),
         all_rows.copy(),
-        DataFrame([projected["v"].renamed("other")]),
+        DataFrame([projected["v"].rename("other")]),
     ]:
         var cut = query._plan.copy()
         cut._frames = FrameSlots([frame.copy()])

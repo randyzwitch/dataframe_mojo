@@ -110,13 +110,13 @@ def test_extended_scalar_keys_match_independent_pairs_in_every_equality_join_kin
         var ranks = fixture_join_ranks(base.dtype())
         var left = DataFrame(
             [
-                base.take_or_null(li).renamed("k"),
+                base.take_or_null(li).rename("k"),
                 Series("p", Column[Int64]([10, 11, 12, 13, 14, 15])),
             ]
         )
         var right = DataFrame(
             [
-                base.take_or_null(ri).renamed("k"),
+                base.take_or_null(ri).rename("k"),
                 Series("p", Column[String](["a", "b", "c", "d", "e", "f"])),
             ]
         )
@@ -156,10 +156,10 @@ def test_join_payloads_preserve_nested_children_and_all_logical_metadata() raise
     var key = Series("k", Column[Int64]([0, 1, 2, 3, 4]))
     for payload in typed_join_values():
         var left = DataFrame(
-            [key.take_or_null(li), payload.take_or_null(li).renamed("p")]
+            [key.take_or_null(li), payload.take_or_null(li).rename("p")]
         )
         var right = DataFrame(
-            [key.take_or_null(ri), payload.take_or_null(ri).renamed("p")]
+            [key.take_or_null(ri), payload.take_or_null(ri).rename("p")]
         )
         for layout in range(3):
             for empty in range(4):

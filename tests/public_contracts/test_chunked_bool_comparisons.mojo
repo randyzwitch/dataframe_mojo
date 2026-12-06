@@ -64,7 +64,7 @@ def _check[op: Int](offset: Int, dense: Bool, shape: Int, cache: Int) raises:
     # Private Bool comparison masks are ignored, including a short mask.
     var actual = binary[op](left, right, [False])
     assert_frame(
-        DataFrame([actual.renamed("x")]),
+        DataFrame([actual.rename("x")]),
         DataFrame([Series("x", BoolColumn(expected, valid))]),
     )
     ref output = actual._data[BoolColumn]
@@ -115,12 +115,12 @@ def test_private_bool_tags_keep_numeric_storage_and_mask_dispatch() raises:
         "x", BoolColumn([True, False, False, False], [True, True, True, False])
     )
     assert_frame(
-        DataFrame([binary[LT](chunks, rhs).renamed("x")]),
+        DataFrame([binary[LT](chunks, rhs).rename("x")]),
         DataFrame([expected^]),
     )
     var masked = binary[LT](chunks, rhs, List[Bool](length=4, fill=False))
     assert_frame(
-        DataFrame([masked.renamed("x")]),
+        DataFrame([masked.rename("x")]),
         DataFrame(
             [
                 Series(

@@ -35,8 +35,8 @@ def _frame(n: Int, span: Int, chunked: Bool) raises -> DataFrame:
         Series("v", Column[Int64](v^, v_valid)),
         Series("f", Column[Float64](f^, f_valid)),
     ]
-    columns.append(columns[0].cast(DataType.STRING).renamed("sa"))
-    columns.append(columns[1].cast(DataType.STRING).renamed("sb"))
+    columns.append(columns[0].cast(DataType.STRING).rename("sa"))
+    columns.append(columns[1].cast(DataType.STRING).rename("sb"))
     if chunked and n > 2:
         var cut = n // 3
         for c in range(len(columns)):
@@ -154,8 +154,8 @@ def test_categorical_keys_group_by_their_codes() raises:
     for n in [0, 1, 9, 3000]:
         var frame = _frame(n, 40, False)
         var columns = frame._columns.copy()
-        columns.append(encode(frame.column("sa")).renamed("ca"))
-        columns.append(encode(frame.column("sb")).renamed("cb"))
+        columns.append(encode(frame.column("sa")).rename("ca"))
+        columns.append(encode(frame.column("sb")).rename("cb"))
         var coded = DataFrame(columns^)
         if n > 0:
             assert_true(perfect_hash([coded.column("ca")]).used())
@@ -229,7 +229,7 @@ def test_perfect_hash_groups_come_out_in_slot_order() raises:
     assert_equal(lazy.height(), eager.height())
     var by_key = lazy.sort("b", nulls_last=False)
     var expected = eager.with_column(
-        eager.column("sb").cast(DataType.INT32).renamed("b")
+        eager.column("sb").cast(DataType.INT32).rename("b")
     ).sort("b", nulls_last=False)
     for row in range(by_key.height()):
         _assert_close(by_key.item(row, "sum"), expected.item(row, "sum"))
@@ -297,10 +297,10 @@ def test_perfect_hash_keys_without_nulls() raises:
         ]
     )
     frame = frame.with_column(
-        frame.column("s").cast(DataType.STRING).renamed("ss")
+        frame.column("s").cast(DataType.STRING).rename("ss")
     )
     frame = frame.with_column(
-        frame.column("w").cast(DataType.STRING).renamed("sw")
+        frame.column("w").cast(DataType.STRING).rename("sw")
     )
     assert_true(perfect_hash([frame.column("s"), frame.column("w")]).used())
     var actual = frame.group_by(["s", "w"], maintain_order=True).agg(

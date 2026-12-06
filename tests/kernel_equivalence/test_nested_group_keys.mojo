@@ -47,7 +47,7 @@ def lists_of(
         at += lengths[i]
         offsets.append(Int64(at))
     return Series(
-        "key", ListColumn(offsets^, child.renamed("item"), _pack_bits(valid))
+        "key", ListColumn(offsets^, child.rename("item"), _pack_bits(valid))
     )
 
 
@@ -175,7 +175,7 @@ def structs_with_lists() raises -> Tuple[Series, List[Int]]:
         strings,
         [1, 0, 0, 1, 1, 0, 0, 1],
         [True, False, False, True, True, True, False, True],
-    ).renamed("b")
+    ).rename("b")
     var key = Series(
         "key",
         StructColumn(
@@ -198,7 +198,7 @@ def deep_lists() raises -> Tuple[Series, List[Int]]:
         ints,
         [1, 1, 1, 0, 0, 0, 0, 2],
         [True, True, True, False, False, False, True, True],
-    ).renamed("x")
+    ).rename("x")
     var y = Series(
         "y",
         Column[String](
@@ -334,8 +334,8 @@ def frame(kase: Case, rows: Int) raises -> DataFrame:
         f.append(Int64(row % 3))
     return DataFrame(
         [
-            kase.patterns.take(picks).renamed("key"),
-            kase.patterns.take(others).renamed("nk"),
+            kase.patterns.take(picks).rename("key"),
+            kase.patterns.take(others).rename("nk"),
             Series("v", Column[Int64](v^)),
             Series("f", Column[Int64](f^)),
         ]

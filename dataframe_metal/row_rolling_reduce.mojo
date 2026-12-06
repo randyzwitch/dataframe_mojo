@@ -246,7 +246,7 @@ def execute_row_rolling(
         for i in range(len(plan.outputs)):
             ref o = plan.outputs[i]
             var column = (
-                src.column(o.source).renamed(o.name.copy()) if o.field
+                src.column(o.source).rename(o.name.copy()) if o.field
                 < 0 else results[i].take()
             )
             if plan.with_columns and o.name in names:

@@ -74,7 +74,7 @@ def test_json_decoder_null_fields_and_lists_retain_logical_type() raises:
     )
     var decoded = decode_json(input, dtype)
     assert_equal(decoded.dtype(), dtype)
-    var frame = DataFrame([decoded.renamed("row")]).unnest("row")
+    var frame = DataFrame([decoded.rename("row")]).unnest("row")
     assert_equal(frame.column("n").dtype(), DataType.NULL)
     assert_equal(frame.column("n").null_count(), 3)
     var lists = frame.column("items").list_column()

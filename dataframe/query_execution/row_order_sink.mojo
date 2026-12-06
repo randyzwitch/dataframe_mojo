@@ -388,7 +388,7 @@ struct RowOrderSink(Movable, Rounds):
             var name = self.fills[k]._name
             for c in range(len(columns)):
                 if columns[c].name() == name:
-                    columns[c] = self.filled[k].renamed(name)
+                    columns[c] = self.filled[k].rename(name)
                     break
         self.result = DataFrame(columns^, height=self.height)
         self.fills = List[Expr]()

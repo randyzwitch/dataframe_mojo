@@ -154,8 +154,8 @@ def test_list_array_casts_check_widths() raises:
             ],
             lazy,
         )
-        assert_true(out.column("c").equals(arrays.renamed("c")))
-        assert_true(out.column("t").equals(arrays.renamed("t")))
+        assert_true(out.column("c").equals(arrays.rename("c")))
+        assert_true(out.column("t").equals(arrays.rename("t")))
         with assert_raises(contains="specified width 4"):
             _ = _run(frame, [col("a").list().to_array(4)], lazy)
     with assert_raises(contains="list.to_array requires a list expression"):
@@ -242,7 +242,7 @@ def test_arr_list_shaped_results() raises:
             lazy,
         )
         assert_true(out.column("list").dtype() == DataType.list(DataType.INT64))
-        assert_true(out.column("list").equals(_int_lists().renamed("list")))
+        assert_true(out.column("list").equals(_int_lists().rename("list")))
         var unique = out.column("unique")
         assert_true(unique.dtype() == DataType.list(DataType.INT64))
         _assert_ints(unique.get(0).list(), [1, 2, 3])
@@ -496,7 +496,7 @@ def test_arr_join_ignore_nulls() raises:
     var frame = DataFrame(
         [
             strings.cast(DataType.array(DataType.STRING, 2)),
-            strings.renamed("l"),
+            strings.rename("l"),
         ]
     )
     for lazy in [False, True]:
@@ -938,11 +938,11 @@ def _arithmetic_frame() raises -> DataFrame:
     var b = _pairs([1, 2, 0, 0, 3, 0, 5, 0], valid^)
     return DataFrame(
         [
-            a.cast(width2).renamed("a"),
-            b.cast(width2).renamed("b"),
-            b.cast(DataType.array(DataType.INT32, 2)).renamed("b32"),
-            a.renamed("la"),
-            b.renamed("lb"),
+            a.cast(width2).rename("a"),
+            b.cast(width2).rename("b"),
+            b.cast(DataType.array(DataType.INT32, 2)).rename("b32"),
+            a.rename("la"),
+            b.rename("lb"),
             Series("n", Column[Int64]([1, 2, 0, 4], [True, True, False, True])),
         ]
     )

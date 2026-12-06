@@ -171,7 +171,7 @@ def _check[
             if not column._valid(row):
                 assert_false(column._get(row))
     assert_frame(
-        DataFrame([actual.renamed("result")]),
+        DataFrame([actual.rename("result")]),
         DataFrame([_expected[op](first, n, shape, dense)]),
     )
     for source in [a.copy(), b.copy()]:
@@ -225,7 +225,7 @@ def test_string_comparison_owned_results_and_each_published_cache_are_preserved(
     comptime ops = (EQ, NE, LT, LE, GT, GE)
     comptime for k in range(len(ops)):
         assert_frame(
-            DataFrame([results[k].renamed("result")]),
+            DataFrame([results[k].rename("result")]),
             DataFrame([_expected[ops[k]](13, 41, 0, False)]),
         )
         for ready in [1, 2, 3]:
@@ -239,7 +239,7 @@ def test_string_comparison_owned_results_and_each_published_cache_are_preserved(
                 _ = flat^
             var actual = binary[ops[k]](a, b)
             assert_frame(
-                DataFrame([actual.renamed("result")]),
+                DataFrame([actual.rename("result")]),
                 DataFrame([_expected[ops[k]](13, 41, 0, False)]),
             )
             assert_equal(
@@ -266,7 +266,7 @@ def test_string_comparison_public_dictionary_and_physical_storage_controls() rai
             if categorical:
                 a = a.cast(DataType.CATEGORICAL)
                 b = b.cast(DataType.CATEGORICAL)
-            var frame = DataFrame([a.renamed("a"), b.renamed("b")])
+            var frame = DataFrame([a.rename("a"), b.rename("b")])
             assert_frame(
                 frame.select(
                     col("a")._binary(col("b"), ops[k]).alias("result")
@@ -294,7 +294,7 @@ def test_string_comparison_public_dictionary_and_physical_storage_controls() rai
     )
     var actual = binary[LT](a, b)
     assert_frame(
-        DataFrame([actual.renamed("result")]),
+        DataFrame([actual.rename("result")]),
         DataFrame([Series("result", BoolColumn([False, False, True, False]))]),
     )
     assert_equal(a._chunked.value()[].cache[].state.load(), Int64(2))

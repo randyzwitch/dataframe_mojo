@@ -198,7 +198,7 @@ def _check(
     assert_true(actual.dtype() == DataType.BOOL)
     assert_false(Bool(actual._field_metadata))
     assert_frame(
-        DataFrame([actual.renamed("result")]),
+        DataFrame([actual.rename("result")]),
         DataFrame([_expected(op, pattern, offset, len(source))]),
     )
     for chunk in actual.chunks():
@@ -212,8 +212,8 @@ def _check(
     )
     var control = string_op(_node(op, text=pattern, integer=0), flat)
     assert_frame(
-        DataFrame([actual.renamed("result")]),
-        DataFrame([control.renamed("result")]),
+        DataFrame([actual.rename("result")]),
+        DataFrame([control.rename("result")]),
     )
     if cold:
         _cold(source)
@@ -238,9 +238,9 @@ def test_literal_predicates_sliced_mixed_chunks_have_complete_literal_answers() 
     ]
     var expected = DataFrame(
         [
-            _expected(STR_STARTS_WITH, "ab", 3, 41).renamed("prefix"),
-            _expected(STR_ENDS_WITH, "ab", 3, 41).renamed("suffix"),
-            _expected(STR_CONTAINS, "ab", 3, 41).renamed("inside"),
+            _expected(STR_STARTS_WITH, "ab", 3, 41).rename("prefix"),
+            _expected(STR_ENDS_WITH, "ab", 3, 41).rename("suffix"),
+            _expected(STR_CONTAINS, "ab", 3, 41).rename("inside"),
         ]
     )
     assert_frame(frame.select_exprs(expressions, batch_size=3), expected)
@@ -281,7 +281,7 @@ def test_literal_predicate_outputs_outlive_sources_and_ready_cache_stays_ready()
     comptime ops = (STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS)
     comptime for k in range(len(ops)):
         assert_frame(
-            DataFrame([outputs[k].renamed("result")]),
+            DataFrame([outputs[k].rename("result")]),
             DataFrame([_expected(ops[k], "ab", 5, 41)]),
         )
     var source = _source(2, 41, 5)
@@ -300,13 +300,13 @@ def test_literal_predicate_dispatch_keeps_compiled_regex_and_fallback_semantics(
         _node(STR_CONTAINS, text="a.*[", integer=0), source, compiled^
     )
     assert_frame(
-        DataFrame([literal.renamed("result")]),
+        DataFrame([literal.rename("result")]),
         DataFrame([_expected(STR_CONTAINS, "a.*[", 3, 41)]),
     )
     _cold(source)
     var regex = string_op(_node(STR_CONTAINS, text="^ab", integer=1), source)
     assert_frame(
-        DataFrame([regex.renamed("result")]),
+        DataFrame([regex.rename("result")]),
         DataFrame([_expected(STR_STARTS_WITH, "ab", 3, 41)]),
     )
     assert_equal(source._chunked.value()[].cache[].state.load(), Int64(2))
@@ -315,7 +315,7 @@ def test_literal_predicate_dispatch_keeps_compiled_regex_and_fallback_semantics(
         _ = string_op(_node(STR_CONTAINS, text="[", integer=1), empty)
     var nulls = string_op(_node(STR_CONTAINS, text="[", integer=2), source)
     assert_frame(
-        DataFrame([nulls.renamed("result")]),
+        DataFrame([nulls.rename("result")]),
         DataFrame(
             [
                 Series(
@@ -353,12 +353,12 @@ def test_literal_predicates_empty_allnull_and_public_binary_boundaries() raises:
     comptime for k in range(len(ops)):
         var result = string_op(_node(ops[k], text=""), empty)
         assert_frame(
-            DataFrame([result.renamed("result")]),
+            DataFrame([result.rename("result")]),
             DataFrame([Series("result", BoolColumn([]))]),
         )
         var allnull = string_op(_node(ops[k], text=""), nulls)
         assert_frame(
-            DataFrame([allnull.renamed("result")]),
+            DataFrame([allnull.rename("result")]),
             DataFrame(
                 [
                     Series(

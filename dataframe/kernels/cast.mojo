@@ -2271,7 +2271,7 @@ def cast_list_like(
             bits = _pack_bits(valid)
             break
     var result = Series(
-        whole.name(), ListColumn(offsets^, child.renamed("item"), bits^)
+        whole.name(), ListColumn(offsets^, child.rename("item"), bits^)
     )
     return result.with_dtype(target) if target.is_array() else result^
 
