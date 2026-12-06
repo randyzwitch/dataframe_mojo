@@ -3146,6 +3146,7 @@ def _probe_start(
             late_operations^,
             input^,
             counting,
+            cursor not in self._reported_materializations,
             cursor,
             step_count,
             operation_nodes.copy(),
@@ -3308,9 +3309,12 @@ def _probe_finish(
         piped.run.selection_output.value()[].rows if piped.run.selection_output else piped_result.height()
     )
     if counting:
-        plan_record(
-            self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
-        )
+        # Finish sees the scheduler's original context. The probe may have
+        # started on a copy with an already-reported source materialized.
+        if piped.report_source:
+            plan_record(
+                self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
+            )
         var into_terminal = piped_counts[0]
         for k in range(step_count):
             plan_record(
@@ -3424,6 +3428,7 @@ struct _PipedProbe(Movable):
     var late_operations: Optional[List[PlanNode]]
     var input: DataFrame
     var counting: Bool
+    var report_source: Bool
     var cursor: Int
     var step_count: Int
     var operation_nodes: List[Int]
@@ -3448,6 +3453,7 @@ struct _PipedProbe(Movable):
         var late_operations: Optional[List[PlanNode]],
         var input: DataFrame,
         counting: Bool,
+        report_source: Bool,
         cursor: Int,
         step_count: Int,
         var operation_nodes: List[Int],
@@ -3470,6 +3476,7 @@ struct _PipedProbe(Movable):
         self.late_operations = late_operations^
         self.input = input^
         self.counting = counting
+        self.report_source = report_source
         self.cursor = cursor
         self.step_count = step_count
         self.operation_nodes = operation_nodes^
