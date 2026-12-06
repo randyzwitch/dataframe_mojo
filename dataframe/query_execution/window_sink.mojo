@@ -66,7 +66,7 @@ from dataframe.kernels.gather import (
 from dataframe.kernels.group_rows import wide_row_indices
 from dataframe.kernels.partition import _hash_column
 from dataframe.parallel import Rounds, configured_workers, partitions
-from dataframe.selectors import expand_all
+from dataframe.selector_expansion import expand_all
 from dataframe.series import Series
 from dataframe.sorting.sort_key import STANDARD_VECTOR_SIZE
 from dataframe.storage.allocation import huge_uninit, release_huge

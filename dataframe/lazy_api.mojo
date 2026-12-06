@@ -139,6 +139,7 @@ from dataframe.optimizer.partial_aggregates import (
     plan_push_partial_aggregates,
 )
 from dataframe.optimizer.enum_order import plan_order_enums
+from dataframe.optimizer.explain_selectors import plan_expand_selectors
 from dataframe.optimizer.join_where import plan_lower_join_where
 from dataframe.optimizer.passes import (
     plan_align_join_keys,
@@ -2335,6 +2336,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan_lower_join_where(plan._plan)
             plan_align_join_keys(plan._plan)
             plan_compute_elementwise_calls(plan._plan)
+        plan_expand_selectors(plan._plan)
         var out = String()
         if engine != "cpu":
             out = backend.describe()
