@@ -139,6 +139,7 @@ from dataframe.optimizer.partial_aggregates import (
     plan_push_partial_aggregates,
 )
 from dataframe.optimizer.enum_order import plan_order_enums
+from dataframe.optimizer.explain_selectors import plan_expand_selectors
 from dataframe.optimizer.join_where import plan_lower_join_where
 from dataframe.optimizer.passes import (
     plan_align_join_keys,
@@ -187,7 +188,6 @@ from dataframe.planning.context import (
 )
 from dataframe.selector_expansion import selected_names
 from dataframe.planning.explain import (
-    plan_expand_selectors,
     plan_describe,
     plan_label,
 )
