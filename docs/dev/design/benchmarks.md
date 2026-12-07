@@ -175,24 +175,6 @@ exact comparison. The case audit registry records q24's eager CPU mean;
 forcing its `collect` calls does not make that aggregate a GPU operation.
 Coverage `collection_ns` values are diagnostic and are not performance results.
 
-`benchmarks/tools/bench_metal.py` is a development harness for individual
-mechanisms. It includes cumulative and fixed-width rolling sums, a skewed
-group-by (three quarters of rows share one key), and the existing mechanism
-cases. Each worker has a finite timeout (`--timeout-seconds`, default 300);
-timeout output is retained in its run log and raw JSON as a failed case. The
-raw metadata records the compiler version and executable hash, lockfile hash,
-checkout status, and a content hash of the full `dataframe/` tree, including
-untracked source files, alongside the benchmark and binary hashes. Each binary
-has a sidecar build receipt tying its hash to its own source tree, compiler,
-lockfile, harness source and flags. Legacy binaries without receipts stay
-source-unknown; historical results were not retroactively attributed. The raw
-run also records the exact command line and effective timeout. The Markdown
-report lists cases where Metal is slower than CPU as well as the worst variant
-for each mechanism. Profile phase fields are retained when supplied by the
-runtime. Host phase values may overlap and are reported separately; the report
-does not derive GPU-only or pipeline compilation time when the runtime does not
-provide it.
-
 Four optional SUM cases cover native Int64 and UInt64 inputs: `int64_sum`,
 `uint64_sum`, `int64_affine_sum`, and `int64_wide_sum16`. The signed inputs are
 `i % 17 - 8`, unsigned inputs are `i % 17`; sorted variants distribute those
@@ -270,18 +252,10 @@ a local history so checkpoints can be compared:
 ```bash
 pixi run -e native build-dfparquet                      # once
 pixi run -e oracle report-cpu                           # hours; full tier, every suite
-pixi run -e oracle python3 benchmarks/tools/publish_report.py \
-    --results build/reports/cpu/results.json \
-    --html build/reports/cpu/results.html
 ```
 
 `report-cpu-quick` runs the quick tier instead, to check the pipeline.
-`publish_report.py` copies the report to `$HOME/dataframe-reports/cpu/<date>-<shortsha>/`
-(`--site DIR` changes the directory; `--label NAME` keeps a second report of
-the same commit) and rebuilds `$HOME/dataframe-reports/index.html`, a table of
-every report there, newest first, with versions and per-suite geometric
-means. Open that file in a browser. Re-running it for the same report
-replaces that report. Nothing from a run is committed to the repository.
+Nothing from a run is committed to the repository.
 Every report ends with the queries-per-path table, as every report here must.
 ## Apple CPU and Metal checkpoint report
 
@@ -313,18 +287,8 @@ matching exact receipt and independent DuckDB complete-result check are admitted
 the others are marked wrong answer, unsupported or unverified. The raw
 samples stay in `performance.json`.
 
-Keep a report in the local history, next to the CPU reports:
-
-```bash
-pixi run -e oracle python3 benchmarks/tools/publish_report.py --kind apple \
-    --results build/reports/apple/performance.json \
-    --coverage build/reports/apple/coverage.json \
-    --html build/reports/apple/results.html
-```
-
-It files the report under `$HOME/dataframe-reports/apple/<date>-<shortsha>/`
-and adds a row to `$HOME/dataframe-reports/index.html` with the Metal / CPU
-geometric means per suite. Nothing from a run is committed to the repository.
+Keep the report in the same local history as the CPU reports. Nothing from
+a run is committed to the repository.
 
 ## Keeping holdouts useful
 
