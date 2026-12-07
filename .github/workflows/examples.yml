@@ -13,6 +13,10 @@ on:
       - 'pixi.lock'
       - 'providers/cpu/**'
       - 'recipe/**'
+      - 'native/engine/**'
+      - 'scripts/native_build.py'
+      - 'tests/runner.mojo'
+      - 'tests/run_tests.sh'
       - 'scripts/build_package.py'
       - 'scripts/build_identity.py'
       - 'scripts/metal_build_identity.py'
@@ -30,6 +34,10 @@ on:
       - 'pixi.lock'
       - 'providers/cpu/**'
       - 'recipe/**'
+      - 'native/engine/**'
+      - 'scripts/native_build.py'
+      - 'tests/runner.mojo'
+      - 'tests/run_tests.sh'
       - 'scripts/build_package.py'
       - 'scripts/build_identity.py'
       - 'scripts/metal_build_identity.py'
@@ -53,5 +61,7 @@ jobs:
       - uses: ./.github/actions/setup-pixi
       - name: Build examples
         run: pixi run build
+      - name: Run public contracts against the same native engine
+        run: pixi run test --areas public --contracts expr.approx_quantile
       - name: Smoke test the Git package from a fresh Pixi workspace
         run: bash tests/tooling/pixi_git_smoke.sh "file://$PWD" "$(git rev-parse HEAD)"

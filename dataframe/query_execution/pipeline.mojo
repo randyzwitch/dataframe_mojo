@@ -1,4 +1,5 @@
 """Streaming pipeline lowering and execution."""
+from dataframe._native import SHARED_ENGINE, linked
 from dataframe.io.dataset_scan import _DatasetBatches
 from dataframe.io.csv_reader import _open_csv_batches
 from dataframe.io.csv_types import _CsvScanOptions
@@ -295,6 +296,17 @@ def plan_selection_batches(
 
 
 def plan_stream_execute(
+    self: QueryContext, index: Int, batch_size: Int, sink: Int = 0
+) raises -> Optional[DataFrame]:
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanStreamExecuteEntry, "dataframe_native_plan_stream_execute"
+        ]()(self, index, batch_size, sink)
+    else:
+        return _impl_plan_stream_execute(self, index, batch_size, sink)
+
+
+def _impl_plan_stream_execute(
     self: QueryContext, index: Int, batch_size: Int, sink: Int = 0
 ) raises -> Optional[DataFrame]:
     if not self._prefetched or not self._prefetched_indexes:
@@ -1021,6 +1033,17 @@ def plan_execute_inputs(
     """Independent inputs `nodes`, computed as pipelines of one
     schedule: an input that is a stream adds its own pipelines
     (`_add_input`), any other runs as one subplan pipeline."""
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanExecuteInputsEntry, "dataframe_native_plan_execute_inputs"
+        ]()(self, nodes, streaming, batch_size)
+    else:
+        return _impl_plan_execute_inputs(self, nodes, streaming, batch_size)
+
+
+def _impl_plan_execute_inputs(
+    self: QueryContext, nodes: List[Int], streaming: Bool, batch_size: Int
+) raises -> List[DataFrame]:
     var schedule = _StreamSchedule()
     var at = List[Int](capacity=len(nodes))
     for node in nodes:
@@ -1093,6 +1116,24 @@ def plan_run_shared(
     pipeline scanning one depends on that sink, so the query's other
     pipelines run while it is made. `sink` receives the query's rows
     when it streams."""
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanRunSharedEntry, "dataframe_native_plan_run_shared"
+        ]()(self, shared, index, streaming, batch_size, sink)
+    else:
+        return _impl_plan_run_shared(
+            self, shared, index, streaming, batch_size, sink
+        )
+
+
+def _impl_plan_run_shared(
+    self: QueryContext,
+    shared: List[QueryContext],
+    index: Int,
+    streaming: Bool,
+    batch_size: Int,
+    sink: Int = 0,
+) raises -> DataFrame:
     # The subplans the query reads, directly or through others'.
     var needed = List[Bool](length=len(shared), fill=False)
     _mark_shared_reads(self, index, needed)
@@ -3953,3 +3994,18 @@ def _published_filters(
             )
         )
     return filters^
+
+
+comptime _PlanStreamExecuteEntry = def(
+    QueryContext, Int, Int, Int
+) raises thin -> Optional[DataFrame]
+
+
+comptime _PlanExecuteInputsEntry = def(
+    QueryContext, List[Int], Bool, Int
+) raises thin -> List[DataFrame]
+
+
+comptime _PlanRunSharedEntry = def(
+    QueryContext, List[QueryContext], Int, Bool, Int, Int
+) raises thin -> DataFrame

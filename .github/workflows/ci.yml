@@ -180,7 +180,7 @@ jobs:
           SHARDS: ${{ matrix.area == 'public' && 6 || 1 }}
         run: >-
           python3 scripts/ci_time.py --label "contract-$AREA" --budget-seconds 2400 --
-          pixi run test --areas "$AREA" --shard-count "$SHARDS" --shard-index "$SHARD" --output build/contract-tests
+          pixi run test --areas "$AREA" --shard-count "$SHARDS" --shard-index "$SHARD" --compiler mojo --output build/contract-tests
       - name: Install independent format consumers
         if: matrix.area == 'interchange'
         run: |

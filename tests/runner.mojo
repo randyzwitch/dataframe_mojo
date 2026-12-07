@@ -14,7 +14,7 @@ def main() raises:
     var contracts = List[String]()
     var capabilities = List[String]()
     var output = String("build/contract-tests")
-    var compiler = String("mojo")
+    var compiler = String()
     var provider = String("metal")
     var shard_index = 0
     var shard_count = 1
@@ -63,6 +63,11 @@ def main() raises:
         else:
             raise Error("Unknown argument: " + option)
         i += 1
+    if not compiler:
+        compiler = (
+            "scripts/native_build.py" if provider
+            in ["cpu", "metal"] else "mojo"
+        )
     for capability in capabilities:
         if capability in ["metal", "mojo_gpu"] and provider != "metal":
             raise Error(

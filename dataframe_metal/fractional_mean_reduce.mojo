@@ -1,4 +1,5 @@
 """Preserve per-key CPU input order while accumulating IEEE binary64 on Metal."""
+from dataframe._native import METAL_OBJECTS, linked
 from std.memory import bitcast
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
@@ -258,6 +259,18 @@ def scan_fractional_means(
 def execute_fractional_means(
     region: LazyFrame, plan: FractionalMeans, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteFractionalMeansEntry,
+            "dataframe_native_execute_fractional_means",
+        ]()(region, plan, zero_copy)
+    else:
+        return _impl_execute_fractional_means(region, plan, zero_copy)
+
+
+def _impl_execute_fractional_means(
+    region: LazyFrame, plan: FractionalMeans, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
     var timings = HandoffTimings()
     var scope = Scope(
         budget=region._plan.device_memory_limit(),
@@ -268,3 +281,8 @@ def execute_fractional_means(
     var result = scan_fractional_means(frame, plan, scope, zero_copy, timings)
     scope.mark_success()
     return (result^, timings^)
+
+
+comptime _ExecuteFractionalMeansEntry = def(
+    LazyFrame, FractionalMeans, Bool
+) raises thin -> Tuple[DataFrame, HandoffTimings]

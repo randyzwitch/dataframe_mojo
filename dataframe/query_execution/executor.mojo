@@ -1,4 +1,5 @@
 """CPU plan interpretation, eager operators, and execution reporting."""
+from dataframe._native import SHARED_ENGINE, linked
 from dataframe.io.dataset_scan import read_dataset, dataset_schema_frame
 from dataframe.io.csv_types import _CsvScanOptions, CsvSchema
 from dataframe.io.csv_reader import _open_csv_batches
@@ -224,6 +225,23 @@ def plan_execute(
 
 
 def plan_execute_node(
+    self: QueryContext,
+    index: Int,
+    empty: Bool,
+    streaming: Bool,
+    batch_size: Int,
+) raises -> DataFrame:
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanExecuteNodeEntry, "dataframe_native_plan_execute_node"
+        ]()(self, index, empty, streaming, batch_size)
+    else:
+        return _impl_plan_execute_node(
+            self, index, empty, streaming, batch_size
+        )
+
+
+def _impl_plan_execute_node(
     self: QueryContext,
     index: Int,
     empty: Bool,
@@ -642,3 +660,8 @@ def _execute_dataset_scan(
         batch_size=batch_size,
         predicate=predicate,
     )
+
+
+comptime _PlanExecuteNodeEntry = def(
+    QueryContext, Int, Bool, Bool, Int
+) raises thin -> DataFrame

@@ -1,4 +1,5 @@
 """Public lazy query construction and backend dispatch."""
+from dataframe._native import SHARED_ENGINE, linked
 from std.math import isfinite
 from dataframe.aggregation.expressions import count_rows_by
 from dataframe.io.file_sources import has_pattern, resolve_paths
@@ -2281,6 +2282,26 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         rather than device-only kernel time. `query_id`, `execution_attempt`
         and `result_used` distinguish discarded attempts from the result.
         """
+        comptime if SHARED_ENGINE:
+            return linked[_ProfileEntry, "dataframe_native_profile"]()(
+                self, optimize, streaming, batch_size, engine
+            )
+        else:
+            return self._impl_profile(
+                optimize=optimize,
+                streaming=streaming,
+                batch_size=batch_size,
+                engine=engine,
+            )
+
+    def _impl_profile(
+        self,
+        *,
+        optimize: Bool = True,
+        streaming: Bool = True,
+        batch_size: Int = 65536,
+        engine: String = "auto",
+    ) raises -> Tuple[DataFrame, DataFrame]:
         if batch_size <= 0:
             raise Error("batch_size must be positive")
         var backend = _select_backend(engine)
@@ -2428,6 +2449,26 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     ) raises -> DataFrame:
         """With `optimized`, this plan is already `_optimized()` and only
         the passes after it run."""
+        comptime if SHARED_ENGINE:
+            return linked[_CollectEntry, "dataframe_native_collect"]()(
+                self, optimize, streaming, batch_size, optimized
+            )
+        else:
+            return self._impl_collect(
+                optimize=optimize,
+                streaming=streaming,
+                batch_size=batch_size,
+                optimized=optimized,
+            )
+
+    def _impl_collect(
+        self,
+        *,
+        optimize: Bool,
+        streaming: Bool,
+        batch_size: Int,
+        optimized: Bool = False,
+    ) raises -> DataFrame:
         if batch_size <= 0:
             raise Error("batch_size must be positive")
         if (
@@ -4297,6 +4338,19 @@ def _new_context(
     var frames: List[DataFrame],
     var schemas: List[Optional[CsvSchema]],
 ) -> QueryContext:
+    comptime if SHARED_ENGINE:
+        return linked[_NewContextEntry, "dataframe_native_new_context"]()(
+            nodes^, frames^, schemas^
+        )
+    else:
+        return _impl_new_context(nodes^, frames^, schemas^)
+
+
+def _impl_new_context(
+    var nodes: List[PlanNode],
+    var frames: List[DataFrame],
+    var schemas: List[Optional[CsvSchema]],
+) -> QueryContext:
     return QueryContext(
         nodes^,
         frames^,
@@ -4543,3 +4597,48 @@ def _hidden_key_name(base: String, mut taken: Dict[String, Bool]) -> String:
         name = "_" + name
     taken[name] = True
     return name
+
+
+comptime _CollectEntry = def(
+    LazyFrame, Bool, Bool, Int, Bool
+) raises thin -> DataFrame
+
+
+def _native_collect(
+    plan: LazyFrame,
+    optimize: Bool,
+    streaming: Bool,
+    batch_size: Int,
+    optimized: Bool,
+) raises -> DataFrame:
+    return plan._impl_collect(
+        optimize=optimize,
+        streaming=streaming,
+        batch_size=batch_size,
+        optimized=optimized,
+    )
+
+
+comptime _NewContextEntry = def(
+    var List[PlanNode], var List[DataFrame], var List[Optional[CsvSchema]]
+) thin -> QueryContext
+
+
+comptime _ProfileEntry = def(
+    LazyFrame, Bool, Bool, Int, String
+) raises thin -> Tuple[DataFrame, DataFrame]
+
+
+def _native_profile(
+    plan: LazyFrame,
+    optimize: Bool,
+    streaming: Bool,
+    batch_size: Int,
+    engine: String,
+) raises -> Tuple[DataFrame, DataFrame]:
+    return plan._impl_profile(
+        optimize=optimize,
+        streaming=streaming,
+        batch_size=batch_size,
+        engine=engine,
+    )
