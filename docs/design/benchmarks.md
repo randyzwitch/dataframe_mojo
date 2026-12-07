@@ -414,40 +414,6 @@ with its reason until the library changes. The first run found two such
 failures on the `decimal` variant, since fixed: q43 crashed (#464) and q40
 needed decimal `fill_null` (#465).
 
-## Query diagrams
-
-Run `python3 benchmarks/tools/query_diagrams.py` to build the query explorer
-at `build/query-diagrams.html`, then open it in a browser to choose a
-suite and query. It includes all 179 query IDs, including untranslated
-TPC-DS queries, with Mermaid diagrams, query source, zoom controls, and
-Mermaid/SVG downloads. The renderer is bundled in `benchmarks/tools/vendor`
-and copied beside the output, so the explorer works offline.
-Keep the HTML file and its `vendor` folder together when copying it.
-
-For lazy suites, compare `explain(optimize=False)` with `explain()`.
-These are logical plans with streaming capability annotations, not runtime
-traces: `collect()` additionally orders eligible joins. The H2O diagrams
-describe the eager operator sequences in their source. PDS-H q11 and q22
-collect scalar subqueries before constructing their final plans; the plan
-view shows the final plan, and the overview identifies that prerequisite.
-
-Regenerate from the current checkout and existing smoke/base benchmark
-data (requires the oracle environment and built Parquet library):
-
-```bash
-pixi run -e oracle python benchmarks/tools/query_diagrams.py
-```
-
-The command reads existing data under the usual benchmark data root;
-`--data-root PATH` overrides it. It does not generate data or time queries.
-It records the source fingerprint and saves the captured catalog in
-`build/query-plans/plans.json`. To rerender that snapshot without compiling
-Mojo or loading benchmark data:
-
-```bash
-python3 benchmarks/tools/query_diagrams.py --from-json build/query-plans/plans.json
-```
-
 ## Answer checks
 
 Every timed result is exported after stopping the timer, with its complete
@@ -489,12 +455,12 @@ exception inventory, oracle-independence rules and follow-up failures.
 
 The programs in `benchmarks/` measure one mechanism at a time. Use them to
 develop and calibrate a change, then confirm it on the suites above. Their
-Python drivers, the suite driver `bench_suites.py`, its report builders and
-the query diagram generator live in `benchmarks/tools/`.
+Python drivers, the suite driver `bench_suites.py` and its report builders
+live in `benchmarks/tools/`.
 
 | Benchmark | What it measures |
 |---|---|
-| `bench_csv`, `bench_numeric_parse`, `bench_cast_parse` | CSV ingestion and text-to-number parsing; the suites load data untimed, so these are the only parsing coverage |
+| `bench_csv` | CSV ingestion; the suites load data untimed, so this is the only parsing coverage |
 | `bench_parquet_stream`, `bench_arrow_import` | Parquet reads and Arrow import, with their drivers in `benchmarks/tools/` |
 
 ## Operator parity harness
@@ -544,7 +510,7 @@ reproduce a historical record in `docs/`.
 | `bench_aggregate_fusion.mojo` | `b9db9c6` | Measured the fused Float64 group-by path removed in #319 |
 | `bench_agg_shapes.mojo`, `scripts/bench_agg_shapes_polars.py` | `b9db9c6` | One-off comparison for #319; the H2O group-by suite and its variants cover it |
 | `bench_join_matrix.mojo`, `scripts/bench_join_revision.py`, `scripts/bench_join_polars.py`, `scripts/bench_join_duckdb.py`, `scripts/bench_join_data.py` (`bench-joins-polars`, `bench-joins-duckdb`) | `8a50a95` | Thirteen hand-made join shapes against Polars and DuckDB. The H2O join suite, PDS-H and TPC-DS compare joins with both engines on upstream queries |
-| `bench_join_cutoffs.mojo`, `bench_sort_cutoffs.mojo`, `bench_worker_sort.mojo`, `bench_join_build_ratio.mojo`, `scripts/bench_join_cutoffs.py`, `scripts/bench_sort_cutoffs.py`, `scripts/bench_workers.py` | `8a50a95` | One-time sweeps behind the cutoffs in join-cutoffs.md, sort-cutoffs.md and worker-calibration.md, which keep the results; the build-ratio results are at revision `0c1115a` |
+| `bench_join_cutoffs.mojo`, `bench_sort_cutoffs.mojo`, `bench_worker_sort.mojo`, `bench_join_build_ratio.mojo`, `scripts/bench_join_cutoffs.py`, `scripts/bench_sort_cutoffs.py`, `scripts/bench_workers.py` | `8a50a95` | One-time sweeps behind the join, sort and worker-count cutoffs; the build-ratio results are at revision `0c1115a` |
 | `bench_join.mojo`, `bench_group_by.mojo`, `bench_sort.mojo`, `bench_late_sort.mojo`, `bench_concat.mojo` (`bench-join`, `bench-group-by`, `bench-sort`, `bench-concat`) | `8a50a95` | Scaling of single operators over sizes, skew and key counts; the suites cover joins, group-by and sorts on real queries |
 | `bench_lazy_pipeline.mojo`, `bench_lazy_streaming.mojo`, `bench_lazy_measurement.mojo`, `scripts/bench_lazy_streaming.py` | `8a50a95` | Lazy CSV pipelines, measured-input reuse and the streaming executor; the suites measure full queries end to end |
 | `bench_suite.mojo` (`bench`, `bench-smoke`) | `8a50a95` | Quick mixed CPU workloads, replaced by the suites |
@@ -567,33 +533,6 @@ the measured alignment or hybrid classification. The CPU-only literal entry
 [`mojo_cpu_metal_suite_diagnostics_probe`](https://github.com/randyzwitch/dataframe_mojo/blob/892b3626964719109af740703ee719b119bdc879/tests/tooling/mojo_cpu_metal_suite_diagnostics_probe.mojo) validated diagnostic
 behavior independently of GPU execution (include `-I benchmarks`). Collection
 durations remain diagnostic and are not performance measurements.
-
-For ClickBench q11, q17, q18, q30–q32 and q38–q40, an independent ordering
-audit can distinguish a valid unordered selection from a wrong result:
-
-```sh
-pixi run -e oracle python benchmarks/tools/metal_ordering_oracle.py \
-  --coverage /path/to/coverage/coverage.json \
-  --answer-root /path/to/coverage/answers \
-  --input-root /path/to/benchdata \
-  --output /path/to/ordering-audit.json
-```
-
-The audit requires exported answers and the original input files. It verifies
-their receipt hashes and schemas, then uses DuckDB to calculate each complete
-grouped relation. Every selected row must belong to that relation with the
-correct multiplicity and aggregate values. Sorted queries must also return the
-requested descending rank sequence, including the slice offset. This permits
-different rows at tied boundaries only when both selections satisfy the query;
-q17 permits any valid subset of up to ten rows because its group order is unspecified.
-The reference definitions accept only the reviewed suite-source hash and fail
-closed on unhandled null or nonfinite values. Numerical differences are not
-tolerated by this audit.
-
-The resulting `selection_valid` evidence is separate from the retained
-`strict_status`. It does not rewrite coverage receipts, qualify timing pairs,
-or certify GPU-only execution. Other queries require their own independent
-references; a matching rank sequence alone never establishes correctness.
 
 Float64 aggregate and arithmetic results use a separate numerical comparison
 policy with relative tolerance `1e-9` and absolute tolerance `1e-12`:

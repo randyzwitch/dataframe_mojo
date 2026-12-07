@@ -46,7 +46,6 @@ def generate():
     expected = pl.read_ndjson(io.StringIO(source))
     expected.write_ndjson(FIXTURES / "mixed.expected.ndjson")
     expected.write_json(FIXTURES / "mixed.expected.json")
-    (FIXTURES / "manifest.json").write_text(json.dumps({"polars": pl.__version__, "rows": expected.height, "schema": {k: str(v) for k, v in expected.schema.items()}}, indent=2) + "\n")
 
 
 def equal_values(actual, expected):
