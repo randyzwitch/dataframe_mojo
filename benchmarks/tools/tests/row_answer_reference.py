@@ -10,7 +10,7 @@ from decimal import Decimal
 from functools import cmp_to_key
 import math
 
-from metal_numerical_compare import compare_rows, _exact_token, _perfect_match
+from numeric_compare import compare_rows, _exact_token, _perfect_match
 from suite_schema import ALIASES, INTEGER_SUMS
 
 

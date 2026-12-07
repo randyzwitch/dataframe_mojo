@@ -3,7 +3,7 @@
     DATAFRAME_HANDOFF_CALIBRATION=handoff.json build/bench_handoff_placement [REPS]
 
 Fit `handoff.json` on this machine first (`bench_handoff`, then
-`benchmarks/tools/fit_handoff.py`). For each operator the sweep calibrates
+`benchmarks/tools/apple/fit_handoff.py`). For each operator the sweep calibrates
 and each row count, this prints the explain `PLACE` line once, then the
 engine `engine="auto"` chose (from its profile) and the best warm times of
 `engine="auto"`, the CPU alone and Metal forced. One TSV line per case:

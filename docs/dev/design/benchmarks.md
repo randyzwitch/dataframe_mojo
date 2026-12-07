@@ -161,15 +161,8 @@ logs and a hash verifier. Only 210 cases qualify for CPU/Metal timing ratios;
 unsupported and unverified cases remain visible. This is development-scale
 evidence for #869, not a full-scale headline or a GPU-only execution certificate.
 
-`benchmarks/tools/bench_metal_suites.py` separately checks exact CPU/Apple
-query results with every query `collect` forced onto Metal. Summarize one or
-more immutable receipt files with
-`python3 benchmarks/tools/metal_query_report.py RECEIPT.json --output REPORT.json`.
-The tool checks consistent engine, SDK, workload and runner identities,
-rejects duplicate cases, and derives catalog and translation counts from the
-retained query sources. Partial grids remain partial. JSON and text reports
-separate populated and empty matches, preserve unsupported and differing
-answers, and exclude source-audited hybrid cases from conservative counts.
+`benchmarks/tools/apple/bench_apple.py coverage` separately checks exact
+CPU/Apple query results with every query `collect` forced onto Metal.
 An unequal CPU repeat remains diagnostic evidence, not an exemption from the
 exact comparison. The case audit registry records q24's eager CPU mean;
 forcing its `collect` calls does not make that aggregate a GPU operation.
@@ -270,10 +263,10 @@ pixi run -e oracle report-apple-quick                   # smoke scale, 1 round
 ```
 
 The task runs the existing steps into `build/reports/apple/`: the exact
-CPU/Metal answer receipt (`coverage.json`, from `bench_metal_suites.py`), the
+CPU/Metal answer receipt (`coverage.json`, from `bench_apple.py coverage`), the
 timing driver's prepare, build and run steps (`performance.json`, from
-`bench_apple_performance.py`), then `results.html`
-(`apple_performance_html.py`). Settings come from environment variables:
+`bench_apple.py timing`), then `results.html` (`apple_html.py`), all in
+`benchmarks/tools/apple/`. Settings come from environment variables:
 `APPLE_SCALE` (smoke, dev, default or large), `APPLE_SUITES`, `APPLE_QUERIES`,
 `APPLE_ROUNDS`, `APPLE_REPS`, `APPLE_WARMUPS`, `APPLE_THREADS` and
 `APPLE_OUT`. Builds take several minutes per suite; start it with `nohup`.
@@ -469,7 +462,7 @@ reproduce a historical record in `docs/`.
 | Benchmark | Revision | Why it was retired |
 |---|---|---|
 | `bench_vs_polars.mojo`, `scripts/bench_polars.py` (`bench-polars`) | `b9db9c6` | The old head-to-head; its grouped query was the shape the removed sum-plus-count group-by path matched (#306). The H2O suites replace it. Its data generator moved to `scripts/bench_join_data.py`, retired later (below) |
-| `bench_upstream_joins.mojo`, `scripts/bench_upstream_joins.py`, `scripts/bench_upstream_revision.py` | `b9db9c6` | Hand ports of two DuckDB join micro-benchmarks, one of them the target of the removed count fusion (#304). The H2O join suite and PDS-H replace them. Its compiler guard moved to `benchmarks/tools/bench_host.py` |
+| `bench_upstream_joins.mojo`, `scripts/bench_upstream_joins.py`, `scripts/bench_upstream_revision.py` | `b9db9c6` | Hand ports of two DuckDB join micro-benchmarks, one of them the target of the removed count fusion (#304). The H2O join suite and PDS-H replace them. Its compiler guard is `compiler_processes` in `benchmarks/tools/bench_suites.py` |
 | `bench_progression.mojo`, `scripts/bench_progression.py` | `b9db9c6` | Written with the equal-run progression path it measured (#308); only its rejection cases remained meaningful, and the join matrix's `shuffled` layout covered them until it was retired too |
 | `bench_aggregate_fusion.mojo` | `b9db9c6` | Measured the fused Float64 group-by path removed in #319 |
 | `bench_agg_shapes.mojo`, `scripts/bench_agg_shapes_polars.py` | `b9db9c6` | One-off comparison for #319; the H2O group-by suite and its variants cover it |
@@ -495,7 +488,7 @@ and secondary diagnostic failures remain explicit. Case audits are embedded in
 receipts, with their metadata hash, so a later checkout cannot silently replace
 the measured alignment or hybrid classification. The CPU-only literal entry
 [`mojo_cpu_metal_suite_diagnostics_probe`](https://github.com/randyzwitch/dataframe_mojo/blob/892b3626964719109af740703ee719b119bdc879/tests/tooling/mojo_cpu_metal_suite_diagnostics_probe.mojo) validated diagnostic
-behavior independently of GPU execution (include `-I benchmarks`). Collection
+behavior independently of GPU execution (include `-I benchmarks/metal`). Collection
 durations remain diagnostic and are not performance measurements.
 
 Float64 aggregate and arithmetic results use a separate numerical comparison
@@ -508,13 +501,14 @@ abs(actual - expected) <= max(1e-12, 1e-9 * max(abs(actual), abs(expected)))
 The absolute threshold applies in the output column's units near zero; the
 relative threshold scales with the result's magnitude. These are comparison
 tolerances, not rounding of the computed results. Source-pinned entries in
-`benchmarks/tools/metal_numerical_policy.json` identify eligible result fields.
+`benchmarks/tools/suite_numerical_policy.json`, which the CPU answer check
+uses too, identify eligible result fields.
 Group keys, copied source attributes, integers, decimals, schemas and row
 multiplicities remain exact. Nulls match only nulls, NaNs match only NaNs, and
 infinities require the same sign. Signed zeros follow `DataFrame.equals`.
 
 ```sh
-pixi run -e oracle python benchmarks/tools/metal_numerical_audit.py \
+pixi run -e oracle python benchmarks/tools/apple/bench_apple.py numeric-audit \
   --coverage /path/to/coverage/coverage.json \
   --answer-root /path/to/coverage/answers \
   --output /path/to/numerical-audit.json
