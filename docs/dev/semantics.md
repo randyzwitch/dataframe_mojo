@@ -238,8 +238,14 @@ it has `alias`/`rename`, `to_frame`, `from_iterable`, `len`, `shape`,
 order-dependent methods (`shift`, `diff`, `rank`, `cum_*`, `arg_min`,
 `arg_max`, `arg_true`, `gather_every`, `filter`, `is_sorted`), `zip_with`,
 `scatter`, `replace_strict`, `clip`, math, `skew`, `kurtosis`, `any_value`,
-`rolling_sum/mean/var/std`, `ewm_mean`, and the `str()`, `dt()`, `list()` and
-`cat()` namespaces, each of which calls the expression of the same name.
+`rolling_sum/mean/var/std`, `ewm_mean`, and the `str()`, `dt()`, `list()`,
+`cat()`, `arr()` and `bin()` namespaces, each of which calls the expression of
+the same name. The other expression methods that work on one column
+(`rolling_min`, `rolling_quantile`, `ewm_var`, `cut`, `qcut`, `replace`,
+`forward_fill`, `interpolate`, `top_k`, `gather`, `implode`, `explode`, the
+remaining math and trigonometric functions, and so on) are there too, with
+their `Expr` signatures. Reflected operators (`1 + series`) take `Int` or
+`Float64`; `series.eq("text")` and `fill_null("text")` take a `String`.
 `struct` is a Mojo keyword, so a struct series has `field(name)` directly.
 A namespace method that takes another expression (`list().contains(expr)`,
 `dt().combine(time_expr)`) takes an `Expr` written against the series' name.

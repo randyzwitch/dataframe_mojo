@@ -44,34 +44,16 @@ jobs:
           done
       - name: Check Mojo test runner
         run: pixi run mojo run -I providers/cpu -I . tests/tooling/test_contract_runner.mojo
-      - name: Check dtype literals
-        run: bash scripts/check_dtype_literals.sh
       - name: Check public docstrings and API reference
         run: |
           pixi run docs
           git diff --exit-code docs/api.md
-      - name: Check no evidence files
-        run: bash scripts/check_no_evidence_files.sh
-      - name: Check docs layout
-        run: bash scripts/check_docs_layout.sh
       - name: Check test reachability
         run: python3 scripts/check_test_reachability.py
       - name: Check accelerator boundary
         run: bash scripts/check_accelerator_boundary.sh
-      - name: Check storage boundaries
-        run: python3 scripts/check_storage_boundaries.py
-      - name: Check computational kernel boundaries
-        run: python3 scripts/check_kernel_boundaries.py
-      - name: Check text processing boundaries
-        run: python3 scripts/check_text_boundaries.py
-      - name: Check JSON value boundaries
-        run: python3 scripts/check_json_boundaries.py
-      - name: Check lazy query boundaries
-        run: python3 scripts/check_lazy_boundaries.py
-      - name: Check aggregation boundaries
-        run: python3 scripts/check_aggregation_boundaries.py
-      - name: Check join boundaries
-        run: python3 scripts/check_join_boundaries.py
+      - name: Check layer boundaries, dtype literals and evidence files
+        run: python3 scripts/check_layers.py
 
   native-linux:
     runs-on: ubuntu-latest

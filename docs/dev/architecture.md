@@ -107,7 +107,7 @@ requests collection through a separate port, preserving the public collection
 settings and execution-report behavior. Provider adapters stay in `lazy_api`;
 the executor receives only provider-neutral context ports.
 
-`scripts/check_lazy_boundaries.py` checks these import directions and rejects
+`scripts/check_layers.py` checks these import directions and rejects
 cycles among the lazy implementation modules. It also keeps raw payload
 construction in the builders and packed-field reads/writes in the model,
 except for graph hashing/equality/canonicalization, which deliberately inspect
@@ -141,7 +141,7 @@ The extracted code still uses the existing `DataFrame` value type and `concat`
 from `frame.mojo`; `GroupingSets` also retains its `LazyGroupingSets` plan type.
 These dependencies preserve the existing representations and operations.
 `frame.mojo` re-exports the moved symbols. Internal consumers use the
-implementation modules directly. `scripts/check_aggregation_boundaries.py`
+implementation modules directly. `scripts/check_layers.py`
 checks that aggregation does not import frame implementation helpers, streaming
 or execution facades, or accelerator dispatch, and has no internal module cycles.
 
@@ -162,7 +162,7 @@ run on it; `kernels/join_keys.mojo` keeps the key facts planning reads.
 
 The join modules use the existing `DataFrame` value type. Shared categorical dictionary
 normalization for concatenation and chunk-filter jobs stay on the frame.
-`scripts/check_join_boundaries.py` enforces the internal dependency direction
+`scripts/check_layers.py` enforces the internal dependency direction
 and prevents imports of frame implementation helpers or higher execution layers.
 
 ## Aggregation kernels
@@ -238,7 +238,7 @@ values change in place; a private copy starts with fresh ones. Typed field
 pointer mutability conversions are confined to atomic cache publication in the
 facts module; no payload mutability is exposed.
 
-`scripts/check_storage_boundaries.py` checks the facts module's low-level
+`scripts/check_layers.py` checks the facts module's low-level
 imports and requires metadata consumers to use its named methods. Concurrent
 publication, real overlapping cache consumers, foreign windows, copy/slice
 lifetimes, and mutation invalidation have focused contracts.
