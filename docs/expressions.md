@@ -208,6 +208,25 @@ frame.with_columns(cs.string().str().to_uppercase())
 | `cs.by_dtype(dtypes)` | the listed dtypes by name (`"int64"`, `"datetime[ms]"`); a family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects the whole family |
 | `cs.matches(pattern)` | names the regex searches successfully (anchor with `^` and `$`) |
 
+Beyond Narwhals, under Polars' names:
+
+| Selector | Columns |
+|---|---|
+| `cs.integer()`, `cs.signed_integer()`, `cs.unsigned_integer()` | integers |
+| `cs.float()`, `cs.decimal()` | floats; decimals of any precision and scale |
+| `cs.temporal()` | date, datetime, duration and time |
+| `cs.date()`, `cs.time()`, `cs.duration(time_unit=None)` | one temporal type; `duration` takes a unit or list of units |
+| `cs.nested()`, `cs.binary()` | list, array and struct; binary |
+| `cs.starts_with(*prefixes)`, `cs.ends_with(*suffixes)`, `cs.contains(*substrings)` | names by plain text (`matches` for a regex) |
+| `cs.by_name(*names, require_all=True)`, `cs.by_index(*indices, require_all=True)` | the listed columns in the listed order; negative indices count from the end; a missing name or position raises unless `require_all=False` |
+
+`drop`, `cast(columns, dtype)`, `fill_null(value, subset=...)`, `unpivot(on=...)`
+and `sort` also take a selector (or `col`) where they take column names, on
+`DataFrame` and `LazyFrame`; a lazy plan resolves it against its schema when
+the plan is built. A `fill_null` subset matching nothing changes nothing, and
+an `unpivot` `on` matching nothing raises (an empty list there means every
+non-index column).
+
 They combine as sets: `a | b` (union), `a & b` (intersection), `a - b`
 (difference), `a ^ b` (symmetric difference) and `~a` (complement). Those
 operators are set operations only while both sides are selectors from the
@@ -215,7 +234,8 @@ module with nothing applied to them; `cs.numeric() | col("s")`,
 `cs.numeric().abs() - cs.numeric()` and `~all()` are ordinary Boolean or
 arithmetic expressions. A combined selector is still one selector, so the
 one-selector rule below applies after any number of set operations. Every
-module selector and set operation gives its columns in schema order.
+module selector and set operation gives its columns in schema order, except
+`by_name` and `by_index` on their own, which keep the listed order.
 
 Each expanded output is named after its column. The `name()` namespace
 changes output names: `keep()`, `map(function)` (a `def(String) -> String`),

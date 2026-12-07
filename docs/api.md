@@ -529,6 +529,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Append other's columns; heights must match, names stay unique.
 - `def clear(self, n: Int = Int(0)) -> Self`
   The same schema with n rows of nulls (zero rows by default).
+- `def drop(self, columns: Expr) -> Self`
+  Remove the columns a selector (or `col`) names.
 - `def drop(self, name: String) -> Self`
 - `def drop(self, names: List[String]) -> Self`
   Remove columns; every name must exist and appear once.
@@ -641,6 +643,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def with_columns(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
 - `def with_columns(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   All siblings see the original schema and data; aliases are outputs.
+- `def unpivot(self, on: Expr, index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
+  Unpivot the columns a selector (or `col`) names; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column).
 - `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, batch_size: Int = Int(1024)) -> Self`
@@ -656,6 +660,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   `transpose` with the output columns named by `column_names`, one name per input row.
 - `def transpose(self, column_names: String, *, include_header: Bool = False, header_name: String = "column") -> Self`
   `transpose` with the output columns named by the values of the String column `column_names`, which must hold no nulls and is not transposed itself.
+- `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, in place of the originals.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
@@ -670,8 +676,12 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Keep rows with no null in subset (default: every column).
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
   Fill nulls with forward/backward, min/max/mean, zero, or one.
+- `def fill_null(self, value: Expr, subset: Expr) -> Self`
+  Fill nulls in the columns a selector (or `col`) names, as a listed subset fills. A selector matching nothing changes nothing.
 - `def fill_null(self, value: Expr, subset: List[String] = List()) -> Self`
   Fill nulls with a scalar value.
+- `def fill_null(self, value: String, subset: Expr) -> Self`
+  Fill nulls in the selected string columns with a string.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string.
 - `def fill_nan(self, value: Expr) -> Self`
@@ -1676,6 +1686,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   `pivot` with the new columns given as `on` values, named as DataFrame.pivot names them.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
+- `def drop(self, columns: Expr) -> Self`
+  Remove the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built.
 - `def drop(self, names: List[String]) -> Self`
 - `def rename(self, function: def(String) raises thin -> String) -> Self`
   Rename every column using a Mojo function, resolving only schema.
@@ -1683,6 +1695,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Rename every column using a Mojo function, resolving only schema.
 - `def rename(self, mapping: Dict[String, String], *, strict: Bool = True) -> Self`
   Rename columns by old name, with the result and errors of DataFrame.rename. This is a select of every input column, aliased where renamed, so filters and column selections above it move below it in the input's names. The input's names are resolved here, as collect_schema resolves them, without reading rows. With strict=False, names the input lacks are ignored.
+- `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, resolved against this plan's schema while the plan is built.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
@@ -1734,12 +1748,18 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   One row per list element; see DataFrame.explode.
 - `def unnest(self, column: String) -> Self`
   Replace a struct column with its fields; see DataFrame.unnest.
+- `def unpivot(self, on: Expr, index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
+  Unpivot the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column), with the same output and errors as DataFrame.unpivot. `on` defaults to every non-index column. Filters and slices above it stay above it.
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
   Fill nulls by strategy over the whole input; see DataFrame.fill_null.
+- `def fill_null(self, value: Expr, subset: Expr) -> Self`
+  Fill nulls in the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built. A selector matching nothing changes nothing.
 - `def fill_null(self, value: Expr, subset: List[String] = List()) -> Self`
   Fill nulls with a scalar value, choosing columns from this plan's schema: a with_columns of `col(c).fill_null(value)` for each selected column. Unknown subset names raise here, while the plan is built.
+- `def fill_null(self, value: String, subset: Expr) -> Self`
+  Fill nulls in the selected string columns with a string.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string; see the Expr overload.
 - `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame) -> Self`
@@ -3369,14 +3389,30 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
 
 - `def all() -> Expr`
   Every column.
+- `def binary() -> Expr`
+  Binary columns.
 - `def boolean() -> Expr`
   Boolean columns.
 - `def by_dtype(*dtypes: String) -> Expr`
   `by_dtype` with the dtypes as separate arguments.
 - `def by_dtype(dtypes: List[String]) -> Expr`
   Columns of any of the listed dtypes, given by name as in `cast` (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
+- `def by_index(*indices: Int, *, require_all: Bool = True) -> Expr`
+  `by_index` with the positions as separate arguments.
+- `def by_index(indices: List[Int], *, require_all: Bool = True) -> Expr`
+  The columns at the listed positions, in the order listed; negative positions count from the end. A position out of range raises, or with `require_all=False` is skipped.
+- `def by_name(*names: String, *, require_all: Bool = True) -> Expr`
+  `by_name` with the names as separate arguments.
+- `def by_name(names: List[String], *, require_all: Bool = True) -> Expr`
+  The named columns, in the order listed. A name the schema lacks raises, or with `require_all=False` is skipped. Inside a set operation, the result is in schema order like every other.
 - `def categorical() -> Expr`
   Categorical columns. An enum, whose categories are fixed, is selected by `enum` instead.
+- `def contains(*substrings: String) -> Expr`
+  `contains` with the substrings as separate arguments.
+- `def contains(substrings: List[String]) -> Expr`
+  Columns whose names contain any of the substrings (plain text; see `matches` for a regex).
+- `def date() -> Expr`
+  Date columns.
 - `def datetime(time_unit: List[String]) -> Expr`
   Datetime columns in any of the listed time units, with or without a time zone.
 - `def datetime(time_unit: List[String], *, time_zone: List[Optional[String]]) -> Expr`
@@ -3389,11 +3425,39 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
   Datetime columns in `time_unit` (any when None) and any of the time zones listed, where None stands for no time zone and "*" for any.
 - `def datetime(time_unit: Optional[String] = None, *, time_zone: Optional[String]) -> Expr`
   Datetime columns in `time_unit` (any when None) and `time_zone`: None selects columns without a time zone and "*" columns with any time zone.
+- `def decimal() -> Expr`
+  Decimal columns of any precision and scale.
+- `def duration(time_unit: List[String]) -> Expr`
+  Duration columns in any of the listed time units.
+- `def duration(time_unit: Optional[String] = None) -> Expr`
+  Duration columns in `time_unit` ("ns", "us" or "ms"; any when None).
+- `def ends_with(*suffixes: String) -> Expr`
+  `ends_with` with the suffixes as separate arguments.
+- `def ends_with(suffixes: List[String]) -> Expr`
+  Columns whose names end with any of the suffixes.
 - `def enum() -> Expr`
   Enum columns.
+- `def float() -> Expr`
+  Float columns.
+- `def integer() -> Expr`
+  Signed and unsigned integer columns.
 - `def matches(pattern: String) -> Expr`
   Columns whose names the regular expression `pattern` matches. It searches anywhere in the name; anchor it with ^ and $.
+- `def nested() -> Expr`
+  List, array and struct columns.
 - `def numeric() -> Expr`
   Integer, float and decimal columns.
+- `def signed_integer() -> Expr`
+  Signed integer columns.
+- `def starts_with(*prefixes: String) -> Expr`
+  `starts_with` with the prefixes as separate arguments.
+- `def starts_with(prefixes: List[String]) -> Expr`
+  Columns whose names start with any of the prefixes.
 - `def string() -> Expr`
   String columns (not categoricals; see `categorical`).
+- `def temporal() -> Expr`
+  Date, datetime, duration and time columns.
+- `def time() -> Expr`
+  Time-of-day columns.
+- `def unsigned_integer() -> Expr`
+  Unsigned integer columns.
