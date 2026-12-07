@@ -166,7 +166,7 @@ def test_metal_join_local_dictionary_aliases_and_ieee_tuple_keys() raises:
     var ai: List[Int] = [0, 1, 2, 2, 3, 3, 4]
     var bi: List[Int] = [0, 2, 1, 3, 1, 3, -1]
     var expected = lhs.take(ai).with_column(rhs.column("r").take_or_null(bi))
-    var got = execute_equijoin(q)[0]
+    var got = execute_equijoin(q)[0].copy()
     assert_true(got.equals(expected))
     assert_equal(
         bitcast[DType.uint64](got.column("v").float64()._get(0)),
