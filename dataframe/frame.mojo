@@ -100,7 +100,7 @@ from dataframe.kernels.transpose import (
     transpose_columns,
 )
 from dataframe.kernels.binary import validity
-from .selector_expansion import expand, expand_all
+from .selector_expansion import expand, expand_all, selected_names
 from dataframe.planning.expression_inputs import _references
 from .lazy import LazyFrame, _concat_plans
 from .lazy_api import LazyTimeGroupBy
@@ -593,6 +593,10 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def drop(self, name: String) raises -> Self:
         return self.drop([name])
+
+    def drop(self, columns: Expr) raises -> Self:
+        """Remove the columns a selector (or `col`) names."""
+        return self.drop(selected_names(columns, self._columns))
 
     def drop(self, names: List[String]) raises -> Self:
         """Remove columns; every name must exist and appear once."""
@@ -2761,6 +2765,23 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def unpivot(
         self,
+        on: Expr,
+        index: List[String] = List[String](),
+        *,
+        variable_name: String = "variable",
+        value_name: String = "value",
+    ) raises -> Self:
+        """Unpivot the columns a selector (or `col`) names; it must match
+        at least one column."""
+        return self.unpivot(
+            _selected_on(on, self._columns),
+            index,
+            variable_name=variable_name,
+            value_name=value_name,
+        )
+
+    def unpivot(
+        self,
         on: List[String] = List[String](),
         index: List[String] = List[String](),
         *,
@@ -3181,6 +3202,16 @@ struct DataFrame(Copyable, Sized, Writable):
         return Self(output^, height=frame.width())
 
     def cast(
+        self, columns: Expr, dtype: String, *, strict: Bool = True
+    ) raises -> Self:
+        """Cast the columns a selector (or `col`) names to `dtype`, in
+        place of the originals."""
+        var dtypes = Dict[String, String]()
+        for name in selected_names(columns, self._columns):
+            dtypes[name] = dtype
+        return self.cast(dtypes, strict=strict)
+
+    def cast(
         self, dtypes: Dict[String, String], *, strict: Bool = True
     ) raises -> Self:
         """Cast named columns in place of the originals; order is kept."""
@@ -3315,6 +3346,18 @@ struct DataFrame(Copyable, Sized, Writable):
             if keep[i]:
                 rows.append(i)
         return self.take(rows)
+
+    def fill_null(self, value: Expr, subset: Expr) raises -> Self:
+        """Fill nulls in the columns a selector (or `col`) names, as a
+        listed subset fills. A selector matching nothing changes nothing."""
+        var names = selected_names(subset, self._columns)
+        if len(names) == 0:
+            return self.copy()
+        return self.fill_null(value, names)
+
+    def fill_null(self, value: String, subset: Expr) raises -> Self:
+        """Fill nulls in the selected string columns with a string."""
+        return self.fill_null(lit(value), subset)
 
     def fill_null(
         self, value: String, subset: List[String] = List[String]()
@@ -4345,3 +4388,12 @@ struct TimeGroupBy(Copyable):
             self._label,
             self._by,
         )
+
+
+def _selected_on(on: Expr, columns: List[Series]) raises -> List[String]:
+    """The columns an unpivot `on` selector names. An empty list would
+    mean every non-index column, so a selector matching none raises."""
+    var names = selected_names(on, columns)
+    if len(names) == 0:
+        raise Error("unpivot: the `on` selector matched no columns")
+    return names^

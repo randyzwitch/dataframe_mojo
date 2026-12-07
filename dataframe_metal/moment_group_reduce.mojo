@@ -2,7 +2,7 @@
 
 The ordinary and moment aggregates share tuple discovery, predicate/value
 evaluation, group counters and one readback. Direct GPU completion follows
-an explicit mathematical accuracy bound, described in docs/design/metal-moments.md.
+an explicit mathematical accuracy bound, described in docs/dev/design/metal-moments.md.
 """
 from std.memory import bitcast
 from std.time import perf_counter_ns

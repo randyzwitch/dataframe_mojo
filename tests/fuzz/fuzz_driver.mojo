@@ -397,6 +397,35 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).bitwise_or()
     if op == "bitwise_xor":
         return ea(t, i, 1).bitwise_xor()
+    if op == "nan_max":
+        return ea(t, i, 1).nan_max()
+    if op == "nan_min":
+        return ea(t, i, 1).nan_min()
+    if op == "entropy":
+        # Of absolute values, as the oracle (see fuzz.py).
+        return (
+            ea(t, i, 1)
+            .abs()
+            .entropy(t.nodes[t.kid(i, 2)].fval, t.flag(t.kid(i, 3)))
+        )
+    if op == "approx_quantile_within":
+        # See fuzz.py: the sketch's answer between the exact quantiles at
+        # q -/+ 0.05.
+        var q = t.nodes[t.kid(i, 2)].fval
+        var a = ea(t, i, 1)
+        var approx = a.approx_quantile(q)
+        return (approx >= a.quantile(max(q - 0.05, 0.0), "lower")) & (
+            approx <= a.quantile(min(q + 0.05, 1.0), "higher")
+        )
+    if op == "hash_distinct":
+        return ea(t, i, 1).hash(t.int(t.kid(i, 2))).n_unique()
+    if op == "is_close":
+        return ea(t, i, 1).is_close(
+            ea(t, i, 2),
+            abs_tol=t.nodes[t.kid(i, 3)].fval,
+            rel_tol=t.nodes[t.kid(i, 4)].fval,
+            nans_equal=t.flag(t.kid(i, 5)),
+        )
     # Reductions.
     if op == "sum":
         return ea(t, i, 1).sum()
@@ -952,6 +981,10 @@ def series_route(t: Tree, alias: Int, df: DataFrame) raises -> Series:
         out = s.is_null()
     elif op == "is_nan":
         out = s.is_nan()
+    elif op == "is_not_nan":
+        out = s.is_not_nan()
+    elif op == "sign":
+        out = s.sign()
     elif op == "cum_sum":
         out = s.cum_sum(reverse=t.flag(t.kid(body, 2)))
     elif op == "shift":

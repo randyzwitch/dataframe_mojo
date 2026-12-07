@@ -393,7 +393,7 @@ def test_duration_categorical_conversion_preserves_formatted_unit_text() raises:
 
 
 def test_binary_to_categorical_rejects_unsupported_target_even_for_valid_utf8() raises:
-    # docs/expressions.md explicitly restricts binary casts to String. An
+    # docs/dev/expressions.md explicitly restricts binary casts to String. An
     # unsupported target must reject even valid UTF-8 and strict=False; row
     # conversion policy cannot make a new source/target pair supported.
     for byte in [UInt8(97), UInt8(255)]:

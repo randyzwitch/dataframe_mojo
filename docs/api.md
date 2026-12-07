@@ -529,6 +529,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Append other's columns; heights must match, names stay unique.
 - `def clear(self, n: Int = Int(0)) -> Self`
   The same schema with n rows of nulls (zero rows by default).
+- `def drop(self, columns: Expr) -> Self`
+  Remove the columns a selector (or `col`) names.
 - `def drop(self, name: String) -> Self`
 - `def drop(self, names: List[String]) -> Self`
   Remove columns; every name must exist and appear once.
@@ -641,6 +643,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def with_columns(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
 - `def with_columns(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   All siblings see the original schema and data; aliases are outputs.
+- `def unpivot(self, on: Expr, index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
+  Unpivot the columns a selector (or `col`) names; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column).
 - `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, batch_size: Int = Int(1024)) -> Self`
@@ -656,6 +660,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   `transpose` with the output columns named by `column_names`, one name per input row.
 - `def transpose(self, column_names: String, *, include_header: Bool = False, header_name: String = "column") -> Self`
   `transpose` with the output columns named by the values of the String column `column_names`, which must hold no nulls and is not transposed itself.
+- `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, in place of the originals.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
@@ -670,8 +676,12 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Keep rows with no null in subset (default: every column).
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
   Fill nulls with forward/backward, min/max/mean, zero, or one.
+- `def fill_null(self, value: Expr, subset: Expr) -> Self`
+  Fill nulls in the columns a selector (or `col`) names, as a listed subset fills. A selector matching nothing changes nothing.
 - `def fill_null(self, value: Expr, subset: List[String] = List()) -> Self`
   Fill nulls with a scalar value.
+- `def fill_null(self, value: String, subset: Expr) -> Self`
+  Fill nulls in the selected string columns with a string.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string.
 - `def fill_nan(self, value: Expr) -> Self`
@@ -1144,6 +1154,18 @@ A flat, topologically ordered tree; composition never evaluates data.
   OR of the valid values, as `bitwise_and`.
 - `def bitwise_xor(self) -> Self`
   XOR of the valid values, as `bitwise_and`.
+- `def hash(self, seed: Int = Int(0)) -> Self`
+  A UInt64 hash of each value, never null.
+- `def is_close(self, other: Self, *, abs_tol: Float64 = 0, rel_tol: Float64 = 1.0000000000000001E-9, nans_equal: Bool = False) -> Self`
+  Whether two numbers are equal within a tolerance: `|a - b| <= max(rel_tol * max(|a|, |b|), abs_tol)`, read as Float64. Equal infinities are close; NaN is close only to NaN and only with `nans_equal`. Null where either side is null. Binding raises for a negative `abs_tol` or a `rel_tol` outside [0, 1).
+- `def approx_quantile(self, quantile: Float64) -> Self`
+  An approximate quantile from a fixed-size, mergeable sketch (a t-digest of compression 100), in the input's type: integers are rounded to the nearest, as are decimals at their scale.
+- `def nan_max(self) -> Self`
+  Largest non-null value, or NaN if any value is NaN (`max` skips NaN). For non-float input it is `max`.
+- `def nan_min(self) -> Self`
+  Smallest non-null value, or NaN if any value is NaN; see `nan_max`.
+- `def entropy(self, base: Float64 = 2.7182818284590451, normalize: Bool = True) -> Self`
+  Entropy `-sum(p * log(p)) / log(base)` of the non-null values read as a distribution, as Float64 (Float32 stays Float32).
 - `def and_(self, other: Self) -> Self`
 - `def or_(self, other: Self) -> Self`
 - `def xor(self, other: Self) -> Self`
@@ -1677,6 +1699,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   `pivot` with the new columns given as `on` values, named as DataFrame.pivot names them.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
+- `def drop(self, columns: Expr) -> Self`
+  Remove the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built.
 - `def drop(self, names: List[String]) -> Self`
 - `def rename(self, function: def(String) raises thin -> String) -> Self`
   Rename every column using a Mojo function, resolving only schema.
@@ -1684,6 +1708,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Rename every column using a Mojo function, resolving only schema.
 - `def rename(self, mapping: Dict[String, String], *, strict: Bool = True) -> Self`
   Rename columns by old name, with the result and errors of DataFrame.rename. This is a select of every input column, aliased where renamed, so filters and column selections above it move below it in the input's names. The input's names are resolved here, as collect_schema resolves them, without reading rows. With strict=False, names the input lacks are ignored.
+- `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, resolved against this plan's schema while the plan is built.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
@@ -1735,12 +1761,18 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   One row per list element; see DataFrame.explode.
 - `def unnest(self, column: String) -> Self`
   Replace a struct column with its fields; see DataFrame.unnest.
+- `def unpivot(self, on: Expr, index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
+  Unpivot the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column), with the same output and errors as DataFrame.unpivot. `on` defaults to every non-index column. Filters and slices above it stay above it.
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
   Fill nulls by strategy over the whole input; see DataFrame.fill_null.
+- `def fill_null(self, value: Expr, subset: Expr) -> Self`
+  Fill nulls in the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built. A selector matching nothing changes nothing.
 - `def fill_null(self, value: Expr, subset: List[String] = List()) -> Self`
   Fill nulls with a scalar value, choosing columns from this plan's schema: a with_columns of `col(c).fill_null(value)` for each selected column. Unknown subset names raise here, while the plan is built.
+- `def fill_null(self, value: String, subset: Expr) -> Self`
+  Fill nulls in the selected string columns with a string.
 - `def fill_null(self, value: String, subset: List[String] = List()) -> Self`
   Fill nulls in string columns with a string; see the Expr overload.
 - `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame) -> Self`
@@ -2028,7 +2060,7 @@ Expressions on list columns. A null list gives a null result.
 
 ## `lit`
 
-A typed scalar literal; it keeps its type, and mixed numeric operands promote as described in docs/expressions.md.
+A typed scalar literal; it keeps its type, and mixed numeric operands promote as described in docs/dev/expressions.md.
 
 ```mojo
 def lit(value: AnyValue) -> Expr
@@ -2462,6 +2494,16 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def __and__(self, other: Self) -> Self`
 - `def __or__(self, other: Self) -> Self`
 - `def __xor__(self, other: Self) -> Self`
+- `def __radd__(self, other: Float64) -> Self`
+- `def __radd__(self, other: Int) -> Self`
+- `def __rsub__(self, other: Float64) -> Self`
+- `def __rsub__(self, other: Int) -> Self`
+- `def __rmul__(self, other: Float64) -> Self`
+- `def __rmul__(self, other: Int) -> Self`
+- `def __rtruediv__(self, other: Float64) -> Self`
+- `def __rtruediv__(self, other: Int) -> Self`
+- `def __rfloordiv__(self, other: Float64) -> Self`
+- `def __rfloordiv__(self, other: Int) -> Self`
 - `def is_chunked(self) -> Bool`
 - `def is_constant(self) -> Bool`
   Whether every row holds one value, or every row is null, kept as that one value rather than written to every row (a scalar spread over a frame's rows). Its values are written out the first time a reader needs them in memory, once; operations that only need the value (slices, gathers, filters, arithmetic with it, concatenation with the same value) keep it a constant.
@@ -2501,8 +2543,10 @@ A named column of one supported dtype, plus expression-backed methods.
   Structural equality: NaN equals NaN, -0.0 equals 0.0, and a categorical value is its label (two codes for one label are equal).
 - `def eq(self, other: Expr) -> Self`
 - `def eq(self, other: Self) -> Self`
+- `def eq(self, other: String) -> Self`
 - `def ne(self, other: Expr) -> Self`
 - `def ne(self, other: Self) -> Self`
+- `def ne(self, other: String) -> Self`
 - `def apply(self, expr: Expr) -> Self`
   Evaluate any expression written against this series' name.
 - `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
@@ -2510,6 +2554,7 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def is_null(self) -> Self`
 - `def is_not_null(self) -> Self`
 - `def fill_null(self, value: Expr) -> Self`
+- `def fill_null(self, value: String) -> Self`
 - `def abs(self) -> Self`
 - `def round(self, decimals: Int = Int(0)) -> Self`
 - `def sum(self) -> AnyValue`
@@ -2698,6 +2743,134 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.diff`.
 - `def mode(self) -> Self`
   See `Expr.mode`.
+- `def has_nulls(self) -> Bool`
+  Whether any value is null.
+- `def approx_n_unique(self) -> Int`
+  Distinct values, estimated; see `Expr.approx_n_unique`.
+- `def product(self) -> AnyValue`
+  The product of the values.
+- `def arr(self) -> SeriesArr`
+  Fixed-size array operations: `series.arr().sum()`.
+- `def bin(self) -> SeriesBin`
+  Binary operations: `series.bin().size()`.
+- `def pow(self, exponent: Expr) -> Self`
+  See `Expr.pow`.
+- `def eq_missing(self, other: Expr) -> Self`
+  See `Expr.eq_missing`.
+- `def eq_missing(self, other: String) -> Self`
+  See `Expr.eq_missing`.
+- `def ne_missing(self, other: Expr) -> Self`
+  See `Expr.ne_missing`.
+- `def ne_missing(self, other: String) -> Self`
+  See `Expr.ne_missing`.
+- `def log10(self) -> Self`
+  See `Expr.log10`.
+- `def log1p(self) -> Self`
+  See `Expr.log1p`.
+- `def sign(self) -> Self`
+  See `Expr.sign`.
+- `def cbrt(self) -> Self`
+  See `Expr.cbrt`.
+- `def truncate(self) -> Self`
+  See `Expr.truncate`.
+- `def tan(self) -> Self`
+  See `Expr.tan`.
+- `def cot(self) -> Self`
+  See `Expr.cot`.
+- `def arcsin(self) -> Self`
+  See `Expr.arcsin`.
+- `def arccos(self) -> Self`
+  See `Expr.arccos`.
+- `def arctan(self) -> Self`
+  See `Expr.arctan`.
+- `def sinh(self) -> Self`
+  See `Expr.sinh`.
+- `def cosh(self) -> Self`
+  See `Expr.cosh`.
+- `def tanh(self) -> Self`
+  See `Expr.tanh`.
+- `def arcsinh(self) -> Self`
+  See `Expr.arcsinh`.
+- `def arccosh(self) -> Self`
+  See `Expr.arccosh`.
+- `def arctanh(self) -> Self`
+  See `Expr.arctanh`.
+- `def degrees(self) -> Self`
+  See `Expr.degrees`.
+- `def radians(self) -> Self`
+  See `Expr.radians`.
+- `def clip_min(self, lower: Expr) -> Self`
+  See `Expr.clip_min`.
+- `def clip_max(self, upper: Expr) -> Self`
+  See `Expr.clip_max`.
+- `def is_not_nan(self) -> Self`
+  See `Expr.is_not_nan`.
+- `def is_infinite(self) -> Self`
+  See `Expr.is_infinite`.
+- `def replace(self, mapping: Dict[Int, Int]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, mapping: Dict[String, String]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: Expr, new: Expr) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[Expr], new: Expr) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[Expr], new: List[Expr]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[String], new: List[String]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[String], new: String) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: String, new: String) -> Self`
+  See `Expr.replace`.
+- `def gather(self, indices: Expr) -> Self`
+  See `Expr.gather`.
+- `def gather(self, indices: List[Int]) -> Self`
+  See `Expr.gather`.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Self`
+  See `Expr.explode`.
+- `def unique_counts(self) -> Self`
+  See `Expr.unique_counts`.
+- `def top_k(self, k: Int = Int(5)) -> Self`
+  See `Expr.top_k`.
+- `def bottom_k(self, k: Int = Int(5)) -> Self`
+  See `Expr.bottom_k`.
+- `def drop_nans(self) -> Self`
+  See `Expr.drop_nans`.
+- `def pct_change(self, n: Int = Int(1)) -> Self`
+  See `Expr.pct_change`.
+- `def rolling_min(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_min`.
+- `def rolling_max(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_max`.
+- `def rolling_median(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_median`.
+- `def rolling_quantile(self, quantile: Float64, interpolation: String = "nearest", window_size: Int = Int(2), min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_quantile`.
+- `def rolling_skew(self, window_size: Int, *, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_skew`.
+- `def rolling_kurtosis(self, window_size: Int, *, fisher: Bool = True, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_kurtosis`.
+- `def rolling_rank(self, window_size: Int, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_rank`.
+- `def ewm_var(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_var`.
+- `def ewm_std(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_std`.
+- `def ewm_sum(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_sum`.
+- `def forward_fill(self, limit: Int = Int(-1)) -> Self`
+  See `Expr.forward_fill`.
+- `def backward_fill(self, limit: Int = Int(-1)) -> Self`
+  See `Expr.backward_fill`.
+- `def interpolate(self, method: String = "linear") -> Self`
+  See `Expr.interpolate`.
+- `def cut(self, breaks: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False) -> Self`
+  See `Expr.cut`.
+- `def qcut(self, quantiles: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False, allow_duplicates: Bool = False) -> Self`
+  See `Expr.qcut`.
+- `def implode(self) -> Self`
+  See `Expr.implode`.
 - `def to_list(self) -> List[AnyValue]`
 - `def int64(self) -> Column[Int64]`
   Return an owned typed copy, raising on a dtype mismatch.
@@ -2735,6 +2908,108 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def append(self, other: Self) -> Self`
   Return a new series with other's rows after this one's.
 - `def reverse(self) -> Self`
+
+## `SeriesArr`
+
+Fixed-size array operations: the `Expr.arr()` methods over this series.
+
+- `def to_list(self) -> Series`
+  See `Expr.arr().to_list`.
+- `def len(self) -> Series`
+  See `Expr.arr().len`.
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Series`
+  See `Expr.arr().get`.
+- `def first(self) -> Series`
+  See `Expr.arr().first`.
+- `def last(self) -> Series`
+  See `Expr.arr().last`.
+- `def contains(self, item: Expr) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Bool) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Float64) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Int) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Int64) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: String) -> Series`
+  See `Expr.arr().contains`.
+- `def count_matches(self, item: Expr) -> Series`
+  See `Expr.arr().count_matches`.
+- `def count_matches(self, value: String) -> Series`
+  See `Expr.arr().count_matches`.
+- `def join(self, separator: String, ignore_nulls: Bool = True) -> Series`
+  See `Expr.arr().join`.
+- `def dot(self, other: Expr) -> Series`
+  See `Expr.arr().dot`.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Series`
+  See `Expr.arr().sort`.
+- `def reverse(self) -> Series`
+  See `Expr.arr().reverse`.
+- `def shift(self, n: Int = Int(1)) -> Series`
+  See `Expr.arr().shift`.
+- `def sum(self) -> Series`
+  See `Expr.arr().sum`.
+- `def min(self) -> Series`
+  See `Expr.arr().min`.
+- `def max(self) -> Series`
+  See `Expr.arr().max`.
+- `def mean(self) -> Series`
+  See `Expr.arr().mean`.
+- `def median(self) -> Series`
+  See `Expr.arr().median`.
+- `def std(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.arr().std`.
+- `def var(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.arr().var`.
+- `def any(self) -> Series`
+  See `Expr.arr().any`.
+- `def all(self) -> Series`
+  See `Expr.arr().all`.
+- `def arg_min(self) -> Series`
+  See `Expr.arr().arg_min`.
+- `def arg_max(self) -> Series`
+  See `Expr.arr().arg_max`.
+- `def unique(self, maintain_order: Bool = False) -> Series`
+  See `Expr.arr().unique`.
+- `def n_unique(self) -> Series`
+  See `Expr.arr().n_unique`.
+- `def to_struct(self, fields: List[String]) -> Series`
+  See `Expr.arr().to_struct`.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Series`
+  See `Expr.arr().explode`.
+
+## `SeriesBin`
+
+Binary operations: the `Expr.bin()` methods over this series.
+
+- `def contains(self, literal: List[UInt8]) -> Series`
+  See `Expr.bin().contains`.
+- `def contains(self, literal: String) -> Series`
+  See `Expr.bin().contains`.
+- `def starts_with(self, prefix: List[UInt8]) -> Series`
+  See `Expr.bin().starts_with`.
+- `def starts_with(self, prefix: String) -> Series`
+  See `Expr.bin().starts_with`.
+- `def ends_with(self, suffix: List[UInt8]) -> Series`
+  See `Expr.bin().ends_with`.
+- `def ends_with(self, suffix: String) -> Series`
+  See `Expr.bin().ends_with`.
+- `def size(self, unit: String = "b") -> Series`
+  See `Expr.bin().size`.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
+  See `Expr.bin().slice`.
+- `def head(self, n: Int = Int(5)) -> Series`
+  See `Expr.bin().head`.
+- `def tail(self, n: Int = Int(5)) -> Series`
+  See `Expr.bin().tail`.
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Series`
+  See `Expr.bin().get`.
+- `def encode(self, encoding: String) -> Series`
+  See `Expr.bin().encode`.
+- `def decode(self, encoding: String, strict: Bool = True) -> Series`
+  See `Expr.bin().decode`.
 
 ## `SeriesCat`
 
@@ -3121,7 +3396,7 @@ String expressions. Character operations work on Unicode code points; there is n
 
 `contains`, `count_matches`, `extract`, `extract_all`, `replace`,
 `replace_all` and `split(literal=False)` take regular expressions in
-the supported syntax documented in docs/expressions.md. A pattern that is plain text
+the supported syntax documented in docs/dev/expressions.md. A pattern that is plain text
 is searched as a substring.
 
 - `def len_chars(self) -> Expr`
@@ -3370,14 +3645,30 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
 
 - `def all() -> Expr`
   Every column.
+- `def binary() -> Expr`
+  Binary columns.
 - `def boolean() -> Expr`
   Boolean columns.
 - `def by_dtype(*dtypes: String) -> Expr`
   `by_dtype` with the dtypes as separate arguments.
 - `def by_dtype(dtypes: List[String]) -> Expr`
   Columns of any of the listed dtypes, given by name as in `cast` (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
+- `def by_index(*indices: Int, *, require_all: Bool = True) -> Expr`
+  `by_index` with the positions as separate arguments.
+- `def by_index(indices: List[Int], *, require_all: Bool = True) -> Expr`
+  The columns at the listed positions, in the order listed; negative positions count from the end. A position out of range raises, or with `require_all=False` is skipped.
+- `def by_name(*names: String, *, require_all: Bool = True) -> Expr`
+  `by_name` with the names as separate arguments.
+- `def by_name(names: List[String], *, require_all: Bool = True) -> Expr`
+  The named columns, in the order listed. A name the schema lacks raises, or with `require_all=False` is skipped. Inside a set operation, the result is in schema order like every other.
 - `def categorical() -> Expr`
   Categorical columns. An enum, whose categories are fixed, is selected by `enum` instead.
+- `def contains(*substrings: String) -> Expr`
+  `contains` with the substrings as separate arguments.
+- `def contains(substrings: List[String]) -> Expr`
+  Columns whose names contain any of the substrings (plain text; see `matches` for a regex).
+- `def date() -> Expr`
+  Date columns.
 - `def datetime(time_unit: List[String]) -> Expr`
   Datetime columns in any of the listed time units, with or without a time zone.
 - `def datetime(time_unit: List[String], *, time_zone: List[Optional[String]]) -> Expr`
@@ -3390,11 +3681,39 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
   Datetime columns in `time_unit` (any when None) and any of the time zones listed, where None stands for no time zone and "*" for any.
 - `def datetime(time_unit: Optional[String] = None, *, time_zone: Optional[String]) -> Expr`
   Datetime columns in `time_unit` (any when None) and `time_zone`: None selects columns without a time zone and "*" columns with any time zone.
+- `def decimal() -> Expr`
+  Decimal columns of any precision and scale.
+- `def duration(time_unit: List[String]) -> Expr`
+  Duration columns in any of the listed time units.
+- `def duration(time_unit: Optional[String] = None) -> Expr`
+  Duration columns in `time_unit` ("ns", "us" or "ms"; any when None).
+- `def ends_with(*suffixes: String) -> Expr`
+  `ends_with` with the suffixes as separate arguments.
+- `def ends_with(suffixes: List[String]) -> Expr`
+  Columns whose names end with any of the suffixes.
 - `def enum() -> Expr`
   Enum columns.
+- `def float() -> Expr`
+  Float columns.
+- `def integer() -> Expr`
+  Signed and unsigned integer columns.
 - `def matches(pattern: String) -> Expr`
   Columns whose names the regular expression `pattern` matches. It searches anywhere in the name; anchor it with ^ and $.
+- `def nested() -> Expr`
+  List, array and struct columns.
 - `def numeric() -> Expr`
   Integer, float and decimal columns.
+- `def signed_integer() -> Expr`
+  Signed integer columns.
+- `def starts_with(*prefixes: String) -> Expr`
+  `starts_with` with the prefixes as separate arguments.
+- `def starts_with(prefixes: List[String]) -> Expr`
+  Columns whose names start with any of the prefixes.
 - `def string() -> Expr`
   String columns (not categoricals; see `categorical`).
+- `def temporal() -> Expr`
+  Date, datetime, duration and time columns.
+- `def time() -> Expr`
+  Time-of-day columns.
+- `def unsigned_integer() -> Expr`
+  Unsigned integer columns.

@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  checks: read
 
 jobs:
   release:
@@ -18,27 +19,28 @@ jobs:
       - name: Check release version matches the tag
         run: pixi run --locked check-version "$GITHUB_REF_NAME"
 
-      - name: Install independent format consumers
+      # The tagged commit has already passed the full CI run on main (every
+      # contract area on Linux and macOS), so the suite is not run again here.
+      # Fail unless that run finished green: tag a commit that is on main and
+      # whose CI has completed, or re-run this workflow after it has.
+      - name: Require the tagged commit's CI to be green
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          pixi install --locked -e oracle
-          pixi run --locked -e oracle python3 -c 'import geopandas, pyproj, pyarrow, shapely'
+          for name in "test (ubuntu-latest)" "test (macos-latest)"; do
+            conclusion="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" --paginate \
+              --jq "[.check_runs[] | select(.name == \"$name\")] | max_by(.id) | .conclusion // \"missing\"")"
+            echo "$name: $conclusion"
+            if [ "$conclusion" != "success" ]; then
+              echo "CI for $GITHUB_SHA has no passing '$name' check; wait for it or tag a commit that has one." >&2
+              exit 1
+            fi
+          done
 
       - uses: ./.github/actions/setup-parquet
 
       - name: Verify native Parquet exported ABI
         run: pixi run check-parquet-abi
-
-      - name: Run maintained contract suite
-        run: pixi run test --output build/contract-tests
-
-      - name: Validate actual contract outputs with independent format consumers
-        run: pixi run -e oracle test-interchange-oracles
-
-      - name: Check public docstrings
-        run: pixi run docs-check
-
-      - name: Build examples
-        run: pixi run build
 
       - name: Build package and run an example against it
         run: pixi run package-smoke

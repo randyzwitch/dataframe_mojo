@@ -644,6 +644,26 @@ def is_bitwise_reduction(op: Int) -> Bool:
     return op >= BITWISE_AND and op <= BITWISE_XOR
 
 
+# A UInt64 hash of each value; the seed is kept in `integer`.
+comptime HASH = 216
+# Whether two numbers are close: abs_tol in `floating`, rel_tol as float
+# bits in `text`, nans_equal in `integer`.
+comptime IS_CLOSE = 45
+# Maximum and minimum that are NaN when any value is NaN.
+comptime NAN_MAX = 394
+comptime NAN_MIN = 395
+# Entropy of the values read as a distribution: the base in `floating`,
+# normalize in `integer`.
+comptime ENTROPY = 396
+# A quantile read from a t-digest sketch; the quantile in `floating`.
+comptime APPROX_QUANTILE = 397
+
+
+def is_value_reduction(op: Int) -> Bool:
+    """Whether op is nan_max, nan_min or entropy."""
+    return op >= NAN_MAX and op <= ENTROPY
+
+
 def horizontal_name(kind: Int) -> String:
     if kind == H_SUM:
         return "sum_horizontal"
@@ -781,7 +801,9 @@ def is_binary(op: Int) -> Bool:
 
 
 def is_unary(op: Int) -> Bool:
-    return (op >= 50 and op < 80) or is_math(op) or is_bit_count(op)
+    return (
+        (op >= 50 and op < 80) or is_math(op) or is_bit_count(op) or op == HASH
+    )
 
 
 def is_math(op: Int) -> Bool:
@@ -799,6 +821,8 @@ def is_reduction(op: Int) -> Bool:
         or op == PRODUCT
         or op == APPROX_N_UNIQUE
         or is_bitwise_reduction(op)
+        or is_value_reduction(op)
+        or op == APPROX_QUANTILE
         or op == EXPR_GET
         or op == EXPR_MAX_BY
         or op == EXPR_MIN_BY
@@ -1559,6 +1583,94 @@ struct Expr(Copyable):
     def bitwise_xor(self) -> Self:
         """XOR of the valid values, as `bitwise_and`."""
         return self._unary(BITWISE_XOR)
+
+    def hash(self, seed: Int = 0) -> Self:
+        """A UInt64 hash of each value, never null.
+
+        Equal values hash equal (every NaN alike, -0.0 as 0.0); a string
+        hashes its bytes, and a list or struct its whole value, so
+        `struct([...]).hash()` hashes several columns together. A null
+        hashes to a value of its own. Different seeds give unrelated
+        hashes. For bucketing, sampling (`hash() % 100 < 10`) and change
+        checks; hashes are stable within one release of the library only.
+        """
+        return self._unary(HASH, Int64(seed))
+
+    def is_close(
+        self,
+        other: Self,
+        *,
+        abs_tol: Float64 = 0.0,
+        rel_tol: Float64 = 1e-09,
+        nans_equal: Bool = False,
+    ) -> Self:
+        """Whether two numbers are equal within a tolerance:
+        `|a - b| <= max(rel_tol * max(|a|, |b|), abs_tol)`, read as
+        Float64. Equal infinities are close; NaN is close only to NaN and
+        only with `nans_equal`. Null where either side is null. Binding
+        raises for a negative `abs_tol` or a `rel_tol` outside [0, 1)."""
+        var nodes = self._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, other._nodes, offset)
+        nodes.append(
+            _node(
+                IS_CLOSE,
+                offset - 1,
+                len(nodes) - 1,
+                integer=Int64(nans_equal),
+                floating=abs_tol,
+                text=_float_bits(rel_tol),
+            )
+        )
+        return Self(nodes^, self._name)
+
+    def approx_quantile(self, quantile: Float64) -> Self:
+        """An approximate quantile from a fixed-size, mergeable sketch (a
+        t-digest of compression 100), in the input's type: integers are
+        rounded to the nearest, as are decimals at their scale.
+
+        Its rank is within `pi * sqrt(q * (1 - q)) / 100` of the count from
+        `quantile` (at most 1.6% of the values at the median, less toward
+        the ends); small groups are read almost exactly. Nulls and NaN are
+        skipped; null when nothing is left. A group's sketch keeps at most
+        about 200 centroids and 800 buffered values whatever its size, and
+        sketches merge across workers, so unlike `quantile` it does not
+        hold every value."""
+        var nodes = self._nodes.copy()
+        nodes.append(_node(APPROX_QUANTILE, len(nodes) - 1, floating=quantile))
+        return Self(nodes^, self._name)
+
+    def nan_max(self) -> Self:
+        """Largest non-null value, or NaN if any value is NaN (`max`
+        skips NaN). For non-float input it is `max`."""
+        return self._unary(NAN_MAX)
+
+    def nan_min(self) -> Self:
+        """Smallest non-null value, or NaN if any value is NaN; see
+        `nan_max`."""
+        return self._unary(NAN_MIN)
+
+    def entropy(
+        self, base: Float64 = 2.718281828459045, normalize: Bool = True
+    ) -> Self:
+        """Entropy `-sum(p * log(p)) / log(base)` of the non-null values
+        read as a distribution, as Float64 (Float32 stays Float32).
+
+        With `normalize` the values are first divided by their sum. Zero
+        values add nothing (the limit of p log p), so a group whose values
+        sum to zero, or that has none, gives 0.0; a negative value gives
+        NaN. A mergeable reduction: a group keeps the sum of its values and
+        of `x * log(x)`."""
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                ENTROPY,
+                len(nodes) - 1,
+                integer=Int64(normalize),
+                floating=base,
+            )
+        )
+        return Self(nodes^, self._name)
 
     def and_(self, other: Self) -> Self:
         return self._binary(other, AND)
@@ -3945,7 +4057,7 @@ def last() -> Expr:
 
 def lit(value: Int64) -> Expr:
     """A typed scalar literal; it keeps its type, and mixed numeric operands
-    promote as described in docs/expressions.md."""
+    promote as described in docs/dev/expressions.md."""
     return Expr([_node(LIT_INT, integer=value)], "literal")
 
 
@@ -4624,7 +4736,7 @@ struct StrNamespace(Copyable):
 
     `contains`, `count_matches`, `extract`, `extract_all`, `replace`,
     `replace_all` and `split(literal=False)` take regular expressions in
-    the supported syntax documented in docs/expressions.md. A pattern that is plain text
+    the supported syntax documented in docs/dev/expressions.md. A pattern that is plain text
     is searched as a substring."""
 
     var _expr: Expr

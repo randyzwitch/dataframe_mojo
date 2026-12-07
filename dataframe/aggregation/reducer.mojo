@@ -9,8 +9,9 @@ median/quantile keep every valid value of a group.
 from std.bit import bit_width
 from std.collections import Dict, Optional
 from std.sys import size_of
-from std.math import ceil, floor, isnan, sqrt
+from std.math import ceil, floor, isnan, log, sqrt
 from std.memory import ArcPointer, Pointer, bitcast
+from dataframe.kernels.tdigest import TDigest
 from dataframe.kernels.approx_distinct import CardinalitySketch, update_sketches
 from dataframe.kernels.nested_keys import encode_nested_keys
 from dataframe.storage.boolean import BoolColumn, true_count
@@ -65,6 +66,10 @@ from dataframe.expr import (
     PRODUCT,
     BITWISE_AND,
     BITWISE_OR,
+    NAN_MAX,
+    ENTROPY,
+    APPROX_QUANTILE,
+    is_value_reduction,
     is_bitwise_reduction,
     split_names,
 )
@@ -1376,6 +1381,15 @@ struct Reducer(Movable):
     # value reached it.
     var bit_values: List[UInt64]
     var bit_seen: List[Bool]
+    # nan_max and nan_min: each group's extreme of its non-NaN values and
+    # whether a NaN was seen (`counts` holds its valid values). entropy:
+    # each group's sum of values and of `x * log(x)` over its nonzero
+    # values (also with `counts`).
+    var value_first: List[Float64]
+    var value_second: List[Float64]
+    var value_nan: List[Bool]
+    # approx_quantile: each group's sketch.
+    var digests: List[TDigest]
 
     def __init__(
         out self,
@@ -1541,6 +1555,22 @@ struct Reducer(Movable):
             length=n if bits else 0, fill=~UInt64(0) if op == BITWISE_AND else 0
         )
         self.bit_seen = List[Bool](length=n if bits else 0, fill=False)
+        var valued = is_value_reduction(op)
+        # An extreme starts from the infinity every value beats or ties.
+        var start = Float64(0)
+        if op == NAN_MAX:
+            start = -Float64(1) / Float64(0)
+        elif op != ENTROPY:
+            start = Float64(1) / Float64(0)
+        self.value_first = List[Float64](length=n if valued else 0, fill=start)
+        self.value_second = List[Float64](
+            length=n if op == ENTROPY else 0, fill=0
+        )
+        self.value_nan = List[Bool](length=n if valued else 0, fill=False)
+        self.digests = List[TDigest]()
+        if op == APPROX_QUANTILE:
+            for _ in range(n):
+                self.digests.append(TDigest())
 
     def sum_group_rows[
         I: DType
@@ -1742,6 +1772,12 @@ struct Reducer(Movable):
         if is_bitwise_reduction(self.op):
             self._update_bits(chunk, offset, grouped, groups)
             return
+        if is_value_reduction(self.op):
+            self._update_values(chunk, offset, grouped, groups)
+            return
+        if self.op == APPROX_QUANTILE:
+            self._update_digests(chunk, offset, grouped, groups)
+            return
         if self.op == PRODUCT:
             self._update_product(chunk, offset, grouped, groups)
             return
@@ -1888,6 +1924,104 @@ struct Reducer(Movable):
                         )
                     return
         self._update(_canonical(chunk), offset, grouped, groups)
+
+    def _update_values(
+        mut self, chunk: Series, offset: Int, grouped: Bool, groups: List[Int]
+    ) raises:
+        """Fold each valid value, read as Float64, into its group's
+        nan_max, nan_min or entropy state."""
+        var source = chunk.copy()
+        if self.logical.is_decimal() and not source.dtype().is_decimal():
+            source = source.with_dtype(self.logical)
+        var values = source.cast(DataType.FLOAT64).rechunk()
+        ref column = values._data[Column[Float64]]
+        for i in range(len(column)):
+            if not column._valid(i):
+                continue
+            var g = _group(grouped, groups, offset + i)
+            var x = column._get(i)
+            self.counts[g] += 1
+            if self.op == ENTROPY:
+                self.value_first[g] += x
+                if x != 0:
+                    # A negative value's log is NaN, which carries through.
+                    self.value_second[g] += x * log(x)
+            elif isnan(x):
+                self.value_nan[g] = True
+            elif self.op == NAN_MAX:
+                self.value_first[g] = max(self.value_first[g], x)
+            else:
+                self.value_first[g] = min(self.value_first[g], x)
+
+    def _update_digests(
+        mut self, chunk: Series, offset: Int, grouped: Bool, groups: List[Int]
+    ) raises:
+        """Add each valid value, read as Float64, to its group's sketch."""
+        var source = chunk.copy()
+        if self.logical.is_decimal() and not source.dtype().is_decimal():
+            source = source.with_dtype(self.logical)
+        var values = source.cast(DataType.FLOAT64).rechunk()
+        ref column = values._data[Column[Float64]]
+        for i in range(len(column)):
+            if column._valid(i):
+                self.digests[_group(grouped, groups, offset + i)].add(
+                    column._get(i)
+                )
+
+    def _finish_digests(self) raises -> Series:
+        """Each group's quantile in the input's type; null for a group
+        with no values."""
+        var values = List[Float64](capacity=self.group_count)
+        var valid = List[Bool](capacity=self.group_count)
+        var integral = self.logical.is_integer() or self.logical.is_decimal()
+        for g in range(self.group_count):
+            var digest = self.digests[g].copy()
+            valid.append(digest.count() > 0)
+            var value = digest.quantile(self.floating)
+            if integral and value == value:
+                value = round(value)
+            values.append(value)
+        var result = Series("", Column[Float64](values^, valid))
+        if self.logical.is_decimal():
+            return result.cast(self.logical, strict=False)
+        if self.logical != DataType.FLOAT64:
+            # A rounded value lies between two of the input's values, so it
+            # fits the input's type.
+            return result.cast(self.logical)
+        return result^
+
+    def _finish_values(self) raises -> Series:
+        var n = self.group_count
+        var values = List[Float64](capacity=n)
+        var valid = List[Bool](capacity=n)
+        for g in range(n):
+            var seen = self.counts[g] > 0
+            if self.op == ENTROPY:
+                valid.append(True)
+                var total = self.value_first[g]
+                var terms = self.value_second[g]
+                var normalize = self.integer != 0
+                var h: Float64
+                if not seen or (normalize and total == 0 and terms == 0):
+                    h = 0
+                elif normalize:
+                    # -sum(x/S * log(x/S)) = log(S) - sum(x log x) / S.
+                    h = log(total) - terms / total
+                else:
+                    h = -terms
+                values.append(h / log(self.floating))
+            else:
+                valid.append(seen)
+                var nan = Float64(0) / Float64(0)
+                values.append(nan if self.value_nan[g] else self.value_first[g])
+        var result = Series("", Column[Float64](values^, valid))
+        if self.op == ENTROPY:
+            if self.logical == DataType.FLOAT32:
+                return result.cast(DataType.FLOAT32)
+            return result^
+        if self.logical != DataType.FLOAT64:
+            return result.cast(self.logical)
+        return result^
 
     @always_inline
     def _fold_bits(mut self, g: Int, value: UInt64):
@@ -2894,6 +3028,22 @@ struct Reducer(Movable):
                 g = groups[source] if len(groups) else source
             if op == APPROX_N_UNIQUE:
                 self.sketches[g].merge(other.sketches[source])
+            elif op == APPROX_QUANTILE:
+                self.digests[g].merge(other.digests[source])
+            elif is_value_reduction(op):
+                self.counts[g] += other.counts[source]
+                self.value_nan[g] = self.value_nan[g] or other.value_nan[source]
+                if op == ENTROPY:
+                    self.value_first[g] += other.value_first[source]
+                    self.value_second[g] += other.value_second[source]
+                elif op == NAN_MAX:
+                    self.value_first[g] = max(
+                        self.value_first[g], other.value_first[source]
+                    )
+                else:
+                    self.value_first[g] = min(
+                        self.value_first[g], other.value_first[source]
+                    )
             elif is_bitwise_reduction(op):
                 if other.bit_seen[source]:
                     self._fold_bits(g, other.bit_values[source])
@@ -3073,6 +3223,10 @@ struct Reducer(Movable):
         )
         self.sketches.extend(added.sketches.copy())
         self.bit_values.extend(added.bit_values.copy())
+        self.value_first.extend(added.value_first.copy())
+        self.value_second.extend(added.value_second.copy())
+        self.value_nan.extend(added.value_nan.copy())
+        self.digests.extend(added.digests.copy())
         self.bit_seen.extend(added.bit_seen.copy())
         self.counts.extend(added.counts.copy())
         self.int_sums.extend(added.int_sums.copy())
@@ -3165,6 +3319,10 @@ struct Reducer(Movable):
             return Series("", Column[UInt32](counts^))
         if is_bitwise_reduction(op):
             return self._finish_bits()
+        if is_value_reduction(op):
+            return self._finish_values()
+        if op == APPROX_QUANTILE:
+            return self._finish_digests()
         if op == PRODUCT:
             # Never null: an empty or all-null group's product is 1.
             var dtype = self.logical.product_type()

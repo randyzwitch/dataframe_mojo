@@ -77,24 +77,24 @@ the entire CSV immediately, `read_csv(path)` returns a frame in one call.
 
 | Task | What the library offers |
 | --- | --- |
-| Analyze tables | Use expressions to derive columns, combine tables with joins, and aggregate by one or more keys. Calculate ranks within partitions, roll up totals, or match a timestamp to a preceding observation. [Expressions](docs/expressions.md) · [Grouped aggregations](docs/group-expressions.md) · [Window functions](docs/window-functions.md) · [As-of joins](docs/join-asof.md) |
-| Query a local dataset | Scan CSV or Parquet across a glob, select the fields you need, and filter on Hive partition values. The optimizer can skip whole files and prune Parquet row groups. [Multiple files and partitions](docs/datasets.md) · [Lazy queries](docs/lazy.md) |
-| Keep domain types intact | Represent money with decimals, timestamps with time zones, and nested records with list and struct columns. Nulls have their own validity bits, so a missing float stays distinct from NaN. [Types and semantics](docs/semantics.md) · [Time windows](docs/time-windows.md) |
-| Exchange data with other tools | Share compatible column buffers through the Arrow C Data Interface. For files, read and write Parquet, Arrow IPC/Feather, and newline-delimited JSON. [Arrow interchange](docs/arrow.md) · [Parquet](docs/parquet.md) · [IPC](docs/ipc.md) · [JSON](docs/json.md) |
-| Work with geographic data | Read features from GeoJSON or a shapefile, filter on their attributes, and write GeoParquet with coordinate reference system metadata. [Geospatial guide](docs/geospatial.md) · [Shapefiles](docs/shapefile.md) |
+| Analyze tables | Use expressions to derive columns, combine tables with joins, and aggregate by one or more keys. Calculate ranks within partitions, roll up totals, or match a timestamp to a preceding observation. [Expressions](docs/dev/expressions.md) · [Grouped aggregations](docs/dev/group-expressions.md) · [Window functions](docs/dev/window-functions.md) · [As-of joins](docs/dev/join-asof.md) |
+| Query a local dataset | Scan CSV or Parquet across a glob, select the fields you need, and filter on Hive partition values. The optimizer can skip whole files and prune Parquet row groups. [Multiple files and partitions](docs/dev/datasets.md) · [Lazy queries](docs/dev/lazy.md) |
+| Keep domain types intact | Represent money with decimals, timestamps with time zones, and nested records with list and struct columns. Nulls have their own validity bits, so a missing float stays distinct from NaN. [Types and semantics](docs/dev/semantics.md) · [Time windows](docs/dev/time-windows.md) |
+| Exchange data with other tools | Share compatible column buffers through the Arrow C Data Interface. For files, read and write Parquet, Arrow IPC/Feather, and newline-delimited JSON. [Arrow interchange](docs/dev/arrow.md) · [Parquet](docs/dev/parquet.md) · [IPC](docs/dev/ipc.md) · [JSON](docs/dev/json.md) |
+| Work with geographic data | Read features from GeoJSON or a shapefile, filter on their attributes, and write GeoParquet with coordinate reference system metadata. [Geospatial guide](docs/dev/geospatial.md) · [Shapefiles](docs/dev/shapefile.md) |
 
 **Execution and memory.** The CPU executor can push filters, projections, and
 limits into supported scans. Some pipelines stream batches. Sorts, join build
 tables, group state, and collected results can still require substantial RAM.
 On Apple silicon, the Metal provider can run eligible reductions, including
 some filtered and grouped aggregations. Automatic GPU selection requires
-matching calibration data. [Lazy execution](docs/lazy.md) · [Apple Metal](docs/apple-metal.md)
+matching calibration data. [Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
 
 **File dependencies.** The examples above use plain CSV and need only the
 locked environment. Parquet, IPC, and compressed CSV on main use the optional
 Arrow C++ library `libdfparquet`. With a C++20 compiler available, build it
 from the repository root with `pixi run -e native build-dfparquet`.
-[CSV options](docs/csv.md) · [Parquet setup](docs/parquet.md)
+[CSV options](docs/dev/csv.md) · [Parquet setup](docs/dev/parquet.md)
 
 ## Use it in your own Mojo project
 
@@ -119,13 +119,13 @@ development branch may move to a newer Mojo build between releases. To try the
 features on main, clone the default branch, run `pixi install --locked`, then
 `pixi run example`.
 The public API is experimental and may change between minor releases.
-[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.4.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/stability.md)
+[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.4.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/dev/stability.md)
 
 ## Go further
 
-- **Coming from pandas or Polars?** Start with equivalent operations, dtype rules, and ordering guarantees in the [migration guide](docs/migration.md).
+- **Coming from pandas or Polars?** Start with equivalent operations, dtype rules, and ordering guarantees in the [migration guide](docs/dev/migration.md).
 - **Looking for working code?** Run `pixi run example` for the [sales report](examples/sales.mojo), [expression examples](examples/expressions.mojo), and [CSV reader](examples/read_csv.mojo).
-- **Evaluating a workload?** Use the repository’s benchmark suites and result checks to measure the operations you care about. [Benchmark guide](docs/design/benchmarks.md)
-- **Contributing?** The testing guide covers native dependencies, the CPU suite, and interchange checks. [Testing guide](docs/testing.md) · [Architecture](docs/architecture.md)
+- **Evaluating a workload?** Use the repository’s benchmark suites and result checks to measure the operations you care about. [Benchmark guide](docs/dev/design/benchmarks.md)
+- **Contributing?** The testing guide covers native dependencies, the CPU suite, and interchange checks. [Testing guide](docs/dev/testing.md) · [Architecture](docs/dev/architecture.md)
 
 [MIT license](LICENSE)
