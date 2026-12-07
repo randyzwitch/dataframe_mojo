@@ -5,7 +5,7 @@ inside the CPU executor: `execute` runs the plan on the CPU with each node
 offered to Metal (`LazyFrame._with_handoff`), and Metal runs the regions it
 supports (`handoff.mojo`) on the columns the CPU computed below them. The
 rest of the query stays on the CPU; `describe` and profiles say which nodes
-Metal ran (docs/apple-metal.md). Construction, import and explanation do not
+Metal ran (docs/dev/apple-metal.md). Construction, import and explanation do not
 initialize a device.
 """
 from std.os import getenv

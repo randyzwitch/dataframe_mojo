@@ -4,7 +4,7 @@
 
 ## Performance claims (delete if none)
 
-See docs/design/benchmarks.md.
+See docs/dev/design/benchmarks.md.
 
 - [ ] Measured on the external suites (`benchmarks/tools/bench_suites.py`), not only on an in-repo micro-benchmark.
 - [ ] Reported the worst data variant, not only the base case.
@@ -15,3 +15,5 @@ See docs/design/benchmarks.md.
 ## Testing
 
 <!-- Tests added or run, and results. -->
+
+Agent working notes, measurements and PR evidence go in the PR or an issue, never in the repo (`docs/` holds only `api.md` and `docs/dev/`).

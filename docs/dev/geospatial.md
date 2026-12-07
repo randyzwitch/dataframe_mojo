@@ -165,8 +165,8 @@ is no spatial bounding-box pruning yet.
 
 ## Validation
 
-[`test_spatial.mojo`](../tests/interchange/test_spatial.mojo) and
-[`test_spatial_edges.mojo`](../tests/interchange/test_spatial_edges.mojo) exercise
+[`test_spatial.mojo`](../../tests/interchange/test_spatial.mojo) and
+[`test_spatial_edges.mojo`](../../tests/interchange/test_spatial_edges.mojo) exercise
 WKB, GeoJSON, Shapefile and GeoParquet against independent literal geometry and
 record models. They cover all seven WKB families, four coordinate layouts, both
 byte orders and mixed-order children, nulls and empties, malformed records, CRS

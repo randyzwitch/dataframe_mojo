@@ -145,7 +145,7 @@ def column_metrics(
 # Parallel float aggregates add in an order the scheduler chooses, on the CPU as
 # well as on Metal, so two correct runs differ in the last bits. The rule is the
 # project's answer-check policy, bench_suites._close (documented in
-# docs/design/benchmarks.md): |a - b| <= 1e-6 * max(1, |a|, |b|).
+# docs/dev/design/benchmarks.md): |a - b| <= 1e-6 * max(1, |a|, |b|).
 comptime FLOAT_TOLERANCE = 1e-6
 
 
