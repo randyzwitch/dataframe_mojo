@@ -16,7 +16,7 @@ pixi run test --contracts table.join types.cast
 The six areas separate public behavior, storage and ownership, kernel equivalence,
 planner correctness, execution modes and interchange. Shared Mojo models,
 generators and typed comparisons live in `tests/support/`; orchestration and its
-own failure checks live in `tests/tooling/`. Test modules exercise production
+own failure checks live in `tests/tooling/`. The Python checks for the benchmark and report tools live in `benchmarks/tools/tests/`. Test modules exercise production
 imports. Independent reference semantics have no dataframe dependency.
 
 Shared comparators check names, logical types, shapes, ordered cells and validity.
@@ -89,7 +89,7 @@ Native calibration and execution checks additionally require a provisioned devic
 Headline performance comes from the external suites run by
 `benchmarks/tools/bench_suites.py`; [benchmarks.md](design/benchmarks.md) states the rules
 and describes the suites, their data variants and the answer checks. The
-in-repo `benchmarks/bench_*.mojo` programs below measure one mechanism at a
+in-repo `benchmarks/micro/bench_*.mojo` programs below measure one mechanism at a
 time and are development tools, not evidence of general performance.
 
 When a mechanism benchmark's data qualifies for a fast path, it needs a

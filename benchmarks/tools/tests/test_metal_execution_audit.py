@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from metal_execution_fixture import pipeline, evidence
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
     "observed_metal_driver", ROOT / "benchmarks/tools/bench_metal_suites.py"
 )

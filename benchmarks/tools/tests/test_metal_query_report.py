@@ -8,7 +8,7 @@ import unittest
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
     "metal_query_report", ROOT / "benchmarks/tools/metal_query_report.py"
 )

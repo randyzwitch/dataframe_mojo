@@ -36,7 +36,7 @@ def build():
                     "build",
                     "-I",
                     str(include),
-                    str(ROOT / f'benchmarks/{bench}.mojo'),
+                    str(ROOT / f'benchmarks/micro/{bench}.mojo'),
                     "-o",
                     str(folder / name),
                 ],
@@ -123,7 +123,7 @@ def run():
                 fixture = ROOT / f'build/parquet-stream/{rows}.parquet'
                 if not fixture.exists():
                     raise RuntimeError(
-                        "Generate fixtures with benchmarks/tools/bench_parquet_stream.py --run first"
+                        "Generate fixtures with benchmarks/micro/bench_parquet_stream.py --run first"
                     )
                 for round_ in range(3):
                     variants = (

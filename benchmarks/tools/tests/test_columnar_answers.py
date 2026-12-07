@@ -13,9 +13,9 @@ import random
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "benchmarks/tools"))
-sys.path.insert(0, str(ROOT / "tests/tooling"))
+sys.path.insert(0, str(ROOT / "benchmarks/tools/tests"))
 
 try:
     import duckdb  # noqa: F401

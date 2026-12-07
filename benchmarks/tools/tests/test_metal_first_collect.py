@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "benchmarks/tools"))
 from bench_metal_first_collect import SHAPES, legacy_coverage, phases, summarize
 

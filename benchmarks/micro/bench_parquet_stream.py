@@ -33,7 +33,7 @@ def build():
                 "build",
                 "-I",
                 str(include),
-                str(ROOT / "benchmarks/bench_parquet_stream.mojo"),
+                str(ROOT / "benchmarks/micro/bench_parquet_stream.mojo"),
                 "-o",
                 str(folder / "bench"),
             ],

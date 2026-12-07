@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "benchmarks/tools"))
 from bench_metal_calibration import checked_profile, invoke, validate_capture
 import test_metal_calibration as existing

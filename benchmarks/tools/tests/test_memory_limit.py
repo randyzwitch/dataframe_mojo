@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts/run_with_memory_limit.py"
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts/run_with_memory_limit.py"
 LIMIT = 192 * 1024 * 1024
 spec = importlib.util.spec_from_file_location("memory_limit", SCRIPT)
 limiter = importlib.util.module_from_spec(spec)
