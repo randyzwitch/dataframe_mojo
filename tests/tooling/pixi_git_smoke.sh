@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install a candidate Git revision in a fresh Pixi consumer workspace.
+# Install a candidate Git revision in a fresh Pixi consumer workspace, then
+# compile and run every example against the installed package.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
@@ -25,7 +26,9 @@ fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-cp "$root/examples/sales.mojo" "$work/"
+# read_csv.mojo opens examples/sales.csv relative to the working directory.
+mkdir "$work/examples"
+cp "$root"/examples/*.mojo "$root/examples/sales.csv" "$work/examples/"
 cd "$work"
 
 cat > pixi.toml <<EOF
@@ -65,10 +68,22 @@ output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /
         echo "unexpected installed Metal module on Linux" >&2
         exit 1
     fi
-    exec mojo run sales.mojo
+    mkdir -p bin
+    for example in examples/*.mojo; do
+        name="$(basename "$example" .mojo)"
+        mojo build "$example" -o "bin/$name" >&2
+    done
+    for example in examples/*.mojo; do
+        name="$(basename "$example" .mojo)"
+        if [[ "$name" == sales ]]; then
+            bin/sales
+        else
+            bin/"$name" >&2
+        fi
+    done
 ' -- "$platform")"
 echo "$output"
 if [[ "$output" != $'east 90.0\nwest 180.0' ]]; then
-    echo "unexpected Pixi Git consumer query result" >&2
+    echo "unexpected Pixi Git consumer sales.mojo result" >&2
     exit 1
 fi

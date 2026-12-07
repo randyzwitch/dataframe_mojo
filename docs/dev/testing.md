@@ -103,10 +103,12 @@ rerun the old matrix.
 ## CI checks and feedback
 
 Required PR CI preserves unit, interoperability, and query-answer checks.
-Example compilation runs separately on main, tags, manual dispatch, and PRs
-changing examples or the Pixi toolchain/configuration. Library-only PRs rely
-on the main-branch example check; release publishing also builds the examples.
-Do not require the path-filtered Examples workflow in branch protection.
+The Package workflow installs the library as a Git package in a fresh Pixi
+workspace and compiles and runs the examples against it. It runs on main,
+tags, manual dispatch, and PRs changing the library, examples, packaging or
+the Pixi toolchain/configuration. Release publishing also builds the package
+and runs an example against it.
+Do not require the path-filtered Package workflow in branch protection.
 Superseded runs of the same PR are cancelled; main and tag runs are retained.
 
 `scripts/ci_time.py --label NAME -- COMMAND ...` records wall time, child CPU,
