@@ -208,6 +208,25 @@ frame.with_columns(cs.string().str().to_uppercase())
 | `cs.by_dtype(dtypes)` | the listed dtypes by name (`"int64"`, `"datetime[ms]"`); a family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects the whole family |
 | `cs.matches(pattern)` | names the regex searches successfully (anchor with `^` and `$`) |
 
+Beyond Narwhals, under Polars' names:
+
+| Selector | Columns |
+|---|---|
+| `cs.integer()`, `cs.signed_integer()`, `cs.unsigned_integer()` | integers |
+| `cs.float()`, `cs.decimal()` | floats; decimals of any precision and scale |
+| `cs.temporal()` | date, datetime, duration and time |
+| `cs.date()`, `cs.time()`, `cs.duration(time_unit=None)` | one temporal type; `duration` takes a unit or list of units |
+| `cs.nested()`, `cs.binary()` | list, array and struct; binary |
+| `cs.starts_with(*prefixes)`, `cs.ends_with(*suffixes)`, `cs.contains(*substrings)` | names by plain text (`matches` for a regex) |
+| `cs.by_name(*names, require_all=True)`, `cs.by_index(*indices, require_all=True)` | the listed columns in the listed order; negative indices count from the end; a missing name or position raises unless `require_all=False` |
+
+`drop`, `cast(columns, dtype)`, `fill_null(value, subset=...)`, `unpivot(on=...)`
+and `sort` also take a selector (or `col`) where they take column names, on
+`DataFrame` and `LazyFrame`; a lazy plan resolves it against its schema when
+the plan is built. A `fill_null` subset matching nothing changes nothing, and
+an `unpivot` `on` matching nothing raises (an empty list there means every
+non-index column).
+
 They combine as sets: `a | b` (union), `a & b` (intersection), `a - b`
 (difference), `a ^ b` (symmetric difference) and `~a` (complement). Those
 operators are set operations only while both sides are selectors from the
@@ -215,7 +234,8 @@ module with nothing applied to them; `cs.numeric() | col("s")`,
 `cs.numeric().abs() - cs.numeric()` and `~all()` are ordinary Boolean or
 arithmetic expressions. A combined selector is still one selector, so the
 one-selector rule below applies after any number of set operations. Every
-module selector and set operation gives its columns in schema order.
+module selector and set operation gives its columns in schema order, except
+`by_name` and `by_index` on their own, which keep the listed order.
 
 Each expanded output is named after its column. The `name()` namespace
 changes output names: `keep()`, `map(function)` (a `def(String) -> String`),
@@ -515,11 +535,41 @@ standing for its UTF-8 bytes, and nulls propagate:
 
 ### Boolean logic and nulls
 
-`&`, `|`, `^`, and `~` (also `and_`, `or_`, `xor`, `not_`) require Bool
-operands and use three-valued Kleene logic: `false & null` is false,
+`&`, `|`, `^`, and `~` (also `and_`, `or_`, `xor`, `not_`) on Bool
+operands use three-valued Kleene logic: `false & null` is false,
 `true | null` is true, and otherwise a null operand yields null. `^` and `~`
 propagate nulls. Mojo cannot overload `and`/`or`/`not`, so use the operators.
-`filter` keeps only true rows, so Kleene nulls are dropped.
+`filter` keeps only true rows, so Kleene nulls are dropped. On integers the
+same operators work on the bits (see below); mixing Bool and integer
+operands raises.
+
+### Integer bits
+
+`&`, `|`, `^` and `~` on integers of up to 64 bits are bitwise AND, OR, XOR
+and complement. Two integer types meet in their common type (`Int8 & UInt8`
+is Int16) and a bare number takes the column's type (`col("flags") & 4`);
+a null operand gives null. Values are read in two's-complement form at
+their own width, so `~` of UInt8 `1` is 254.
+
+| Operation | Result | Notes |
+|---|---|---|
+| `a & b`, `a \| b`, `a ^ b`, `~a` | common integer type | bitwise; `and_`, `or_`, `xor`, `not_` are the same |
+| `shift_left(n)`, `a << n` | input type | bits past the top are dropped, so a value can wrap or change sign; `n` at or above the bit width gives 0; a negative `n` raises |
+| `shift_right(n)`, `a >> n` | input type | signed values copy their sign bit in (floor division by 2^n), unsigned shift in zeros; `n` at or above the width gives 0, or -1 for a negative signed value; a negative `n` raises |
+| `bitwise_count_ones()`, `bitwise_count_zeros()` | UInt32 | set or clear bits within the type's width |
+| `bitwise_leading_zeros()`, `bitwise_trailing_zeros()` | UInt32 | the width for 0 |
+| `bitwise_leading_ones()`, `bitwise_trailing_ones()` | UInt32 | the width for all bits set |
+| `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | input type | reductions over the valid values of an integer or Bool input; null when there are none (see the reduction table) |
+
+### Hashes and tolerant comparison
+
+| Operation | Result | Notes |
+|---|---|---|
+| `hash(seed=0)` | UInt64 | never null; equal values hash equal (every NaN alike, -0.0 as 0.0), strings by their bytes, lists and structs by their whole value, so `struct([...]).hash()` hashes several columns together; a null hashes to a value of its own; stable within one release only |
+| `is_close(other, abs_tol=0.0, rel_tol=1e-09, nans_equal=False)` | Bool | `\|a - b\| <= max(rel_tol * max(\|a\|, \|b\|), abs_tol)` read as Float64; equal infinities are close; NaN is close only to NaN with `nans_equal`; null where either side is null; `abs_tol < 0` or `rel_tol` outside [0, 1) raises |
+
+`hash() % 100 < 10` keeps about a tenth of the rows, the same ones on every
+run, and `hash() % k` buckets rows by value.
 
 `null(dtype)` is a typed null literal; `dtype` is a `DataType` or its name.
 `is_null()`/`is_not_null()` accept any dtype and never return null. `is_nan`,
@@ -946,6 +996,10 @@ columns outside grouping.
 | `var(ddof=1)`, `std(ddof=1)` | numeric | Float64 (Float16 stays Float16) | null when fewer than `ddof + 1` values | yes (Welford/Chan) |
 | `median()`, `quantile(q, interpolation)` | numeric | Float64 (Float32 and Float16 keep their type) | null | no: keeps every valid value |
 | `any()`, `all()` | Bool | Bool | false / true | yes |
+| `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | integer (up to 64 bits) or Bool | same | null | yes (one word of bits) |
+| `nan_max()`, `nan_min()` | numeric | same | null | yes (extreme + NaN flag) |
+| `entropy(base=e, normalize=True)` | numeric | Float64 (Float32 stays Float32) | 0.0 | yes (sum and sum of `x log x`) |
+| `approx_quantile(q)` | numeric | same (integers and decimals rounded) | null | yes (t-digest of compression 100) |
 | `arg_min()`, `arg_max()` | any | UInt32 | null | needs partition order |
 | `mode()` | any | list of the input type | empty | yes (value counts) |
 | `value_counts(sort=False, name="count", normalize=False)` | any | list of struct {input, UInt32 or Float64} | empty | yes (value counts) |
@@ -954,8 +1008,25 @@ columns outside grouping.
 
 `min` and `max` order strings byte-lexicographically and `false < true`. Float
 `min` and `max` skip NaN: the result is NaN only when every valid
-value is NaN (#816). `sort`, `rank` and `top_k` still put NaN above
+value is NaN (#816). `nan_max` and `nan_min` are NaN when any valid
+value is NaN, as NumPy's `max` is; for integers they are `max` and `min`.
+`sort`, `rank` and `top_k` still put NaN above
 every number. Ties keep the first value.
+`approx_quantile(q)` reads a t-digest sketch: centroids (a mean and a
+weight each) that are small near either end of the distribution and larger
+in the middle. A centroid around rank fraction q holds at most
+`pi * sqrt(q * (1 - q)) / 100` of the values, which bounds the rank error:
+at most 1.6% of the count at the median, less toward the ends, and groups
+of up to a few hundred values are read almost exactly. Nulls and NaN are
+skipped. The state is fixed in size (about 200 centroids plus a buffer of
+800 values) and merges across workers, so a streaming aggregation stays
+streaming, where `median` and `quantile` keep every value.
+`entropy` is `-sum(p * log(p)) / log(base)` over the valid values, divided
+by their sum first when `normalize` is set. A zero value adds nothing (the
+limit of `p log p`; Polars gives NaN there), a negative value makes the
+result NaN, and a group with no values or a zero sum gives 0.0. Unnormalized,
+a single value `x` gives `-x log(x) / log(base)` (Polars returns 0.0 for any
+one-row input).
 `mean` of Int64 input divides the exact 128-bit total, so it cannot overflow.
 A Bool sums as zeros and ones: `sum` and `cum_sum` count the true
 values as UInt32 (`count`, `len` and `null_count` return Int64), and `mean` is the share of true values among the valid ones.

@@ -139,6 +139,26 @@ def _kind_matches(kind: String, dtype: DataType) raises -> Bool:
         return dtype.is_categorical() and not dtype.is_enum()
     if kind == "enum":
         return dtype.is_enum()
+    if kind == "integer":
+        return dtype.is_integer()
+    if kind == "signed_integer":
+        return dtype.is_integer() and not dtype.is_unsigned()
+    if kind == "unsigned_integer":
+        return dtype.is_integer() and dtype.is_unsigned()
+    if kind == "float":
+        return dtype.is_float()
+    if kind == "decimal":
+        return dtype.is_decimal()
+    if kind == "temporal":
+        return dtype.is_temporal()
+    if kind == "date":
+        return dtype.is_date()
+    if kind == "time":
+        return dtype.is_time()
+    if kind == "nested":
+        return dtype.is_nested()
+    if kind == "binary":
+        return dtype.is_binary()
     raise Error("Unknown selector kind: " + kind)
 
 
@@ -279,6 +299,62 @@ def _evaluate(
         for i in range(n):
             if _datetime_matches(units, zones, columns[i].dtype()):
                 result.append(i)
+        return result^
+    if op == "duration":
+        var units = _counted(spec, at)
+        for unit in units:
+            if unit != "ns" and unit != "us" and unit != "ms":
+                raise Error("Unknown time unit in duration selector: " + unit)
+        for i in range(n):
+            var dtype = columns[i].dtype()
+            if dtype.is_duration() and (
+                len(units) == 0 or dtype.unit() in units
+            ):
+                result.append(i)
+        return result^
+    if op == "starts_with" or op == "ends_with" or op == "contains":
+        var parts = _counted(spec, at)
+        for i in range(n):
+            var name = columns[i].name()
+            for part in parts:
+                var hit: Bool
+                if op == "starts_with":
+                    hit = name.startswith(part)
+                elif op == "ends_with":
+                    hit = name.endswith(part)
+                else:
+                    hit = part in name
+                if hit:
+                    result.append(i)
+                    break
+        return result^
+    if op == "names" or op == "index":
+        # The listed order is kept, as the caller chose it; a name or
+        # position missing from the schema raises unless `require_all` is
+        # off, when it is skipped.
+        var require = spec[at] == "1"
+        at += 1
+        var listed = _counted(spec, at)
+        for item in listed:
+            var found = -1
+            if op == "names":
+                for i in range(n):
+                    if columns[i].name() == item:
+                        found = i
+                        break
+                if found < 0 and require:
+                    raise Error("Unknown selector column: " + item)
+            else:
+                var position = Int(atol(item))
+                found = position + n if position < 0 else position
+                if found < 0 or found >= n:
+                    if require:
+                        raise Error(
+                            "by_index position " + item + " is out of range"
+                        )
+                    found = -1
+            if found >= 0 and found not in result:
+                result.append(found)
         return result^
     if op == "regex":
         var pattern = spec[at]
@@ -479,3 +555,20 @@ def expand_all(
         for expanded in expand(expression, columns):
             result.append(expanded.copy())
     return result^
+
+
+def selected_names(
+    selector: Expr, columns: List[Series]
+) raises -> List[String]:
+    """The columns `selector` names among `columns`, for methods that take
+    column names (drop, cast, fill_null, unpivot): a column, a list of
+    columns, or any selector. Raises for an expression that computes
+    something rather than naming columns."""
+    var names = List[String]()
+    for expanded in expand(selector, columns):
+        if len(expanded._nodes) != 1 or expanded._nodes[0].op != COL:
+            raise Error(
+                "Expected column names or a selector, not an expression"
+            )
+        names.append(expanded._nodes[0].text)
+    return names^

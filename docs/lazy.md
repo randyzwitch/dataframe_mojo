@@ -192,9 +192,6 @@ boundaries; joins distinguish their probe and build behavior.
 reports the operator's execution capability: an upstream materialization
 boundary still has to complete before downstream batches can run.
 
-See [the streaming measurements](design/lazy-streaming.md) for peak RSS, timings,
-raw samples and reproduction commands.
-
 ## Memory limits
 
 The engine does not spill to disk. Streaming limits batches in flight, but

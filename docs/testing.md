@@ -93,31 +93,12 @@ partner case that misses the path on the same data, and any row-count cutoff
 needs sizes between the benchmark points: a cutoff chosen by comparing 1M
 with 10M rows can sit anywhere between them.
 
-The join/gather cutoffs and bounded-table budgets have a reproducible
-[measurement report](design/join-cutoffs.md), including density, cardinality,
-ordered-input and chunked-input counterexamples. Its sweeps are retired;
-check out revision `8a50a95` to rerun them before changing those guards, and
-record the machine and the losing side of a crossover.
-
 ## Broad join comparison
 
 The join matrix (`bench_join_matrix`) and its Polars and DuckDB drivers are
 retired. The H2O join suite, PDS-H and TPC-DS now compare joins with both
 engines through `benchmarks/tools/bench_suites.py`; check out revision `8a50a95` to
 rerun the old matrix.
-
-[worker-calibration.md](design/worker-calibration.md) records 4/8/16-worker sweeps
-on Threadripper and Apple M1, plus isolated worker-policy experiments.
-
-The [Parquet streaming report](design/parquet-streaming.md) records paired read-time
-and peak-RSS measurements, raw samples, and reproduction commands.
-
-The [lazy streaming report](design/lazy-streaming.md) compares the materializing
-executor with ordered batch pipelines at 1M and 10M rows, including peak RSS
-on a CSV larger than 1 GB.
-
-Sort bucket calibration and reproducible sweeps are recorded in
-[sort-cutoffs.md](design/sort-cutoffs.md), including fast-path misses and Mac validation.
 
 ## CI checks and feedback
 

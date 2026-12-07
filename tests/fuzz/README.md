@@ -99,6 +99,28 @@ the oracle is adjusted, or the error is allowed:
   (`[-0.5, 0, 0]` with weights `[1, 0.5, 3]` gives 0.0, with `[1, 3, 0.5]`
   gives -0.25; #1540). The oracle computes these with Polars' formula in
   Python (`weighted_rolling_quantile`), ties in row order.
+- Polars has no bit shift. `shift_right(n)` is checked against `x // 2**n`
+  (an arithmetic shift is floor division), and `shift_left(n)` only on
+  values masked to four bits (`(x & 15) << n`, n up to 3), against
+  `x * 2**n`, so no bit leaves even an Int8.
+- `bitwise_and`/`or`/`xor` of an all-null Bool group is the fold's identity
+  in Polars (true for `and`) and null here, as for integers; the generator
+  reduces only integer columns with them.
+- Hashes differ from Polars' by design, so `hash(seed)` is checked through
+  `hash(seed).n_unique()`: equal values must hash equal and distinct ones
+  apart.
+- `approx_quantile(q)` is checked in each engine against that engine's
+  exact quantiles at q -/+ 0.05 (`lower` and `higher`): the plan computes
+  whether the sketch's answer lies between them, which must be true here
+  and in Polars (whose sketch is a different one). The documented bound
+  is pi * sqrt(q(1 - q)) / 100 of the count.
+- `entropy` is checked normalized, on absolute values, against its
+  definition written as Polars expressions (`-sum(p * log(p))` over the
+  nonzero values) rather than Polars' `entropy()`: that gives NaN for
+  `0 * log(0)` where a zero adds nothing here, and 0.0 for any one-row
+  input (a lone NaN included). Polars' normalized entropy of all-negative
+  values is also finite where a negative value gives NaN here, hence the
+  absolute values.
 - A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
   in one pass as E[x²] − E[x]², which cancels when the values are large and
   close together (near 5e4 with a spread under 1 it is off in the 7th
@@ -155,7 +177,10 @@ pixi run -e oracle python3 tests/fuzz/fuzz.py replay build/fuzz/failures/seed123
 
 Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
-`interpolate,time_window`) to make those steps 20 times as likely. Join
+`interpolate,time_window`) to make those steps 20 times as likely. The expression family
+`bits` (integer bit operations and reductions) and `values` (`nan_max`,
+`nan_min`, `entropy`, `hash`, `is_close`) can be named the same way.
+Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most
 joins); use them with `join`. Set `FUZZ_UDF` (default 0.04) to how often an
