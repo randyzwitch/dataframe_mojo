@@ -29,6 +29,8 @@ from ...moment_format import MOMENT_PARTIAL_WORDS, MOMENT_FLAG_SHIFT
 from .moment_squares import SquareBins, IntegerMoments
 
 comptime HEADER_WORDS = 16
+comptime FLOAT_COUNT_SHIFT = 32
+comptime INT32_COUNT_SHIFT = 35
 comptime FIELD_WORDS = 8
 comptime META_WORDS = HEADER_WORDS + 4 * FIELD_WORDS
 
@@ -256,7 +258,6 @@ def _composed_scan[
     arity: Int,
     float_fields: Int,
     int32_fields: Int,
-    batched: Bool,
     with_extrema: Bool,
     compound: Bool = False,
     trees: Bool = False,
@@ -283,7 +284,9 @@ def _composed_scan[
     predicate: Bytes,
     predicate_bits: Bytes,
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
-    metadata_offset: UInt32,
+    geometry: Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int],
+    field_base: Int,
+    field_count: Int,
     high: Pointer[Int64, MutUntrackedOrigin],
     low: Pointer[UInt64, MutUntrackedOrigin],
     sums: Pointer[Float32, MutUntrackedOrigin],
@@ -296,11 +299,7 @@ def _composed_scan[
 ):
     comptime assert not moments or with_extrema
     comptime assert 1 <= arity and arity <= 4
-    comptime assert float_fields >= 0 and int32_fields >= 0
-    comptime assert float_fields + int32_fields <= arity
-    var geometry = static_segment_info[batched](
-        metadata, metadata_offset, Int(block_idx.x)
-    )
+    comptime assert 0 <= float_fields <= arity
     var meta = geometry[0]
     var row_base = geometry[3]
     var rows = UInt32(meta[unsafe_offset=0])
@@ -314,7 +313,23 @@ def _composed_scan[
     var high_bound = bitcast[DType.int64](meta[unsafe_offset=10])
     var low_float = bitcast[DType.float32](UInt32(meta[unsafe_offset=11]))
     var high_float = bitcast[DType.float32](UInt32(meta[unsafe_offset=12]))
-    var sum_flags = UInt32(meta[unsafe_offset=14])
+    var descriptor = meta[unsafe_offset=14]
+    var sum_flags = UInt32(descriptor)
+    # A native scan has its static field prefix. An interpreted workgroup
+    # owns one logical field, with separate floating/integer scan bodies.
+    comptime float_end = float_fields
+    var narrow_count = int32_fields if int32_fields >= 0 else Int(
+        (descriptor >> UInt64(INT32_COUNT_SHIFT)) & 7
+    )
+    comptime if trees:
+        var physical_floats = Int((descriptor >> UInt64(FLOAT_COUNT_SHIFT)) & 7)
+        narrow_count = Int(
+            field_base >= physical_floats
+            and field_base
+            < physical_floats
+            + Int((descriptor >> UInt64(INT32_COUNT_SHIFT)) & 7)
+        )
+    var narrow_end = float_fields + narrow_count
     var scalar_fields = (sum_flags >> UInt32(SCALAR_FIELD_SHIFT)) & 15
     var generic_fields = UInt32(0)
     var predicate_slot = UInt32(meta[unsafe_offset=15])
@@ -335,7 +350,7 @@ def _composed_scan[
     var ilit = SIMD[DType.int64, 4](0)
     var flit = SIMD[DType.float32, 4](0)
     comptime for field in range(arity):
-        comptime at = HEADER_WORDS + field * FIELD_WORDS
+        var at = HEADER_WORDS + (field_base + field) * FIELD_WORDS
         var li = UInt32(meta[unsafe_offset=at + 1])
         var ri = UInt32(meta[unsafe_offset=at + 2])
         lefts[field] = input_pointer(
@@ -344,7 +359,7 @@ def _composed_scan[
         rights[field] = input_pointer(
             Int(ri) - 1, v0, v1, v2, v3, v4, v5, v6, v7
         )
-        comptime width = 8 if field >= float_fields + int32_fields else 4
+        var width = 8 if field >= narrow_end else 4
         if li != 0:
             lefts[field] = lefts[field].unsafe_offset(row_base * width)
         if ri != 0:
@@ -357,9 +372,9 @@ def _composed_scan[
         )
         ops[field] = UInt32(meta[unsafe_offset=at])
         if ops[field] == UInt32(TREE_OP) and not (
-            scalar_fields & (UInt32(1) << UInt32(field))
+            scalar_fields & (UInt32(1) << UInt32(field_base + field))
         ):
-            generic_fields |= UInt32(1) << UInt32(field)
+            generic_fields |= UInt32(1) << UInt32(field_base + field)
         flags[field] = UInt32(meta[unsafe_offset=at + 3])
         loff[field] = UInt32(meta[unsafe_offset=at + 4]) + UInt32(row_base)
         roff[field] = UInt32(meta[unsafe_offset=at + 5]) + UInt32(row_base)
@@ -446,21 +461,20 @@ def _composed_scan[
                 comptime if with_extrema:
                     requested |= extent_flags
                 comptime for kind in range(3):
-                    comptime FIRST = 0 if kind == 0 else (
-                        float_fields if kind
-                        == 1 else float_fields + int32_fields
+                    var first = 0 if kind == 0 else (
+                        float_end if kind == 1 else narrow_end
                     )
-                    comptime END = float_fields if kind == 0 else (
-                        float_fields + int32_fields if kind == 1 else arity
+                    var end = float_end if kind == 0 else (
+                        narrow_end if kind == 1 else arity
                     )
-                    comptime if END > FIRST:
+                    if end > first:
                         var evaluated = conditional_tree_fields[
                             kind == 0, simple_cases
                         ](
                             metadata,
                             meta,
-                            FIRST,
-                            min(bound, END),
+                            field_base + first,
+                            min(bound, field_base + end),
                             row_base,
                             row,
                             UInt32(2 if kind == 0 else (0 if kind == 1 else 1)),
@@ -509,8 +523,8 @@ def _composed_scan[
                 FILL_NAN
             )
             if kept and fill:
-                comptime TAG = 2 if field < float_fields else (
-                    0 if field < float_fields + int32_fields else 1
+                var tag = 2 if field < float_end else (
+                    0 if field < narrow_end else 1
                 )
                 var filled = native_fill_bits(
                     lefts[field],
@@ -520,15 +534,15 @@ def _composed_scan[
                     loff[field],
                     roff[field],
                     row,
-                    UInt32(TAG),
+                    UInt32(tag),
                     ops[field],
                     flags[field],
                     sides[field],
-                    UInt64(bitcast[DType.uint32](flit[field])) if TAG
+                    UInt64(bitcast[DType.uint32](flit[field])) if tag
                     == 2 else bitcast[DType.uint64](ilit[field]),
                     Bool(
                         (sum_flags | extent_flags)
-                        & (UInt32(1) << UInt32(field))
+                        & (UInt32(1) << UInt32(field_base + field))
                     ),
                     shared_left,
                     shared_raw,
@@ -539,14 +553,19 @@ def _composed_scan[
             comptime if trees:
                 if kept and ops[field] == UInt32(TREE_OP):
                     comptime if cases:
-                        comptime if field < float_fields:
+                        comptime if field < float_end:
                             # Shared Float32 field evaluation keeps exact-bin
                             # scans compact; direct inlining regressed timings.
-                            tree_bits = case_values[field]
-                            valid = Bool(case_valid[field])
+                            tree_bits = case_values[field_base + field]
+                            valid = Bool(case_valid[field_base + field])
                         else:
-                            if scalar_fields & (UInt32(1) << UInt32(field)):
-                                comptime at = HEADER_WORDS + field * FIELD_WORDS
+                            if scalar_fields & (
+                                UInt32(1) << UInt32(field_base + field)
+                            ):
+                                var at = (
+                                    HEADER_WORDS
+                                    + (field_base + field) * FIELD_WORDS
+                                )
                                 var computed = chain_expression_value(
                                     metadata.unsafe_offset(
                                         Int(meta[unsafe_offset=at + 6])
@@ -555,13 +574,20 @@ def _composed_scan[
                                     row_base,
                                     row,
                                     Bool(
-                                        sum_flags & (UInt32(1) << UInt32(field))
+                                        sum_flags
+                                        & (
+                                            UInt32(1)
+                                            << UInt32(field_base + field)
+                                        )
                                     )
                                     or (
                                         with_extrema
                                         and Bool(
                                             extent_flags
-                                            & (UInt32(1) << UInt32(field))
+                                            & (
+                                                UInt32(1)
+                                                << UInt32(field_base + field)
+                                            )
                                         )
                                     ),
                                     v0,
@@ -585,8 +611,8 @@ def _composed_scan[
                                 valid = computed[1]
                                 fault |= computed[2]
                             else:
-                                tree_bits = case_values[field]
-                                valid = Bool(case_valid[field])
+                                tree_bits = case_values[field_base + field]
+                                valid = Bool(case_valid[field_base + field])
                     else:
                         var computed = expression_value[
                             field < float_fields, cases, simple_cases
@@ -595,7 +621,7 @@ def _composed_scan[
                                 Int(
                                     meta[
                                         unsafe_offset=HEADER_WORDS
-                                        + field * FIELD_WORDS
+                                        + (field_base + field) * FIELD_WORDS
                                         + 6
                                     ]
                                 )
@@ -603,20 +629,22 @@ def _composed_scan[
                             Int(
                                 meta[
                                     unsafe_offset=HEADER_WORDS
-                                    + field * FIELD_WORDS
+                                    + (field_base + field) * FIELD_WORDS
                                     + 7
                                 ]
                             ),
                             row_base,
                             row,
-                            UInt32(
-                                0 if field < float_fields + int32_fields else 1
-                            ),
-                            Bool(sum_flags & (UInt32(1) << UInt32(field)))
+                            UInt32(0 if field < narrow_end else 1),
+                            Bool(
+                                sum_flags
+                                & (UInt32(1) << UInt32(field_base + field))
+                            )
                             or (
                                 with_extrema
                                 and Bool(
-                                    extent_flags & (UInt32(1) << UInt32(field))
+                                    extent_flags
+                                    & (UInt32(1) << UInt32(field_base + field))
                                 )
                             ),
                             v0,
@@ -643,10 +671,15 @@ def _composed_scan[
                         fault |= computed[2]
             if valid:
                 nc[field] += 1
-                comptime if field < float_fields:
-                    if (sum_flags & (UInt32(1) << UInt32(field))) or (
+                comptime if field < float_end:
+                    if (
+                        sum_flags & (UInt32(1) << UInt32(field_base + field))
+                    ) or (
                         with_extrema
-                        and (extent_flags & (UInt32(1) << UInt32(field)))
+                        and (
+                            extent_flags
+                            & (UInt32(1) << UInt32(field_base + field))
+                        )
                     ):
                         var raw = UInt32(0)
                         var result: Tuple[Float32, Bool]
@@ -695,13 +728,17 @@ def _composed_scan[
                         # Extrema-only arithmetic also needs gradual-underflow
                         # adjudication; its SUM bit is deliberately absent.
                         fault |= UInt32(result[1]) << 1
-                        comptime if moments:
-                            if moment_flags & (UInt32(1) << UInt32(field)):
+                        comptime if moments and field < float_fields:
+                            if moment_flags & (
+                                UInt32(1) << UInt32(field_base + field)
+                            ):
                                 squares.add[field](
                                     bitcast[DType.uint32](result[0])
                                 )
-                        if sum_flags & (UInt32(1) << UInt32(field)):
-                            comptime if precise:
+                        if sum_flags & (
+                            UInt32(1) << UInt32(field_base + field)
+                        ):
+                            comptime if precise and field < float_fields:
                                 exact.add[field](result[0])
                             else:
                                 var magnitude = (
@@ -720,7 +757,9 @@ def _composed_scan[
                                 fc[field] = (next - fs[field]) - adjusted
                                 fs[field] = next
                         comptime if with_extrema:
-                            if extent_flags & (UInt32(1) << UInt32(field)):
+                            if extent_flags & (
+                                UInt32(1) << UInt32(field_base + field)
+                            ):
                                 var magnitude = raw & 0x7FFF_FFFF
                                 if magnitude > 0x7F80_0000:
                                     ext_special[field] |= 1
@@ -735,14 +774,17 @@ def _composed_scan[
                                     ext_hi[field] = max(ext_hi[field], key)
                                     ext_count[field] += 1
                 else:
-                    comptime TAG = 0 if field < float_fields + int32_fields else 1
+                    var tag = 0 if field < narrow_end else 1
                     # Arithmetic COUNT still evaluates checked intermediates.
                     if (
-                        (sum_flags & (UInt32(1) << UInt32(field)))
+                        (sum_flags & (UInt32(1) << UInt32(field_base + field)))
                         or ops[field] != UInt32(COL)
                         or (
                             with_extrema
-                            and (extent_flags & (UInt32(1) << UInt32(field)))
+                            and (
+                                extent_flags
+                                & (UInt32(1) << UInt32(field_base + field))
+                            )
                         )
                     ):
                         var result: Tuple[Int64, Bool]
@@ -759,20 +801,26 @@ def _composed_scan[
                                 Bool(reuse_l[field]),
                                 Bool(reuse_r[field]),
                                 row,
-                                UInt32(TAG),
+                                UInt32(tag),
                             )
                         fault |= UInt32(result[1])
                         var value = result[0] if not result[1] else Int64(0)
-                        comptime if moments:
-                            if moment_flags & (UInt32(1) << UInt32(field)):
+                        comptime if moments and field >= float_fields:
+                            if moment_flags & (
+                                UInt32(1) << UInt32(field_base + field)
+                            ):
                                 integer_moments.add[field - float_fields](value)
                         comptime if with_extrema:
-                            if extent_flags & (UInt32(1) << UInt32(field)):
+                            if extent_flags & (
+                                UInt32(1) << UInt32(field_base + field)
+                            ):
                                 ext_lo[field] = min(ext_lo[field], value)
                                 ext_hi[field] = max(ext_hi[field], value)
                                 ext_count[field] += 1
-                        if sum_flags & (UInt32(1) << UInt32(field)):
-                            comptime if TAG == 1:
+                        if sum_flags & (
+                            UInt32(1) << UInt32(field_base + field)
+                        ):
+                            if tag == 1:
                                 hi[field] += value >> 32
                                 lo[field] += UInt64(value & 0xFFFF_FFFF)
                             else:
@@ -785,10 +833,10 @@ def _composed_scan[
         var c = Float32(0)
         # Every branch is uniform within the block, and each field owns
         # only its physical type's reduction work.
-        if sum_flags & (UInt32(1) << UInt32(field)):
-            comptime if field >= float_fields:
+        if sum_flags & (UInt32(1) << UInt32(field_base + field)):
+            comptime if field >= float_end:
                 h = block.sum[block_size=BLOCK_SIZE, broadcast=False](hi[field])
-                comptime if field >= float_fields + int32_fields:
+                if field >= narrow_end:
                     l = block.sum[block_size=BLOCK_SIZE, broadcast=False](
                         lo[field]
                     )
@@ -796,7 +844,7 @@ def _composed_scan[
                 s = block.sum[block_size=BLOCK_SIZE, broadcast=False](fs[field])
                 c = block.sum[block_size=BLOCK_SIZE, broadcast=False](fc[field])
         var n = block.sum[block_size=BLOCK_SIZE, broadcast=False](nc[field])
-        var output = geometry[2] * arity + field
+        var output = geometry[2] * field_count + field_base + field
         if thread_idx.x == 0:
             high[unsafe_offset=output] = h
             low[unsafe_offset=output] = l
@@ -804,10 +852,10 @@ def _composed_scan[
             compensations[unsafe_offset=output] = c
             counts[unsafe_offset=output] = n
         comptime if precise and field < float_fields:
-            if sum_flags & (UInt32(1) << UInt32(field)):
+            if sum_flags & (UInt32(1) << UInt32(field_base + field)):
                 exact.finish[field](output, bins, specials)
         comptime if with_extrema:
-            if extent_flags & (UInt32(1) << UInt32(field)):
+            if extent_flags & (UInt32(1) << UInt32(field_base + field)):
                 var minimum = block.min[block_size=BLOCK_SIZE](ext_lo[field])
                 var maximum = block.max[block_size=BLOCK_SIZE](ext_hi[field])
                 var numeric = block.sum[block_size=BLOCK_SIZE](ext_count[field])
@@ -833,7 +881,7 @@ def _composed_scan[
             if thread_idx.x == 0:
                 comptime for word in range(MOMENT_PARTIAL_WORDS):
                     tail[unsafe_offset=word] = 0
-            if moment_flags & (UInt32(1) << UInt32(field)):
+            if moment_flags & (UInt32(1) << UInt32(field_base + field)):
                 comptime if field < float_fields:
                     comptime for bin in range(
                         SquareBins[max(1, float_fields), wide].BIN_COUNT
@@ -862,8 +910,35 @@ def _composed_scan[
                 else:
                     integer_moments.finish[field - float_fields](0, tail)
     var bad = block.max[block_size=BLOCK_SIZE, broadcast=False](fault)
+    var fault_output = geometry[2]
+    comptime if trees:
+        fault_output = fault_output * field_count + field_base
     if thread_idx.x == 0:
-        faults[unsafe_offset=geometry[2]] = bad
+        faults[unsafe_offset=fault_output] = bad
+
+
+@always_inline
+def _scan_geometry[
+    trees: Bool, fallback_fields: Int
+](
+    metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    offset: UInt32,
+) -> Tuple[
+    Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int], Int, Int
+]:
+    var group = Int(block_idx.x)
+    var field_base = 0
+    var fields = fallback_fields
+    comptime if trees:
+        var first = metadata.unsafe_offset(
+            2 if offset == UInt32.max else Int(offset)
+        )
+        fields = Int((first[unsafe_offset=14] >> 16) & 7)
+        if fields == 0:
+            fields = fallback_fields
+        field_base = Int(UInt32(block_idx.x) % UInt32(fields))
+        group = Int(UInt32(block_idx.x) // UInt32(fields))
+    return (segment_info(metadata, offset, group), field_base, fields)
 
 
 def composed_partials[
@@ -871,8 +946,7 @@ def composed_partials[
     wide: Bool,
     arity: Int,
     float_fields: Int,
-    int32_fields: Int,
-    batched: Bool = False,
+    int32_fields: Int = -1,
     compound: Bool = False,
     trees: Bool = False,
     cases: Bool = False,
@@ -907,49 +981,59 @@ def composed_partials[
     specials: Pointer[UInt32, MutUntrackedOrigin],
     faults: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    _composed_scan[
-        precise,
-        wide,
-        arity,
-        float_fields,
-        int32_fields,
-        batched,
-        False,
-        compound,
-        trees,
-        cases,
-        simple_cases,
-    ](
-        v0,
-        v1,
-        v2,
-        v3,
-        v4,
-        v5,
-        v6,
-        v7,
-        b0,
-        b1,
-        b2,
-        b3,
-        b4,
-        b5,
-        b6,
-        b7,
-        predicate,
-        predicate_bits,
-        metadata,
-        metadata_offset,
-        high,
-        low,
-        sums,
-        compensations,
-        counts,
-        bins,
-        specials,
-        faults,
-        high,
+    var mapped = _scan_geometry[trees, arity](metadata, metadata_offset)
+    var geometry = mapped[0]
+    var field_base = mapped[1]
+    var fields = mapped[2]
+    var floats = Int(
+        (geometry[0][unsafe_offset=14] >> UInt64(FLOAT_COUNT_SHIFT)) & 7
     )
+    comptime for variant in range(2 if trees else 1):
+        if not trees or (field_base < floats) == (variant == 1):
+            _composed_scan[
+                precise,
+                wide,
+                1 if trees else arity,
+                variant if trees else float_fields,
+                int32_fields,
+                False,
+                compound,
+                trees,
+                cases,
+                simple_cases,
+            ](
+                v0,
+                v1,
+                v2,
+                v3,
+                v4,
+                v5,
+                v6,
+                v7,
+                b0,
+                b1,
+                b2,
+                b3,
+                b4,
+                b5,
+                b6,
+                b7,
+                predicate,
+                predicate_bits,
+                metadata,
+                geometry,
+                field_base,
+                fields,
+                high,
+                low,
+                sums,
+                compensations,
+                counts,
+                bins,
+                specials,
+                faults,
+                high,
+            )
 
 
 def mixed_partials[
@@ -957,8 +1041,7 @@ def mixed_partials[
     wide: Bool,
     arity: Int,
     float_fields: Int,
-    int32_fields: Int,
-    batched: Bool = False,
+    int32_fields: Int = -1,
     compound: Bool = False,
     trees: Bool = False,
     cases: Bool = False,
@@ -994,54 +1077,61 @@ def mixed_partials[
     specials: Pointer[UInt32, MutUntrackedOrigin],
     faults: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    var geometry = static_segment_info[batched](
-        metadata, metadata_offset, Int(block_idx.x)
-    )
+    var mapped = _scan_geometry[trees, arity](metadata, metadata_offset)
+    var geometry = mapped[0]
+    var field_base = mapped[1]
+    var fields = mapped[2]
     var tail_offset = geometry[0][unsafe_offset=3]
     comptime if compound:
         tail_offset &= 0xFFFF_FFFF
     var extrema_tail = high.unsafe_offset(Int(tail_offset))
-    _composed_scan[
-        precise,
-        wide,
-        arity,
-        float_fields,
-        int32_fields,
-        batched,
-        True,
-        compound,
-        trees,
-        cases,
-        simple_cases,
-        moments,
-    ](
-        v0,
-        v1,
-        v2,
-        v3,
-        v4,
-        v5,
-        v6,
-        v7,
-        b0,
-        b1,
-        b2,
-        b3,
-        b4,
-        b5,
-        b6,
-        b7,
-        predicate,
-        predicate_bits,
-        metadata,
-        metadata_offset,
-        high,
-        low,
-        sums,
-        compensations,
-        counts,
-        bins,
-        specials,
-        faults,
-        extrema_tail,
+    var floats = Int(
+        (geometry[0][unsafe_offset=14] >> UInt64(FLOAT_COUNT_SHIFT)) & 7
     )
+    comptime for variant in range(2 if trees else 1):
+        if not trees or (field_base < floats) == (variant == 1):
+            _composed_scan[
+                precise,
+                wide,
+                1 if trees else arity,
+                variant if trees else float_fields,
+                int32_fields,
+                True,
+                compound,
+                trees,
+                cases,
+                simple_cases,
+                moments,
+            ](
+                v0,
+                v1,
+                v2,
+                v3,
+                v4,
+                v5,
+                v6,
+                v7,
+                b0,
+                b1,
+                b2,
+                b3,
+                b4,
+                b5,
+                b6,
+                b7,
+                predicate,
+                predicate_bits,
+                metadata,
+                geometry,
+                field_base,
+                fields,
+                high,
+                low,
+                sums,
+                compensations,
+                counts,
+                bins,
+                specials,
+                faults,
+                extrema_tail,
+            )
