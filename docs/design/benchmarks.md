@@ -45,7 +45,7 @@ useful going forward, while acknowledging prior exposure.
    unsupported queries are counted, never dropped.
 7. **The repo holds code that produces reports, never the reports.** Result
    dumps, CSVs and generated pages stay out of the tree (link a commit
-   permalink instead); `scripts/check_no_evidence_files.sh` enforces this in CI.
+   permalink instead); `scripts/check_layers.py` enforces this in CI.
 
 Rules 3 to 6 apply to both tiers. The quick tier makes them cheap enough to
 follow on every change; the full tier is what a report cites.
