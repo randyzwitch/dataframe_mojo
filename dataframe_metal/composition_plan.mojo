@@ -132,7 +132,7 @@ def plan_composition(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    var offered = frame.lazy()
+    var offered = LazyFrame(_context=region._plan.with_input(frame))
     for i in range(1, n - 1):
         ref node = region._plan._nodes[i]
         if node.kind != FILTER or len(node.exprs) != 1:
