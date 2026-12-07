@@ -144,13 +144,27 @@ jobs:
           name: ci-timings-unit-linux-${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }}
 
   unit-macos:
-    name: unit-macos (${{ matrix.area }})
+    name: unit-macos (${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
       matrix:
         # Pull requests run the API and file-format areas on macOS; pushes to
         # main, the nightly schedule and manual runs cover every area there.
+        # The public area is split into six shards, as on Linux: one job took
+        # over 100 minutes and set the wall time of a pull request.
         area: ${{ fromJSON(github.event_name == 'pull_request' && '["public", "interchange"]' || '["public", "storage", "kernels", "planner", "execution", "interchange"]') }}
+        shard: [0]
+        include:
+          - area: public
+            shard: 1
+          - area: public
+            shard: 2
+          - area: public
+            shard: 3
+          - area: public
+            shard: 4
+          - area: public
+            shard: 5
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -162,9 +176,11 @@ jobs:
       - name: Run contract area
         env:
           AREA: ${{ matrix.area }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ matrix.area == 'public' && 6 || 1 }}
         run: >-
           python3 scripts/ci_time.py --label "contract-$AREA" --budget-seconds 2400 --
-          pixi run test --areas "$AREA" --output build/contract-tests
+          pixi run test --areas "$AREA" --shard-count "$SHARDS" --shard-index "$SHARD" --output build/contract-tests
       - name: Install independent format consumers
         if: matrix.area == 'interchange'
         run: |
@@ -176,7 +192,7 @@ jobs:
       - uses: ./.github/actions/ci-timings
         if: always()
         with:
-          name: ci-timings-unit-macos-${{ matrix.area }}
+          name: ci-timings-unit-macos-${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }}
 
   linux-default-build:
     # The Linux contract areas build with the CPU-only provider

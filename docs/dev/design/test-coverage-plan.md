@@ -82,14 +82,10 @@ The runner discovers test functions automatically. Named `--contracts` groups
 select modules by their `# contract-group:` markers, which
 [suite_policy.mojo](../../../tests/tooling/suite_policy.mojo) reads;
 they are a convenience for running related tests, not a coverage ledger.
-Default `--packaging areas` isolates areas and continues after failures.
-`--packaging combined` explicitly shares an executable. Logs and run metadata
-live under `build/contract-tests/`.
+Each area is its own executable and the run continues after failures. Logs and
+run metadata live under `build/contract-tests/`.
 
-The typed runtime policy also records strict known failures and capability gates.
-An unrelated diagnostic or unexpected pass fails the suite. Fatal defects run in
-isolated processes and must match the recorded exit status and diagnostic.
-An XFAIL proves only the first reached failure; later combinations are unvalidated.
+The typed runtime policy also records capability gates.
 Metal cases require `--capabilities metal` after a real device probe. Skips remain
 explicit and do not establish GPU parity.
 

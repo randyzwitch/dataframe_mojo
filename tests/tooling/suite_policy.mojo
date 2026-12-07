@@ -1,7 +1,7 @@
-"""Execution exceptions and convenient module groups for the maintained suite.
+"""Capability requirements and convenient module groups for the maintained suite.
 
 Tests are discovered from source; this policy neither registers ordinary tests
-nor describes coverage. Remove an expected failure when its exact defect is fixed.
+nor describes coverage.
 
 Each entry is a comment in the test module it is about, so a change adding
 tests edits only its own files:
@@ -10,11 +10,6 @@ tests edits only its own files:
   module in contract group NAME (one line per group).
 - `# requires: CAPABILITY` directly above a test's `def` runs the test only
   where CAPABILITY is available (`metal` or `mojo_gpu`).
-- `# expected-failure: REASON` and `# expected-diagnostic: TEXT` directly
-  above a test's `def` record a known defect: why it fails and the text its
-  failure must contain. Either may continue on further lines with the same
-  prefix. `# expected-exit: variant-abort` marks a defect that ends the
-  process through a checked variant abort.
 
 Markers sit at the start of a line, with only other comments between them and
 the `def` they describe; a marker followed by anything else is an error.
@@ -22,15 +17,6 @@ the `def` they describe; a marker followed by anything else is an error.
 
 from std.os import listdir
 from std.os.path import isdir
-from std.sys import CompilationTarget
-
-
-@fieldwise_init
-struct ExpectedFailure(Copyable, Movable):
-    var entry: String
-    var reason: String
-    var diagnostic: String
-    var exit_code: Int
 
 
 @fieldwise_init
@@ -47,32 +33,17 @@ struct ContractGroup(Copyable, Movable):
 
 @fieldwise_init
 struct SuitePolicy(Copyable, Movable):
-    var failures: List[ExpectedFailure]
     var requirements: List[CapabilityRequirement]
     var groups: List[ContractGroup]
     var capabilities: List[String]
 
-    def failure_index(self, entry: String) -> Int:
-        for i in range(len(self.failures)):
-            if self.failures[i].entry == entry:
-                return i
-        return -1
-
 
 def empty_policy() -> SuitePolicy:
     return SuitePolicy(
-        List[ExpectedFailure](),
         List[CapabilityRequirement](),
         List[ContractGroup](),
         List[String](),
     )
-
-
-def mojo_variant_abort_exit_code() -> Int:
-    # The same checked variant abort traps as SIGILL on Linux and SIGTRAP on
-    # Apple Silicon macOS. Each known fatal defect still needs its exact
-    # diagnostic and the one status for the platform executing the suite.
-    return 133 if CompilationTarget.is_macos() else 132
 
 
 # Where test modules live, relative to the repository root (the runner's
@@ -80,9 +51,6 @@ def mojo_variant_abort_exit_code() -> Int:
 comptime _TEST_ROOT = "tests"
 comptime _GROUP = "# contract-group:"
 comptime _REQUIRES = "# requires:"
-comptime _FAILURE = "# expected-failure:"
-comptime _DIAGNOSTIC = "# expected-diagnostic:"
-comptime _EXIT = "# expected-exit:"
 
 
 def production_policy() raises -> SuitePolicy:
@@ -140,9 +108,6 @@ def _read_markers(
     with open(path, "r") as file:
         text = file.read()
     var requires = List[String]()
-    var reason = String()
-    var diagnostic = String()
-    var exit_code = 0
     var pending = False
     for raw in text.splitlines():
         var line = String(raw)
@@ -160,27 +125,6 @@ def _read_markers(
         elif line.startswith(_REQUIRES):
             requires.append(_value(line, _REQUIRES))
             pending = True
-        elif line.startswith(_FAILURE):
-            reason = (
-                _value(line, _FAILURE) if not reason else reason
-                + " "
-                + _value(line, _FAILURE)
-            )
-            pending = True
-        elif line.startswith(_DIAGNOSTIC):
-            diagnostic = (
-                _value(line, _DIAGNOSTIC) if not diagnostic else diagnostic
-                + " "
-                + _value(line, _DIAGNOSTIC)
-            )
-            pending = True
-        elif line.startswith(_EXIT):
-            var value = _value(line, _EXIT)
-            exit_code = (
-                mojo_variant_abort_exit_code() if value
-                == "variant-abort" else Int(value)
-            )
-            pending = True
         elif line.startswith("def "):
             if pending:
                 var name = String(line[byte=4:].split("(")[0])
@@ -189,14 +133,7 @@ def _read_markers(
                     policy.requirements.append(
                         CapabilityRequirement(entry, capability)
                     )
-                if reason or diagnostic:
-                    policy.failures.append(
-                        ExpectedFailure(entry, reason, diagnostic, exit_code)
-                    )
                 requires = List[String]()
-                reason = String()
-                diagnostic = String()
-                exit_code = 0
                 pending = False
         elif pending and not line.startswith("#"):
             raise Error(

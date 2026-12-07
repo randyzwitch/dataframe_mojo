@@ -23,24 +23,12 @@ Build the native Parquet dependency once with
 `pixi run -e native build-dfparquet`, then run `pixi run test`.
 Select areas with `pixi run test --areas public storage`, or related modules with
 `pixi run test --contracts types.cast`.
-The runner discovers test functions automatically; named groups, strict known
-failures and capability gates live in
-[tooling/suite_policy.mojo](tooling/suite_policy.mojo).
+The runner discovers test functions automatically; named groups and capability
+gates live in [tooling/suite_policy.mojo](tooling/suite_policy.mojo).
 
-Default `--packaging areas` builds one ordinary executable per contract area and
-continues after area build or process failures. `--packaging combined` explicitly
-shares one ordinary executable and can require substantially more compiler memory.
-Both modes compile one fatal dispatcher and launch a fresh process for each
-selected full case ID. A full default run therefore builds seven executables
-instead of sixteen, while retaining contract areas, canonical IDs and fixtures.
-Run metadata and logs are stored under `build/contract-tests/`. Shared builds cut compile time
-well: ten fatal cases took 1,364 s built separately and 143 s in one dispatcher,
-and eight ordinary cases took 375 s against 217 s (one Linux run, Oct 2026).
-
-An unrelated error or unexpected pass fails a strict expected-failure check.
-Fatal defects run in isolated processes and must match both the recorded
-platform-specific exit status and diagnostic. An XFAIL establishes the first reached defect; later
-combinations in that test remain unvalidated.
+The runner builds one executable per contract area and continues after an area
+fails to build or run. Run metadata and logs are stored under
+`build/contract-tests/`.
 
 Hardware omissions are recorded as `SKIP(capability)`. Enable actual Metal checks
 with `--capabilities metal` after probing the native device. An enabled test fails
