@@ -5,7 +5,7 @@
 # Metal changes are validated here, on Apple silicon, before a pull request.
 #
 # usage: scripts/test_metal_local.sh [contract-runner arguments]
-# For example: --packaging combined --compiler /absolute/path/to/mojo-wrapper
+# For example: --compiler /absolute/path/to/mojo-wrapper
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
