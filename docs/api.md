@@ -1634,6 +1634,7 @@ def last() -> Expr
 
 A deferred query; build it with DataFrame.lazy() or scan_csv().
 
+- `def __init__(out self, *, var _context: QueryContext)`
 - `def __init__(out self, frame: DataFrame)`
 - `def __init__(out self, var nodes: List[PlanNode], var frames: List[DataFrame], var schemas: List[Optional[CsvSchema]])`
 - `def filter(self, predicate: Expr) -> Self`
