@@ -110,7 +110,7 @@ def test_metal_multi_key_join_materializes_all_pairs_and_outer_nulls() raises:
                     frames[1].column(name).take_or_null(bi)
                 )
         expected = expected.with_column(
-            frames[1].column("id").take_or_null(bi).renamed("id_build")
+            frames[1].column("id").take_or_null(bi).rename("id_build")
         )
         var obs = ArcPointer(DeviceObservation())
         query._plan._device_observation = obs
@@ -246,7 +246,7 @@ def test_metal_physical_right_join_restores_both_key_layouts() raises:
             columns.append(left.column("k").take_or_null(ai))
         columns.append(left.column("id").take_or_null(ai))
         columns.append(right.column("rk").take(bi))
-        columns.append(right.column("id").take(bi).renamed("id_other"))
+        columns.append(right.column("id").take(bi).rename("id_other"))
         assert_true(execute_equijoin(query)[0].equals(DataFrame(columns^)))
 
 

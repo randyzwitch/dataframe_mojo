@@ -366,7 +366,7 @@ def execute_equijoin(
         var columns = _gather(left, plan.left_output, a)
         var extra = _gather(right, plan.right_output, b)
         for i in range(len(extra)):
-            columns.append(extra[i].renamed(plan.right_names[i]))
+            columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=len(a))
         timings.finish_ns = Int(perf_counter_ns()) - t
         if scope.initialized():
