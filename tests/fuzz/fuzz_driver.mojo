@@ -375,6 +375,57 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).round(t.int(t.kid(i, 2)))
     if op == "sign":
         return ea(t, i, 1).sign()
+    if op == "shl":
+        return ea(t, i, 1).shift_left(Int(t.int(t.kid(i, 2))))
+    if op == "shr":
+        return ea(t, i, 1).shift_right(Int(t.int(t.kid(i, 2))))
+    if op == "bitwise_count_ones":
+        return ea(t, i, 1).bitwise_count_ones()
+    if op == "bitwise_count_zeros":
+        return ea(t, i, 1).bitwise_count_zeros()
+    if op == "bitwise_leading_zeros":
+        return ea(t, i, 1).bitwise_leading_zeros()
+    if op == "bitwise_trailing_zeros":
+        return ea(t, i, 1).bitwise_trailing_zeros()
+    if op == "bitwise_leading_ones":
+        return ea(t, i, 1).bitwise_leading_ones()
+    if op == "bitwise_trailing_ones":
+        return ea(t, i, 1).bitwise_trailing_ones()
+    if op == "bitwise_and":
+        return ea(t, i, 1).bitwise_and()
+    if op == "bitwise_or":
+        return ea(t, i, 1).bitwise_or()
+    if op == "bitwise_xor":
+        return ea(t, i, 1).bitwise_xor()
+    if op == "nan_max":
+        return ea(t, i, 1).nan_max()
+    if op == "nan_min":
+        return ea(t, i, 1).nan_min()
+    if op == "entropy":
+        # Of absolute values, as the oracle (see fuzz.py).
+        return (
+            ea(t, i, 1)
+            .abs()
+            .entropy(t.nodes[t.kid(i, 2)].fval, t.flag(t.kid(i, 3)))
+        )
+    if op == "approx_quantile_within":
+        # See fuzz.py: the sketch's answer between the exact quantiles at
+        # q -/+ 0.05.
+        var q = t.nodes[t.kid(i, 2)].fval
+        var a = ea(t, i, 1)
+        var approx = a.approx_quantile(q)
+        return (approx >= a.quantile(max(q - 0.05, 0.0), "lower")) & (
+            approx <= a.quantile(min(q + 0.05, 1.0), "higher")
+        )
+    if op == "hash_distinct":
+        return ea(t, i, 1).hash(t.int(t.kid(i, 2))).n_unique()
+    if op == "is_close":
+        return ea(t, i, 1).is_close(
+            ea(t, i, 2),
+            abs_tol=t.nodes[t.kid(i, 3)].fval,
+            rel_tol=t.nodes[t.kid(i, 4)].fval,
+            nans_equal=t.flag(t.kid(i, 5)),
+        )
     # Reductions.
     if op == "sum":
         return ea(t, i, 1).sum()

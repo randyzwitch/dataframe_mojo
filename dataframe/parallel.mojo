@@ -77,7 +77,6 @@ def _pool_spin_limit(participants: Int) -> Int:
     # M1 (4P+4E), Mojo 1.2: at 8 workers, 1M-row merge sort improves
     # 49 -> 43 ms with no spin; at 16, 100k rows improve 27 -> 3 ms.
     # Four workers still benefit from spinning (3.7 -> 3.1 ms).
-    # Threadripper and M1 sweeps: docs/design/worker-calibration.md (#273).
     return 0 if participants > cores else _SPIN_LIMIT
 
 

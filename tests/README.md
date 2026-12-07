@@ -33,8 +33,9 @@ shares one ordinary executable and can require substantially more compiler memor
 Both modes compile one fatal dispatcher and launch a fresh process for each
 selected full case ID. A full default run therefore builds seven executables
 instead of sixteen, while retaining contract areas, canonical IDs and fixtures.
-Run metadata and logs are stored under `build/contract-tests/`. See the
-[packaging evidence](tooling/PERFORMANCE.md) for measurements and their limits.
+Run metadata and logs are stored under `build/contract-tests/`. Shared builds cut compile time
+well: ten fatal cases took 1,364 s built separately and 143 s in one dispatcher,
+and eight ordinary cases took 375 s against 217 s (one Linux run, Oct 2026).
 
 An unrelated error or unexpected pass fails a strict expected-failure check.
 Fatal defects run in isolated processes and must match both the recorded

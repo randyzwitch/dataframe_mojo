@@ -604,6 +604,65 @@ comptime H_MEAN = 3
 comptime H_ANY = 4
 comptime H_ALL = 5
 
+# Integer bit operations. `&`, `|`, `^` and `~` build AND, OR, XOR and NOT;
+# binding turns them into BIT_AND, BIT_OR, BIT_XOR and BIT_NOT when the
+# operands are integers. BIT_AND..SHIFT_RIGHT are binary, BIT_NOT and the
+# bit counts unary; the bit counts return UInt32.
+comptime BIT_AND = 40
+comptime BIT_OR = 41
+comptime BIT_XOR = 42
+comptime SHIFT_LEFT = 43
+comptime SHIFT_RIGHT = 44
+comptime BIT_NOT = 58
+comptime BIT_COUNT_ONES = 210
+comptime BIT_COUNT_ZEROS = 211
+comptime BIT_LEADING_ZEROS = 212
+comptime BIT_TRAILING_ZEROS = 213
+comptime BIT_LEADING_ONES = 214
+comptime BIT_TRAILING_ONES = 215
+# Reductions folding a group's valid values with AND, OR or XOR.
+comptime BITWISE_AND = 391
+comptime BITWISE_OR = 392
+comptime BITWISE_XOR = 393
+
+
+def is_bitwise(op: Int) -> Bool:
+    """Whether op is an elementwise integer bit operation."""
+    return (
+        (op >= BIT_AND and op <= SHIFT_RIGHT)
+        or op == BIT_NOT
+        or is_bit_count(op)
+    )
+
+
+def is_bit_count(op: Int) -> Bool:
+    """Whether op counts bits of an integer (a UInt32 result)."""
+    return op >= BIT_COUNT_ONES and op <= BIT_TRAILING_ONES
+
+
+def is_bitwise_reduction(op: Int) -> Bool:
+    return op >= BITWISE_AND and op <= BITWISE_XOR
+
+
+# A UInt64 hash of each value; the seed is kept in `integer`.
+comptime HASH = 216
+# Whether two numbers are close: abs_tol in `floating`, rel_tol as float
+# bits in `text`, nans_equal in `integer`.
+comptime IS_CLOSE = 45
+# Maximum and minimum that are NaN when any value is NaN.
+comptime NAN_MAX = 394
+comptime NAN_MIN = 395
+# Entropy of the values read as a distribution: the base in `floating`,
+# normalize in `integer`.
+comptime ENTROPY = 396
+# A quantile read from a t-digest sketch; the quantile in `floating`.
+comptime APPROX_QUANTILE = 397
+
+
+def is_value_reduction(op: Int) -> Bool:
+    """Whether op is nan_max, nan_min or entropy."""
+    return op >= NAN_MAX and op <= ENTROPY
+
 
 def horizontal_name(kind: Int) -> String:
     if kind == H_SUM:
@@ -742,7 +801,9 @@ def is_binary(op: Int) -> Bool:
 
 
 def is_unary(op: Int) -> Bool:
-    return (op >= 50 and op < 80) or is_math(op)
+    return (
+        (op >= 50 and op < 80) or is_math(op) or is_bit_count(op) or op == HASH
+    )
 
 
 def is_math(op: Int) -> Bool:
@@ -759,6 +820,9 @@ def is_reduction(op: Int) -> Bool:
         or op == VALUE_COUNTS
         or op == PRODUCT
         or op == APPROX_N_UNIQUE
+        or is_bitwise_reduction(op)
+        or is_value_reduction(op)
+        or op == APPROX_QUANTILE
         or op == EXPR_GET
         or op == EXPR_MAX_BY
         or op == EXPR_MIN_BY
@@ -1202,6 +1266,12 @@ struct Expr(Copyable):
     def __rxor__(self, other: Self) -> Self:
         return other._binary(self, XOR)
 
+    def __rlshift__(self, other: Self) -> Self:
+        return other._binary(self, SHIFT_LEFT)
+
+    def __rrshift__(self, other: Self) -> Self:
+        return other._binary(self, SHIFT_RIGHT)
+
     def pow(self, exponent: Self) -> Self:
         return self._binary(exponent, POW)
 
@@ -1414,36 +1484,193 @@ struct Expr(Copyable):
         return self._binary(upper, CLIP_HIGH)
 
     def __and__(self, other: Self) -> Self:
-        """Kleene AND: false wins over null; otherwise null propagates. For
-        two selectors from the `selectors` module, their intersection."""
+        """Kleene AND of Booleans: false wins over null; otherwise null
+        propagates. Bitwise AND of integers, in their common integer type;
+        a null operand gives null. Mixing Bool and integers raises. For two
+        selectors from the `selectors` module, their intersection."""
         var selector = self._set_operation(other, _SET_AND)
         if selector:
             return selector.value().copy()
         return self._binary(other, AND)
 
     def __or__(self, other: Self) -> Self:
-        """Kleene OR: true wins over null; otherwise null propagates. For
-        two selectors from the `selectors` module, their union."""
+        """Kleene OR of Booleans: true wins over null; otherwise null
+        propagates. Bitwise OR of integers, as `&`. For two selectors from
+        the `selectors` module, their union."""
         var selector = self._set_operation(other, _SET_OR)
         if selector:
             return selector.value().copy()
         return self._binary(other, OR)
 
     def __xor__(self, other: Self) -> Self:
-        """Exclusive OR; for two selectors from the `selectors` module, the
-        columns exactly one of them selects."""
+        """XOR of Booleans, or bitwise XOR of integers, as `&`; a null
+        operand gives null. For two selectors from the `selectors` module,
+        the columns exactly one of them selects."""
         var selector = self._set_operation(other, _SET_XOR)
         if selector:
             return selector.value().copy()
         return self._binary(other, XOR)
 
     def __invert__(self) -> Self:
-        """Logical NOT; for a selector from the `selectors` module, every
-        column it does not select."""
+        """NOT of a Boolean, or the bitwise complement of an integer in its
+        own type. For a selector from the `selectors` module, every column
+        it does not select."""
         var spec = _set_spec(self)
         if spec:
             return selector_set(encode_name(_SET_NOT) + SEP + spec.value())
         return self._unary(NOT)
+
+    def __lshift__(self, other: Self) -> Self:
+        """`shift_left(other)`."""
+        return self._binary(other, SHIFT_LEFT)
+
+    def __rshift__(self, other: Self) -> Self:
+        """`shift_right(other)`."""
+        return self._binary(other, SHIFT_RIGHT)
+
+    def shift_left(self, n: Self) -> Self:
+        """The integer's bits moved `n` places toward the high end, in its
+        own type; bits moved past the top are dropped and zeros fill in
+        (so a value can change sign or wrap). `n` is an integer expression
+        or number; `n` at or above the bit width gives 0, and a negative
+        `n` raises. Null where either side is null."""
+        return self._binary(n, SHIFT_LEFT)
+
+    def shift_right(self, n: Self) -> Self:
+        """The integer's bits moved `n` places toward the low end, in its
+        own type: signed integers copy their sign bit in (a floor division
+        by 2^n), unsigned ones zeros. `n` at or above the bit width gives
+        0, or -1 for a negative signed value; a negative `n` raises. Null
+        where either side is null."""
+        return self._binary(n, SHIFT_RIGHT)
+
+    def bitwise_count_ones(self) -> Self:
+        """Set bits of each integer (of its two's-complement form), as
+        UInt32."""
+        return self._unary(BIT_COUNT_ONES)
+
+    def bitwise_count_zeros(self) -> Self:
+        """Clear bits of each integer within its own width, as UInt32."""
+        return self._unary(BIT_COUNT_ZEROS)
+
+    def bitwise_leading_zeros(self) -> Self:
+        """Clear bits above the highest set bit, as UInt32; the bit width
+        for 0."""
+        return self._unary(BIT_LEADING_ZEROS)
+
+    def bitwise_trailing_zeros(self) -> Self:
+        """Clear bits below the lowest set bit, as UInt32; the bit width
+        for 0."""
+        return self._unary(BIT_TRAILING_ZEROS)
+
+    def bitwise_leading_ones(self) -> Self:
+        """Set bits above the highest clear bit, as UInt32."""
+        return self._unary(BIT_LEADING_ONES)
+
+    def bitwise_trailing_ones(self) -> Self:
+        """Set bits below the lowest clear bit, as UInt32."""
+        return self._unary(BIT_TRAILING_ONES)
+
+    def bitwise_and(self) -> Self:
+        """AND of the valid values of an integer or Bool column, in its
+        type; null when there are none."""
+        return self._unary(BITWISE_AND)
+
+    def bitwise_or(self) -> Self:
+        """OR of the valid values, as `bitwise_and`."""
+        return self._unary(BITWISE_OR)
+
+    def bitwise_xor(self) -> Self:
+        """XOR of the valid values, as `bitwise_and`."""
+        return self._unary(BITWISE_XOR)
+
+    def hash(self, seed: Int = 0) -> Self:
+        """A UInt64 hash of each value, never null.
+
+        Equal values hash equal (every NaN alike, -0.0 as 0.0); a string
+        hashes its bytes, and a list or struct its whole value, so
+        `struct([...]).hash()` hashes several columns together. A null
+        hashes to a value of its own. Different seeds give unrelated
+        hashes. For bucketing, sampling (`hash() % 100 < 10`) and change
+        checks; hashes are stable within one release of the library only.
+        """
+        return self._unary(HASH, Int64(seed))
+
+    def is_close(
+        self,
+        other: Self,
+        *,
+        abs_tol: Float64 = 0.0,
+        rel_tol: Float64 = 1e-09,
+        nans_equal: Bool = False,
+    ) -> Self:
+        """Whether two numbers are equal within a tolerance:
+        `|a - b| <= max(rel_tol * max(|a|, |b|), abs_tol)`, read as
+        Float64. Equal infinities are close; NaN is close only to NaN and
+        only with `nans_equal`. Null where either side is null. Binding
+        raises for a negative `abs_tol` or a `rel_tol` outside [0, 1)."""
+        var nodes = self._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, other._nodes, offset)
+        nodes.append(
+            _node(
+                IS_CLOSE,
+                offset - 1,
+                len(nodes) - 1,
+                integer=Int64(nans_equal),
+                floating=abs_tol,
+                text=_float_bits(rel_tol),
+            )
+        )
+        return Self(nodes^, self._name)
+
+    def approx_quantile(self, quantile: Float64) -> Self:
+        """An approximate quantile from a fixed-size, mergeable sketch (a
+        t-digest of compression 100), in the input's type: integers are
+        rounded to the nearest, as are decimals at their scale.
+
+        Its rank is within `pi * sqrt(q * (1 - q)) / 100` of the count from
+        `quantile` (at most 1.6% of the values at the median, less toward
+        the ends); small groups are read almost exactly. Nulls and NaN are
+        skipped; null when nothing is left. A group's sketch keeps at most
+        about 200 centroids and 800 buffered values whatever its size, and
+        sketches merge across workers, so unlike `quantile` it does not
+        hold every value."""
+        var nodes = self._nodes.copy()
+        nodes.append(_node(APPROX_QUANTILE, len(nodes) - 1, floating=quantile))
+        return Self(nodes^, self._name)
+
+    def nan_max(self) -> Self:
+        """Largest non-null value, or NaN if any value is NaN (`max`
+        skips NaN). For non-float input it is `max`."""
+        return self._unary(NAN_MAX)
+
+    def nan_min(self) -> Self:
+        """Smallest non-null value, or NaN if any value is NaN; see
+        `nan_max`."""
+        return self._unary(NAN_MIN)
+
+    def entropy(
+        self, base: Float64 = 2.718281828459045, normalize: Bool = True
+    ) -> Self:
+        """Entropy `-sum(p * log(p)) / log(base)` of the non-null values
+        read as a distribution, as Float64 (Float32 stays Float32).
+
+        With `normalize` the values are first divided by their sum. Zero
+        values add nothing (the limit of p log p), so a group whose values
+        sum to zero, or that has none, gives 0.0; a negative value gives
+        NaN. A mergeable reduction: a group keeps the sum of its values and
+        of `x * log(x)`."""
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                ENTROPY,
+                len(nodes) - 1,
+                integer=Int64(normalize),
+                floating=base,
+            )
+        )
+        return Self(nodes^, self._name)
 
     def and_(self, other: Self) -> Self:
         return self._binary(other, AND)
