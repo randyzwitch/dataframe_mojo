@@ -63,7 +63,9 @@ def plan_predicates(
         if i > 1:
             code.append(-1)
     var offered = plan_composition(
-        LazyFrame(_context=region._plan.with_input(frame)).select_exprs(root.exprs),
+        LazyFrame(_context=region._plan.with_input(frame)).select_exprs(
+            root.exprs
+        ),
         include_native=True,
         validity_count_keys=validity_count_keys,
     )

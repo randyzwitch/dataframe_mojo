@@ -128,7 +128,9 @@ def retained_key(plan: LazyFrame) raises -> String:
             var names = source.columns()
             if not names:
                 return String()
-            var projection = LazyFrame(_context=ctx.with_input(source)).select(names)
+            var projection = LazyFrame(_context=ctx.with_input(source)).select(
+                names
+            )
             var layout = shape_keys(projection, "retained_source")
             key += _field(layout[0]) + _field(layout[1])
             for column in source._columns:
