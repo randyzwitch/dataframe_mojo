@@ -408,6 +408,15 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
             .abs()
             .entropy(t.nodes[t.kid(i, 2)].fval, t.flag(t.kid(i, 3)))
         )
+    if op == "approx_quantile_within":
+        # See fuzz.py: the sketch's answer between the exact quantiles at
+        # q -/+ 0.05.
+        var q = t.nodes[t.kid(i, 2)].fval
+        var a = ea(t, i, 1)
+        var approx = a.approx_quantile(q)
+        return (approx >= a.quantile(max(q - 0.05, 0.0), "lower")) & (
+            approx <= a.quantile(min(q + 0.05, 1.0), "higher")
+        )
     if op == "hash_distinct":
         return ea(t, i, 1).hash(t.int(t.kid(i, 2))).n_unique()
     if op == "is_close":
