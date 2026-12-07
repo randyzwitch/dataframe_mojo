@@ -198,28 +198,6 @@ The engine does not spill to disk. Streaming limits batches in flight, but
 join build sides, groups, distinct sets, materializing operators and collected
 output can grow with the input.
 
-To enforce a hard ceiling on a Linux query process, compile first and run:
-
-```sh
-python3 scripts/run_with_memory_limit.py --bytes 4294967296 -- ./build/query
-```
-
-The launcher requires Linux cgroup v2 and a running systemd user manager. It
-creates a temporary scope with `MemoryMax`, disables swap, and verifies the
-kernel settings before starting the query. The ceiling covers charged host
-memory for the query and its children, including native allocations, worker
-threads and file-cache pages charged to the scope. It permits untouched virtual
-reservations used by the Mojo allocator. Device memory is outside this limit,
-so run CPU queries when using it. Unsupported platforms or unavailable resource
-controls reject the request before executing the query.
-
-When the kernel cannot reclaim enough memory, it terminates the query scope.
-This is a process failure, not a catchable dataframe exception; there is no
-spill or successful partial result. Shared pages can be charged to another
-cgroup, and kernel accounting can temporarily exceed `memory.max`; the setting
-is not a byte-exact process RSS measurement. See the
-[Linux cgroup memory contract](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html#memory).
-
 Use an isolated query process when exhaustion must leave an application alive.
 Fatal allocation failure can bypass cleanup and leave a sink's temporary file;
 successful atomic publication is still required to replace its destination.
