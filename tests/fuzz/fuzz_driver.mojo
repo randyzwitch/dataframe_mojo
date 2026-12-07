@@ -981,6 +981,10 @@ def series_route(t: Tree, alias: Int, df: DataFrame) raises -> Series:
         out = s.is_null()
     elif op == "is_nan":
         out = s.is_nan()
+    elif op == "is_not_nan":
+        out = s.is_not_nan()
+    elif op == "sign":
+        out = s.sign()
     elif op == "cum_sum":
         out = s.cum_sum(reverse=t.flag(t.kid(body, 2)))
     elif op == "shift":

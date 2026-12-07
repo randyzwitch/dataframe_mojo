@@ -4,7 +4,8 @@
 One table (LAYERS) lists, per package, which modules may not import which
 others and whether the package may contain import cycles. A few rules do not
 fit a table and are small functions below: the storage `.facts` rule, the
-regex directory rule, the dtype literal rule, the evidence file rule, and two
+regex directory rule, the dtype literal rule, the evidence file rule, the
+docs layout rule, and two
 source-text rules for the lazy query package. The accelerator test allow-list
 stays in scripts/check_accelerator_boundary.sh.
 
@@ -458,6 +459,30 @@ def evidence_files():
     ]
 
 
+def docs_layout():
+    """docs/ holds the generated api.md and developer notes under docs/dev/.
+
+    Working notes and measurements belong in the PR or issue, so note-style
+    file names are refused anywhere under docs/.
+    """
+    listed = subprocess.run(
+        ["git", "ls-files", "--", "docs"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout.split()
+    failures = [
+        f"{path}: docs/ may hold only api.md and docs/dev/; move it into docs/dev/"
+        for path in listed
+        if path != "docs/api.md" and not path.startswith("docs/dev/")
+    ]
+    note = re.compile(r"-(chunks|cutoffs|calibration|probe)\.md$")
+    failures += [
+        f"{path}: note-style file name; put working notes in the PR or issue"
+        for path in listed
+        if note.search(path)
+    ]
+    return failures
+
+
 RULES = {name: (lambda n=name, s=spec: layer_failures(n, s))
          for name, spec in LAYERS.items()}
 RULES.update({
@@ -467,6 +492,7 @@ RULES.update({
     "aggregation-frame-members": aggregation_frame_members,
     "dtype-literals": dtype_literals,
     "evidence-files": evidence_files,
+    "docs-layout": docs_layout,
 })
 
 

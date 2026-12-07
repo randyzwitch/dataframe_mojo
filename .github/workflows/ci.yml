@@ -39,7 +39,7 @@ jobs:
         run: bash scripts/check_benchmark_separation.sh "$BASE_REF" "$HEAD_REF"
       - name: Check benchmark report provenance and coverage
         run: |
-          for t in tests/tooling/test_*.py; do
+          for t in tests/tooling/test_*.py benchmarks/tools/tests/test_*.py; do
             pixi run -e oracle python3 "$t"
           done
       - name: Check Mojo test runner
@@ -246,7 +246,7 @@ jobs:
         env:
           SUITES: ${{ matrix.suites }}
         run: >-
-          pixi run -e oracle python3 tests/tooling/check_suite_translation_answers.py
+          pixi run -e oracle python3 benchmarks/tools/tests/check_suite_translation_answers.py
           --suites "$SUITES"
       - name: Upload query answers
         if: always()

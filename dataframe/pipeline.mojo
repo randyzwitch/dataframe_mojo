@@ -1,4 +1,4 @@
-"""Thread-owned pipelines over data chunks (docs/design/executor-design.md,
+"""Thread-owned pipelines over data chunks (docs/dev/design/executor-design.md,
 #538).
 
 A pipeline is a source, a list of row-local steps, and a sink. Each worker

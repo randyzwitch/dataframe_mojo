@@ -5,7 +5,7 @@ the repository root is the Metal provider (`installed()` is False where Metal
 cannot run). A build puts another `dataframe_provider` first on the path to
 replace it: `-I providers/cpu -I .` compiles no GPU code. The four whole-plan
 functions, the three hand-off functions and the six device functions are the
-whole contract; see docs/design/accelerator-contract.md.
+whole contract; see docs/dev/design/accelerator-contract.md.
 """
 from dataframe_provider import (
     installed,

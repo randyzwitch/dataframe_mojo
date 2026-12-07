@@ -4057,7 +4057,7 @@ def last() -> Expr:
 
 def lit(value: Int64) -> Expr:
     """A typed scalar literal; it keeps its type, and mixed numeric operands
-    promote as described in docs/expressions.md."""
+    promote as described in docs/dev/expressions.md."""
     return Expr([_node(LIT_INT, integer=value)], "literal")
 
 
@@ -4736,7 +4736,7 @@ struct StrNamespace(Copyable):
 
     `contains`, `count_matches`, `extract`, `extract_all`, `replace`,
     `replace_all` and `split(literal=False)` take regular expressions in
-    the supported syntax documented in docs/expressions.md. A pattern that is plain text
+    the supported syntax documented in docs/dev/expressions.md. A pattern that is plain text
     is searched as a substring."""
 
     var _expr: Expr
