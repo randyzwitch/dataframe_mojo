@@ -561,6 +561,16 @@ their own width, so `~` of UInt8 `1` is 254.
 | `bitwise_leading_ones()`, `bitwise_trailing_ones()` | UInt32 | the width for all bits set |
 | `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | input type | reductions over the valid values of an integer or Bool input; null when there are none (see the reduction table) |
 
+### Hashes and tolerant comparison
+
+| Operation | Result | Notes |
+|---|---|---|
+| `hash(seed=0)` | UInt64 | never null; equal values hash equal (every NaN alike, -0.0 as 0.0), strings by their bytes, lists and structs by their whole value, so `struct([...]).hash()` hashes several columns together; a null hashes to a value of its own; stable within one release only |
+| `is_close(other, abs_tol=0.0, rel_tol=1e-09, nans_equal=False)` | Bool | `\|a - b\| <= max(rel_tol * max(\|a\|, \|b\|), abs_tol)` read as Float64; equal infinities are close; NaN is close only to NaN with `nans_equal`; null where either side is null; `abs_tol < 0` or `rel_tol` outside [0, 1) raises |
+
+`hash() % 100 < 10` keeps about a tenth of the rows, the same ones on every
+run, and `hash() % k` buckets rows by value.
+
 `null(dtype)` is a typed null literal; `dtype` is a `DataType` or its name.
 `is_null()`/`is_not_null()` accept any dtype and never return null. `is_nan`,
 `is_not_nan`, `is_finite`, and `is_infinite` require Float64 and propagate
@@ -987,6 +997,8 @@ columns outside grouping.
 | `median()`, `quantile(q, interpolation)` | numeric | Float64 (Float32 and Float16 keep their type) | null | no: keeps every valid value |
 | `any()`, `all()` | Bool | Bool | false / true | yes |
 | `bitwise_and()`, `bitwise_or()`, `bitwise_xor()` | integer (up to 64 bits) or Bool | same | null | yes (one word of bits) |
+| `nan_max()`, `nan_min()` | numeric | same | null | yes (extreme + NaN flag) |
+| `entropy(base=e, normalize=True)` | numeric | Float64 (Float32 stays Float32) | 0.0 | yes (sum and sum of `x log x`) |
 | `arg_min()`, `arg_max()` | any | UInt32 | null | needs partition order |
 | `mode()` | any | list of the input type | empty | yes (value counts) |
 | `value_counts(sort=False, name="count", normalize=False)` | any | list of struct {input, UInt32 or Float64} | empty | yes (value counts) |
@@ -995,8 +1007,16 @@ columns outside grouping.
 
 `min` and `max` order strings byte-lexicographically and `false < true`. Float
 `min` and `max` skip NaN: the result is NaN only when every valid
-value is NaN (#816). `sort`, `rank` and `top_k` still put NaN above
+value is NaN (#816). `nan_max` and `nan_min` are NaN when any valid
+value is NaN, as NumPy's `max` is; for integers they are `max` and `min`.
+`sort`, `rank` and `top_k` still put NaN above
 every number. Ties keep the first value.
+`entropy` is `-sum(p * log(p)) / log(base)` over the valid values, divided
+by their sum first when `normalize` is set. A zero value adds nothing (the
+limit of `p log p`; Polars gives NaN there), a negative value makes the
+result NaN, and a group with no values or a zero sum gives 0.0. Unnormalized,
+a single value `x` gives `-x log(x) / log(base)` (Polars returns 0.0 for any
+one-row input).
 `mean` of Int64 input divides the exact 128-bit total, so it cannot overflow.
 A Bool sums as zeros and ones: `sum` and `cum_sum` count the true
 values as UInt32 (`count`, `len` and `null_count` return Int64), and `mean` is the share of true values among the valid ones.
