@@ -2494,6 +2494,16 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def __and__(self, other: Self) -> Self`
 - `def __or__(self, other: Self) -> Self`
 - `def __xor__(self, other: Self) -> Self`
+- `def __radd__(self, other: Float64) -> Self`
+- `def __radd__(self, other: Int) -> Self`
+- `def __rsub__(self, other: Float64) -> Self`
+- `def __rsub__(self, other: Int) -> Self`
+- `def __rmul__(self, other: Float64) -> Self`
+- `def __rmul__(self, other: Int) -> Self`
+- `def __rtruediv__(self, other: Float64) -> Self`
+- `def __rtruediv__(self, other: Int) -> Self`
+- `def __rfloordiv__(self, other: Float64) -> Self`
+- `def __rfloordiv__(self, other: Int) -> Self`
 - `def is_chunked(self) -> Bool`
 - `def is_constant(self) -> Bool`
   Whether every row holds one value, or every row is null, kept as that one value rather than written to every row (a scalar spread over a frame's rows). Its values are written out the first time a reader needs them in memory, once; operations that only need the value (slices, gathers, filters, arithmetic with it, concatenation with the same value) keep it a constant.
@@ -2533,8 +2543,10 @@ A named column of one supported dtype, plus expression-backed methods.
   Structural equality: NaN equals NaN, -0.0 equals 0.0, and a categorical value is its label (two codes for one label are equal).
 - `def eq(self, other: Expr) -> Self`
 - `def eq(self, other: Self) -> Self`
+- `def eq(self, other: String) -> Self`
 - `def ne(self, other: Expr) -> Self`
 - `def ne(self, other: Self) -> Self`
+- `def ne(self, other: String) -> Self`
 - `def apply(self, expr: Expr) -> Self`
   Evaluate any expression written against this series' name.
 - `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
@@ -2542,6 +2554,7 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def is_null(self) -> Self`
 - `def is_not_null(self) -> Self`
 - `def fill_null(self, value: Expr) -> Self`
+- `def fill_null(self, value: String) -> Self`
 - `def abs(self) -> Self`
 - `def round(self, decimals: Int = Int(0)) -> Self`
 - `def sum(self) -> AnyValue`
@@ -2730,6 +2743,134 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.diff`.
 - `def mode(self) -> Self`
   See `Expr.mode`.
+- `def has_nulls(self) -> Bool`
+  Whether any value is null.
+- `def approx_n_unique(self) -> Int`
+  Distinct values, estimated; see `Expr.approx_n_unique`.
+- `def product(self) -> AnyValue`
+  The product of the values.
+- `def arr(self) -> SeriesArr`
+  Fixed-size array operations: `series.arr().sum()`.
+- `def bin(self) -> SeriesBin`
+  Binary operations: `series.bin().size()`.
+- `def pow(self, exponent: Expr) -> Self`
+  See `Expr.pow`.
+- `def eq_missing(self, other: Expr) -> Self`
+  See `Expr.eq_missing`.
+- `def eq_missing(self, other: String) -> Self`
+  See `Expr.eq_missing`.
+- `def ne_missing(self, other: Expr) -> Self`
+  See `Expr.ne_missing`.
+- `def ne_missing(self, other: String) -> Self`
+  See `Expr.ne_missing`.
+- `def log10(self) -> Self`
+  See `Expr.log10`.
+- `def log1p(self) -> Self`
+  See `Expr.log1p`.
+- `def sign(self) -> Self`
+  See `Expr.sign`.
+- `def cbrt(self) -> Self`
+  See `Expr.cbrt`.
+- `def truncate(self) -> Self`
+  See `Expr.truncate`.
+- `def tan(self) -> Self`
+  See `Expr.tan`.
+- `def cot(self) -> Self`
+  See `Expr.cot`.
+- `def arcsin(self) -> Self`
+  See `Expr.arcsin`.
+- `def arccos(self) -> Self`
+  See `Expr.arccos`.
+- `def arctan(self) -> Self`
+  See `Expr.arctan`.
+- `def sinh(self) -> Self`
+  See `Expr.sinh`.
+- `def cosh(self) -> Self`
+  See `Expr.cosh`.
+- `def tanh(self) -> Self`
+  See `Expr.tanh`.
+- `def arcsinh(self) -> Self`
+  See `Expr.arcsinh`.
+- `def arccosh(self) -> Self`
+  See `Expr.arccosh`.
+- `def arctanh(self) -> Self`
+  See `Expr.arctanh`.
+- `def degrees(self) -> Self`
+  See `Expr.degrees`.
+- `def radians(self) -> Self`
+  See `Expr.radians`.
+- `def clip_min(self, lower: Expr) -> Self`
+  See `Expr.clip_min`.
+- `def clip_max(self, upper: Expr) -> Self`
+  See `Expr.clip_max`.
+- `def is_not_nan(self) -> Self`
+  See `Expr.is_not_nan`.
+- `def is_infinite(self) -> Self`
+  See `Expr.is_infinite`.
+- `def replace(self, mapping: Dict[Int, Int]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, mapping: Dict[String, String]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: Expr, new: Expr) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[Expr], new: Expr) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[Expr], new: List[Expr]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[String], new: List[String]) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: List[String], new: String) -> Self`
+  See `Expr.replace`.
+- `def replace(self, old: String, new: String) -> Self`
+  See `Expr.replace`.
+- `def gather(self, indices: Expr) -> Self`
+  See `Expr.gather`.
+- `def gather(self, indices: List[Int]) -> Self`
+  See `Expr.gather`.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Self`
+  See `Expr.explode`.
+- `def unique_counts(self) -> Self`
+  See `Expr.unique_counts`.
+- `def top_k(self, k: Int = Int(5)) -> Self`
+  See `Expr.top_k`.
+- `def bottom_k(self, k: Int = Int(5)) -> Self`
+  See `Expr.bottom_k`.
+- `def drop_nans(self) -> Self`
+  See `Expr.drop_nans`.
+- `def pct_change(self, n: Int = Int(1)) -> Self`
+  See `Expr.pct_change`.
+- `def rolling_min(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_min`.
+- `def rolling_max(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_max`.
+- `def rolling_median(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_median`.
+- `def rolling_quantile(self, quantile: Float64, interpolation: String = "nearest", window_size: Int = Int(2), min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
+  See `Expr.rolling_quantile`.
+- `def rolling_skew(self, window_size: Int, *, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_skew`.
+- `def rolling_kurtosis(self, window_size: Int, *, fisher: Bool = True, bias: Bool = True, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_kurtosis`.
+- `def rolling_rank(self, window_size: Int, method: String = "average", *, seed: Optional[Int] = None, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_rank`.
+- `def ewm_var(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_var`.
+- `def ewm_std(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, adjust: Bool = True, bias: Bool = False, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_std`.
+- `def ewm_sum(self, *, com: Float64 = FloatLiteral[_].nan, span: Float64 = FloatLiteral[_].nan, half_life: Float64 = FloatLiteral[_].nan, alpha: Float64 = FloatLiteral[_].nan, min_samples: Int = Int(1), ignore_nulls: Bool = False) -> Self`
+  See `Expr.ewm_sum`.
+- `def forward_fill(self, limit: Int = Int(-1)) -> Self`
+  See `Expr.forward_fill`.
+- `def backward_fill(self, limit: Int = Int(-1)) -> Self`
+  See `Expr.backward_fill`.
+- `def interpolate(self, method: String = "linear") -> Self`
+  See `Expr.interpolate`.
+- `def cut(self, breaks: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False) -> Self`
+  See `Expr.cut`.
+- `def qcut(self, quantiles: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False, allow_duplicates: Bool = False) -> Self`
+  See `Expr.qcut`.
+- `def implode(self) -> Self`
+  See `Expr.implode`.
 - `def to_list(self) -> List[AnyValue]`
 - `def int64(self) -> Column[Int64]`
   Return an owned typed copy, raising on a dtype mismatch.
@@ -2767,6 +2908,108 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def append(self, other: Self) -> Self`
   Return a new series with other's rows after this one's.
 - `def reverse(self) -> Self`
+
+## `SeriesArr`
+
+Fixed-size array operations: the `Expr.arr()` methods over this series.
+
+- `def to_list(self) -> Series`
+  See `Expr.arr().to_list`.
+- `def len(self) -> Series`
+  See `Expr.arr().len`.
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Series`
+  See `Expr.arr().get`.
+- `def first(self) -> Series`
+  See `Expr.arr().first`.
+- `def last(self) -> Series`
+  See `Expr.arr().last`.
+- `def contains(self, item: Expr) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Bool) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Float64) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Int) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: Int64) -> Series`
+  See `Expr.arr().contains`.
+- `def contains(self, value: String) -> Series`
+  See `Expr.arr().contains`.
+- `def count_matches(self, item: Expr) -> Series`
+  See `Expr.arr().count_matches`.
+- `def count_matches(self, value: String) -> Series`
+  See `Expr.arr().count_matches`.
+- `def join(self, separator: String, ignore_nulls: Bool = True) -> Series`
+  See `Expr.arr().join`.
+- `def dot(self, other: Expr) -> Series`
+  See `Expr.arr().dot`.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Series`
+  See `Expr.arr().sort`.
+- `def reverse(self) -> Series`
+  See `Expr.arr().reverse`.
+- `def shift(self, n: Int = Int(1)) -> Series`
+  See `Expr.arr().shift`.
+- `def sum(self) -> Series`
+  See `Expr.arr().sum`.
+- `def min(self) -> Series`
+  See `Expr.arr().min`.
+- `def max(self) -> Series`
+  See `Expr.arr().max`.
+- `def mean(self) -> Series`
+  See `Expr.arr().mean`.
+- `def median(self) -> Series`
+  See `Expr.arr().median`.
+- `def std(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.arr().std`.
+- `def var(self, ddof: Int = Int(1)) -> Series`
+  See `Expr.arr().var`.
+- `def any(self) -> Series`
+  See `Expr.arr().any`.
+- `def all(self) -> Series`
+  See `Expr.arr().all`.
+- `def arg_min(self) -> Series`
+  See `Expr.arr().arg_min`.
+- `def arg_max(self) -> Series`
+  See `Expr.arr().arg_max`.
+- `def unique(self, maintain_order: Bool = False) -> Series`
+  See `Expr.arr().unique`.
+- `def n_unique(self) -> Series`
+  See `Expr.arr().n_unique`.
+- `def to_struct(self, fields: List[String]) -> Series`
+  See `Expr.arr().to_struct`.
+- `def explode(self, *, empty_as_null: Bool = False, keep_nulls: Bool = True) -> Series`
+  See `Expr.arr().explode`.
+
+## `SeriesBin`
+
+Binary operations: the `Expr.bin()` methods over this series.
+
+- `def contains(self, literal: List[UInt8]) -> Series`
+  See `Expr.bin().contains`.
+- `def contains(self, literal: String) -> Series`
+  See `Expr.bin().contains`.
+- `def starts_with(self, prefix: List[UInt8]) -> Series`
+  See `Expr.bin().starts_with`.
+- `def starts_with(self, prefix: String) -> Series`
+  See `Expr.bin().starts_with`.
+- `def ends_with(self, suffix: List[UInt8]) -> Series`
+  See `Expr.bin().ends_with`.
+- `def ends_with(self, suffix: String) -> Series`
+  See `Expr.bin().ends_with`.
+- `def size(self, unit: String = "b") -> Series`
+  See `Expr.bin().size`.
+- `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
+  See `Expr.bin().slice`.
+- `def head(self, n: Int = Int(5)) -> Series`
+  See `Expr.bin().head`.
+- `def tail(self, n: Int = Int(5)) -> Series`
+  See `Expr.bin().tail`.
+- `def get(self, index: Int, *, null_on_oob: Bool = False) -> Series`
+  See `Expr.bin().get`.
+- `def encode(self, encoding: String) -> Series`
+  See `Expr.bin().encode`.
+- `def decode(self, encoding: String, strict: Bool = True) -> Series`
+  See `Expr.bin().decode`.
 
 ## `SeriesCat`
 

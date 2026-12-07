@@ -1696,7 +1696,7 @@ class PlanGen:
             else:
                 ops = [("is_null", x)]
                 if is_float(spec):
-                    ops += [(o, x) for o in ("sqrt", "floor", "ceil", "abs", "is_nan")]
+                    ops += [(o, x) for o in ("sqrt", "floor", "ceil", "abs", "is_nan", "is_not_nan", "sign")]
                 if ordered:
                     ops += [("cum_sum", x, r.random() < 0.3),
                             ("shift", x, r.choice([1, -1, 2])),
