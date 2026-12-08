@@ -4,6 +4,7 @@ Build with -I . -I benchmarks; no GPU context or accelerator is needed.
 """
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true
+from dataframe.parallel import Crew
 from dataframe import Column, DataFrame, Series, col, lit
 from metal_suite_diagnostics import (
     align,
@@ -83,7 +84,7 @@ def special_source(altered: Bool) raises -> DataFrame:
     return DataFrame(columns^)
 
 
-def main() raises:
+def _run_probe() raises:
     var left = source()
     var right = changed()
     var keys: List[String] = ["k"]
@@ -160,4 +161,14 @@ def main() raises:
     # NaN payload changes and signed zero follow DataFrame.equals semantics.
     emit_comparison(left, right, "cpu_metal", keys, List[String]())
     emit_comparison(left, left, "cpu_repeat", keys, List[String]())
+
+
+def main() raises:
+    # Parked dataframe workers must exit before Mojo unloads JIT code.
+    try:
+        _run_probe()
+    except error:
+        Crew.shutdown()
+        raise error^
+    Crew.shutdown()
     print("PASS null/negative key alignment and per-column one-ULP diagnostics")
