@@ -60,8 +60,7 @@ def record(root, selected, suites):
             "suite_answers.py",
             "suite_schema.py",
             "suite_numerical_policy.json",
-            "metal_numerical_compare.py",
-            "metal_numerical_audit.py",
+            "numeric_compare.py",
         )
     ]
     hashes = {

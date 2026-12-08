@@ -7,7 +7,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
     "metal_materialization_adapter",
-    ROOT / "benchmarks/tools/metal_materialization_adapter.py",
+    ROOT / "benchmarks/tools/apple/metal_materialization_adapter.py",
 )
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)

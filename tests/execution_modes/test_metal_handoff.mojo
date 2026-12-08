@@ -1635,7 +1635,7 @@ def test_metal_pipeline_adjudicates_changed_float_values_on_cpu() raises:
 
 
 def test_metal_calibration_corpus_checks_shared_arithmetic_mean_and_both_null_masks() raises:
-    from benchmarks.bench_metal_calibration import (
+    from benchmarks.metal.bench_metal_calibration import (
         _table,
         _chunks,
         _reference,
