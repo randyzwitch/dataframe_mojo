@@ -372,6 +372,108 @@ struct DataFrame(Copyable, Sized, Writable):
         """Start a lazy query over this frame; see LazyFrame."""
         return LazyFrame(self)
 
+    def collect_schema(self) -> List[String]:
+        """Names and dtypes as "name: dtype", as LazyFrame.collect_schema
+        gives them."""
+        var out = List[String](capacity=self.width())
+        for column in self._columns:
+            out.append(column.name() + ": " + column.dtype().name())
+        return out^
+
+    def clone(self) -> Self:
+        """A copy of this frame; columns share their immutable buffers."""
+        return self.copy()
+
+    def pipe[
+        R: Copyable & Deinitable
+    ](self, function: def(Self) raises thin -> R) raises -> R:
+        """Call `function` on this frame and return its result."""
+        return function(self.copy())
+
+    def write_csv(
+        self,
+        *,
+        has_header: Bool = True,
+        separator: String = ",",
+        quote_style: String = "necessary",
+        null_value: String = "",
+        line_terminator: String = "\n",
+    ) raises -> String:
+        """The frame as CSV text, as write_csv(file) would write it."""
+        from .io.csv import to_csv_string
+
+        return to_csv_string(
+            self,
+            has_header=has_header,
+            separator=separator,
+            quote_style=quote_style,
+            null_value=null_value,
+            line_terminator=line_terminator,
+        )
+
+    def write_csv(
+        self,
+        file: String,
+        *,
+        has_header: Bool = True,
+        separator: String = ",",
+        quote_style: String = "necessary",
+        null_value: String = "",
+        line_terminator: String = "\n",
+        buffer_size: Int = 65536,
+    ) raises:
+        """Write a UTF-8 CSV file; see the write_csv function."""
+        from .io.csv import write_csv
+
+        write_csv(
+            self,
+            file,
+            has_header=has_header,
+            separator=separator,
+            quote_style=quote_style,
+            null_value=null_value,
+            line_terminator=line_terminator,
+            buffer_size=buffer_size,
+        )
+
+    def write_parquet(
+        self,
+        file: String,
+        *,
+        compression: String = "zstd",
+        row_group_size: Int = 1_000_000,
+        partition_by: List[String] = List[String](),
+    ) raises:
+        """Write a local Parquet file; see the write_parquet function."""
+        from .io.parquet import write_parquet
+
+        write_parquet(
+            self,
+            file,
+            compression=compression,
+            row_group_size=row_group_size,
+            partition_by=partition_by,
+        )
+
+    @staticmethod
+    def from_dict(
+        data: Dict[String, Series], schema: Optional[List[Field]] = None
+    ) raises -> Self:
+        """See the from_dict function."""
+        from .constructors import from_dict
+
+        return from_dict(data, schema)
+
+    @staticmethod
+    def from_dicts(
+        data: List[Dict[String, AnyValue]],
+        schema: Optional[List[Field]] = None,
+    ) raises -> Self:
+        """See the from_dicts function."""
+        from .constructors import from_dicts
+
+        return from_dicts(data, schema)
+
     def get_column(self, name: String) raises -> Series:
         return self.column(name)
 

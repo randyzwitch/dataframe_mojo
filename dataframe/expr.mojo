@@ -2339,6 +2339,12 @@ struct Expr(Copyable):
         """
         return self._unary(DROP_NANS)
 
+    def pipe[
+        R: Copyable & Deinitable
+    ](self, function: def(Self) raises thin -> R) raises -> R:
+        """Call `function` on this expression and return its result."""
+        return function(self.copy())
+
     def has_nulls(self) -> Self:
         """Whether any value is null, as one Bool; false for empty input."""
         return self.null_count() > 0
@@ -3674,6 +3680,11 @@ struct Expr(Copyable):
             FIRST
         )
 
+    def any_value(self, *, ignore_nulls: Bool = False) -> Self:
+        """Any one value: here the first, or with ignore_nulls the first
+        non-null; null for an empty selection."""
+        return self.first(ignore_nulls=ignore_nulls)
+
     def last(self, *, ignore_nulls: Bool = False) -> Self:
         """Last value, optionally skipping nulls; null for an empty selection."""
         return self.drop_nulls()._unary(LAST) if ignore_nulls else self._unary(
@@ -4703,6 +4714,15 @@ struct CatNamespace(Copyable):
         nodes.append(_node(CAT_PHYSICAL, len(nodes) - 1))
         return Expr(nodes^, self._expr._name)
 
+    def get_categories(self) -> Expr:
+        """The distinct non-null labels present, as String, in order of first
+        appearance (not every declared enum category)."""
+        return (
+            self._expr.unique(maintain_order=True)
+            .drop_nulls()
+            .cast(DataType.STRING)
+        )
+
     def _labels(self) -> Expr:
         """The labels as String, for categoricals computed by an expression
         as well as columns."""
@@ -5536,6 +5556,40 @@ def list_distance(left: Expr, right: Expr) -> Expr:
     return _vector_fold(left, right, VECTOR_DISTANCE, False)
 
 
+def format(f_string: String, *args: Expr) raises -> Expr:
+    """`format` with the expressions as separate arguments."""
+    var exprs = List[Expr](capacity=len(args))
+    for arg in args:
+        exprs.append(arg.copy())
+    return format(f_string, exprs)
+
+
+def format(f_string: String, args: List[Expr]) raises -> Expr:
+    """Text with each `{}` in f_string replaced by the next expression's
+    value as String; any null input makes the row null."""
+    var pieces = f_string.split("{}")
+    if len(pieces) - 1 != len(args):
+        raise Error(
+            "format has "
+            + String(len(pieces) - 1)
+            + " placeholders but "
+            + String(len(args))
+            + " expressions"
+        )
+    var exprs = List[Expr]()
+    for i in range(len(pieces)):
+        if i > 0:
+            exprs.append(args[i - 1].cast(DataType.STRING))
+        if pieces[i].byte_length() > 0:
+            exprs.append(lit(String(pieces[i])))
+    if len(exprs) == 0:
+        return lit(String(""))
+    if len(args) == 0:
+        return concat_str(exprs)
+    # Named after the first expression, not a leading literal.
+    return concat_str(exprs).alias(args[0]._name)
+
+
 def concat_list(exprs: List[Expr]) raises -> Expr:
     """One list per row: the elements of every expression's list, in order.
     A non-list expression adds its value as one element, and any null list
@@ -5996,9 +6050,19 @@ struct DtNamespace(Copyable):
     def total_milliseconds(self) -> Expr:
         return self.total("milliseconds")
 
+    def total_microseconds(self) -> Expr:
+        return self.total("microseconds")
+
+    def total_nanoseconds(self) -> Expr:
+        return self.total("nanoseconds")
+
     def strftime(self, format: String) -> Expr:
         """Format as text; see dataframe/time/temporal.mojo for directives."""
         return self._op(DT_STRFTIME, format)
+
+    def to_string(self, format: String) -> Expr:
+        """Format as text; same as strftime."""
+        return self.strftime(format)
 
     def replace_time_zone(
         self,
