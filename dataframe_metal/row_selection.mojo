@@ -1,8 +1,8 @@
 """Stable row-ticket compaction and final materialization of selected rows."""
 from max.gpu.host import DeviceBuffer, DeviceContext
 from dataframe import DataFrame, Series
-from dataframe.kernels.gather import take_sorted_chunked
-from dataframe.parallel import configured_workers
+from dataframe.kernels.gather import take_parallel, take_sorted_chunked
+from dataframe.parallel import configured_workers, worker_count
 from .accelerator.gpu.query_scope import Scope, checked_mul
 from .accelerator.gpu.row_selection import (
     TICKET_BLOCK,
@@ -38,6 +38,12 @@ def gather_row_tickets(
         indices.append(row)
         previous = row
     if not ordered:
+        var workers = worker_count(len(indices))
+        # Dense results can amortize rechunking across their output rows.
+        # Sparse tickets still select from the original chunk owners.
+        if workers > 1 and len(indices) >= frame.height():
+            var columns = take_parallel(frame._columns, indices^, workers)
+            return DataFrame(columns^, height=len(tickets))
         var ranked = List[Series](capacity=frame.width())
         for column in frame._columns:
             if column.is_chunked() and not column.is_constant():
