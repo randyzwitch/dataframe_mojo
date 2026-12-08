@@ -1,7 +1,7 @@
 """Measure Metal startup phases in a fresh process, including real GPU work.
 
 Build on Apple silicon against the same packages as the application:
-    mojo build -j 1 -O3 -I dist benchmarks/bench_metal_startup.mojo -o build/metal-startup
+    mojo build -j 1 -O3 -I dist benchmarks/metal/bench_metal_startup.mojo -o build/metal-startup
     build/metal-startup shared
 
 Modes are shared (the query service), private (a fresh context per sample),

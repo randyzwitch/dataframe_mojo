@@ -33,7 +33,7 @@ def pipeline(**changes):
 
 
 def evidence(audit, count=2):
-    return audit.summarize(
+    return audit.summarize_execution(
         [
             dict(status="gpu_observed", pipelines=[pipeline(query_id=index)])
             for index in range(count)

@@ -1,7 +1,7 @@
 """Fit the hand-off placement calibration from a `bench_handoff` sweep.
 
     build/bench_handoff 5 > sweep.tsv
-    python3 benchmarks/tools/fit_handoff.py sweep.tsv > handoff.json
+    python3 benchmarks/tools/apple/fit_handoff.py sweep.tsv > handoff.json
     DATAFRAME_HANDOFF_CALIBRATION=handoff.json ...
 
 For each operator key (`filter_sum:<dtype>:<case>`) and engine, fit

@@ -46,11 +46,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_html  # noqa: E402
 import bench_policy  # noqa: E402
 import datagen  # noqa: E402
-from bench_host import compiler_processes  # noqa: E402
 import suite_answers  # noqa: E402
 import suite_schema  # noqa: E402
 
 ENGINES = ("mojo", "polars", "duckdb")
+
+
+def compiler_processes():
+    """Running compilers; the drivers wait for them before timing a worker."""
+    output = subprocess.check_output(["ps", "-eo", "pid,comm,args"], text=True)
+    found = []
+    for line in output.splitlines()[1:]:
+        fields = line.split(None, 2)
+        if len(fields) < 3:
+            continue
+        name = Path(fields[1]).name
+        # `mojo run`, `test` and `package` compile too, and every one of
+        # them competes with a timed run for the same cores.
+        if name in {"clang", "clang++", "cc1", "cc1plus", "rustc"} or (
+            name == "mojo"
+            and any(
+                f" {verb} " in fields[2]
+                for verb in ("build", "run", "test", "package", "precompile")
+            )
+        ):
+            found.append((fields[0], name))
+    return found
 
 # Keep tuning and validation separate. PDS-H was held out until 2026-10-05,
 # when it became a development suite and TPC-DS took its place: nothing in
@@ -818,8 +839,7 @@ def _cache_key(engine, paths, args):
         Path(suite_answers.__file__),
         Path(suite_schema.__file__),
         Path(__file__).with_name("suite_numerical_policy.json"),
-        Path(__file__).with_name("metal_numerical_compare.py"),
-        Path(__file__).with_name("metal_numerical_audit.py"),
+        Path(__file__).with_name("numeric_compare.py"),
     ]:
         implementation_hash.update(source.read_bytes())
     implementation = implementation_hash.hexdigest()
