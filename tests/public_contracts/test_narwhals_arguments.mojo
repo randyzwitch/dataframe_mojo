@@ -228,7 +228,7 @@ def test_map_batches_finds_its_result_type() raises:
     )
     assert_frame(frame.select_exprs(exprs), expected)
     var plan = frame.lazy().select_exprs(exprs)
-    assert_true(plan.schema()[1].dtype == DataType.STRING)
+    assert_true(plan.schema().dtypes()[1] == DataType.STRING)
     assert_frame(plan.collect(), expected)
     # A function that fails on the sample values needs return_dtype.
     var other = DataFrame([_ints("x", [2, 3])])

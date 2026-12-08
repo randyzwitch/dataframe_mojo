@@ -21,6 +21,7 @@ from ..dtype import DataType, NUMERIC_DTYPES
 from ..categorical import decode
 from ..frame import DataFrame, concat, _concat_exact
 from ..series import Series
+from ..schema import Schema
 from dataframe.time.temporal import format_in, zone_of
 from dataframe.time.timezone import TimeZone
 from ..decimal import format_decimal
@@ -44,7 +45,7 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -85,7 +86,7 @@ def read_csv(
             encoding=encoding,
             buffer_size=buffer_size,
             infer_schema_length=100,
-            schema_overrides=Dict[String, String](),
+            schema_overrides=Schema(),
             try_parse_dates=False,
         )
 
@@ -128,7 +129,7 @@ def read_csv(
 
 def read_csv(
     source: String,
-    schema: List[Tuple[String, DataType]],
+    schema: Schema,
     *,
     has_header: Bool = True,
     separator: String = ",",
@@ -144,13 +145,13 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
     union_by_name: Bool = False,
 ) raises -> DataFrame:
-    """Read CSV with ordered (name, dtype) pairs as a concise schema.
+    """Read CSV with a Schema of names and dtypes as a concise schema.
 
     Fields default to nullable=True and ISO temporal parsing, exactly as
     CsvField(name, dtype). Use CsvSchema for per-field configuration.
@@ -182,7 +183,7 @@ def read_csv(
             encoding=encoding,
             buffer_size=buffer_size,
             infer_schema_length=100,
-            schema_overrides=Dict[String, String](),
+            schema_overrides=Schema(),
             try_parse_dates=False,
         )
 
@@ -204,10 +205,7 @@ def read_csv(
             buffer_size=buffer_size,
             glob=True,
         )
-    var fields = List[CsvField](capacity=len(schema))
-    for field in schema:
-        fields.append(CsvField(field[0], field[1]))
-    var explicit = CsvSchema(fields^)
+    var explicit = _dataset_csv_schema(schema)
     return read_csv(
         source,
         explicit,
@@ -231,7 +229,7 @@ def read_csv(
     source: String,
     *,
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     has_header: Bool = True,
     separator: String = ",",
@@ -247,7 +245,7 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -313,7 +311,7 @@ def read_csv(
     var table = read_csv_inferred(
         source,
         infer_schema_length=infer_schema_length,
-        schema_overrides=schema_overrides,
+        schema_overrides=schema_overrides._dtype_names(),
         try_parse_dates=try_parse_dates,
         has_header=has_header,
         separator=separator,
@@ -377,7 +375,7 @@ def read_csv(
 
 def read_csv(
     source: CsvBuffer,
-    schema: List[Tuple[String, DataType]],
+    schema: Schema,
     *,
     has_header: Bool = True,
     separator: String = ",",
@@ -392,15 +390,12 @@ def read_csv(
     encoding: String = "utf8",
     buffer_size: Int = 65536,
 ) raises -> DataFrame:
-    """Read CSV with ordered (name, dtype) pairs as a concise schema.
+    """Read CSV with a Schema of names and dtypes as a concise schema.
 
     Fields default to nullable=True and ISO temporal parsing, exactly as
     CsvField(name, dtype). Use CsvSchema for per-field configuration.
     """
-    var fields = List[CsvField](capacity=len(schema))
-    for field in schema:
-        fields.append(CsvField(field[0], field[1]))
-    var explicit = CsvSchema(fields^)
+    var explicit = _dataset_csv_schema(schema)
     return read_csv(
         source,
         explicit,
@@ -423,7 +418,7 @@ def read_csv(
     source: CsvBuffer,
     *,
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     has_header: Bool = True,
     separator: String = ",",
@@ -447,7 +442,7 @@ def read_csv(
     var table = read_csv_buffer_inferred(
         source,
         infer_schema_length=infer_schema_length,
-        schema_overrides=schema_overrides,
+        schema_overrides=schema_overrides._dtype_names(),
         try_parse_dates=try_parse_dates,
         has_header=has_header,
         separator=separator,
@@ -689,7 +684,7 @@ def write_csv(
 
 
 def _reject_nested(frame: DataFrame) raises:
-    for field in frame.schema():
+    for field in frame.schema().items():
         if field.dtype._is_bytes():
             # CSV has no declared encoding for raw bytes.
             raise Error(
@@ -710,7 +705,7 @@ def read_csv(
     source: List[String],
     *,
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     has_header: Bool = True,
     separator: String = ",",
@@ -726,7 +721,7 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -799,7 +794,7 @@ def read_csv(
 
 def read_csv(
     source: List[String],
-    schema: List[Tuple[String, DataType]],
+    schema: Schema,
     *,
     has_header: Bool = True,
     separator: String = ",",
@@ -815,7 +810,7 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -853,7 +848,7 @@ def read_csv(
             encoding=encoding,
             buffer_size=buffer_size,
             infer_schema_length=100,
-            schema_overrides=Dict[String, String](),
+            schema_overrides=Schema(),
             try_parse_dates=False,
         )
 
@@ -902,7 +897,7 @@ def read_csv(
     buffer_size: Int = 65536,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -940,7 +935,7 @@ def read_csv(
             encoding=encoding,
             buffer_size=buffer_size,
             infer_schema_length=100,
-            schema_overrides=Dict[String, String](),
+            schema_overrides=Schema(),
             try_parse_dates=False,
         )
 
@@ -971,12 +966,10 @@ def read_csv(
     return _concat_exact(frames)._with_statistics()._with_storage_statistics()
 
 
-def _dataset_csv_schema(
-    fields: List[Tuple[String, DataType]]
-) raises -> CsvSchema:
+def _dataset_csv_schema(schema: Schema) raises -> CsvSchema:
     var output = List[CsvField]()
-    for field in fields:
-        output.append(CsvField(field[0], field[1]))
+    for field in schema.items():
+        output.append(CsvField(field.name, field.dtype))
     return CsvSchema(output^)
 
 
@@ -998,7 +991,7 @@ def _read_dataset_csv(
     encoding: String,
     buffer_size: Int,
     infer_schema_length: Int,
-    schema_overrides: Dict[String, String],
+    schema_overrides: Schema,
     try_parse_dates: Bool,
 ) raises -> DataFrame:
     from .dataset_scan import read_dataset
@@ -1016,7 +1009,7 @@ def _read_dataset_csv(
         truncate_ragged_lines,
         encoding,
         infer_schema_length,
-        schema_overrides.copy(),
+        schema_overrides._dtype_names(),
         try_parse_dates,
     )
     _ = scan.reader(n_rows)

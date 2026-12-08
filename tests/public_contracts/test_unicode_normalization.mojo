@@ -4,7 +4,15 @@ The standalone unicode_mojo suite owns the full Unicode 17 conformance corpus.
 """
 # contract-group: expr.unicode_normalization
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import DataFrame, Series, Column, StringColumn, DataType, col
+from dataframe import (
+    DataFrame,
+    Series,
+    Column,
+    StringColumn,
+    DataType,
+    col,
+    Schema,
+)
 from dataframe.text.unicode.normalization import normalize_series
 from tests.public_contracts.test_text_functions import _source
 
@@ -49,7 +57,7 @@ def test_normalization_forms_nulls_layouts_eager_lazy_and_schema() raises:
                         expected[row],
                     )
         var schema = frame.lazy().select(expression).collect_schema()
-        assert_equal(schema, [String("normalized: ") + DataType.STRING.name()])
+        assert_equal(schema, Schema({"normalized": DataType.STRING}))
         with assert_raises(contains="NFC"):
             _ = (
                 frame.lazy()

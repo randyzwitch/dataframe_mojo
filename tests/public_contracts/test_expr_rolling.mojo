@@ -188,7 +188,7 @@ def test_frame_operations() raises:
     )
     var empty = frame.clear().select(sum)
     assert_equal(empty.height(), 0)
-    assert_equal(empty.schema()[0].dtype.name(), "int64")
+    assert_equal(empty.schema().dtypes()[0].name(), "int64")
 
 
 def test_over_inside_a_window_stays_in_it() raises:

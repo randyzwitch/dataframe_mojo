@@ -154,6 +154,15 @@ struct SeriesStr(Copyable):
 
     def strptime(
         self,
+        dtype: DataType,
+        format: String = "",
+        strict: Bool = True,
+    ) raises -> Series:
+        """See `Expr.str().strptime`."""
+        return self.strptime(dtype.name(), format, strict)
+
+    def strptime(
+        self,
         dtype: String,
         format: String = "",
         strict: Bool = True,

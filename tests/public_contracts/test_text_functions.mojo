@@ -14,6 +14,7 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Schema,
     Series,
     StringColumn,
     Expr,
@@ -433,7 +434,7 @@ def test_split_struct_dtype_fields_and_null_rows() raises:
         ["field_0", "field_1", "field_2"],
         [DataType.STRING, DataType.STRING, DataType.STRING],
     )
-    assert_equal(schema, ["s: " + three.name()])
+    assert_equal(schema, Schema({"s": three}))
 
 
 def test_titlecase_unicode_rules() raises:

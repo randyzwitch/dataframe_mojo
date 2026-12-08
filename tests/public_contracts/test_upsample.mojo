@@ -3,7 +3,7 @@ lazy form."""
 # contract-group: table.sets_reshape
 # contract-group: expr.temporal
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import Column, DataFrame, DataType, Series, col
+from dataframe import Column, DataFrame, DataType, Series, col, Schema
 from dataframe.storage.string import StringColumn
 from tests.support.coverage_generators import chunk_layout
 
@@ -249,7 +249,10 @@ def test_upsample_lazy() raises:
         .upsample("t", every="1d", group_by="g")
         .with_columns([col("v").forward_fill()])
     )
-    assert_equal(plan.collect_schema(), ["t: date", "g: string", "v: int64"])
+    assert_equal(
+        plan.collect_schema(),
+        Schema({"t": "date", "g": "string", "v": "int64"}),
+    )
     assert_true("UPSAMPLE t every 1d by g" in plan.explain())
     var lazy = plan.collect()
     assert_equal(lazy.columns(), eager.columns())
