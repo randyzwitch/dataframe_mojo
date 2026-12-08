@@ -68,20 +68,27 @@ def locate_join_ranges(
             return
     var lo = 0
     var hi = Int(nbuild)
+    # Retain the nearest known-greater key while finding the first match.
+    var upper_fence = hi
+    var found = False
     while lo < hi:
         var mid = lo + (hi - lo) // 2
         var other = Int(sorted_build[unsafe_offset=mid])
-        if (
-            compare_codes(
-                build, probe, Int(nbuild), Int(nprobe), planes, other, row
-            )
-            < 0
-        ):
+        var order = compare_codes(
+            build, probe, Int(nbuild), Int(nprobe), planes, other, row
+        )
+        if order < 0:
             lo = mid + 1
         else:
             hi = mid
+            found = order == 0
+            if not found:
+                upper_fence = mid
+    if not found:
+        return
     var start = lo
-    hi = Int(nbuild)
+    lo += 1
+    hi = upper_fence
     while lo < hi:
         var mid = lo + (hi - lo) // 2
         var other = Int(sorted_build[unsafe_offset=mid])
@@ -94,9 +101,8 @@ def locate_join_ranges(
             lo = mid + 1
         else:
             hi = mid
-    if lo != start:
-        starts[unsafe_offset=row] = UInt32(start)
-        counts[unsafe_offset=row] = UInt32(lo - start)
+    starts[unsafe_offset=row] = UInt32(start)
+    counts[unsafe_offset=row] = UInt32(lo - start)
 
 
 def emit_join_pairs(
