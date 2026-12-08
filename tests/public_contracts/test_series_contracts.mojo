@@ -280,7 +280,7 @@ def test_series_sort_unique_and_value_counts_return_complete_typed_rows() raises
     var source = Series(
         "x", Column[Int64]([2, -1, 2, 4, 99], [True, True, True, True, False])
     )
-    var ascending = source.sort()
+    var ascending = source.sort(nulls_last=True)
     var descending = source.sort(descending=True, nulls_last=False)
     var distinct = source.unique(maintain_order=True)
     var expected: List[List[Int64]] = [

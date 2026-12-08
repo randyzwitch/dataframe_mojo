@@ -437,11 +437,17 @@ def test_float16_compare_sort_and_nan() raises:
         assert_true(out.column("fill_null").dtype() == DataType.FLOAT16)
         assert_equal(_f16(out, 2, "fill_null"), Float16(2))
         assert_true(out.item(0, "in").bool())
-        var up = frame.lazy().sort("x").collect() if lazy else frame.sort("x")
+        var up = (
+            frame.lazy()
+            .sort("x", nulls_last=True)
+            .collect() if lazy else frame.sort("x", nulls_last=True)
+        )
         var down = (
             frame.lazy()
-            .sort("x", descending=True)
-            .collect() if lazy else frame.sort("x", descending=True)
+            .sort("x", descending=True, nulls_last=True)
+            .collect() if lazy else frame.sort(
+                "x", descending=True, nulls_last=True
+            )
         )
         _assert_halves(
             up,

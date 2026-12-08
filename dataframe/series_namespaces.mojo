@@ -128,11 +128,11 @@ struct SeriesStr(Copyable):
             col(self._series.name()).str().slice(offset, length)
         )
 
-    def head(self, n: Int) raises -> Series:
+    def head(self, n: Int = 5) raises -> Series:
         """See `Expr.str().head`."""
         return self._series.apply(col(self._series.name()).str().head(n))
 
-    def tail(self, n: Int) raises -> Series:
+    def tail(self, n: Int = 5) raises -> Series:
         """See `Expr.str().tail`."""
         return self._series.apply(col(self._series.name()).str().tail(n))
 
@@ -140,16 +140,16 @@ struct SeriesStr(Copyable):
         """See `Expr.str().reverse`."""
         return self._series.apply(col(self._series.name()).str().reverse())
 
-    def pad_start(self, width: Int, fill_char: String = " ") raises -> Series:
+    def pad_start(self, length: Int, fill_char: String = " ") raises -> Series:
         """See `Expr.str().pad_start`."""
         return self._series.apply(
-            col(self._series.name()).str().pad_start(width, fill_char)
+            col(self._series.name()).str().pad_start(length, fill_char)
         )
 
-    def pad_end(self, width: Int, fill_char: String = " ") raises -> Series:
+    def pad_end(self, length: Int, fill_char: String = " ") raises -> Series:
         """See `Expr.str().pad_end`."""
         return self._series.apply(
-            col(self._series.name()).str().pad_end(width, fill_char)
+            col(self._series.name()).str().pad_end(length, fill_char)
         )
 
     def strptime(

@@ -1535,13 +1535,13 @@ struct DataFrame(Copyable, Sized, Writable):
         self,
         by: String,
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
-        """Single-column sort. NaNs follow non-null numbers. Rows with equal
-        keys come out in no particular order unless `maintain_order` keeps
-        their input order."""
+        """Single-column sort. Nulls come first unless `nulls_last`; NaNs
+        follow non-null numbers. Rows with equal keys come out in no
+        particular order unless `maintain_order` keeps their input order."""
         return self.sort(
             [by], descending, nulls_last, maintain_order=maintain_order
         )
@@ -1550,7 +1550,7 @@ struct DataFrame(Copyable, Sized, Writable):
         self,
         by: List[String],
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
@@ -1644,7 +1644,7 @@ struct DataFrame(Copyable, Sized, Writable):
         self,
         by: Expr,
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
@@ -1657,7 +1657,7 @@ struct DataFrame(Copyable, Sized, Writable):
         self,
         by: List[Expr],
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
@@ -1819,7 +1819,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1858,7 +1858,7 @@ struct DataFrame(Copyable, Sized, Writable):
         # The request's errors, before any plan is made.
         _ = asof_outputs(
             self,
-            right,
+            other,
             left_key,
             right_key,
             by,
@@ -1871,7 +1871,7 @@ struct DataFrame(Copyable, Sized, Writable):
         return (
             self.lazy()
             .join_asof(
-                right.lazy(),
+                other.lazy(),
                 left_on=left_key,
                 right_on=right_key,
                 by=by,
@@ -1885,7 +1885,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1897,7 +1897,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -1910,7 +1910,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1922,7 +1922,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -1935,7 +1935,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1947,7 +1947,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -1960,7 +1960,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1972,7 +1972,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -1985,7 +1985,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -1997,7 +1997,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -2010,7 +2010,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -2022,7 +2022,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -2035,7 +2035,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -2047,7 +2047,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -2060,7 +2060,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join_asof(
         self,
-        right: Self,
+        other: Self,
         on: String = "",
         *,
         left_on: String = "",
@@ -2072,7 +2072,7 @@ struct DataFrame(Copyable, Sized, Writable):
         allow_exact_matches: Bool = True,
     ) raises -> Self:
         return self.join_asof(
-            right,
+            other,
             on,
             left_on=left_on,
             right_on=right_on,
@@ -2085,7 +2085,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join(
         self,
-        right: Self,
+        other: Self,
         on: String,
         how: String = "inner",
         suffix: String = "_right",
@@ -2093,7 +2093,7 @@ struct DataFrame(Copyable, Sized, Writable):
         validate: String = "m:m",
     ) raises -> Self:
         return self.join(
-            right,
+            other,
             left_on=[on],
             right_on=[on],
             how=how,
@@ -2104,7 +2104,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join(
         self,
-        right: Self,
+        other: Self,
         on: List[String],
         how: String = "inner",
         suffix: String = "_right",
@@ -2112,7 +2112,7 @@ struct DataFrame(Copyable, Sized, Writable):
         validate: String = "m:m",
     ) raises -> Self:
         return self.join(
-            right,
+            other,
             left_on=on,
             right_on=on,
             how=how,
@@ -2123,7 +2123,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join(
         self,
-        right: Self,
+        other: Self,
         *,
         left_on: List[String],
         right_on: List[String],
@@ -2164,7 +2164,7 @@ struct DataFrame(Copyable, Sized, Writable):
         var code = join_type(how)
         if code == JOIN_CROSS:
             raise Error(
-                "A cross join takes no keys; use join(right, how='cross')"
+                "A cross join takes no keys; use join(other, how='cross')"
             )
         if len(left_on) == 0 or len(left_on) != len(right_on):
             raise Error(
@@ -2174,7 +2174,7 @@ struct DataFrame(Copyable, Sized, Writable):
         return (
             self.lazy()
             .join(
-                right.lazy(),
+                other.lazy(),
                 left_on=left_on,
                 right_on=right_on,
                 how=how,
@@ -2187,7 +2187,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def join(
         self,
-        right: Self,
+        other: Self,
         *,
         left_on: List[Expr],
         right_on: List[Expr],
@@ -2197,10 +2197,10 @@ struct DataFrame(Copyable, Sized, Writable):
         validate: String = "m:m",
     ) raises -> Self:
         """Join on key expressions, as
-        `left.join(right, left_on=[col("email").str().to_lowercase()],
+        `left.join(other, left_on=[col("email").str().to_lowercase()],
         right_on=[col("email").str().to_lowercase()])`: left_on[i],
         computed over this frame's rows, matches right_on[i], computed over
-        `right`'s. Each key is computed once per side and the output keeps
+        `other`'s. Each key is computed once per side and the output keeps
         the inputs' columns, not the computed keys. When any key is more
         than a plain column, both sides' columns are all kept (the keys do
         not coalesce, so `coalesce` applies only to keys that are all
@@ -2209,13 +2209,13 @@ struct DataFrame(Copyable, Sized, Writable):
         var code = join_type(how)
         if code == JOIN_CROSS:
             raise Error(
-                "A cross join takes no keys; use join(right, how='cross')"
+                "A cross join takes no keys; use join(other, how='cross')"
             )
         check_join_validate(join_validate_code(validate), code)
         return (
             self.lazy()
             .join(
-                right.lazy(),
+                other.lazy(),
                 left_on=left_on,
                 right_on=right_on,
                 how=how,
@@ -2227,7 +2227,7 @@ struct DataFrame(Copyable, Sized, Writable):
         )
 
     def join_where(
-        self, right: Self, predicates: List[Expr], suffix: String = "_right"
+        self, other: Self, predicates: List[Expr], suffix: String = "_right"
     ) raises -> Self:
         """Inner join on arbitrary predicates over both frames' columns:
         every pair of a left and a right row for which all predicates hold;
@@ -2235,13 +2235,13 @@ struct DataFrame(Copyable, Sized, Writable):
         has are named with `suffix`, in the predicates as in the output."""
         return (
             self.lazy()
-            .join_where(right.lazy(), predicates, suffix=suffix)
+            .join_where(other.lazy(), predicates, suffix=suffix)
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
 
     def _join_impl(
         self,
-        right: Self,
+        other: Self,
         *,
         left_on: List[String],
         right_on: List[String],
@@ -2257,7 +2257,7 @@ struct DataFrame(Copyable, Sized, Writable):
         join's validate bits (see join_type)."""
         if how == JOIN_CROSS:
             raise Error(
-                "A cross join takes no keys; use join(right, how='cross')"
+                "A cross join takes no keys; use join(other, how='cross')"
             )
         if len(left_on) == 0 or len(left_on) != len(right_on):
             raise Error(
@@ -2265,7 +2265,7 @@ struct DataFrame(Copyable, Sized, Writable):
             )
         return join_frames(
             self,
-            right,
+            other,
             left_on=left_on,
             right_on=right_on,
             how=how,
@@ -2276,19 +2276,19 @@ struct DataFrame(Copyable, Sized, Writable):
         )
 
     def join(
-        self, right: Self, *, how: String, suffix: String = "_right"
+        self, other: Self, *, how: String, suffix: String = "_right"
     ) raises -> Self:
         """Cross join: every left row paired with every right row, in an
         unspecified order.
 
         Right names that collide with left names gain the suffix.
         """
-        _ = self._cross_names(right, how, suffix)
+        _ = self._cross_names(other, how, suffix)
         # The plan's cross product: the right frame collected as the
         # build, the left's morsels paired with it chunk by chunk.
         return (
             self.lazy()
-            .join(right.lazy(), how=how, suffix=suffix)
+            .join(other.lazy(), how=how, suffix=suffix)
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
 

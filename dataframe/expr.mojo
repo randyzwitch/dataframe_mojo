@@ -1333,9 +1333,9 @@ struct Expr(Copyable):
     def fill_null(self, value: String) -> Self:
         return self.fill_null(lit(value))
 
-    def is_in(self, values: List[String]) -> Self:
-        var literals = List[Expr](capacity=len(values))
-        for value in values:
+    def is_in(self, other: List[String]) -> Self:
+        var literals = List[Expr](capacity=len(other))
+        for value in other:
             literals.append(lit(value))
         return self.is_in(literals)
 
@@ -1473,9 +1473,20 @@ struct Expr(Copyable):
         """Round half away from zero to `decimals` places."""
         return self._unary(ROUND, Int64(decimals))
 
-    def clip(self, lower: Self, upper: Self) -> Self:
-        """Bound values to [lower, upper]; nulls and NaN pass through."""
-        return self._binary(lower, CLIP_LOW)._binary(upper, CLIP_HIGH)
+    def clip(self, lower_bound: Self, upper_bound: Self) -> Self:
+        """Bound values to [lower_bound, upper_bound]; nulls and NaN pass
+        through."""
+        return self._binary(lower_bound, CLIP_LOW)._binary(
+            upper_bound, CLIP_HIGH
+        )
+
+    def clip(self, *, lower_bound: Self) -> Self:
+        """Raise values below `lower_bound` to it; no upper bound."""
+        return self._binary(lower_bound, CLIP_LOW)
+
+    def clip(self, *, upper_bound: Self) -> Self:
+        """Lower values above `upper_bound` to it; no lower bound."""
+        return self._binary(upper_bound, CLIP_HIGH)
 
     def clip_min(self, lower: Self) -> Self:
         return self._binary(lower, CLIP_LOW)
@@ -1711,17 +1722,17 @@ struct Expr(Copyable):
         """Replace valid NaNs in a Float64 expression with value."""
         return self._binary(value, FILL_NAN)
 
-    def is_in(self, values: List[Self]) -> Self:
-        """True when equal to any value; null input stays null.
+    def is_in(self, other: List[Self]) -> Self:
+        """True when equal to any value of `other`; null input stays null.
 
-        A null in `values` never matches. An empty list yields false.
+        A null in `other` never matches. An empty list yields false.
         """
         # String literals are one node that hashes or compares each row
         # once (#373); other values compare one at a time.
         var strings = String()
         var only_strings = True
         var any_string = False
-        for value in values:
+        for value in other:
             if len(value._nodes) != 1:
                 only_strings = False
                 break
@@ -1742,7 +1753,7 @@ struct Expr(Copyable):
         var kind = Optional[String]()
         var any_integer = False
         var only_integers = True
-        for value in values:
+        for value in other:
             if len(value._nodes) != 1:
                 only_integers = False
                 break
@@ -1768,7 +1779,7 @@ struct Expr(Copyable):
             var nodes = self._nodes.copy()
             # The literals' dtype: Int64 unless lit() was given another.
             var dtype = DataType.INT64
-            for value in values:
+            for value in other:
                 ref node = value._nodes[0]
                 if node.op == LIT_INT and len(node.dtypes) > 0:
                     if node.dtypes[0]:
@@ -1784,30 +1795,31 @@ struct Expr(Copyable):
             )
             return Self(nodes^, self._name)
         var found = lit(False)
-        for value in values:
+        for value in other:
             found = found._binary(
                 self._binary(value, EQ)._binary(lit(False), FILL_NULL), OR
             )
         return self._binary(found, KEEP_NULLS)
 
     def is_between(
-        self, lower: Self, upper: Self, closed: String = "both"
+        self, lower_bound: Self, upper_bound: Self, closed: String = "both"
     ) raises -> Self:
-        """True when lower <= x <= upper; `closed` is both, left, right, or none."""
+        """True when lower_bound <= x <= upper_bound; `closed` is both, left,
+        right, or none."""
         var low: Self
         var high: Self
         if closed == "both":
-            low = self._binary(lower, GE)
-            high = self._binary(upper, LE)
+            low = self._binary(lower_bound, GE)
+            high = self._binary(upper_bound, LE)
         elif closed == "left":
-            low = self._binary(lower, GE)
-            high = self._binary(upper, LT)
+            low = self._binary(lower_bound, GE)
+            high = self._binary(upper_bound, LT)
         elif closed == "right":
-            low = self._binary(lower, GT)
-            high = self._binary(upper, LE)
+            low = self._binary(lower_bound, GT)
+            high = self._binary(upper_bound, LE)
         elif closed == "none":
-            low = self._binary(lower, GT)
-            high = self._binary(upper, LT)
+            low = self._binary(lower_bound, GT)
+            high = self._binary(upper_bound, LT)
         else:
             raise Error("closed must be 'both', 'left', 'right', or 'none'")
         return low._binary(high, AND)
@@ -2352,7 +2364,7 @@ struct Expr(Copyable):
     def map_batches(
         self,
         function: BatchFunction,
-        return_dtype: DataType,
+        return_dtype: Optional[DataType] = None,
         *,
         is_elementwise: Bool = False,
         returns_scalar: Bool = False,
@@ -2368,8 +2380,11 @@ struct Expr(Copyable):
         exactly one value, which is then a scalar (one value per group in
         `agg()`, one row in `select`).
 
-        `return_dtype` is required, so plans know the result type without
-        calling the function; a result of any other type raises. The result
+        `return_dtype` tells plans the result type without calling the
+        function; a result of any other type raises. Without it, the type
+        is that of the function's result on two sample values of the input
+        type (1 for numbers, empty text, false, null otherwise), and a
+        function that raises on those needs `return_dtype`. The result
         may have a different length from the input, as `filter` or `head`
         does, unless `is_elementwise=True`. `is_elementwise=True` promises
         each output value depends only on the input value at the same row:
@@ -2399,7 +2414,7 @@ struct Expr(Copyable):
                 text=self._name,
                 integer=batch_address(function),
                 min_count=flags,
-                dtypes=[Optional(return_dtype)],
+                dtypes=[return_dtype],
             )
         )
         var result = Self(nodes^, self._name)
@@ -4876,22 +4891,25 @@ struct StrNamespace(Copyable):
         from the end and length=-1 takes the rest. Out-of-range parts clip."""
         return self._op(STR_SLICE, "", Int64(offset), length)
 
-    def head(self, n: Int) -> Expr:
+    def head(self, n: Int = 5) -> Expr:
+        """The first `n` code points of each string."""
         return self.slice(0, n)
 
-    def tail(self, n: Int) -> Expr:
+    def tail(self, n: Int = 5) -> Expr:
+        """The last `n` code points of each string."""
         return self.slice(-n) if n > 0 else self.slice(0, 0)
 
     def reverse(self) -> Expr:
         """Reverse code point order."""
         return self._op(STR_REVERSE)
 
-    def pad_start(self, width: Int, fill_char: String = " ") -> Expr:
-        """Left-pad to width code points; longer strings are unchanged."""
-        return self._op(STR_PAD, fill_char, 0, width)
+    def pad_start(self, length: Int, fill_char: String = " ") -> Expr:
+        """Left-pad to `length` code points; longer strings are unchanged."""
+        return self._op(STR_PAD, fill_char, 0, length)
 
-    def pad_end(self, width: Int, fill_char: String = " ") -> Expr:
-        return self._op(STR_PAD, fill_char, 1, width)
+    def pad_end(self, length: Int, fill_char: String = " ") -> Expr:
+        """Right-pad to `length` code points; longer strings are unchanged."""
+        return self._op(STR_PAD, fill_char, 1, length)
 
     def strptime(
         self, dtype: String, format: String = "", strict: Bool = True

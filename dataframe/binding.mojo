@@ -342,7 +342,11 @@ from .expr import (
 from dataframe.kernels.replace import values_dtype, replace_supertype
 from .series import Series
 from .dtype import DataType, NUMERIC_DTYPES
-from .udf import ELEMENTS_SEES_NULLS, ELEMENTS_SKIP_NULLS
+from .udf import (
+    ELEMENTS_SEES_NULLS,
+    ELEMENTS_SKIP_NULLS,
+    batch_result_dtype,
+)
 from .decimal import (
     common_decimal,
     decimal_add_type,
@@ -2233,9 +2237,16 @@ def _bind(
                     )
                 dtype = dtype.inner()
             elif is_udf(node.op):
-                if len(node.dtypes) == 0 or not node.dtypes[0]:
+                if len(node.dtypes) == 0:
                     raise Error(op_name(node.op) + " needs a return_dtype")
-                dtype = node.dtypes[0].value()
+                if node.dtypes[0]:
+                    dtype = node.dtypes[0].value()
+                elif node.op == MAP_BATCHES:
+                    dtype = batch_result_dtype(
+                        node.integer, node.text, types[node.left]
+                    )
+                else:
+                    raise Error(op_name(node.op) + " needs a return_dtype")
                 if node.op == MAP_ELEMENTS:
                     _check_element_input(node, types[node.left])
             elif node.op == EXPR_SLICE:

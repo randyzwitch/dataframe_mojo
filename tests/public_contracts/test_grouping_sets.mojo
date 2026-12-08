@@ -88,7 +88,7 @@ def test_rollup_matches_duckdb() raises:
     var lazy = sales().lazy().group_by_rollup(["a", "b"]).agg(aggs()).collect()
     var eager = sales().group_by_rollup(["a", "b"]).agg(aggs())
     for frame in [lazy.copy(), eager.copy()]:
-        assert_frame(frame.sort(["gid", "a", "b"]), want)
+        assert_frame(frame.sort(["gid", "a", "b"], nulls_last=True), want)
 
 
 def test_grouping_columns_and_names() raises:
@@ -105,7 +105,7 @@ def test_grouping_columns_and_names() raises:
                 grouping_id(["b", "a"]).alias("swapped"),
             ]
         )
-        .sort(["grouping_id(a, b)", "a", "b"])
+        .sort(["grouping_id(a, b)", "a", "b"], nulls_last=True)
     )
     assert_equal(
         frame.columns(),
@@ -155,7 +155,10 @@ def test_cube_matches_duckdb() raises:
         [0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3],
     )
     assert_frame(
-        sales().group_by_cube(["a", "b"]).agg(aggs()).sort(["gid", "a", "b"]),
+        sales()
+        .group_by_cube(["a", "b"])
+        .agg(aggs())
+        .sort(["gid", "a", "b"], nulls_last=True),
         want,
     )
     assert_frame(
@@ -163,7 +166,7 @@ def test_cube_matches_duckdb() raises:
         .lazy()
         .group_by_cube(["a", "b"])
         .agg(aggs())
-        .sort(["gid", "a", "b"])
+        .sort(["gid", "a", "b"], nulls_last=True)
         .collect(),
         want,
     )
@@ -181,7 +184,7 @@ def test_grouping_sets_keep_duplicates() raises:
         sales()
         .group_by_grouping_sets(sets)
         .agg(aggs())
-        .sort(["gid", "a", "b"]),
+        .sort(["gid", "a", "b"], nulls_last=True),
         want,
     )
     # A key listed twice in one set is one key; the set order is the
