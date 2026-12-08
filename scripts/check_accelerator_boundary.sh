@@ -36,6 +36,7 @@ metal_tests=(
   tests/execution_modes/test_backends.mojo  # provider dispatch on a CPU target
   tests/execution_modes/test_gpu_typed_storage_metadata.mojo
   tests/execution_modes/test_mojo_gpu_scratch_pool.mojo
+  tests/support/metal_composed_fields.mojo  # fixtures for Metal composition plans and reductions
   tests/support/metal_outcomes.mojo         # Metal-vs-CPU result helpers
   tests/tooling/accelerator_package_consumer.mojo  # packaged provider hooks
   tests/tooling/metal_available.mojo        # device probe

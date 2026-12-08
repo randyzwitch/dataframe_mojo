@@ -92,7 +92,7 @@ def plan_arithmetic(region: LazyFrame) raises -> Optional[ArithmeticSum]:
                 integer < Int64(Int32.min) or integer > Int64(Int32.max)
             ):
                 return None
-    var offered = frame.lazy()
+    var offered = LazyFrame(_context=region._plan.with_input(frame))
     for i in range(1, n - 1):
         ref node = region._plan._nodes[i]
         if node.kind != FILTER or len(node.exprs) != 1:
