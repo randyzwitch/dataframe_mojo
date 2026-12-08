@@ -43,6 +43,7 @@ from dataframe.planning.properties import _is_scan
 from dataframe.query_execution.handoff_plan import (
     plan_handoff_input,
     plan_handoff_plan,
+    plan_supported_handoff,
 )
 from dataframe.query_execution.pipeline import plan_selection_batches
 from dataframe.query_execution.reporting import (
@@ -150,13 +151,24 @@ def plan_handoff_region(
                 algorithm="handoff integral partials",
             )
         return result^
-    var offered = plan_handoff_plan(self, index, found[1], schema, build_schema)
-    var supported = _context_supports(offered)
+    var filters = found[1].copy()
+    var offered = plan_supported_handoff(
+        self,
+        index,
+        filters,
+        schema,
+        build_schema,
+        allow_split_sort=self._handoff == HANDOFF_FORCED,
+    )
+    if found[1] and not filters:
+        # The sort accepted only the standalone offer. Its child produces the
+        # filtered rows once; no predicates remain in the submitted region.
+        input = self._nodes[index].left
     if (
         streaming
         and self._handoff == HANDOFF_FORCED
         and kind in [SELECT, AGG]
-        and (not supported or not _is_scan(self._nodes[input].kind))
+        and (not offered or not _is_scan(self._nodes[input].kind))
     ):
         # Keep an already-supported scan/filter on the device. A CPU
         # producer (a join, or a filter the device cannot run) can instead
@@ -164,7 +176,7 @@ def plan_handoff_region(
         var selected = _handoff_selections(self, index, batch_size)
         if selected:
             return selected^
-    if not supported:
+    if not offered:
         if observation and not observation.value()[].reason:
             observation.value()[].cpu("unsupported_operator_or_dtype")
         return None
@@ -173,7 +185,7 @@ def plan_handoff_region(
     if self._handoff == HANDOFF_AUTO:
         var estimated = plan_estimated_rows(self, input)
         if estimated >= 0:
-            var verdict = _placement(offered, estimated, cpu_costs)
+            var verdict = _placement(offered.value(), estimated, cpu_costs)
             if not verdict[0]:
                 if observation and not observation.value()[].reason:
                     observation.value()[].cpu(
@@ -199,7 +211,7 @@ def plan_handoff_region(
             self._nodes[index].right, False, streaming, batch_size
         )
     var rows = columns.height()
-    var region = plan_handoff_plan(self, index, found[1], columns, build)
+    var region = plan_handoff_plan(self, index, filters, columns, build)
     # The zero-row schema can preserve only the first input chunk. A provider
     # may require all chunks to share a physical encoding. Recheck before
     # submission and keep the materialized input if its layout is unsuitable.
@@ -441,8 +453,11 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
         var build = Optional[DataFrame]()
         if kind == JOIN:
             build = plan._execute(plan._nodes[index].right, True)
-        var accepted = _context_supports(
-            plan_handoff_plan(plan, index, found[1], schema, build)
+        var filters = found[1].copy()
+        var accepted = Bool(
+            plan_supported_handoff(
+                plan, index, filters, schema, build, allow_split_sort=True
+            )
         )
         if not accepted and kind in [SELECT, AGG]:
             var input = plan._nodes[index].left

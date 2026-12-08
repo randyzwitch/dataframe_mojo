@@ -2,6 +2,7 @@
 
 from dataframe import DataFrame, DataType, LazyFrame
 from dataframe.planning.model import SCAN_FRAME, SORT
+from .general_sort_plan import sort_key_span_supported
 from .row_selection_layout import gather_layout, gather_supported
 
 comptime MAX_TOPK = 1024
@@ -52,6 +53,12 @@ def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
     var dtype = frame.column(key).dtype()
     if dtype != DataType.INT32 and dtype != DataType.INT64:
         return None
+    for chunk in frame.column(key).chunks():
+        if dtype == DataType.INT32:
+            if not sort_key_span_supported[DType.int32](chunk):
+                return None
+        elif not sort_key_span_supported[DType.int64](chunk):
+            return None
     return TopKPlan(
         key.copy(),
         dtype,

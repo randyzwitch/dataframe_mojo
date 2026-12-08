@@ -1,14 +1,25 @@
-"""Pure-Python unordered row comparison with bounded Float64 tolerance matching."""
+"""Float64 tolerance rules shared by the CPU and Metal answer checks.
+
+Unordered row comparison with bounded Float64 tolerance matching, the
+numerical policy file format, and the Parquet dtype check for exported
+answers. The CPU suite answers (suite_answers.py) and the Apple numeric
+audit (apple/bench_apple.py numeric-audit) both use it.
+"""
 
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict, deque
 from typing import Any, Iterable, Sequence
 
 
 DEFAULT_RTOL = 1e-9
 DEFAULT_ATOL = 1e-12
+POLICY_FORMAT = "dataframe-metal-numerical-policy-v1"
+EXPECTED_SOURCES = {
+    "benchmarks/suites/h2o.mojo", "benchmarks/suites/pdsh.mojo", "benchmarks/suites/tpcds.mojo"
+}
 
 
 def _float_token(value: float) -> tuple[str, Any]:
@@ -178,3 +189,57 @@ def compare_rows(
                     "reason": "no_tolerant_perfect_matching"}
     return {"status": "equal", "compared_rows": len(left), "expected_rows": len(left),
             "actual_rows": len(right), "candidate_pairs": total_pairs, "reason": None}
+
+
+def validate_policy(policy: Any) -> dict[str, Any]:
+    if not isinstance(policy, dict) or policy.get("format") != POLICY_FORMAT:
+        raise ValueError("policy has unsupported format")
+    if type(policy.get("rtol")) not in (int, float) or type(policy.get("atol")) not in (int, float):
+        raise ValueError("policy rtol/atol must be numeric")
+    if policy["rtol"] != DEFAULT_RTOL or policy["atol"] != DEFAULT_ATOL:
+        raise ValueError("policy tolerances must be exactly rtol=1e-9 and atol=1e-12")
+    if policy.get("comparison") != "abs(a-b) <= max(atol, rtol * max(abs(a), abs(b)))":
+        raise ValueError("policy comparison expression is unsupported")
+    pins = policy.get("source_sha256")
+    if not isinstance(pins, dict) or set(pins) != EXPECTED_SOURCES:
+        raise ValueError("policy must pin exactly the H2O, PDS-H, and TPC-DS source files")
+    for path, digest in pins.items():
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"invalid source hash for {path}")
+    cases = policy.get("cases")
+    if not isinstance(cases, dict) or not cases:
+        raise ValueError("policy cases must be a nonempty object")
+    for identity, columns in cases.items():
+        if not isinstance(identity, str) or identity.count("/") != 1 or not all(identity.split("/")):
+            raise ValueError(f"invalid policy case identity {identity!r}")
+        if not isinstance(columns, list) or not columns or any(not isinstance(col, str) or not col for col in columns):
+            raise ValueError(f"policy columns for {identity} must be a nonempty string list")
+        if len(set(columns)) != len(columns):
+            raise ValueError(f"duplicate policy column for {identity}")
+    return policy
+
+
+def _physical_dtype_matches(name: str, arrow_type: Any, pa: Any) -> bool:
+    aliases = {
+        "string": lambda t: pa.types.is_string(t) or pa.types.is_large_string(t),
+        "bool": pa.types.is_boolean,
+        "int8": pa.types.is_int8, "int16": pa.types.is_int16,
+        "int32": pa.types.is_int32, "int64": pa.types.is_int64,
+        "uint8": pa.types.is_uint8, "uint16": pa.types.is_uint16,
+        "uint32": pa.types.is_uint32, "uint64": pa.types.is_uint64,
+        "float32": pa.types.is_float32, "float64": pa.types.is_float64,
+        "date": lambda t: pa.types.is_date32(t) or pa.types.is_date64(t),
+    }
+    if name in aliases:
+        return aliases[name](arrow_type)
+    match = re.fullmatch(r"(?:decimal32|decimal64|decimal128|decimal)\[(\d+),(\d+)\]", name)
+    if match:
+        # Parquet retains decimal precision/scale; Arrow may materialize the
+        # value in native narrow storage or decimal128. The original Mojo
+        # storage dtype remains exact in the hash-verified sidecar comparison.
+        return (pa.types.is_decimal(arrow_type) and getattr(arrow_type, "bit_width", 128) in (32, 64, 128)
+                and arrow_type.precision == int(match.group(1)) and arrow_type.scale == int(match.group(2)))
+    match = re.fullmatch(r"datetime\[(s|ms|us|ns)\]", name)
+    if match:
+        return pa.types.is_timestamp(arrow_type) and arrow_type.unit == match.group(1)
+    raise ValueError(f"unsupported logical dtype for physical Parquet check: {name}")

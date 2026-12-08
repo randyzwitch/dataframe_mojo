@@ -290,7 +290,7 @@ def _mixed_cases(nulls: Bool) raises -> List[LazyFrame]:
 
 
 def test_mixed_aggregate_calibration_reference_matches_cpu() raises:
-    from benchmarks.bench_metal_calibration import (
+    from benchmarks.metal.bench_metal_calibration import (
         _table,
         _chunks,
         _reference,

@@ -1,6 +1,6 @@
 """Size sweep for the Metal hand-off: CPU against Metal on one filtered sum.
 
-    mojo build -O3 -I . benchmarks/bench_handoff.mojo -o build/bench_handoff
+    mojo build -O3 -I . benchmarks/metal/bench_handoff.mojo -o build/bench_handoff
     build/bench_handoff [REPS] [MAX_ROWS]
 
 For each dtype and row count, `filter(x > t).select(x.sum())` (about half

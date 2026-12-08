@@ -3,7 +3,8 @@
 Run with the packaged provider being calibrated. Optional arguments: number
 of repetitions (>=3), then three or more row counts. Defaults: five repeats
 at 50M, 75M and 100M rows. Progress/errors go to stderr via the runtime;
-stdout contains only capture records for scripts/metal_calibration.py.
+stdout contains only capture records for
+benchmarks/tools/apple/metal_calibration.py.
 """
 from std.sys import argv
 from std.time import perf_counter_ns
