@@ -107,4 +107,4 @@ gpu = { features = ["gpu"] }
 platforms = ["osx-arm64"]
 
 [feature.gpu.tasks]
-test-metal-suite-checks = "bash scripts/test_metal_suite_checks.sh"
+test-metal-suite-checks = { cmd = "mkdir -p build/answer-probe && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_suite_diagnostics_probe.mojo && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_answer_exports_probe.mojo", env = { DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX = "build/answer-probe/answer" } }
