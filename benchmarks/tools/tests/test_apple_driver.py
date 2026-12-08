@@ -769,6 +769,57 @@ def protocol():
 
 
 class ApplePerformanceCollector(unittest.TestCase):
+    def test_shared_worker_build_uses_selected_engine_and_records_launcher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            engine = workspace / "engine"
+            launcher = engine / "scripts/native_build.py"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text("# test engine launcher\n")
+            output = workspace / "results.json"
+
+            def compile_worker(command, *, check):
+                self.assertTrue(check)
+                self.assertEqual(
+                    command[:3], [sys.executable, str(launcher), "build"]
+                )
+                self.assertEqual(command[3:5], ["-I", str(engine)])
+                Path(command[-1]).write_bytes(b"worker")
+
+            arguments = [
+                "--engine-tree",
+                str(engine),
+                "--output",
+                str(output),
+                "--suites",
+                "h2o_groupby",
+                "--build-only",
+                "--shared-engine",
+            ]
+            with (
+                patch.object(apple.platform, "system", return_value="Darwin"),
+                patch.object(apple.platform, "machine", return_value="arm64"),
+                patch.object(
+                    apple, "engine_identity", return_value={"status": ""}
+                ),
+                patch.object(apple, "command", return_value="Mojo version"),
+                patch.object(
+                    apple.subprocess, "run", side_effect=compile_worker
+                ),
+            ):
+                apple.timing_main(arguments)
+            receipt = json.loads(
+                (workspace / "results.work/performance-build.json").read_text()
+            )
+            self.assertEqual(
+                receipt["worker_build"],
+                {
+                    "mode": "shared_engine",
+                    "driver_sha256": apple.sha(launcher),
+                },
+            )
+            self.assertEqual(list(receipt["binaries"]), ["h2o"])
+
     def test_complete_answer_protocol_binds_every_phase(self):
         with tempfile.TemporaryDirectory() as folder:
             records = [
