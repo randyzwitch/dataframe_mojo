@@ -1,7 +1,7 @@
 name: Set up Pixi
 description: >-
-  Install Pixi and the default environment, retrying once if fetching a Git
-  dependency fails.
+  Install Pixi and the default environment, retrying with the full conda-forge
+  index if setup fails.
 runs:
   using: composite
   steps:
@@ -24,14 +24,25 @@ runs:
         pixi-version: v0.84.2
         cache: true
     # setup-pixi refuses to install over the binary the first attempt left.
-    - name: Clear partial Git checkouts and Pixi before retrying
+    # A cached shard index can point to retired conda-forge shards. The
+    # canonical channel also provides a full index for the same packages.
+    - name: Prepare a clean Pixi retry with the full conda-forge index
       if: steps.first.outcome == 'failure'
       shell: bash
       run: |
         rm -rf "$HOME/.cache/rattler/cache/git-v0/checkouts"
         rm -f "$HOME/.pixi/bin/pixi"
+        cat > "$RUNNER_TEMP/dataframe-pixi-retry.toml" <<'EOF'
+        [repodata-config."https://conda.anaconda.org/conda-forge"]
+        disable-sharded = true
+
+        [repodata-config."https://prefix.dev/conda-forge"]
+        disable-sharded = true
+        EOF
     - if: steps.first.outcome == 'failure'
       uses: prefix-dev/setup-pixi@v0.10.2
+      env:
+        PIXI_CONFIG_FILE: ${{ runner.temp }}/dataframe-pixi-retry.toml
       with:
         pixi-version: v0.84.2
         cache: true
