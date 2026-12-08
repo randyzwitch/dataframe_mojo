@@ -1,10 +1,12 @@
-name: Examples
+name: Package
 
+# Installs the library as a Git package in a fresh Pixi workspace and compiles
+# and runs the examples against it, on each OS the package supports.
 on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths:
+    paths: &package-paths
       - 'dataframe/**'
       - 'dataframe_provider/**'
       - 'dataframe_metal/**'
@@ -19,38 +21,19 @@ on:
       - 'tests/run_tests.sh'
       - 'scripts/build_package.py'
       - 'scripts/build_identity.py'
-      - 'scripts/metal_build_identity.py'
       - 'tests/tooling/pixi_git_smoke.sh'
-      - '.github/workflows/examples.yml'
+      - '.github/workflows/package.yml'
       - '.github/actions/setup-pixi/**'
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'dataframe/**'
-      - 'dataframe_provider/**'
-      - 'dataframe_metal/**'
-      - 'examples/**'
-      - 'pixi.toml'
-      - 'pixi.lock'
-      - 'providers/cpu/**'
-      - 'recipe/**'
-      - 'native/engine/**'
-      - 'scripts/native_build.py'
-      - 'tests/runner.mojo'
-      - 'tests/run_tests.sh'
-      - 'scripts/build_package.py'
-      - 'scripts/build_identity.py'
-      - 'scripts/metal_build_identity.py'
-      - 'tests/tooling/pixi_git_smoke.sh'
-      - '.github/workflows/examples.yml'
-      - '.github/actions/setup-pixi/**'
+    paths: *package-paths
 
 concurrency:
-  group: examples-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: package-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  examples:
+  git-package:
     strategy:
       fail-fast: false
       matrix:
@@ -59,9 +42,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-pixi
-      - name: Build examples
+      - name: Install the Git package in a fresh Pixi workspace and run the examples
+        run: bash tests/tooling/pixi_git_smoke.sh "file://$PWD" "$(git rev-parse HEAD)"
+
+  shared-engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-pixi
+      - name: Build local examples with the native engine
         run: pixi run build
       - name: Run public contracts against the same native engine
         run: pixi run test --areas public --contracts expr.approx_quantile
-      - name: Smoke test the Git package from a fresh Pixi workspace
-        run: bash tests/tooling/pixi_git_smoke.sh "file://$PWD" "$(git rev-parse HEAD)"

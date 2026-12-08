@@ -17,8 +17,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from build_identity import cpu_build_id, identity_source
-from metal_build_identity import metal_build_id, metal_identity_source
+from build_identity import (
+    PACKAGE_INPUTS,
+    cpu_build_id,
+    identity_source,
+    metal_build_id,
+    metal_identity_source,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,6 +31,20 @@ ROOT = Path(__file__).resolve().parents[1]
 def default_provider() -> str:
     mac = platform.system() == "Darwin" and platform.machine() == "arm64"
     return "metal" if mac else "cpu"
+
+
+def runtime_build_id(identity: str, metal_identity: str | None) -> str:
+    """The identity the installed provider reports at run time.
+
+    The Metal form matches `runtime_build_id()` in
+    dataframe_metal/accelerator/gpu/identity.mojo, which calibration files
+    are keyed by. The CPU provider has no Metal costs to key.
+    """
+    if metal_identity:
+        return (
+            "dataframe-mojo-metal-v2;cpu=" + identity + ";metal=" + metal_identity
+        )
+    return "dataframe-mojo-metal-v1;source-compiler-sdk=" + identity
 
 
 def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
@@ -86,22 +105,7 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
     ).strip()
     dirty = bool(
         subprocess.check_output(
-            [
-                "git",
-                "-C",
-                str(ROOT),
-                "status",
-                "--porcelain",
-                "dataframe",
-                "dataframe_provider",
-                "dataframe_metal",
-                "providers",
-                "scripts/build_package.py",
-                "scripts/build_identity.py",
-                "scripts/metal_build_identity.py",
-                "packages",
-                "pixi.lock",
-            ],
+            ["git", "-C", str(ROOT), "status", "--porcelain", *PACKAGE_INPUTS],
             text=True,
         ).strip()
     )
@@ -109,19 +113,11 @@ def build(output: Path, provider: str, *, modules_only: bool = False) -> None:
         "provider": "core-with-mojo-metal" if provider
         == "metal" else "core-cpu",
         "implementation": "mojo",
-        "runtime_build_id": (
-            "dataframe-mojo-metal-v2;cpu="
-            + identity
-            + ";metal="
-            + metal_identity if metal_identity else "dataframe-mojo-metal-v1;source-compiler-sdk="
-            + identity
-        ),
+        "runtime_build_id": runtime_build_id(identity, metal_identity),
         "metal_build_id": metal_identity,
         "cpu_build_id": identity,
         "engine_revision": revision,
-        "core_revision": revision,
         "engine_dirty": dirty,
-        "core_dirty": dirty,
         "mojo": compiler,
         "packages": {
             f"{package}.mojoc": hashlib.sha256(
