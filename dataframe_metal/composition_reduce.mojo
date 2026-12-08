@@ -1,4 +1,5 @@
 """Host orchestration for composed arithmetic and column aggregates."""
+from max.gpu.host import DeviceBuffer
 from dataframe._native import METAL_OBJECTS, linked
 from std.time import perf_counter_ns
 from std.memory import bitcast
@@ -48,6 +49,8 @@ from .accelerator.gpu.composed_reduce import (
     META_WORDS,
     HEADER_WORDS,
     FIELD_WORDS,
+    FLOAT_COUNT_SHIFT,
+    INT32_COUNT_SHIFT,
 )
 from .accelerator.gpu.float_composed_reduce import float_composed_partials
 from .accelerator.gpu.native_float_mixed import native_float_mixed_partials
@@ -59,8 +62,8 @@ from .accelerator.gpu.reduction_inputs import (
     MIN_CHUNK_PARTIALS,
     _check_ran,
 )
-from .accelerator.gpu.query_scope import Scope, shared_service
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
+from .accelerator.gpu.target import METAL_TARGET, MetalContext
 
 
 struct ComposedScan(Movable):
@@ -91,13 +94,142 @@ struct ComposedScan(Movable):
         self.moment_largest = moment_largest^
 
 
+comptime _SubmitPartial = def(
+    MetalContext,
+    List[NumericView],
+    NumericView,
+    DeviceBuffer[DType.uint64],
+    UInt32,
+    DeviceBuffer[DType.int64],
+    DeviceBuffer[DType.uint64],
+    DeviceBuffer[DType.float32],
+    DeviceBuffer[DType.float32],
+    DeviceBuffer[DType.uint32],
+    DeviceBuffer[DType.int64],
+    DeviceBuffer[DType.uint32],
+    DeviceBuffer[DType.uint32],
+    Int,
+    Int,
+) raises thin -> None
+
+
+@fieldwise_init
+struct _HostMode(Copyable, Movable):
+    var precise: Bool
+    var wide: Bool
+    var arity: Int
+    var float_fields: Int
+    var int32_fields: Int
+    var fast: Bool
+    var mixed: Bool
+    var compound: Bool
+    var trees: Bool
+    var moments: Bool
+
+
+def _submit_partial[
+    batched: Bool,
+    precise: Bool,
+    wide: Bool,
+    arity: Int,
+    float_fields: Int,
+    int32_fields: Int,
+    fast: Bool,
+    native_predicate: Int = -1,
+    mixed: Bool = False,
+    native_mixed: Bool = False,
+    compound: Bool = False,
+    trees: Bool = False,
+    cases: Bool = False,
+    simple_cases: Bool = False,
+    moments: Bool = False,
+](
+    ctx: MetalContext,
+    values: List[NumericView],
+    predicate: NumericView,
+    metadata: DeviceBuffer[DType.uint64],
+    metadata_offset: UInt32,
+    high: DeviceBuffer[DType.int64],
+    low: DeviceBuffer[DType.uint64],
+    sums: DeviceBuffer[DType.float32],
+    compensation: DeviceBuffer[DType.float32],
+    counts: DeviceBuffer[DType.uint32],
+    bins: DeviceBuffer[DType.int64],
+    specials: DeviceBuffer[DType.uint32],
+    faults: DeviceBuffer[DType.uint32],
+    partials: Int,
+    fields: Int,
+) raises:
+    comptime if not METAL_TARGET:
+        raise Error("Metal hand-off requires an Apple Metal compilation target")
+    else:
+        comptime kernel = native_float_mixed_partials[
+            precise, wide, batched=batched
+        ] if native_mixed else mixed_partials[
+            precise,
+            wide,
+            arity,
+            float_fields,
+            int32_fields,
+            compound=compound,
+            trees=trees,
+            cases=cases,
+            simple_cases=simple_cases,
+            moments=moments,
+        ] if mixed else float_composed_partials[
+            wide, arity, float_fields, native_predicate, batched=batched
+        ] if fast and not compound else composed_partials[
+            precise,
+            wide,
+            arity,
+            float_fields,
+            int32_fields,
+            compound=compound,
+            trees=trees,
+            cases=cases,
+            simple_cases=simple_cases,
+        ]
+        ctx.enqueue_function[kernel](
+            values[0].values,
+            values[1].values,
+            values[2].values,
+            values[3].values,
+            values[4].values,
+            values[5].values,
+            values[6].values,
+            values[7].values,
+            values[0].bits,
+            values[1].bits,
+            values[2].bits,
+            values[3].bits,
+            values[4].bits,
+            values[5].bits,
+            values[6].bits,
+            values[7].bits,
+            predicate.values,
+            predicate.bits,
+            metadata,
+            metadata_offset,
+            high,
+            low,
+            sums,
+            compensation,
+            counts,
+            bins,
+            specials,
+            faults,
+            grid_dim=partials * fields if trees else partials,
+            block_dim=BLOCK_SIZE,
+        )
+
+
 def _scan[
     precise: Bool,
     wide: Bool,
     arity: Int,
     float_fields: Int,
     fast: Bool,
-    int32_fields: Int,
+    int32_fields: Int = 0,
     native_predicate: Int = -1,
     mixed: Bool = False,
     native_mixed: Bool = False,
@@ -115,21 +247,109 @@ def _scan[
     program: Optional[PredicateProgram] = None,
     moment_mask: UInt32 = 0,
     mean_proof_mask: UInt32 = UInt32.max,
+    physical_floats: Int = float_fields,
+    physical_int32s: Int = int32_fields,
 ) raises -> ComposedScan:
     comptime assert not moments or (mixed and not native_mixed and not fast)
     comptime assert not native_mixed or (
         mixed and arity == 1 and float_fields == 1 and not fast and not compound
     )
-    comptime FIRST_BIN = 0 if wide else 3
-    comptime BIN_COUNT = 9 if wide else 3
-    var nf = arity
-    comptime if moments:
+    # The general kernels use the metadata offset to identify a batch.
+    # Only the dedicated float kernels have two geometry entry points.
+    comptime split_geometry = native_mixed or (
+        not mixed and fast and not compound
+    )
+    # Interpreted programs share one-field workgroups and type metadata.
+    # Native arithmetic keeps its typed field prefixes and fast paths.
+    comptime field_grid = trees
+    comptime shader_arity = 1 if field_grid else arity
+    comptime shader_floats = 0 if field_grid else float_fields
+    comptime shader_int32s = -1 if field_grid else int32_fields
+    if field_grid and (len(bundle.fields) < 1 or len(bundle.fields) > 4):
+        raise Error("Metal interpreted field count exceeds its supported range")
+    return _scan_host(
+        _HostMode(
+            precise,
+            wide,
+            len(bundle.fields) if field_grid else arity,
+            float_fields if split_geometry else physical_floats,
+            physical_int32s,
+            fast,
+            mixed,
+            compound,
+            field_grid,
+            moments,
+        ),
+        _submit_partial[
+            split_geometry,
+            precise,
+            wide,
+            shader_arity,
+            shader_floats,
+            shader_int32s,
+            fast,
+            native_predicate,
+            mixed,
+            native_mixed,
+            compound,
+            field_grid,
+            cases,
+            simple_cases,
+            moments,
+        ],
+        _submit_partial[
+            False,
+            precise,
+            wide,
+            shader_arity,
+            shader_floats,
+            shader_int32s,
+            fast,
+            native_predicate,
+            mixed,
+            native_mixed,
+            compound,
+            field_grid,
+            cases,
+            simple_cases,
+            moments,
+        ],
+        bundle,
+        frame,
+        scope,
+        zero_copy,
+        timings,
+        program,
+        moment_mask,
+        mean_proof_mask,
+    )
+
+
+# Placement, metadata and readback are shared across the specialized shaders.
+@no_inline
+def _scan_host(
+    mode: _HostMode,
+    submit_batched: _SubmitPartial,
+    submit_separate: _SubmitPartial,
+    bundle: Composition,
+    frame: DataFrame,
+    scope: Scope,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+    program: Optional[PredicateProgram] = None,
+    moment_mask: UInt32 = 0,
+    mean_proof_mask: UInt32 = UInt32.max,
+) raises -> ComposedScan:
+    var first_bin = 0 if mode.wide else 3
+    var bin_count = 9 if mode.wide else 3
+    var nf = mode.arity
+    if mode.moments:
         if moment_mask == 0 or (moment_mask >> UInt32(nf)) != 0:
             raise Error("Metal moment mask does not match its value fields")
         for field in range(nf):
             if moment_mask & (UInt32(1) << UInt32(field)):
                 if not bundle.fields[field].needs_sum or (
-                    field < float_fields and not precise
+                    field < mode.float_fields and not mode.precise
                 ):
                     raise Error(
                         "Metal moment fields need their exact first sums"
@@ -139,13 +359,13 @@ def _scan[
     var counts_out = List[Int](length=nf, fill=0)
     var moment_data = List[List[Int128]]()
     var moment_largest = List[UInt64]()
-    comptime if moments:
+    if mode.moments:
         for _ in range(nf):
             moment_data.append(List[Int128](length=28, fill=0))
             moment_largest.append(0)
-    var extrema_out = List[Int64](length=nf * 4 if mixed else 0, fill=0)
+    var extrema_out = List[Int64](length=nf * 4 if mode.mixed else 0, fill=0)
     var extrema_fields = UInt32(0)
-    comptime if mixed:
+    if mode.mixed:
         for output in bundle.outputs:
             if output.op == MIN or output.op == MAX:
                 extrema_fields |= UInt32(1) << UInt32(output.field)
@@ -247,46 +467,55 @@ def _scan[
             total_parts += _chunk_partials(segment[0].rows, frame.height())
         var size = total_parts * nf
         var moment_reservation = Optional[_NativeReservation]()
-        comptime if moments:
+        if mode.moments:
             moment_reservation = _NativeReservation(
                 scope, size * MOMENT_PARTIAL_WORDS * 8
             )
-        var high = ctx.enqueue_create_buffer[DType.int64](
-            size
-            * ((5 if mixed else 1) + (MOMENT_PARTIAL_WORDS if moments else 0))
+        var fault_reservation = Optional[_NativeReservation]()
+        if mode.trees and nf > 1:
+            # Field workgroups add independent fault words to the original
+            # per-partial workspace. Charge that growth before allocation.
+            fault_reservation = _NativeReservation(
+                scope, checked_mul(size - total_parts, 4)
+            )
+        var high_words = size * (
+            (5 if mode.mixed else 1)
+            + (MOMENT_PARTIAL_WORDS if mode.moments else 0)
         )
+        var high = ctx.enqueue_create_buffer[DType.int64](high_words)
         var low = ctx.enqueue_create_buffer[DType.uint64](size)
         var sums = ctx.enqueue_create_buffer[DType.float32](size)
         var compensation = ctx.enqueue_create_buffer[DType.float32](size)
         var counts = ctx.enqueue_create_buffer[DType.uint32](size)
         var bins = ctx.enqueue_create_buffer[DType.int64](
-            size * BIN_COUNT if precise else 1
+            size * bin_count if mode.precise else 1
         )
         var specials = ctx.enqueue_create_buffer[DType.uint32](
-            size * 6 if precise else 1
+            size * 6 if mode.precise else 1
         )
-        var hp = List[Int64](
-            length=size
-            * ((5 if mixed else 1) + (MOMENT_PARTIAL_WORDS if moments else 0)),
-            fill=0,
-        )
+        var hp = List[Int64](length=high_words, fill=0)
         var lp = List[UInt64](length=size, fill=0)
         var sp = List[Float32](length=size, fill=0)
         var cp = List[Float32](length=size, fill=0)
         var np = List[UInt32](length=size, fill=0)
-        var bp = List[Int64](length=size * BIN_COUNT if precise else 0, fill=0)
-        var xp = List[UInt32](length=size * 6 if precise else 0, fill=0)
-        var faults = ctx.enqueue_create_buffer[DType.uint32](total_parts)
-        var fp = List[UInt32](length=total_parts, fill=0)
+        var bp = List[Int64](
+            length=size * bin_count if mode.precise else 0, fill=0
+        )
+        var xp = List[UInt32](length=size * 6 if mode.precise else 0, fill=0)
+        # A field workgroup publishes its own fault, avoiding cross-field
+        # writes racing to clear another field's arithmetic error.
+        var fault_words = size if mode.trees else total_parts
+        var faults = ctx.enqueue_create_buffer[DType.uint32](fault_words)
+        var fp = List[UInt32](length=fault_words, fill=0)
         # One immutable metadata block per intersected chunk segment. Its host
         # source and device root stay alive until the final queue drain.
         var prefix = 2 if batched else 0
         var base_words = prefix + len(segments) * META_WORDS
         var predicate_words = 0
-        comptime if compound:
+        if mode.compound:
             predicate_words = predicate_program_words(program.value())
         var tree_words = 0
-        comptime if trees:
+        if mode.trees:
             for value in bundle.fields:
                 tree_words += value_program_words(value.tree, value.conditions)
         var tail_words = predicate_words + tree_words
@@ -308,7 +537,7 @@ def _scan[
             words[at + 5] = UInt64(predicate.bit_offset)
             words[at + 6] = UInt64(predicate.nullable)
             words[at + 7] = UInt64(
-                False if compound else bundle.predicate.filtered
+                False if mode.compound else bundle.predicate.filtered
             )
             words[at + 8] = UInt64(bundle.predicate.inclusive)
             words[at + 9] = bitcast[DType.uint64](bundle.predicate.low)
@@ -322,7 +551,7 @@ def _scan[
             words[at + 13] = UInt64(starts[index]) if batched else UInt64(
                 len(bundle.inputs)
             )
-            comptime if moments:
+            if mode.moments:
                 words[at + 14] |= UInt64(moment_mask) << UInt64(
                     MOMENT_FLAG_SHIFT
                 )
@@ -331,6 +560,12 @@ def _scan[
                 < len(bundle.inputs) else 0
             )
             words[at + 14] |= UInt64(nf) << 16
+            words[at + 14] |= UInt64(
+                nf if mode.fast else mode.float_fields
+            ) << UInt64(FLOAT_COUNT_SHIFT)
+            words[at + 14] |= UInt64(mode.int32_fields) << UInt64(
+                INT32_COUNT_SHIFT
+            )
             if shared_native_left(bundle):
                 words[at + 14] |= UInt64(1) << 12
             var tree_at = base_words + index * tail_words + predicate_words
@@ -358,7 +593,7 @@ def _scan[
                 words[base + 7] = UInt64(
                     bitcast[DType.uint32](value.floating)
                 ) if tag == 2 else bitcast[DType.uint64](value.integer)
-                comptime if trees:
+                if mode.trees:
                     if value.tree:
                         if (
                             value.dtype != DataType.FLOAT32
@@ -376,7 +611,7 @@ def _scan[
                         for word in packed:
                             words[tree_at] = word
                             tree_at += 1
-            comptime if mixed:
+            if mode.mixed:
                 # One packed tail avoids extra Metal buffer arguments.
                 words[at + 3] = UInt64(size)
                 for output in bundle.outputs:
@@ -384,10 +619,10 @@ def _scan[
                         words[at + 14] |= UInt64(1) << UInt64(
                             output.field + (4 if output.op == MIN else 8)
                         )
-            comptime if compound:
+            if mode.compound:
                 ref compiled = program.value()
                 var program_at = base_words + index * tail_words
-                words[at + 3] = UInt64(size if mixed else 0) | (
+                words[at + 3] = UInt64(size if mode.mixed else 0) | (
                     UInt64(program_at) << 32
                 )
                 write_predicate(words, program_at, compiled, segment)
@@ -397,9 +632,10 @@ def _scan[
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
             ctx.enqueue_memset(counts, UInt32.max)
             ctx.enqueue_memset(faults, UInt32.max)
-            comptime if precise:
+            if mode.precise:
                 ctx.enqueue_memset(bins, Int64(0))
                 ctx.enqueue_memset(specials, UInt32(0))
+            var submit = submit_batched if batched else submit_separate
             for index in range(1 if batched else len(segments)):
                 ref segment = segments[index]
                 var values = List[NumericView]()
@@ -416,128 +652,23 @@ def _scan[
                 var partials = total_parts if batched else _chunk_partials(
                     segment[0].rows, frame.height()
                 )
-                comptime kernel_batched = native_float_mixed_partials[
-                    precise, wide, batched=True
-                ] if native_mixed else mixed_partials[
-                    precise,
-                    wide,
-                    arity,
-                    float_fields,
-                    int32_fields,
-                    batched=True,
-                    compound=compound,
-                    trees=trees,
-                    cases=cases,
-                    simple_cases=simple_cases,
-                    moments=moments,
-                ] if mixed else float_composed_partials[
-                    wide, arity, float_fields, native_predicate, batched=True
-                ] if fast and not compound else composed_partials[
-                    precise,
-                    wide,
-                    arity,
-                    float_fields,
-                    int32_fields,
-                    batched=True,
-                    compound=compound,
-                    trees=trees,
-                    cases=cases,
-                    simple_cases=simple_cases,
-                ]
-                comptime kernel_separate = native_float_mixed_partials[
-                    precise, wide, batched=False
-                ] if native_mixed else mixed_partials[
-                    precise,
-                    wide,
-                    arity,
-                    float_fields,
-                    int32_fields,
-                    batched=False,
-                    compound=compound,
-                    trees=trees,
-                    cases=cases,
-                    simple_cases=simple_cases,
-                    moments=moments,
-                ] if mixed else float_composed_partials[
-                    wide, arity, float_fields, native_predicate, batched=False
-                ] if fast and not compound else composed_partials[
-                    precise,
-                    wide,
-                    arity,
-                    float_fields,
-                    int32_fields,
-                    batched=False,
-                    compound=compound,
-                    trees=trees,
-                    cases=cases,
-                    simple_cases=simple_cases,
-                ]
-                if batched:
-                    ctx.enqueue_function[kernel_batched](
-                        values[0].values,
-                        values[1].values,
-                        values[2].values,
-                        values[3].values,
-                        values[4].values,
-                        values[5].values,
-                        values[6].values,
-                        values[7].values,
-                        values[0].bits,
-                        values[1].bits,
-                        values[2].bits,
-                        values[3].bits,
-                        values[4].bits,
-                        values[5].bits,
-                        values[6].bits,
-                        values[7].bits,
-                        predicate.values,
-                        predicate.bits,
-                        metadata,
-                        UInt32.max if batched else UInt32(index * META_WORDS),
-                        high,
-                        low,
-                        sums,
-                        compensation,
-                        counts,
-                        bins,
-                        specials,
-                        faults,
-                        grid_dim=partials,
-                        block_dim=BLOCK_SIZE,
-                    )
-                else:
-                    ctx.enqueue_function[kernel_separate](
-                        values[0].values,
-                        values[1].values,
-                        values[2].values,
-                        values[3].values,
-                        values[4].values,
-                        values[5].values,
-                        values[6].values,
-                        values[7].values,
-                        values[0].bits,
-                        values[1].bits,
-                        values[2].bits,
-                        values[3].bits,
-                        values[4].bits,
-                        values[5].bits,
-                        values[6].bits,
-                        values[7].bits,
-                        predicate.values,
-                        predicate.bits,
-                        metadata,
-                        UInt32.max if batched else UInt32(index * META_WORDS),
-                        high,
-                        low,
-                        sums,
-                        compensation,
-                        counts,
-                        bins,
-                        specials,
-                        faults,
-                        grid_dim=partials,
-                        block_dim=BLOCK_SIZE,
-                    )
+                submit(
+                    ctx,
+                    values,
+                    predicate,
+                    metadata,
+                    UInt32.max if batched else UInt32(index * META_WORDS),
+                    high,
+                    low,
+                    sums,
+                    compensation,
+                    counts,
+                    bins,
+                    specials,
+                    faults,
+                    partials,
+                    nf,
+                )
                 scope.record_launches(1)
             ctx.enqueue_copy(fp.unsafe_ptr(), faults)
             ctx.enqueue_copy(hp.unsafe_ptr(), high)
@@ -545,7 +676,7 @@ def _scan[
             ctx.enqueue_copy(sp.unsafe_ptr(), sums)
             ctx.enqueue_copy(cp.unsafe_ptr(), compensation)
             ctx.enqueue_copy(np.unsafe_ptr(), counts)
-            comptime if precise:
+            if mode.precise:
                 ctx.enqueue_copy(bp.unsafe_ptr(), bins)
                 ctx.enqueue_copy(xp.unsafe_ptr(), specials)
             scope.synchronize()
@@ -559,12 +690,14 @@ def _scan[
             _ = (segments^, empty^, words^, metadata^, faults^)
             _ = owners^
             _ = moment_reservation^
+            _ = fault_reservation^
             raise error^
         # Explicit last use keeps typed reservations alive through the drain.
         _ = (high^, low^, sums^, compensation^, counts^, bins^, specials^)
         _ = (segments^, empty^, words^, metadata^, faults^)
         _ = owners^
         _ = moment_reservation^
+        _ = fault_reservation^
         _check_ran(np)
         _check_ran(fp)
         for fault in fp:
@@ -587,13 +720,13 @@ def _scan[
                 var i = part * nf + field
                 counts_out[field] += Int(np[i])
                 if bundle.fields[field].dtype == DataType.FLOAT32:
-                    comptime if precise:
-                        if not fast or field < float_fields:
+                    if mode.precise:
+                        if not mode.fast or field < mode.float_fields:
                             if xp[i * 6 + 5]:
                                 raise Error("Metal exact bins need wide scan")
-                            for bin in range(BIN_COUNT):
-                                exact[bin + FIRST_BIN] += Int128(
-                                    bp[i * BIN_COUNT + bin]
+                            for bin in range(bin_count):
+                                exact[bin + first_bin] += Int128(
+                                    bp[i * bin_count + bin]
                                 )
                             nan = nan or xp[i * 6] != 0
                             positive = positive or xp[i * 6 + 1] != 0
@@ -608,9 +741,9 @@ def _scan[
                     integers[field] += (Int128(hp[i]) << 32) + Int128(lp[i])
                 else:
                     integers[field] += Int128(hp[i])
-            comptime if precise:
+            if mode.precise:
                 if bundle.fields[field].dtype == DataType.FLOAT32 and (
-                    not fast or field < float_fields
+                    not mode.fast or field < mode.float_fields
                 ):
                     floating[field] = finish_float_bins(
                         exact, nan, positive, negative
@@ -631,7 +764,7 @@ def _scan[
                         and least < 512
                         and greatest - least + 1 + growth > 53
                         and (
-                            not moments
+                            not mode.moments
                             or Bool(
                                 mean_proof_mask & (UInt32(1) << UInt32(field))
                             )
@@ -640,7 +773,7 @@ def _scan[
                         raise data_fault(
                             "float32 mean needs CPU accumulation order"
                         )
-            comptime if moments:
+            if mode.moments:
                 if moment_mask & (UInt32(1) << UInt32(field)):
                     ref data = moment_data[field]
                     var is_float = (
@@ -672,7 +805,7 @@ def _scan[
                                 moment_largest[field],
                                 bitcast[DType.uint64](hp[at + 7]),
                             )
-        comptime if mixed:
+        if mode.mixed:
             for field in range(nf):
                 if not (extrema_fields & (UInt32(1) << UInt32(field))):
                     continue
@@ -704,7 +837,7 @@ def _run[
     arity: Int,
     float_fields: Int,
     fast: Bool,
-    int32_fields: Int,
+    int32_fields: Int = 0,
     native_predicate: Int = -1,
 ](
     bundle: Composition,
@@ -712,6 +845,8 @@ def _run[
     scope: Scope,
     zero_copy: Bool,
     mut timings: HandoffTimings,
+    physical_floats: Int = float_fields,
+    physical_int32s: Int = int32_fields,
 ) raises -> Tuple[List[Int128], List[Float64], List[Int]]:
     var result = _scan[
         precise,
@@ -722,7 +857,15 @@ def _run[
         int32_fields,
         native_predicate,
         False,
-    ](bundle, frame, scope, zero_copy, timings)
+    ](
+        bundle,
+        frame,
+        scope,
+        zero_copy,
+        timings,
+        physical_floats=physical_floats,
+        physical_int32s=physical_int32s,
+    )
     return (
         result.integers.copy(),
         result.floating.copy(),
@@ -802,7 +945,7 @@ def _float_arity[
                         var packed = _pack_fragmented_inputs(frame, bundle)
                         if packed:
                             var prepare_ns = Int(perf_counter_ns()) - started
-                            var result = _run[True, wide, arity, n, True, 0](
+                            var result = _run[True, wide, arity, n, True](
                                 bundle,
                                 packed.value(),
                                 scope,
@@ -811,7 +954,7 @@ def _float_arity[
                             )
                             timings.upload_ns += prepare_ns
                             return result^
-                return _run[True, wide, arity, n, True, 0](
+                return _run[True, wide, arity, n, True](
                     bundle, frame, scope, zero_copy, timings
                 )
     raise Error("Metal compact float prefix exceeds its field count")
@@ -905,83 +1048,32 @@ def _mixed_dispatch[
             and bundle.fields[0].left_input == 0
         ):
             return _scan[
-                precise, wide, 1, 1, False, 0, mixed=True, native_mixed=True
+                precise, wide, 1, 1, False, mixed=True, native_mixed=True
             ](bundle, frame, scope, zero_copy, timings)
     var floats = 0
     var int32s = 0
     for field in bundle.fields:
         floats += Int(field.dtype == DataType.FLOAT32)
         int32s += Int(field.dtype == DataType.INT32)
-    comptime for arity in range(1, 5):
-        comptime for n in range(arity + 1):
-            comptime if not precise or n > 0:
-                comptime for narrow in range(arity - n + 1):
+    comptime if not trees:
+        comptime for arity in range(1, 5):
+            comptime for n in range(1 if precise else 0, arity + 1):
+                comptime for m in range(arity - n + 1):
                     if (
                         len(bundle.fields) == arity
                         and floats == n
-                        and int32s == narrow
+                        and int32s == m
                     ):
-                        # CASE values are tree programs. Native/binary bundles
-                        # cannot use these variants; omit their instantiations.
-                        comptime if trees:
-                            if simple_conditional_trees(bundle):
-                                return _scan[
-                                    precise,
-                                    wide,
-                                    arity,
-                                    n,
-                                    False,
-                                    narrow,
-                                    mixed=mixed,
-                                    moments=moments,
-                                    compound=compound,
-                                    trees=trees,
-                                    cases=True,
-                                    simple_cases=True,
-                                ](
-                                    bundle,
-                                    frame,
-                                    scope,
-                                    zero_copy,
-                                    timings,
-                                    program,
-                                    moment_mask,
-                                    mean_proof_mask,
-                                )
-                            if needs_general_values(bundle):
-                                return _scan[
-                                    precise,
-                                    wide,
-                                    arity,
-                                    n,
-                                    False,
-                                    narrow,
-                                    mixed=mixed,
-                                    moments=moments,
-                                    compound=compound,
-                                    trees=trees,
-                                    cases=True,
-                                ](
-                                    bundle,
-                                    frame,
-                                    scope,
-                                    zero_copy,
-                                    timings,
-                                    program,
-                                    moment_mask,
-                                    mean_proof_mask,
-                                )
                         return _scan[
                             precise,
                             wide,
                             arity,
                             n,
                             False,
-                            narrow,
+                            m,
                             mixed=mixed,
-                            moments=moments,
                             compound=compound,
-                            trees=trees,
+                            moments=moments,
                         ](
                             bundle,
                             frame,
@@ -992,7 +1084,81 @@ def _mixed_dispatch[
                             moment_mask,
                             mean_proof_mask,
                         )
-    raise Error("Metal mixed field types exceed their arity")
+        raise Error("Metal mixed field types exceed their arity")
+    else:
+        # The field grid and metadata replace the arity/type Cartesian product
+        # for interpreted programs. Exact/moment state is local to one field.
+        if simple_conditional_trees(bundle):
+            return _scan[
+                precise,
+                wide,
+                1,
+                0,
+                False,
+                mixed=mixed,
+                compound=compound,
+                trees=True,
+                cases=True,
+                simple_cases=True,
+                moments=moments,
+            ](
+                bundle,
+                frame,
+                scope,
+                zero_copy,
+                timings,
+                program,
+                moment_mask,
+                mean_proof_mask,
+                floats,
+                int32s,
+            )
+        if needs_general_values(bundle):
+            return _scan[
+                precise,
+                wide,
+                1,
+                0,
+                False,
+                mixed=mixed,
+                compound=compound,
+                trees=True,
+                cases=True,
+                moments=moments,
+            ](
+                bundle,
+                frame,
+                scope,
+                zero_copy,
+                timings,
+                program,
+                moment_mask,
+                mean_proof_mask,
+                floats,
+                int32s,
+            )
+        return _scan[
+            precise,
+            wide,
+            1,
+            0,
+            False,
+            mixed=mixed,
+            compound=compound,
+            trees=True,
+            moments=moments,
+        ](
+            bundle,
+            frame,
+            scope,
+            zero_copy,
+            timings,
+            program,
+            moment_mask,
+            mean_proof_mask,
+            floats,
+            int32s,
+        )
 
 
 def execute_composition(

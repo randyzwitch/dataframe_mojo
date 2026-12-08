@@ -171,7 +171,7 @@ def normalize_region(region: LazyFrame) raises -> Optional[LazyFrame]:
     for present in used:
         if not present:
             return None
-    var normalized = frame.lazy()
+    var normalized = LazyFrame(_context=region._plan.with_input(frame))
     normalized._plan._device_memory_limit = region._plan._device_memory_limit
     for i in range(1, first):
         if len(region._plan._nodes[i].exprs) != 1:

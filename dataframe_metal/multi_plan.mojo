@@ -62,7 +62,7 @@ def plan_bundle(region: LazyFrame) raises -> Optional[ReductionBundle]:
         names.append(expression._name.copy())
         # Reuse the single-sum matcher for the predicate's exact range and
         # physical-type checks, without evaluating any input rows.
-        var offered = frame.lazy()
+        var offered = LazyFrame(_context=region._plan.with_input(frame))
         for i in range(1, nodes - 1):
             ref node = region._plan._nodes[i]
             if node.kind != FILTER or len(node.exprs) != 1:
