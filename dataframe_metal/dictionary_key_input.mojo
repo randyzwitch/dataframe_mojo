@@ -59,7 +59,7 @@ def supports_dictionary_keys(region: LazyFrame) raises -> Bool:
 
 def _lower(region: LazyFrame, source: DataFrame) raises -> LazyFrame:
     var last = len(region._plan._nodes) - 1
-    var lowered = source.lazy()
+    var lowered = LazyFrame(_context=region._plan.with_input(source))
     for i in range(1, last):
         lowered = lowered.filter(region._plan._nodes[i].exprs[0])
     ref root = region._plan._nodes[last]
