@@ -28,6 +28,9 @@ from .ticket_sort import sort_tickets, ticket_capacity
 from .equijoin_cost import equijoin_layout_keys
 
 
+comptime JOIN_PAIRS_PER_THREAD = 4
+
+
 def _emit(
     ctx: MetalContext,
     scope: Scope,
@@ -66,7 +69,10 @@ def _emit(
         ctx.enqueue_copy(counts, lengths.unsafe_ptr())
         scope.record_upload(4 * len(lengths))
         ctx.enqueue_memset(a, UInt32.max)
-        ctx.enqueue_function[emit_join_pairs](
+        var workers = (
+            total + JOIN_PAIRS_PER_THREAD - 1
+        ) // JOIN_PAIRS_PER_THREAD
+        ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
             starts,
             counts,
             sorted_build,
@@ -74,7 +80,7 @@ def _emit(
             UInt32(total),
             a,
             b,
-            grid_dim=(total + 255) // 256,
+            grid_dim=(workers + 255) // 256,
             block_dim=256,
         )
         scope.record_launches(1)
