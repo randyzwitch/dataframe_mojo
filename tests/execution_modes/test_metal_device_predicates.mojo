@@ -682,7 +682,22 @@ def _ballots_run_check[
             var total = UInt32(0)
             for block in range(blocks):
                 total += host[block * 3 + field]
-            assert_equal(total, expected[field])
+            assert_equal(
+                total,
+                expected[field],
+                "tag="
+                + String(TAG)
+                + " rows="
+                + String(rows)
+                + " nullable="
+                + String(nullable)
+                + " filtered="
+                + String(filtered)
+                + " ballot="
+                + String(mode)
+                + " field="
+                + String(field),
+            )
     _ = (
         values^,
         bvalues^,
