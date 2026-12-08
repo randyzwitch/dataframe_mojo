@@ -43,7 +43,7 @@ provider accepts it, the CPU computes the input, and then:
 - with `engine="auto"` the executor compares the provider's estimate with
   the CPU's measured cost for the same operator (`dataframe/placement.mojo`:
   `fixed_ns + row_ns * rows`, fitted on this machine by
-  `benchmarks/tools/fit_handoff.py` from a `bench_handoff` sweep) and runs
+  `benchmarks/tools/apple/fit_handoff.py` from a `bench_handoff` sweep) and runs
   the node where it is estimated faster. No row count is chosen by hand,
   so faster hardware moves the decision without code changes. Without a
   calibration nothing is probed.

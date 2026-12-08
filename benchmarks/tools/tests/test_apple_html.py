@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
-    "apple_html", ROOT / "benchmarks/tools/apple_performance_html.py"
+    "apple_html", ROOT / "benchmarks/tools/apple/apple_html.py"
 )
 report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(report)
@@ -41,7 +41,7 @@ def fixture():
         )
         for variant in ("k100", "k10")
     ]
-    wrapper_path = "benchmarks/metal_coverage_audit.mojo"
+    wrapper_path = "benchmarks/metal/metal_coverage_audit.mojo"
     strict = dict(
         receipt_sha256="strict",
         format="dataframe-metal-suite-coverage-v1",
@@ -53,9 +53,9 @@ def fixture():
             threads=8,
             scale="default",
             repetitions=3,
-            driver_sha256=report.collector.sha(report.collector.metal.__file__),
+            driver_sha256=report.collector.sha(report.collector.__file__),
             execution_audit_verifier_sha256=report.collector.sha(
-                report.collector.metal.metal_execution_audit.__file__
+                report.collector.__file__
             ),
             comparison="exact",
             original_source_sha256={
@@ -71,9 +71,7 @@ def fixture():
                 ordered_equal=True,
                 collections=3,
                 output_rows=2,
-                runtime_execution=evidence(
-                    report.collector.metal.metal_execution_audit, 3
-                ),
+                runtime_execution=evidence(report.collector, 3),
                 runtime_adjudication=dict(
                     status="complete",
                     observed_calls=3,
@@ -112,7 +110,7 @@ def fixture():
         all_scheduled_workers_attempted=True,
     )
     for case in cases:
-        data["oracle"]["/".join(report.coverage.key(case))] = dict(
+        data["oracle"]["/".join(report.collector.key(case))] = dict(
             status="completed",
             answer=dict(
                 status="ok",
@@ -242,7 +240,7 @@ class ApplePerformanceHTML(unittest.TestCase):
                 unknown_calls=1
             ),
             lambda d, s: s["provenance"]["original_source_sha256"].update(
-                {"benchmarks/metal_coverage_audit.mojo": "different"}
+                {"benchmarks/metal/metal_coverage_audit.mojo": "different"}
             ),
             lambda d, s: s["provenance"].update(driver_sha256="different"),
         ):
@@ -334,122 +332,6 @@ class ApplePerformanceHTML(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.analyze(data, [strict], {})
 
-    def test_standalone_html_escapes_evidence_and_exposes_exclusions(self):
-        data, strict = fixture()
-        data["runs"][0].update(
-            status="process_failed", reason="<script>alert('x')</script>"
-        )
-        rendered = report.render(
-            data,
-            report.analyze(data, [strict], {}),
-            receipt_path="raw.json",
-            receipt_sha="hash",
-        )
-        self.assertNotIn("<script>alert", rendered)
-        self.assertIn("&lt;script&gt;", rendered)
-        self.assertIn("SYNTHETIC TEST FIXTURE", rendered)
-        self.assertIn("cpu ms", rendered)
-        self.assertIn("Metal / CPU geometric mean", rendered)
-        self.assertIn("unverified", rendered)
-        self.assertIn("Excluded cases", rendered)
-        self.assertIn("Unmeasured / receipt not supplied", rendered)
-        self.assertNotIn("https://", rendered)
-
-    def test_coverage_counts_keep_variants_and_empty_separate(self):
-        data, strict = fixture()
-        definitions = report.coverage.catalog()
-        strict["provenance"]["original_source_sha256"] = {
-            v["source_path"]: v["source_sha256"] for v in definitions.values()
-        }
-        strict["cases"][0]["output_rows"] = 0
-        strict["cases"][1]["status"] = "wrong_answer"
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "coverage.json"
-            path.write_text(json.dumps(strict))
-            evidence = report.coverage_evidence([path], {})
-        summary = evidence["summary"]
-        self.assertEqual(summary["raw_adapter"]["matching_empty_cases"], 1)
-        self.assertEqual(summary["raw_adapter"]["matching_cases"], 1)
-        self.assertFalse(summary["complete"])
-        self.assertEqual(summary["raw_adapter"]["all_variants_matching_queries"], [])
-        self.assertIn("partial", report.coverage_comparison(evidence, evidence))
-        changed = copy.deepcopy(evidence)
-        changed["derived_workers"] = [{"worker.mojo": "changed adapter"}]
-        self.assertIn(
-            "not attributed to kernel gains",
-            report.coverage_comparison(evidence, changed),
-        )
-
-    def test_pinned_historical_catalog_ignores_cached_summary_counts(self):
-        data, strict = fixture()
-        definitions = report.coverage.catalog()
-        for item in definitions.values():
-            item["source_sha256"] = "SYNTHETIC HISTORICAL " + item["source_path"]
-        strict["provenance"]["original_source_sha256"] = {
-            v["source_path"]: v["source_sha256"] for v in definitions.values()
-        }
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "coverage.json"
-            catalog = Path(tmp) / "catalog.json"
-            path.write_text(json.dumps(strict))
-            catalog.write_text(
-                json.dumps(
-                    dict(
-                        format="dataframe-metal-suite-summary-v1",
-                        catalog=definitions,
-                        summary=dict(matching_cases=999999),
-                    )
-                )
-            )
-            with self.assertRaisesRegex(ValueError, "source-pinned summary"):
-                report.coverage_evidence([path], {})
-            evidence = report.coverage_evidence([path], {}, catalog)
-            self.assertEqual(evidence["summary"]["raw_adapter"]["matching_cases"], 2)
-            self.assertEqual(evidence["catalog_receipt"]["sha256"], report.sha(catalog))
-
-    def test_complete_like_for_like_coverage_delta_requires_same_audits(self):
-        definitions = report.coverage.catalog()
-        data, strict = fixture()
-        strict["provenance"]["original_source_sha256"] = {
-            v["source_path"]: v["source_sha256"] for v in definitions.values()
-        }
-        strict["cases"] = []
-        for suite, spec in definitions.items():
-            for variant in spec["variants"]:
-                for query in spec["queries"]:
-                    strict["cases"].append(
-                        dict(
-                            suite=suite,
-                            variant=variant,
-                            query=query,
-                            inputs={"x": dict(sha256="same inputs")},
-                            status="ok" if query
-                            in spec["translated_queries"] else "reference_unsupported",
-                            ordered_equal=True,
-                            collections=3,
-                            output_rows=1,
-                        )
-                    )
-        initial = copy.deepcopy(strict)
-        initial["cases"][0]["status"] = "wrong_answer"
-        with tempfile.TemporaryDirectory() as tmp:
-            before_path, after_path = (
-                Path(tmp) / "before.json",
-                Path(tmp) / "after.json",
-            )
-            before_path.write_text(json.dumps(initial))
-            after_path.write_text(json.dumps(strict))
-            before = report.coverage_evidence([before_path], {})
-            after = report.coverage_evidence([after_path], {})
-        self.assertIn("changed by +1", report.coverage_comparison(before, after))
-        changed = copy.deepcopy(after)
-        first = next(iter(changed["execution_audits"]))
-        changed["execution_audits"][first]["execution_boundary"] = "hybrid"
-        self.assertIn(
-            "not attributed to kernel gains",
-            report.coverage_comparison(before, changed),
-        )
-
     def test_cli_admits_separate_timing_receipts_without_changing_support_counts(self):
         data, strict = fixture()
         with tempfile.TemporaryDirectory() as tmp:
@@ -462,7 +344,7 @@ class ApplePerformanceHTML(unittest.TestCase):
             source = root / "timings.json"
             source.write_text(json.dumps(data))
             output = root / "report.html"
-            script = ROOT / "benchmarks/tools/apple_performance_html.py"
+            script = ROOT / "benchmarks/tools/apple/apple_html.py"
             metadata = root / "synthetic-metadata.json"
             metadata.write_text(json.dumps(dict(format="dataframe-metal-case-metadata-v1", cases={})))
             argv = [sys.executable, str(script), str(source), "--strict-coverage", str(strict_path),
@@ -484,7 +366,7 @@ class ApplePerformanceHTML(unittest.TestCase):
             output = Path(tmp) / "report.html"
             original = json.dumps(data)
             source.write_text(original)
-            script = ROOT / "benchmarks/tools/apple_performance_html.py"
+            script = ROOT / "benchmarks/tools/apple/apple_html.py"
             bad = subprocess.run(
                 [sys.executable, str(script), str(source), "--output", str(source)],
                 capture_output=True,

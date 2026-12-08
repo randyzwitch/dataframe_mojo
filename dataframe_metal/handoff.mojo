@@ -33,6 +33,18 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
+from .general_sort_plan import (
+    plan_general_sort,
+    general_sort_key,
+    general_sort_layout_keys,
+)
+from .general_sort_reduce import execute_general_sort
+from .equijoin import (
+    plan_equijoin,
+    equijoin_key,
+    equijoin_layout_keys,
+    execute_equijoin,
+)
 from .semijoin import (
     plan_semijoin,
     semijoin_key,
@@ -124,7 +136,9 @@ def supports(region: LazyFrame) -> Bool:
         if (
             Bool(plan_row_filter(region))
             or Bool(plan_topk(region))
+            or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
+            or Bool(plan_equijoin(region))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -194,9 +208,15 @@ def region_key(region: LazyFrame) raises -> String:
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    var general_sort = plan_general_sort(region)
+    if general_sort:
+        return general_sort_key(region, general_sort.value())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
+    var equijoin = plan_equijoin(region)
+    if equijoin:
+        return equijoin_key(region, equijoin.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -368,9 +388,15 @@ def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
+    var general_sort = plan_general_sort(region)
+    if general_sort:
+        return general_sort_layout_keys(region, general_sort.value())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
+    var equijoin = plan_equijoin(region)
+    if equijoin:
+        return equijoin_layout_keys(region, equijoin.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
@@ -791,8 +817,12 @@ def execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if plan_general_sort(region):
+            return execute_general_sort(region, zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        if plan_equijoin(region):
+            return execute_equijoin(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):

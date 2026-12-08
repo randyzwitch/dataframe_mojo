@@ -122,7 +122,6 @@ from dataframe.planning.context import (
     QueryContext,
     SharedResults,
     _ReadyIndex,
-    _context_supports,
     plan_computed_slot,
     plan_shared_id,
     plan_slot_table,
@@ -142,7 +141,7 @@ from dataframe.query_execution.reduction_sink import (
 )
 from dataframe.query_execution.handoff_plan import (
     plan_handoff_input,
-    plan_handoff_plan,
+    plan_supported_handoff,
 )
 from dataframe.query_execution.sort_sink import SortSink
 from dataframe.query_execution.top_rows_sink import (
@@ -306,6 +305,19 @@ def plan_stream_execute(
             ArcPointer(Dict[Int, _ReadyIndex]())
         )
         return plan_stream_execute(plan, index, batch_size, sink)
+    ref node = self._nodes[index]
+    if (
+        sink == 0
+        and self._handoff != HANDOFF_OFF
+        and node.kind == SELECT
+        and node.left >= 0
+        and self._nodes[node.left].kind == SORT
+        and _column_projection(node)
+    ):
+        # The executor offers the sort before taking its fused CPU path.
+        # A projection stream would schedule the sort as a whole input and
+        # materialize keys that the fused path can drop without gathering.
+        return None
     if sink == 0 and _renames_frame(self, index):
         # Columns of an in-memory table, renamed or reordered, or a struct
         # column's fields in its place: no row is
@@ -584,8 +596,10 @@ def _decide_head(
             var found = plan_handoff_input(self, cursor)
             if found[0] >= 0:
                 var schema = self._execute(found[0], True, True, batch_size)
-                var offered = plan_handoff_plan(self, cursor, found[1], schema)
-                if _context_supports(offered):
+                var filters = found[1].copy()
+                if plan_supported_handoff(
+                    self, cursor, filters, schema, allow_split_sort=True
+                ):
                     # Let SLICE execute its SORT child through ordinary handoff.
                     # Taking the sort into this stream would bypass that offer.
                     return _HeadOutcome()
@@ -2627,6 +2641,14 @@ def _probe_start(
         plan._schemas.append(Optional[CsvSchema]())
         plan._computed_slots.append(len(plan._frames) - 1)
         plan._nodes[first] = _frame_scan_node(slot=len(plan._frames) - 1)
+        # The restarted pipeline reads a materialized result at the same
+        # logical node index. Keep the execution already recorded for it.
+        if self._report:
+            var recorded = self._report.value()[].find(
+                first + self._report_node_base
+            )
+            if recorded and recorded.value().executions > 0:
+                plan._reported_materializations.append(first)
         return _probe_restart(plan^, index, batch_size, sink, head^, build)
     while cursor >= 0:
         ref node = self._nodes[cursor]
@@ -3125,6 +3147,7 @@ def _probe_start(
             late_operations^,
             input^,
             counting,
+            cursor not in self._reported_materializations,
             cursor,
             step_count,
             operation_nodes.copy(),
@@ -3287,9 +3310,12 @@ def _probe_finish(
         piped.run.selection_output.value()[].rows if piped.run.selection_output else piped_result.height()
     )
     if counting:
-        plan_record(
-            self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
-        )
+        # Finish sees the scheduler's original context. The probe may have
+        # started on a copy with an already-reported source materialized.
+        if piped.report_source:
+            plan_record(
+                self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
+            )
         var into_terminal = piped_counts[0]
         for k in range(step_count):
             plan_record(
@@ -3403,6 +3429,7 @@ struct _PipedProbe(Movable):
     var late_operations: Optional[List[PlanNode]]
     var input: DataFrame
     var counting: Bool
+    var report_source: Bool
     var cursor: Int
     var step_count: Int
     var operation_nodes: List[Int]
@@ -3427,6 +3454,7 @@ struct _PipedProbe(Movable):
         var late_operations: Optional[List[PlanNode]],
         var input: DataFrame,
         counting: Bool,
+        report_source: Bool,
         cursor: Int,
         step_count: Int,
         var operation_nodes: List[Int],
@@ -3449,6 +3477,7 @@ struct _PipedProbe(Movable):
         self.late_operations = late_operations^
         self.input = input^
         self.counting = counting
+        self.report_source = report_source
         self.cursor = cursor
         self.step_count = step_count
         self.operation_nodes = operation_nodes^

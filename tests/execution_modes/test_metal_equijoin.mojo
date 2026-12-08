@@ -1,0 +1,298 @@
+"""Materialized equality joins return all duplicate pairs and original payloads."""
+# contract-group: execution.backends
+
+from std.memory import ArcPointer, bitcast
+from std.testing import assert_equal, assert_true, assert_raises
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.equijoin import execute_equijoin, plan_equijoin
+from tests.support.metal_outcomes import require_metal
+
+
+def _cut[
+    D: DType
+](
+    name: String, values: List[Scalar[D]], valid: List[Bool], cut: Int
+) raises -> Series:
+    var a = List[Scalar[D]](length=3, fill=0)
+    var b = List[Scalar[D]](length=5, fill=0)
+    var av = List[Bool](length=3, fill=False)
+    var bv = List[Bool](length=5, fill=True)
+    for i in range(len(values)):
+        if i < cut:
+            a.append(values[i])
+            av.append(valid[i])
+        else:
+            b.append(values[i])
+            bv.append(valid[i])
+    return Series._from_chunks(
+        [
+            Series(name, Column[Scalar[D]](a^, av)).slice(3, cut),
+            Series(name, Column[Scalar[D]](b^, bv)).slice(5, len(values) - cut),
+        ]
+    )
+
+
+def _frames() raises -> Tuple[DataFrame, DataFrame]:
+    var left = DataFrame(
+        [
+            _cut[DType.int64](
+                "k",
+                [2, 1, 2, 0, 3, 1],
+                [True, True, True, False, True, True],
+                2,
+            ),
+            _cut[DType.uint32](
+                "tag",
+                [5, 6, 5, 5, 0, 6],
+                [True, True, True, True, False, True],
+                4,
+            ),
+            Series("id", Column[Int32]([0, 1, 2, 3, 4, 5])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int64](
+                "rk",
+                [2, 1, 2, 2, 0, 1, 3],
+                [True, True, True, True, False, True, True],
+                3,
+            ),
+            _cut[DType.uint32](
+                "rt",
+                [5, 6, 5, 9, 5, 6, 0],
+                [True, True, True, True, True, True, False],
+                1,
+            ),
+            Series("id", Column[Int32]([10, 11, 12, 13, 14, 15, 16])),
+        ]
+    )
+    return (left^, right^)
+
+
+# requires: metal
+def test_metal_multi_key_join_materializes_all_pairs_and_outer_nulls() raises:
+    var runtime = require_metal()
+    var frames = _frames()
+    for outer in [False, True]:
+        var query = (
+            frames[0]
+            .lazy()
+            .join(
+                frames[1].lazy(),
+                left_on=["k", "tag"],
+                right_on=["rk", "rt"],
+                how="left" if outer else "inner",
+                suffix="_build",
+                coalesce=not outer,
+            )
+        )
+        var ai: List[Int]
+        var bi: List[Int]
+        if outer:
+            ai = [0, 0, 1, 1, 2, 2, 3, 4, 5, 5]
+            bi = [0, 2, 1, 5, 0, 2, -1, -1, 1, 5]
+        else:
+            ai = [0, 0, 1, 1, 2, 2, 5, 5]
+            bi = [0, 2, 1, 5, 0, 2, 1, 5]
+        var expected = frames[0].take(ai)
+        if outer:
+            for name in ["rk", "rt"]:
+                expected = expected.with_column(
+                    frames[1].column(name).take_or_null(bi)
+                )
+        expected = expected.with_column(
+            frames[1].column("id").take_or_null(bi).rename("id_build")
+        )
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        for mapped in [True, False]:
+            assert_true(execute_equijoin(query, mapped)[0].equals(expected))
+        assert_true(obs[].completed_launches.load() > 0)
+        var prof = query.profile(accelerator=runtime)
+        var used = 0
+        for row in range(prof[1].height()):
+            if (
+                prof[1].item(row, "result_used").bool()
+                and prof[1].item(row, "result_device").string() == "metal"
+            ):
+                used += 1
+                assert_true(
+                    prof[1].item(row, "gpu_completed_launches").int64() > 0
+                )
+        assert_true(used > 0)
+        # Joins permit reordered results under physical build-side swaps.
+        var order: List[String] = ["id", "id_build"]
+        assert_true(prof[0].sort(order).equals(expected.sort(order)))
+
+
+# requires: metal
+def test_metal_join_local_dictionary_aliases_and_ieee_tuple_keys() raises:
+    from .test_metal_dictionary_group import _coded_key
+
+    _ = require_metal()
+    var na = bitcast[DType.float64](UInt64(0x7FF8_0000_0000_0001))
+    var nb = bitcast[DType.float64](UInt64(0xFFF8_0000_0000_0007))
+    var minus = bitcast[DType.float64](UInt64(1) << 63)
+    var a = _coded_key(
+        "s", ["β", "γ", "β"], [0, 2, 1, 0], [True, True, True, True]
+    )
+    var z = _coded_key("s", ["γ", "β"], [0, 1, 1], [True, True, False])
+    var lhs = DataFrame(
+        [
+            Series._from_chunks([a.slice(1, 3), z.slice(1, 2)]),
+            Series("v", Column[Float64]([na, minus, 0, minus, na])),
+            Series("l", Column[Int32]([0, 1, 2, 3, 4])),
+        ]
+    )
+    var x = _coded_key("s", ["γ", "β"], [0, 1, 1, 0], [True, True, True, True])
+    var y = _coded_key("s", ["β", "γ", "β"], [0, 2, 1], [True, True, True])
+    var rhs = DataFrame(
+        [
+            Series._from_chunks([x.slice(1, 3), y.slice(1, 2)]),
+            Series("v", Column[Float64]([nb, 0, minus, minus, nb])),
+            Series("r", Column[Int32]([10, 11, 12, 13, 14])),
+        ]
+    )
+    var q = lhs.lazy().join(rhs.lazy(), on=["s", "v"], how="left")
+    var ai: List[Int] = [0, 1, 2, 2, 3, 3, 4]
+    var bi: List[Int] = [0, 2, 1, 3, 1, 3, -1]
+    var expected = lhs.take(ai).with_column(rhs.column("r").take_or_null(bi))
+    var got = execute_equijoin(q)[0].copy()
+    assert_true(got.equals(expected))
+    assert_equal(
+        bitcast[DType.uint64](got.column("v").float64()._get(0)),
+        UInt64(0x7FF8_0000_0000_0001),
+    )
+
+
+# requires: metal
+def test_metal_join_validation_empty_and_late_fanout_budget() raises:
+    var runtime = require_metal()
+    var frames = _frames()
+    var lhs = frames[0].select(["k", "id"])
+    var rhs = frames[1].select(["rk", "id"])
+    var invalid = lhs.lazy().join(
+        rhs.lazy(), left_on=["k"], right_on=["rk"], how="left", validate="m:1"
+    )
+    with assert_raises(contains="right input has key"):
+        _ = invalid.collect(accelerator=runtime)
+    var good = lhs.lazy().join(
+        rhs.slice(0, 2).lazy(),
+        left_on=["k"],
+        right_on=["rk"],
+        how="left",
+        validate="m:1",
+    )
+    assert_true(
+        execute_equijoin(good)[0]
+        .sort(["id"])
+        .equals(good.collect(engine="cpu").sort(["id"]))
+    )
+    var empty = lhs.lazy().join(
+        rhs.clear().lazy(), left_on=["k"], right_on=["rk"], how="left"
+    )
+    assert_true(execute_equijoin(empty)[0].equals(empty.collect(engine="cpu")))
+    var hot = DataFrame(
+        [Series("k", Column[Int32](List[Int32](length=128, fill=7)))]
+    )
+    var fanout = hot.lazy().join(hot.lazy(), on=["k"], how="inner")
+    var obs = ArcPointer(DeviceObservation())
+    fanout._plan._device_observation = obs
+    fanout._plan._device_memory_limit = 65536
+    with assert_raises(contains="memory budget"):
+        _ = execute_equijoin(fanout, False)
+    assert_true(obs[].completed_launches.load() > 0)
+    fanout._plan._device_memory_limit = -1
+    assert_equal(execute_equijoin(fanout, False)[0].height(), 16384)
+
+
+# requires: metal
+def test_metal_physical_right_join_restores_both_key_layouts() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 2, 5])),
+            Series("id", Column[Int64]([20, 21, 25])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("rk", Column[Int32]([2, 7, 0], [True, True, False])),
+            Series("id", Column[Int64]([10, 17, 19])),
+        ]
+    )
+    var ai: List[Int] = [0, 1, -1, -1]
+    var bi: List[Int] = [0, 0, 1, 2]
+    for coalesce in [True, False]:
+        var query = left.lazy().join(
+            right.lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="right",
+            coalesce=coalesce,
+            suffix="_other",
+        )
+        var columns = List[Series]()
+        if not coalesce:
+            columns.append(left.column("k").take_or_null(ai))
+        columns.append(left.column("id").take_or_null(ai))
+        columns.append(right.column("rk").take(bi))
+        columns.append(right.column("id").take(bi).rename("id_other"))
+        assert_true(execute_equijoin(query)[0].equals(DataFrame(columns^)))
+
+
+# requires: metal
+def test_metal_equijoin_duplicates_across_build_sort_runs() raises:
+    _ = require_metal()
+    var keys = List[Int64]()
+    var good = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(517):
+        keys.append((Int64(i % 5) << 40) + 9)
+        good.append(i % 17 != 0)
+        ids.append(Int32(i))
+    var left = DataFrame(
+        [
+            Series("k", Column[Int64]([keys[4], keys[1], 7, keys[2]])),
+            Series("l", Column[Int32]([0, 1, 2, 3])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int64]("k", keys, good, 181),
+            Series("r", Column[Int32](ids^)),
+        ]
+    )
+    var expected_l = List[Int32]()
+    var expected_r = List[Int32]()
+    var valid_r = List[Bool]()
+    for row in range(4):
+        var key = left.column("k").int64()._get(row)
+        var found = False
+        for i in range(len(keys)):
+            if good[i] and keys[i] == key:
+                expected_l.append(Int32(row))
+                expected_r.append(Int32(i))
+                valid_r.append(True)
+                found = True
+        if not found:
+            expected_l.append(Int32(row))
+            expected_r.append(0)
+            valid_r.append(False)
+    var expected = DataFrame(
+        [
+            Series("l", Column[Int32](expected_l^)),
+            Series("r", Column[Int32](expected_r^, valid_r)),
+        ]
+    )
+    var query = left.lazy().join(right.lazy(), on=["k"], how="left")
+    assert_true(execute_equijoin(query)[0].select(["l", "r"]).equals(expected))
