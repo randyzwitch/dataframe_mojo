@@ -9,6 +9,9 @@ from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 
 
+comptime MERGE_TICKETS_PER_THREAD = 8
+
+
 def _retained(rows: Int, width: Int, limit: Int) -> Int:
     # Full source runs keep min(width, limit) tickets; a final short run
     # keeps only the rows that really exist. This is always <= rows.
@@ -60,7 +63,18 @@ def sort_tickets(
         scope.record_launches(1)
         while width < rows:
             var count = _retained(rows, 2 * width, limit)
-            ctx.enqueue_function[merge_ticket_runs](
+            var stride = min(2 * width, limit)
+            var workers = (
+                count
+                // stride
+                * (
+                    (stride + MERGE_TICKETS_PER_THREAD - 1)
+                    // MERGE_TICKETS_PER_THREAD
+                )
+                + (count % stride + MERGE_TICKETS_PER_THREAD - 1)
+                // MERGE_TICKETS_PER_THREAD
+            )
+            ctx.enqueue_function[merge_ticket_runs[MERGE_TICKETS_PER_THREAD]](
                 codes,
                 current,
                 UInt32(rows),
@@ -69,7 +83,7 @@ def sort_tickets(
                 UInt32(limit),
                 UInt32(count),
                 next,
-                grid_dim=(count + SORT_TILE - 1) // SORT_TILE,
+                grid_dim=(workers + SORT_TILE - 1) // SORT_TILE,
                 block_dim=SORT_TILE,
             )
             scope.record_launches(1)
