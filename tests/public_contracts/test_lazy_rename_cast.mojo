@@ -62,10 +62,7 @@ def check(plan: LazyFrame, expected: DataFrame) raises:
                     ),
                     expected,
                 )
-    var schema = List[String]()
-    for field in expected.schema():
-        schema.append(field.name + ": " + field.dtype.name())
-    assert_equal(plan.collect_schema(), schema)
+    assert_equal(plan.collect_schema(), expected.schema())
 
 
 def check_fails(plan: LazyFrame) raises:

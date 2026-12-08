@@ -9,6 +9,7 @@ from dataframe import (
     DataFrame,
     DataType,
     LazyFrame,
+    Schema,
     Series,
     col,
     lit,
@@ -66,10 +67,7 @@ def check(plan: LazyFrame, expected: DataFrame) raises:
                     ),
                     expected,
                 )
-    var schema = List[String]()
-    for field in expected.schema():
-        schema.append(field.name + ": " + field.dtype.name())
-    assert_equal(plan.collect_schema(), schema)
+    assert_equal(plan.collect_schema(), expected.schema())
 
 
 def check_fails(plan: LazyFrame) raises:
@@ -170,13 +168,15 @@ def test_named_columns_choose_and_order_output() raises:
     var means = frame.lazy().pivot(
         "o", ["q"], index=["k"], values="v", aggregate_function="mean"
     )
-    assert_equal(means.collect_schema(), ["k: string", "q: float64"])
+    assert_equal(
+        means.collect_schema(), Schema({"k": "string", "q": "float64"})
+    )
     assert_equal(
         frame.lazy()
         .head(0)
         .pivot("o", ["a", "b"], index=["k", "g"], values="v")
         .collect_schema(),
-        ["k: string", "g: int64", "a: int64", "b: int64"],
+        Schema({"k": "string", "g": "int64", "a": "int64", "b": "int64"}),
     )
     # Names from `on` values: an Int64 column names them by their text.
     var numbered = frame.lazy().pivot(

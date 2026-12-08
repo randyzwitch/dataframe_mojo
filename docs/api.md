@@ -270,6 +270,10 @@ def business_day_count(start: Expr, end: Expr, week_mask: List[Bool] = List(True
 Columns whose dtype is listed, in schema order.
 
 ```mojo
+def by_dtype(dtypes: List[DataType]) -> Expr
+```
+
+```mojo
 def by_dtype(dtypes: List[String]) -> Expr
 ```
 
@@ -479,7 +483,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def glimpse(self, *, max_width: Int = Int(100), max_string_length: Int = Int(32)) -> String`
   Transposed summary: one line per column with leading values.
 - `def width(self) -> Int`
-- `def schema(self) -> List[Field]`
+- `def schema(self) -> Schema`
+  Column names and dtypes, in order.
 - `def shape(self) -> Tuple[Int, Int]`
 - `def __len__(self) -> Int`
 - `def is_empty(self) -> Bool`
@@ -489,8 +494,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Return an owned copy. Column lookup is linear in the schema width.
 - `def lazy(self) -> LazyFrame`
   Start a lazy query over this frame; see LazyFrame.
-- `def collect_schema(self) -> List[String]`
-  Names and dtypes as "name: dtype", as LazyFrame.collect_schema gives them.
+- `def collect_schema(self) -> Schema`
+  Column names and dtypes, in order (as `schema`).
 - `def clone(self) -> Self`
   A copy of this frame; columns share their immutable buffers.
 - `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
@@ -501,9 +506,9 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Write a UTF-8 CSV file; see the write_csv function.
 - `def write_parquet(self, file: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), partition_by: List[String] = List())`
   Write a local Parquet file; see the write_parquet function.
-- `def from_dict(data: Dict[String, Series], schema: Optional[List[Field]] = None) -> Self`
+- `def from_dict(data: Dict[String, Series], schema: Schema = Schema()) -> Self`
   See the from_dict function.
-- `def from_dicts(data: List[Dict[String, AnyValue]], schema: Optional[List[Field]] = None) -> Self`
+- `def from_dicts(data: List[Dict[String, AnyValue]], schema: Schema = Schema()) -> Self`
   See the from_dicts function.
 - `def get_column(self, name: String) -> Series`
 - `def null_count(self) -> Self`
@@ -678,8 +683,12 @@ Own equal-length, uniquely named columns; transformations copy storage.
   `transpose` with the output columns named by `column_names`, one name per input row.
 - `def transpose(self, column_names: String, *, include_header: Bool = False, header_name: String = "column") -> Self`
   `transpose` with the output columns named by the values of the String column `column_names`, which must hold no nulls and is not transposed itself.
+- `def cast(self, columns: Expr, dtype: DataType, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, in place of the originals.
 - `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
   Cast the columns a selector (or `col`) names to `dtype`, in place of the originals.
+- `def cast(self, dtypes: Dict[String, DataType], *, strict: Bool = True) -> Self`
+  Cast named columns in place of the originals; order is kept.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
@@ -1511,8 +1520,10 @@ A flat, topologically ordered tree; composition never evaluates data.
 
 ## `Field`
 
-One schema entry: a column name and its dtype.
+One schema entry: a column (or struct field) name and its dtype.
 
+- `def __eq__(self, other: Self) -> Bool`
+- `def write_to(self, mut writer: T)`
 
 ## `first`
 
@@ -1539,7 +1550,7 @@ def format(f_string: String, args: List[Expr]) -> Expr
 A frame from name-to-series pairs in insertion order, each series renamed to its key and cast to its `schema` dtype when a schema is given. With a schema, the columns are in schema order and the names must match. The inverse of DataFrame.to_dict.
 
 ```mojo
-def from_dict(data: Dict[String, Series], schema: Optional[List[Field]] = None) -> DataFrame
+def from_dict(data: Dict[String, Series], schema: Schema = Schema()) -> DataFrame
 ```
 
 ## `from_dicts`
@@ -1547,7 +1558,7 @@ def from_dict(data: Dict[String, Series], schema: Optional[List[Field]] = None) 
 A frame from rows of name-to-value pairs. The columns are every name seen, in order of first appearance (schema order when a schema is given); a name missing from a row is null there. Each column has its `schema` dtype, or else its values' common type. The inverse of DataFrame.to_dicts.
 
 ```mojo
-def from_dicts(data: List[Dict[String, AnyValue]], schema: Optional[List[Field]] = None) -> DataFrame
+def from_dicts(data: List[Dict[String, AnyValue]], schema: Schema = Schema()) -> DataFrame
 ```
 
 ## `from_geojson`
@@ -1767,8 +1778,12 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Rename every column using a Mojo function, resolving only schema.
 - `def rename(self, mapping: Dict[String, String], *, strict: Bool = True) -> Self`
   Rename columns by old name, with the result and errors of DataFrame.rename. This is a select of every input column, aliased where renamed, so filters and column selections above it move below it in the input's names. The input's names are resolved here, as collect_schema resolves them, without reading rows. With strict=False, names the input lacks are ignored.
+- `def cast(self, columns: Expr, dtype: DataType, *, strict: Bool = True) -> Self`
+  Cast the columns a selector (or `col`) names to `dtype`, resolved against this plan's schema while the plan is built.
 - `def cast(self, columns: Expr, dtype: String, *, strict: Bool = True) -> Self`
   Cast the columns a selector (or `col`) names to `dtype`, resolved against this plan's schema while the plan is built.
+- `def cast(self, dtypes: Dict[String, DataType], *, strict: Bool = True) -> Self`
+  Cast named columns in place, as the `Dict[String, String]` form does.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
@@ -1836,7 +1851,7 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Fill nulls in string columns with a string; see the Expr overload.
 - `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame) -> Self`
   `map_batches` whose result has this plan's columns.
-- `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame, schema: List[Field]) -> Self`
+- `def map_batches(self, function: def(DataFrame) raises thin -> DataFrame, schema: Schema) -> Self`
   Call a Mojo function on the whole frame: `def(DataFrame) raises -> DataFrame`.
 - `def upsample(self, time_column: String, *, every: String, group_by: List[String] = List(), maintain_order: Bool = False) -> Self`
   Insert rows for missing time steps; see DataFrame.upsample. The arguments are checked against this plan's schema here; the rows' order is checked when it runs. Filters above it stay above it.
@@ -1906,9 +1921,9 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Collect only the first n rows of the result.
 - `def fetch[B: AcceleratorBackend](self, n: Int = Int(5), *, accelerator: B, engine: String = "accel") -> DataFrame`
   Collect the first n rows using an explicit provider.
-- `def collect_schema(self) -> List[String]`
-  Output names and dtypes as "name: dtype", computed without reading rows: every scan yields zero rows, then the plan runs as usual, so binding validates each expression exactly as collect would.
-- `def schema(self) -> List[Field]`
+- `def collect_schema(self) -> Schema`
+  Output names and dtypes, computed without reading rows: every scan yields zero rows, then the plan runs as usual, so binding validates each expression exactly as collect would.
+- `def schema(self) -> Schema`
   Output names and dtypes, computed without reading rows; see collect_schema.
 - `def columns(self) -> List[String]`
   Output names, computed without reading rows; see collect_schema.
@@ -1927,7 +1942,7 @@ A pending lazy grouping; finish it with agg, len or a reduction of every other c
   Last n rows of each group, retaining the original column schema.
 - `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame) -> LazyFrame`
   `map_groups` whose results have the input's columns.
-- `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame, schema: List[Field]) -> LazyFrame`
+- `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame, schema: Schema) -> LazyFrame`
   Call a Mojo function on each group's rows: `def(DataFrame) raises -> DataFrame`, the results stacked in order of the groups' first rows.
 - `def agg(self, expr: Expr) -> LazyFrame`
 - `def agg(self, exprs: List[Expr]) -> LazyFrame`
@@ -2386,7 +2401,7 @@ def parquet_row_group_statistics(path: String) -> DataFrame
 Read CSV through the range-splitting scanner and typed builders.
 
 ```mojo
-def read_csv(source: CsvBuffer, *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
+def read_csv(source: CsvBuffer, *, infer_schema_length: Int = Int(100), schema_overrides: Schema = Schema(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
 ```
 
 ```mojo
@@ -2394,31 +2409,31 @@ def read_csv(source: CsvBuffer, schema: CsvSchema, *, has_header: Bool = True, s
 ```
 
 ```mojo
-def read_csv(source: CsvBuffer, schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
+def read_csv(source: CsvBuffer, schema: Schema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: List[String], *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: List[String], *, infer_schema_length: Int = Int(100), schema_overrides: Schema = Schema(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: List[String], schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: List[String], schema: Schema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: String, *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: String, *, infer_schema_length: Int = Int(100), schema_overrides: Schema = Schema(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_csv(source: String, schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_csv(source: String, schema: Schema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ## `read_geojson`
@@ -2446,7 +2461,7 @@ def read_ipc(path: String, *, columns: Optional[List[String]] = None, n_rows: Op
 Read field names/types without reading record-batch bodies.
 
 ```mojo
-def read_ipc_schema(path: String, *, stream: Bool = False) -> List[Field]
+def read_ipc_schema(path: String, *, stream: Bool = False) -> Schema
 ```
 
 ## `read_ipc_stream`
@@ -2482,11 +2497,11 @@ def read_ndjson(path: String, schema: Optional[DataType] = None, *, infer_schema
 Read a local Parquet file into a DataFrame.
 
 ```mojo
-def read_parquet(source: List[String], *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_parquet(source: List[String], *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_parquet(source: String, *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_parquet(source: String, *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ## `read_shapefile`
@@ -2547,19 +2562,19 @@ An owned row reference; cells convert to AnyValue when accessed.
 Lazily read a CSV file with an inferred schema. Nothing is read until collect; projection and head() are pushed into the reader.
 
 ```mojo
-def scan_csv(source: List[String], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: List[String], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Schema = Schema(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(source: String, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: String, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Schema = Schema(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ## `scan_ipc`
@@ -2583,12 +2598,70 @@ def scan_ndjson(path: String, schema: Optional[DataType] = None, *, infer_schema
 Lazily read a Parquet file. Nothing is read until collect; projection is pushed into the reader, and a filter directly above the scan decodes only the row groups whose footer statistics can hold a match.
 
 ```mojo
-def scan_parquet(source: List[String], *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_parquet(source: List[String], *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_parquet(source: String, *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_parquet(source: String, *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
+
+## `Schema`
+
+An ordered mapping from column name to `DataType`.
+
+Build one from a dictionary literal (`Schema({"a": dtypes.Int64})`, or
+dtype names: `Schema({"a": "int32"})`), a `Dict[String, DataType]`, a
+`Dict[String, String]`, a list of `Field`s or of (name, dtype) tuples,
+or parallel name and dtype lists. As with a Python
+dictionary, a repeated name keeps its first position and its last
+dtype. Two schemas are equal when they hold the same names in the same
+order with equal dtypes; categoricals (not enums) are equal whatever
+labels their data holds, as their dtype names are.
+
+- `def __init__(out self)`
+  An empty schema.
+- `def __init__(out self, fields: List[Field])`
+  A schema from fields in order.
+- `def __init__(out self, mapping: Dict[String, DataType])`
+  A schema from a dictionary, in insertion order.
+- `def __init__(out self, mapping: Dict[String, String])`
+  A schema from dtype names (as `cast` takes them), in insertion order; raises for an unknown dtype name.
+- `def __init__(out self, names: List[String], dtypes: List[DataType])`
+  A schema from names and dtypes at the same positions.
+- `def __init__(out self, pairs: List[Tuple[String, DataType]])`
+  A schema from (name, dtype) pairs in order.
+- `def __init__(out self, var keys: List[String], var values: List[DataType], __dict_literal__: NoneType)`
+  A schema from a dictionary literal of names to dtypes.
+- `def __init__(out self, var keys: List[String], var values: List[String], __dict_literal__: NoneType)`
+  A schema from a dictionary literal of names to dtype names: `Schema({"a": "int32"})`.
+- `def __bool__(self) -> Bool`
+  Whether the schema has any columns.
+- `def __getitem__(self, name: String) -> DataType`
+  The dtype of column `name`; raises when there is none.
+- `def __eq__(self, other: Self) -> Bool`
+- `def __contains__(self, name: String) -> Bool`
+- `def names(self) -> List[String]`
+  The column names, in order.
+- `def dtypes(self) -> List[DataType]`
+  The column dtypes, in order.
+- `def keys(self) -> List[String]`
+  The column names, in order (as `names`).
+- `def values(self) -> List[DataType]`
+  The column dtypes, in order (as `dtypes`).
+- `def items(self) -> List[Field]`
+  Each column's name and dtype, in order.
+- `def len(self) -> Int`
+  The number of columns.
+- `def __len__(self) -> Int`
+- `def get(self, name: String) -> Optional[DataType]`
+  The dtype of column `name`, or None when there is none.
+- `def __iter__(self) -> SchemaIterator`
+  Iterate over the names, as a dictionary does.
+- `def write_to(self, mut writer: T)`
+- `def to_arrow(self) -> ArrowSchema`
+  This schema as an Arrow C Data Interface struct schema (format `+s`, one child per column), as `export_arrow` describes a frame. The caller owns the result and must call its `release` once.
+- `def from_arrow(mut schema: ArrowSchema) -> Self`
+  The schema an Arrow struct schema (format `+s`, as `to_arrow` and `export_arrow` write) describes. `schema` is released, even on errors.
 
 ## `Series`
 
@@ -3420,6 +3493,8 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().pad_start`.
 - `def pad_end(self, length: Int, fill_char: String = " ") -> Series`
   See `Expr.str().pad_end`.
+- `def strptime(self, dtype: DataType, format: String = "", strict: Bool = True) -> Series`
+  See `Expr.str().strptime`.
 - `def strptime(self, dtype: String, format: String = "", strict: Bool = True) -> Series`
   See `Expr.str().strptime`.
 - `def to_date(self, format: String = "") -> Series`
@@ -3593,6 +3668,8 @@ is searched as a substring.
   Left-pad to `length` code points; longer strings are unchanged.
 - `def pad_end(self, length: Int, fill_char: String = " ") -> Expr`
   Right-pad to `length` code points; longer strings are unchanged.
+- `def strptime(self, dtype: DataType, format: String = "", strict: Bool = True) -> Expr`
+  `strptime` with the target as a DataType (a date, datetime or time).
 - `def strptime(self, dtype: String, format: String = "", strict: Bool = True) -> Expr`
   Parse text as "date", "datetime[unit]", or "time" using a strftime-style format (ISO 8601 when empty); unparseable text raises when strict, or is null otherwise.
 - `def to_date(self, format: String = "") -> Expr`
@@ -3818,8 +3895,12 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
   Binary columns.
 - `def boolean() -> Expr`
   Boolean columns.
+- `def by_dtype(*dtypes: DataType) -> Expr`
+  `by_dtype` with the dtypes as separate arguments.
 - `def by_dtype(*dtypes: String) -> Expr`
   `by_dtype` with the dtypes as separate arguments.
+- `def by_dtype(dtypes: List[DataType]) -> Expr`
+  Columns of exactly one of the listed dtypes (`dtypes.Int32`, `dtypes.Datetime("ms")`). A categorical without a dictionary matches every categorical; select a whole family by its name instead (`by_dtype("datetime")`).
 - `def by_dtype(dtypes: List[String]) -> Expr`
   Columns of any of the listed dtypes, given by name as in `cast` (`"int32"`, `"datetime[ms]"`, `"decimal[10,2]"`). A family name without parameters (`"datetime"`, `"duration"`, `"decimal"`, `"enum"`, `"list"`, `"array"`, `"struct"`) selects every dtype in the family.
 - `def by_index(*indices: Int, *, require_all: Bool = True) -> Expr`
@@ -3886,3 +3967,60 @@ def write_parquet(frame: DataFrame, path: String, *, compression: String = "zstd
   Time-of-day columns.
 - `def unsigned_integer() -> Expr`
   Unsigned integer columns.
+
+## `dtypes` module
+
+- `comptime Binary = DataType.BINARY`
+  Arbitrary bytes.
+- `comptime Boolean = DataType.BOOL`
+  True or false.
+- `comptime Categorical = DataType.CATEGORICAL`
+  Text stored as codes into a dictionary of labels found in the data.
+- `comptime Date = DataType.DATE`
+  A calendar date.
+- `comptime Float16 = DataType.FLOAT16`
+  16-bit floating point.
+- `comptime Float32 = DataType.FLOAT32`
+  32-bit floating point.
+- `comptime Float64 = DataType.FLOAT64`
+  64-bit floating point.
+- `comptime Int128 = DataType.INT128`
+  128-bit signed integer.
+- `comptime Int16 = DataType.INT16`
+  16-bit signed integer.
+- `comptime Int32 = DataType.INT32`
+  32-bit signed integer.
+- `comptime Int64 = DataType.INT64`
+  64-bit signed integer.
+- `comptime Int8 = DataType.INT8`
+  8-bit signed integer.
+- `comptime String = DataType.STRING`
+  UTF-8 text.
+- `comptime Time = DataType.TIME`
+  A time of day.
+- `comptime UInt128 = DataType.UINT128`
+  128-bit unsigned integer.
+- `comptime UInt16 = DataType.UINT16`
+  16-bit unsigned integer.
+- `comptime UInt32 = DataType.UINT32`
+  32-bit unsigned integer.
+- `comptime UInt64 = DataType.UINT64`
+  64-bit unsigned integer.
+- `comptime UInt8 = DataType.UINT8`
+  8-bit unsigned integer.
+- `def Array(inner: DataType, shape: Int) -> DataType`
+  A list of exactly `shape` values of `inner`.
+- `def Datetime(time_unit: String = "us", time_zone: String = "") -> DataType`
+  An instant counted in `time_unit` ("ns", "us" or "ms") since the epoch; naive without a `time_zone`, else in that zone.
+- `def Decimal(precision: Int = Int(38), scale: Int = Int(0)) -> DataType`
+  A fixed-point number of `precision` digits, `scale` of them after the point.
+- `def Duration(time_unit: String = "us") -> DataType`
+  A signed length of time counted in `time_unit`.
+- `def Enum(categories: List[String]) -> DataType`
+  Text restricted to `categories`, ordered as listed.
+- `def List(inner: DataType) -> DataType`
+  A variable-length list of `inner` values.
+- `def Struct(fields: List[Field]) -> DataType`
+  A record of named fields, in order.
+- `def Struct(fields: Schema) -> DataType`
+  A record with a field per schema entry, in order: `dtypes.Struct({"a": dtypes.Int64})`.

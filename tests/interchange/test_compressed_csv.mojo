@@ -8,6 +8,7 @@ from dataframe import (
     CsvField,
     CsvSchema,
     DataFrame,
+    Schema,
     Series,
     StringColumn,
     read_csv,
@@ -106,7 +107,9 @@ def test_compressed_options_projection_and_schema_only_match_literal_values() ra
             skip_rows=1,
             null_values=["NA"],
         )
-        assert_equal(plan.collect_schema(), ["id: int64", "text: string"])
+        assert_equal(
+            plan.collect_schema(), Schema({"id": "int64", "text": "string"})
+        )
         for optimize in [True, False]:
             assert_frame(
                 plan.select(["text"])

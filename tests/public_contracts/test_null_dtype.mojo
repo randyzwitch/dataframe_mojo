@@ -7,6 +7,7 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Schema,
     Series,
     col,
     export_arrow_series,
@@ -55,7 +56,7 @@ def test_null_dtype_all_null_storage_casts_and_frame_operations() raises:
             )
             assert_equal(lazy.column("n").dtype(), DataType.NULL)
             assert_equal(lazy.height(), n)
-            assert_equal(frame.lazy().collect_schema(), [String("n: null")])
+            assert_equal(frame.lazy().collect_schema(), Schema({"n": "null"}))
 
 
 def test_json_decoder_null_fields_and_lists_retain_logical_type() raises:

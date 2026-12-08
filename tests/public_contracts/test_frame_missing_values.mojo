@@ -7,6 +7,7 @@ from dataframe import (
     DataFrame,
     DataType,
     Expr,
+    Schema,
     Series,
     ListColumn,
     StructColumn,
@@ -390,7 +391,7 @@ def test_nested_fill_expressions_validate_empty_schemas_and_parent_validity() ra
                 var plan = frame.lazy().select(expression)
                 assert_equal(
                     plan.collect_schema(),
-                    List[String](["x: " + source.dtype().name()]),
+                    Schema({"x": source.dtype()}),
                 )
                 assert_frame(plan.collect(engine="cpu", batch_size=1), expected)
 

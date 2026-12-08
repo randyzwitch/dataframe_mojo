@@ -9,7 +9,8 @@ is required at runtime.
 """
 from std.collections import Optional
 from std.memory import Pointer
-from ..frame import DataFrame, Field, concat, _shared_dictionaries
+from ..frame import DataFrame, concat, _shared_dictionaries
+from ..schema import Schema
 from ..series import Series
 from ..dtype import DataType
 from dataframe.storage.nested import (
@@ -451,9 +452,7 @@ def _schema_call(
     return status
 
 
-def read_ipc_schema(
-    path: String, *, stream: Bool = False
-) raises -> List[Field]:
+def read_ipc_schema(path: String, *, stream: Bool = False) raises -> Schema:
     """Read field names/types without reading record-batch bodies.
 
     stream=True selects the IPC stream variant. Dictionary labels reside

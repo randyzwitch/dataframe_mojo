@@ -7,6 +7,7 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Schema,
     Series,
     StringColumn,
     col,
@@ -37,11 +38,11 @@ def test_ipc_scan_construction_is_deferred_schema_reads_only_metadata_and_plans_
     assert_true(plan.collect(engine="cpu").equals(full))
     assert_equal(
         scan_ipc(fixture("early-corrupt.arrow")).collect_schema(),
-        List[String](["x: int64", "s: string", "score: float64"]),
+        Schema({"x": "int64", "s": "string", "score": "float64"}),
     )
     assert_equal(
         scan_ipc(fixture("late-corrupt.arrow")).select(["s"]).collect_schema(),
-        List[String](["s: string"]),
+        Schema({"s": "string"}),
     )
     assert_true("SCAN IPC" in plan.explain())
 

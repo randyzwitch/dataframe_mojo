@@ -100,9 +100,9 @@ from dataframe.expr import (
     null,
 )
 from dataframe.frame_udf import FrameFunction, frame_address, schema_type
+from dataframe.schema import Schema
 from dataframe.frame import (
     DataFrame,
-    Field,
     _describe_percentiles,
     concat,
 )
@@ -872,6 +872,28 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         return self.rename(mapping)
 
     def cast(
+        self, columns: Expr, dtype: DataType, *, strict: Bool = True
+    ) raises -> Self:
+        """Cast the columns a selector (or `col`) names to `dtype`, resolved
+        against this plan's schema while the plan is built."""
+        var dtypes = Dict[String, DataType]()
+        for name in selected_names(columns, self._input_schema()._columns):
+            dtypes[name] = dtype
+        return self.cast(dtypes, strict=strict)
+
+    def cast(
+        self, dtypes: Dict[String, DataType], *, strict: Bool = True
+    ) -> Self:
+        """Cast named columns in place, as the `Dict[String, String]` form
+        does."""
+        var casts = List[Expr](capacity=len(dtypes))
+        for item in dtypes.items():
+            casts.append(col(item.key).cast(item.value, strict))
+        if len(casts) == 0:
+            return self.copy()
+        return self.with_columns(casts)
+
+    def cast(
         self, columns: Expr, dtype: String, *, strict: Bool = True
     ) raises -> Self:
         """Cast the columns a selector (or `col`) names to `dtype`, resolved
@@ -1203,7 +1225,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         return self._map_batches(function, None)
 
     def map_batches(
-        self, function: FrameFunction, schema: List[Field]
+        self, function: FrameFunction, schema: Schema
     ) raises -> Self:
         """Call a Mojo function on the whole frame: `def(DataFrame) raises
         -> DataFrame`.
@@ -2500,16 +2522,13 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             batch_size,
         )
 
-    def collect_schema(self) raises -> List[String]:
-        """Output names and dtypes as "name: dtype", computed without reading
-        rows: every scan yields zero rows, then the plan runs as usual, so
-        binding validates each expression exactly as collect would."""
-        var out = List[String]()
-        for field in self.schema():
-            out.append(field.name + ": " + field.dtype.name())
-        return out^
+    def collect_schema(self) raises -> Schema:
+        """Output names and dtypes, computed without reading rows: every
+        scan yields zero rows, then the plan runs as usual, so binding
+        validates each expression exactly as collect would."""
+        return self.schema()
 
-    def schema(self) raises -> List[Field]:
+    def schema(self) raises -> Schema:
         """Output names and dtypes, computed without reading rows; see
         collect_schema."""
         var plan = self._optimized()
@@ -2520,10 +2539,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def columns(self) raises -> List[String]:
         """Output names, computed without reading rows; see collect_schema."""
-        var names = List[String]()
-        for field in self.schema():
-            names.append(field.name)
-        return names^
+        return self.schema().names()
 
     def lazy(self) -> Self:
         """This query, so code can call lazy() on a DataFrame or a LazyFrame."""
@@ -3752,7 +3768,7 @@ struct LazyGroupBy(Copyable):
         return self._map_groups(function, None)
 
     def map_groups(
-        self, function: FrameFunction, schema: List[Field]
+        self, function: FrameFunction, schema: Schema
     ) raises -> LazyFrame:
         """Call a Mojo function on each group's rows: `def(DataFrame)
         raises -> DataFrame`, the results stacked in order of the groups'
@@ -4009,11 +4025,11 @@ def scan_csv(
     truncate_ragged_lines: Bool = False,
     encoding: String = "utf8",
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4047,7 +4063,7 @@ def scan_csv(
             truncate_ragged_lines,
             encoding,
             infer_schema_length,
-            schema_overrides.copy(),
+            schema_overrides._dtype_names(),
             try_parse_dates,
         )
         return _scan_dataset_csv(
@@ -4082,7 +4098,7 @@ def scan_csv(
         truncate_ragged_lines,
         encoding,
         infer_schema_length,
-        schema_overrides.copy(),
+        schema_overrides._dtype_names(),
         try_parse_dates,
     )
     # Scan slots are parallel: frames[k] and schemas[k] belong to one scan.
@@ -4108,7 +4124,7 @@ def scan_csv(
     encoding: String = "utf8",
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4226,7 +4242,7 @@ def scan_parquet(
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4278,7 +4294,7 @@ def _concat_plans(frames: List[LazyFrame], how: String) raises -> LazyFrame:
         var schemas = List[DataFrame](capacity=len(frames))
         for f in range(len(frames)):
             schemas.append(frames[f]._input_schema())
-            for field in schemas[f].schema():
+            for field in schemas[f].schema().items():
                 if field.name not in dtypes:
                     dtypes[field.name] = field.dtype
                     names.append(field.name)
@@ -4406,7 +4422,7 @@ def scan_csv(
     encoding: String = "utf8",
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4458,11 +4474,11 @@ def scan_csv(
     truncate_ragged_lines: Bool = False,
     encoding: String = "utf8",
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4493,7 +4509,7 @@ def scan_csv(
         truncate_ragged_lines,
         encoding,
         infer_schema_length,
-        schema_overrides.copy(),
+        schema_overrides._dtype_names(),
         try_parse_dates,
     )
     return _scan_dataset_csv(
@@ -4506,7 +4522,7 @@ def scan_parquet(
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",

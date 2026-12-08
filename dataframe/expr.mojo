@@ -4066,6 +4066,16 @@ def by_dtype(dtypes: List[String]) -> Expr:
     return _selector(SELECT_DTYPE, _joined(dtypes), dtypes=parsed)
 
 
+def by_dtype(dtypes: List[DataType]) -> Expr:
+    """Columns whose dtype is listed, in schema order."""
+    var names = List[String](capacity=len(dtypes))
+    var parsed = List[Optional[DataType]](capacity=len(dtypes))
+    for dtype in dtypes:
+        names.append(dtype.name())
+        parsed.append(dtype)
+    return _selector(SELECT_DTYPE, _joined(names), dtypes=parsed)
+
+
 def nth(index: Int) -> Expr:
     """The column at a position; negative positions count from the end."""
     return _selector(SELECT_NTH, "", index)
@@ -4910,6 +4920,13 @@ struct StrNamespace(Copyable):
     def pad_end(self, length: Int, fill_char: String = " ") -> Expr:
         """Right-pad to `length` code points; longer strings are unchanged."""
         return self._op(STR_PAD, fill_char, 1, length)
+
+    def strptime(
+        self, dtype: DataType, format: String = "", strict: Bool = True
+    ) -> Expr:
+        """`strptime` with the target as a DataType (a date, datetime or
+        time)."""
+        return self.strptime(dtype.name(), format, strict)
 
     def strptime(
         self, dtype: String, format: String = "", strict: Bool = True

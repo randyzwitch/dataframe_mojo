@@ -28,7 +28,14 @@ def exported_names() -> list[str]:
 
 
 # Modules imported whole: `from dataframe import selectors as cs`.
-MODULES = ["selectors"]
+MODULES = ["selectors", "dtypes"]
+
+
+def module_aliases(decl: dict, name: str) -> list[dict]:
+    for module in decl["modules"]:
+        if module["name"] == name:
+            return [a for a in module["aliases"] if not a["name"].startswith("_")]
+    return []
 
 
 def module_functions(decl: dict, name: str) -> list[dict]:
@@ -108,6 +115,10 @@ def render(decl: dict, names: list[str], table: dict) -> str:
         lines.append("")
     for module in MODULES:
         lines += [f"## `{module}` module", ""]
+        for alias in sorted(module_aliases(decl, module), key=lambda a: a["name"].lower()):
+            lines.append(f"- `comptime {alias['name']} = {alias['value']}`")
+            if alias.get("summary"):
+                lines.append(f"  {alias['summary']}")
         for function in sorted(module_functions(decl, module), key=lambda f: f["name"].lower()):
             for overload in overloads(function):
                 lines.append(f"- `{overload['signature']}`")

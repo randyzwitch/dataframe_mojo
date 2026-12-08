@@ -9,6 +9,7 @@ from dataframe import (
     DataType,
     Field,
     RowView,
+    Schema,
     Series,
     col,
     lit,
@@ -98,14 +99,14 @@ def test_lazy_map_batches() raises:
     # The schema comes from the declaration, without a call.
     assert_equal(
         frame.lazy().map_batches(_never, schema).collect_schema(),
-        ["g: int64", "x: int64", "total: int64"],
+        Schema({"g": "int64", "x": "int64", "total": "int64"}),
     )
     # Without a schema, the output is assumed to be the input's.
     var same = frame.lazy().map_batches(_first_row).collect()
     assert_equal(same.height(), 1)
     assert_equal(
         frame.lazy().map_batches(_never).collect_schema(),
-        ["g: int64", "x: int64"],
+        Schema({"g": "int64", "x": "int64"}),
     )
     with assert_raises(contains="but the schema is"):
         _ = frame.lazy().map_batches(_wrong, schema).collect()
@@ -146,7 +147,7 @@ def test_map_groups() raises:
         .group_by(["g"])
         .map_groups(_never, schema)
         .collect_schema(),
-        ["g: int64", "sum: int64"],
+        Schema({"g": "int64", "sum": "int64"}),
     )
 
 

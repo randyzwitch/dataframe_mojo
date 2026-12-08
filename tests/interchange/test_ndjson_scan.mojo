@@ -6,6 +6,7 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Schema,
     Series,
     col,
     scan_ndjson,
@@ -24,7 +25,7 @@ def test_ndjson_scan_defers_opens_reuses_plans_and_samples_only_schema() raises:
     var plan = scan_ndjson(path, infer_schema_length=1)
     with open(path, "w") as file:
         file.write('{"x":1,"s":"first"}\n{bad}')
-    assert_equal(plan.collect_schema(), List[String](["x: int64", "s: string"]))
+    assert_equal(plan.collect_schema(), Schema({"x": "int64", "s": "string"}))
     assert_true("SCAN NDJSON" in plan.explain())
     var full = DataFrame(
         [

@@ -113,7 +113,7 @@ struct CsvSchema(Copyable, Sized):
     def of(frame: DataFrame) raises -> CsvSchema:
         """A nullable schema matching a frame's names and dtypes."""
         var fields = List[CsvField](capacity=frame.width())
-        for field in frame.schema():
+        for field in frame.schema().items():
             fields.append(CsvField(field.name, field.dtype, True))
         return CsvSchema(fields^)
 

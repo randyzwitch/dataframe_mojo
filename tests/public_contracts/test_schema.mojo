@@ -109,8 +109,8 @@ def test_all_logical_type_schemas_survive_empty_projection_and_clear() raises:
     assert_equal(frame.dtypes(), types)
     var schema = frame.schema()
     for index in range(len(types)):
-        assert_equal(schema[index].name, names[index])
-        assert_true(schema[index].dtype == types[index])
+        assert_equal(schema.names()[index], names[index])
+        assert_true(schema[names[index]] == types[index])
         assert_true(frame.column(names[index]).dtype() == types[index])
         assert_true(
             frame.slice(1, 1).column(names[index]).dtype() == types[index]

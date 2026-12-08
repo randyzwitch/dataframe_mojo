@@ -10,6 +10,7 @@ from dataframe import (
     DataFrame,
     DataType,
     LazyFrame,
+    Schema,
     Series,
     col,
     lit,
@@ -55,13 +56,13 @@ def test_explicit_csv_schema_probes_never_decode_invalid_data_values() raises:
     )
     assert_equal(
         plan.collect_schema(),
-        ["increment: int64", "parsed: int64", "chosen: int64"],
+        Schema({"increment": "int64", "parsed": "int64", "chosen": "int64"}),
     )
     assert_equal(
         source.group_by("b", maintain_order=True)
         .agg(col("i").sum().alias("total"))
         .collect_schema(),
-        ["b: bool", "total: int64"],
+        Schema({"b": "bool", "total": "int64"}),
     )
     for optimize in [False, True]:
         _error(plan, False, optimize, "i")
@@ -153,7 +154,7 @@ def test_optimizer_preserves_conditional_selected_rows_and_null_poison() raises:
                 .otherwise(col("i"))
                 .alias("v")
             )
-            assert_equal(bad.collect_schema(), ["v: int64"])
+            assert_equal(bad.collect_schema(), Schema({"v": "int64"}))
             _error(bad, False, optimize, "overflow")
 
 
@@ -226,13 +227,25 @@ def test_relational_schema_preserves_key_coalescing_suffixes_and_reduction_types
                 how=how,
                 coalesce=coalesce,
             )
-            var expected: List[String] = ["left_key: int64", "value: int32"]
+            var expected: Schema = {
+                "left_key": "int64",
+                "value": "int32",
+                "value_right": "string",
+            }
             if not coalesce:
-                expected.append("right_key: int64")
+                expected = {
+                    "left_key": "int64",
+                    "value": "int32",
+                    "right_key": "int64",
+                    "value_right": "string",
+                }
             elif how == "right":
                 # A coalesced right join keeps the right key.
-                expected = ["value: int32", "right_key: int64"]
-            expected.append("value_right: string")
+                expected = {
+                    "value": "int32",
+                    "right_key": "int64",
+                    "value_right": "string",
+                }
             assert_equal(plan.collect_schema(), expected)
             var actual = plan.collect(streaming=False, engine="cpu")
             assert_equal(actual.width(), len(expected))
@@ -262,7 +275,14 @@ def test_relational_schema_preserves_key_coalescing_suffixes_and_reduction_types
     )
     assert_equal(
         grouped.collect_schema(),
-        ["left_key: int64", "sum: int32", "mean: float64", "count: int64"],
+        Schema(
+            {
+                "left_key": "int64",
+                "sum": "int32",
+                "mean": "float64",
+                "count": "int64",
+            }
+        ),
     )
 
 

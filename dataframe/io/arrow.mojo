@@ -55,6 +55,7 @@ from dataframe.storage.field_metadata import (
 from dataframe.geo.metadata import apply_geoparquet_metadata
 from ..dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES, is_wide
 from ..decimal import pow10
+from ..schema import Schema
 from dataframe.kernels.hashing import encode_string_rows_parallel
 from ..frame import DataFrame
 from ..parallel import Job, Pool, worker_count
@@ -813,6 +814,21 @@ def _export_frame(
     _set_struct_array(array, frame.height(), array_state^)
 
 
+def export_arrow_schema(schema: Schema, mut target: ArrowSchema) raises:
+    """Fill a consumer-allocated ArrowSchema with `schema` as a struct
+    schema (format `+s`), the schema export_arrow gives a frame with these
+    columns. The consumer must call `release` once."""
+    var state = _SchemaState("+s", "")
+    for field in schema.items():
+        var child = _leak(ArrowSchema())
+        _fill_schema(
+            _at[ArrowSchema](child)[],
+            Series.full_null(field.name, field.dtype, 0),
+        )
+        state.children.append(child)
+    _set_struct_schema(target, state^)
+
+
 # ---------------------------------------------------------------------------
 # Import
 
@@ -1013,6 +1029,18 @@ def _import_child(
     return result^
 
 
+def _required_buffers(format: String) -> Int:
+    """The buffers an array of this format has at least (views count their
+    sizes buffer and no data buffers)."""
+    if format == "n":
+        return 0
+    if format == "+s" or format.startswith("+w:"):
+        return 1
+    if format in ["u", "U", "z", "Z", "vu", "vz"]:
+        return 3
+    return 2
+
+
 def _import_storage(
     array: ArrowArray,
     schema: ArrowSchema,
@@ -1025,11 +1053,7 @@ def _import_storage(
     if length < 0 or offset < 0 or offset > Int.max - length - 7:
         raise Error("Arrow array length and offset are invalid")
 
-    var required_buffers = (
-        0 if format == "n" else 1 if format == "+s"
-        or format.startswith("+w:") else 3 if format
-        in ["u", "U", "z", "Z", "vu", "vz"] else 2
-    )
+    var required_buffers = _required_buffers(format)
     if (required_buffers > 0 and array.buffers == 0) or array.n_buffers < Int64(
         required_buffers
     ):
@@ -1726,6 +1750,54 @@ def import_arrow(
     )
     var pool = Pool(_arrow_import_workers(rows, columns) if enough else 1)
     return _import_arrow_with_pool(array, schema, pool, copy=copy)
+
+
+def _fill_empty_array(mut array: ArrowArray, schema: ArrowSchema):
+    """Make `array` a zero-length array shaped like `schema`: every buffer
+    points at zeroed bytes (an offset buffer then reads 0), and children
+    and the dictionary follow the schema's."""
+    var format = _read_c_string(schema.format)
+    var state = _ArrayState()
+    state.owned.append(List[UInt8](length=16, fill=0))
+    var zero = Int(state.owned[0].unsafe_ptr())
+    for _ in range(_required_buffers(format)):
+        state.buffers.append(zero)
+    for k in range(Int(schema.n_children)):
+        var child = _leak(ArrowArray())
+        _fill_empty_array(
+            _at[ArrowArray](child)[],
+            _at[ArrowSchema](_at[Int](schema.children + 8 * k)[])[],
+        )
+        state.children.append(child)
+    if schema.dictionary != 0:
+        state.dictionary = _leak(ArrowArray())
+        _fill_empty_array(
+            _at[ArrowArray](state.dictionary)[],
+            _at[ArrowSchema](schema.dictionary)[],
+        )
+    array.length = 0
+    array.null_count = 0
+    array.offset = 0
+    array.n_buffers = Int64(len(state.buffers))
+    array.buffers = Int(state.buffers.unsafe_ptr()) if len(state.buffers) else 0
+    array.n_children = Int64(len(state.children))
+    array.children = Int(state.children.unsafe_ptr()) if len(
+        state.children
+    ) else 0
+    array.dictionary = state.dictionary
+    array.release = _array_release_address()
+    array.private_data = _leak(state^)
+
+
+def import_arrow_schema(mut schema: ArrowSchema) raises -> Schema:
+    """The Schema an exported struct ArrowSchema (format `+s`) describes,
+    read with the same type mapping as import_arrow. The struct is
+    consumed, even on errors."""
+    if schema.release == 0:
+        raise Error("Arrow schema was already released")
+    var array = ArrowArray()
+    _fill_empty_array(array, schema)
+    return import_arrow(array, schema).schema()
 
 
 def _import_arrow_with_pool(
