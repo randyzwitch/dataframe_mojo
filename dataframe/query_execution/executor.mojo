@@ -358,6 +358,17 @@ def plan_execute_node(
         ref sorted = self._nodes[node.left]
         if sorted.kind == SORT:
             if _column_projection(node):
+                if self._handoff != HANDOFF_OFF:
+                    # A scheduled SORT already owns the answer. Otherwise
+                    # offer it before fusing the CPU permutation. A declined
+                    # offer returns None only before running its inputs.
+                    var result = plan_take_prefetched(self, node.left)
+                    if not result:
+                        result = plan_handoff_region(
+                            self, node.left, streaming, batch_size
+                        )
+                    if result:
+                        return result.value()._select_exprs(node.exprs)
                 var source = self._execute(
                     sorted.left, False, streaming, batch_size
                 )

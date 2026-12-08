@@ -1,0 +1,316 @@
+"""Encode native key spans on Metal, sort row tickets, and gather the requested rows."""
+from max.gpu.host import DeviceBuffer
+from std.sys import size_of
+from std.time import perf_counter_ns
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.storage.boolean import BoolColumn
+from .accelerator.gpu.packed_bool_input import place_packed_bool
+from .accelerator.gpu.lexicographic_sort import SORT_TILE
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
+from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
+from .accelerator.gpu.sort_encode import encode_sort_span
+from .accelerator.gpu.target import METAL_TARGET, MetalContext
+from .accelerator.gpu.typed_storage import (
+    NativeColumn,
+    NativeColumnAny,
+    _NativeReservation,
+)
+from .general_sort_plan import (
+    GeneralSort,
+    SORT_DTYPES,
+    SortField,
+    plan_general_sort,
+)
+from .row_selection import gather_row_tickets
+from .row_selection_layout import row_scan_frame
+from .ticket_sort import sort_tickets, ticket_capacity
+
+
+struct _SortInputs(Movable):
+    var columns: List[NativeColumnAny]
+    var signed_wide: List[NativeColumn[DType.int128]]
+    var unsigned_wide: List[NativeColumn[DType.uint128]]
+    var constants: List[Series]
+
+    def __init__(out self):
+        self.columns = List[NativeColumnAny]()
+        self.signed_wide = List[NativeColumn[DType.int128]]()
+        self.unsigned_wide = List[NativeColumn[DType.uint128]]()
+        self.constants = List[Series]()
+
+    def keep[D: DType](mut self, column: NativeColumn[D]) raises:
+        comptime if D == DType.int128:
+            self.signed_wide.append(
+                rebind[NativeColumn[DType.int128]](column).copy()
+            )
+        elif D == DType.uint128:
+            self.unsigned_wide.append(
+                rebind[NativeColumn[DType.uint128]](column).copy()
+            )
+        else:
+            self.columns.append(NativeColumnAny(column))
+
+
+def _enqueue_span[
+    width: Int, signed_key: Bool, floating: Bool
+](
+    ctx: MetalContext,
+    scope: Scope,
+    field: SortField,
+    codes: DeviceBuffer[DType.uint64],
+    raw: DeviceBuffer[DType.uint8],
+    bits: DeviceBuffer[DType.uint8],
+    rows: Int,
+    count: Int,
+    base: Int,
+    bit_offset: Int,
+    value_bit_offset: Int,
+    nullable: Bool,
+    broadcast: Bool,
+    mut times: HandoffTimings,
+) raises:
+    comptime if METAL_TARGET:
+        var flags = (
+            UInt32(field.descending)
+            | (UInt32(field.nulls_last) << 1)
+            | (UInt32(nullable) << 2)
+            | (UInt32(broadcast) << 3)
+            | (UInt32(field.class_plane) << 4)
+            | (UInt32(value_bit_offset) << 5)
+        )
+        var started = Int(perf_counter_ns())
+        ctx.enqueue_function[encode_sort_span[width, signed_key, floating]](
+            raw,
+            bits,
+            codes,
+            UInt32(rows),
+            UInt32(count),
+            UInt32(base),
+            UInt32(field.plane),
+            UInt64(bit_offset),
+            flags,
+            grid_dim=(count + SORT_TILE - 1) // SORT_TILE,
+            block_dim=SORT_TILE,
+        )
+        scope.record_launches(1)
+        times.kernel_ns += Int(perf_counter_ns()) - started
+
+
+def _encode_packed_field(
+    ctx: MetalContext,
+    scope: Scope,
+    source: Series,
+    field: SortField,
+    mut owners: _SortInputs,
+    codes: DeviceBuffer[DType.uint64],
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises:
+    var base = 0
+    for chunk in source.chunks():
+        if not len(chunk):
+            continue
+        var started = Int(perf_counter_ns())
+        ref physical = chunk._data[BoolColumn]
+        var broadcast = physical.is_constant()
+        var mapped = chunk.copy()
+        if broadcast:
+            owners.constants.append(Series(chunk.name(), physical._resized(1)))
+            mapped = owners.constants[len(owners.constants) - 1].copy()
+        var views = place_packed_bool(
+            mapped, scope, zero_copy, owners.columns, True
+        )
+        ref key = views[0]
+        times.upload_ns += Int(perf_counter_ns()) - started
+        _enqueue_span[1, False, False](
+            ctx,
+            scope,
+            field,
+            codes,
+            key.values,
+            key.bits,
+            len(source),
+            len(chunk),
+            base,
+            key.bit_offset,
+            key.value_bit_offset,
+            key.nullable,
+            broadcast,
+            times,
+        )
+        base += len(chunk)
+    if base != len(source):
+        raise Error("Metal sort inputs do not cover the declared row count")
+
+
+def _encode_field[
+    D: DType
+](
+    scope: Scope,
+    ctx: MetalContext,
+    source: Series,
+    field: SortField,
+    mut owners: _SortInputs,
+    codes: DeviceBuffer[DType.uint64],
+    empty: DeviceBuffer[DType.uint8],
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises:
+    comptime if not METAL_TARGET:
+        raise Error("Metal sort requires an Apple compilation target")
+    else:
+        var base = 0
+        for chunk in source.chunks():
+            if not len(chunk):
+                continue
+            var started = Int(perf_counter_ns())
+            ref physical = chunk._data[Column[Scalar[D]]]
+            var broadcast = physical.is_constant()
+            var key: NativeColumn[D]
+            if broadcast:
+                owners.constants.append(
+                    Series(chunk.name(), physical._resized(1))
+                )
+                key = _place[D](
+                    scope,
+                    owners.constants[len(owners.constants) - 1],
+                    zero_copy,
+                )
+            else:
+                key = _place[D](scope, chunk, zero_copy)
+            owners.keep(key)
+            comptime bytes = size_of[Scalar[D]]()
+            var raw = key.values().create_sub_buffer[DType.uint8](
+                checked_mul(key.value_offset, bytes),
+                checked_mul(key.length, bytes),
+            )
+            var validity = key.validity()
+            var bits = validity.take() if validity else empty.copy()
+            times.upload_ns += Int(perf_counter_ns()) - started
+            _enqueue_span[8 * bytes, D.is_signed(), D.is_floating_point()](
+                ctx,
+                scope,
+                field,
+                codes,
+                raw,
+                bits,
+                len(source),
+                len(chunk),
+                base,
+                key.validity_bit_offset,
+                0,
+                key.has_validity(),
+                broadcast,
+                times,
+            )
+            base += len(chunk)
+        if base != len(source):
+            raise Error("Metal sort inputs do not cover the declared row count")
+
+
+def _sorted_rows(
+    scope: Scope,
+    frame: DataFrame,
+    plan: GeneralSort,
+    limit: Int,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> List[UInt32]:
+    var n = frame.height()
+    var count = checked_mul(n, plan.planes)
+    var capacity = ticket_capacity(n, limit)
+    var scratch = checked_add(
+        1, checked_add(checked_mul(count, 8), checked_mul(capacity, 8))
+    )
+    var reservation = _NativeReservation(scope, scratch)
+    var ctx = scope.context()
+    var codes = ctx.enqueue_create_buffer[DType.uint64](count)
+    var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
+    var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var owners = _SortInputs()
+    var tickets = List[UInt32](length=limit, fill=UInt32.max)
+    try:
+        for field in plan.fields:
+            if field.dtype == DataType.BOOL:
+                _encode_packed_field(
+                    ctx,
+                    scope,
+                    frame.column(field.name),
+                    field,
+                    owners,
+                    codes,
+                    zero_copy,
+                    times,
+                )
+                continue
+            comptime for t in range(len(SORT_DTYPES)):
+                comptime D = SORT_DTYPES[t]
+                if field.dtype == DataType.of(D):
+                    _encode_field[D](
+                        scope,
+                        ctx,
+                        frame.column(field.name),
+                        field,
+                        owners,
+                        codes,
+                        empty,
+                        zero_copy,
+                        times,
+                    )
+        var started = Int(perf_counter_ns())
+        var result = sort_tickets(
+            ctx, scope, codes, n, plan.planes, limit, first, second
+        )
+        ctx.enqueue_copy(
+            tickets.unsafe_ptr(),
+            result.create_sub_buffer[DType.uint32](0, limit),
+        )
+        scope.synchronize()
+        scope.record_download(4 * limit)
+        times.kernel_ns += Int(perf_counter_ns()) - started
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (owners^, codes^, first^, second^, empty^, reservation^, tickets^)
+        raise error^
+    _ = (owners^, codes^, first^, second^, empty^, reservation^)
+    return tickets^
+
+
+def execute_general_sort(
+    region: LazyFrame, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    var matched = plan_general_sort(region)
+    if not matched:
+        raise Error("Metal sort did not accept this region")
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
+    var plan = matched.take()
+    var frame = row_scan_frame(region, 0)
+    var n = frame.height()
+    var limit = min(n, plan.limit) if plan.limit >= 0 else n
+    var times = HandoffTimings()
+    if not limit:
+        return (frame.clear(), times^)
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var started = Int(perf_counter_ns())
+    _ = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    var tickets = _sorted_rows(scope, frame, plan, limit, zero_copy, times)
+    started = Int(perf_counter_ns())
+    var result = gather_row_tickets(frame, tickets, ordered=False)
+    times.finish_ns = Int(perf_counter_ns()) - started
+    scope.mark_success()
+    return (result^, times^)

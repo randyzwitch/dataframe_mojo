@@ -10,6 +10,7 @@ from dataframe.execution_settings import (
 )
 from dataframe.planning.context import QueryContext
 from dataframe.planning.model import (
+    FILTER,
     HANDOFF_AUTO,
     HANDOFF_FORCED,
     HANDOFF_OFF,
@@ -187,7 +188,7 @@ def test_stream_topn_defers_only_a_forced_supported_sort_to_handoff() raises:
             var terminal = len(plan._plan._nodes) - 1
             var head = _stream_head(plan._plan, terminal, 128, 0)
             assert_equal(len(head.plan), 0)
-            if mode == HANDOFF_FORCED and shape == 0:
+            if mode == HANDOFF_FORCED and shape in [0, 3]:
                 assert_equal(len(head.head), 0)
             else:
                 assert_equal(len(head.head), 1)
@@ -196,3 +197,92 @@ def test_stream_topn_defers_only_a_forced_supported_sort_to_handoff() raises:
                     head.head[0].top_node, plan._plan._nodes[terminal].left
                 )
             assert_equal(scans[], 0)
+
+
+def _filter_or_sort(region: QueryContext) -> Bool:
+    return len(region._nodes) == 2 and region._nodes[1].kind in [FILTER, SORT]
+
+
+def _filter_and_sort(region: QueryContext) -> Bool:
+    return _filter_or_sort(region) or (
+        len(region._nodes) == 3
+        and region._nodes[1].kind == FILTER
+        and region._nodes[2].kind == SORT
+    )
+
+
+def _submit_filtered_sort(region: QueryContext) raises -> DataFrame:
+    ref input = region._frames[0]
+    ref node = region._nodes[len(region._nodes) - 1]
+    var obs = region._device_observation.value()
+    _ = obs[].launches.fetch_add(1)
+    _ = obs[].completed_launches.fetch_add(1)
+    var original: List[Int64] = [3, -1, 2, 4, 1]
+    if node.kind == FILTER:
+        assert_equal(input.column("k").int64().to_list(), original)
+        obs[].provider = "test filter"
+        return input.take([0, 2, 3, 4])
+    var order: List[Int]
+    if len(region._nodes) == 3:
+        # Preferred combined submission sees the original input once.
+        assert_equal(input.column("k").int64().to_list(), original)
+        obs[].provider = "test fused sort"
+        order = [4, 2, 0, 3]
+    else:
+        # A standalone submission sees only the filter result.
+        var filtered: List[Int64] = [3, 2, 4, 1]
+        assert_equal(input.column("k").int64().to_list(), filtered)
+        obs[].provider = "test standalone sort"
+        order = [3, 1, 0, 2]
+    var result = input.take(order)
+    if node.sort_limit() >= 0:
+        return result.slice(0, node.sort_limit())
+    return result^
+
+
+def test_filtered_sort_prefers_combined_offer_and_runs_its_child_once() raises:
+    var frame = DataFrame([Series("k", Column[Int64]([3, -1, 2, 4, 1]))])
+    for streaming in [False, True]:
+        for bounded in [False, True]:
+            for fused in [False, True]:
+                var q = (
+                    frame.lazy()
+                    .filter(col("k") > 0)
+                    .sort("k", maintain_order=True)
+                )
+                if bounded:
+                    q = q.slice(1, 2)
+                var plan = q._optimized()._with_handoff(HANDOFF_FORCED)
+                var report = ArcPointer(ExecutionReport())
+                var scans = ArcPointer(Int(0))
+                plan._plan._report = report.copy()
+                plan._plan._nodes[0]._executions = scans.copy()
+                plan._plan._supports = (
+                    _filter_and_sort if fused else _filter_or_sort
+                )
+                plan._plan._handoff_execute = _submit_filtered_sort
+                var actual = plan._plan._execute(
+                    len(plan._plan._nodes) - 1, False, streaming, 128
+                )
+                var expected: List[Int64] = [1, 2, 3, 4]
+                if bounded:
+                    expected = [2, 3]
+                assert_equal(actual.column("k").int64().to_list(), expected)
+                assert_equal(scans[], 1)
+                var sorted = report[].find(2).value().copy()
+                assert_equal(sorted.executions, 1)
+                assert_equal(
+                    sorted.device.value()[].completed_launches.load(), Int64(1)
+                )
+                assert_equal(sorted.input_rows, 5 if fused else 4)
+                assert_equal(
+                    sorted.device.value()[].provider,
+                    "test fused sort" if fused else "test standalone sort",
+                )
+                if not fused:
+                    var filtered = report[].find(1).value().copy()
+                    assert_equal(filtered.executions, 1)
+                    assert_equal(
+                        filtered.device.value()[].completed_launches.load(),
+                        Int64(1),
+                    )
