@@ -28,67 +28,16 @@ if [[ "$capability" != available ]]; then
   exit 1
 fi
 
-echo "== Packed-word Boolean and validity counts"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_logical_words.mojo \
-  -o build/contract-tests/metal-logical-words
-build/contract-tests/metal-logical-words
-
-echo "== Native numeric device conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_numeric_device.mojo \
-  -o build/contract-tests/metal-numeric-device
-build/contract-tests/metal-numeric-device
-
-echo "== Exact Fraction division oracle and actual-device divmod checks"
+# Device correctness checks are contracts marked `# requires: metal` (run
+# below). These two steps stay programs because they need an independent
+# oracle: exact Fraction division writes the fixtures the device must match.
+echo "== Exact Fraction division oracle and actual-device Float32 division"
 pixi run --locked python scripts/check_metal_numeric_accuracy.py \
-  --output build/contract-tests/metal-divmod-oracle
-pixi run --locked mojo build -O3 -I . scripts/check_metal_divmod_device.mojo \
-  -o build/contract-tests/metal-divmod-device
-build/contract-tests/metal-divmod-device \
-  build/contract-tests/metal-divmod-oracle/fixtures.csv
-
-echo "== Shared value interpreter control flow and checked faults"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_value_stack_device.mojo \
-  -o build/contract-tests/metal-value-stack-device
-build/contract-tests/metal-value-stack-device
-
-echo "== Scalar and general expression fields in the production composed scan"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_scalar_fields.mojo \
-  -o build/contract-tests/metal-scalar-fields
-build/contract-tests/metal-scalar-fields
-
-echo "== Production grouped value interpreter, including nullable inputs"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_numeric_group_kernel.mojo \
-  -o build/contract-tests/metal-numeric-group-kernel
-build/contract-tests/metal-numeric-group-kernel
-echo "== Null/NaN device conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_null_device.mojo \
-  -o build/contract-tests/metal-null-device
-build/contract-tests/metal-null-device
-
-echo "== Native leaf fill validity and payload conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_native_patterns.mojo \
-  -o build/contract-tests/metal-native-patterns
-build/contract-tests/metal-native-patterns
-
-echo "== Boolean predicate device conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_logical_device.mojo \
-  -o build/contract-tests/metal-logical-device
-build/contract-tests/metal-logical-device
-
-echo "== Predicate/selection ballot state conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_logical_ballots.mojo \
-  -o build/contract-tests/metal-logical-ballots
-build/contract-tests/metal-logical-ballots
-
-echo "== Packed Boolean storage device conformance"
-pixi run --locked mojo build -O3 -I . scripts/check_metal_bool_storage.mojo \
-  -o build/contract-tests/metal-bool-storage
-build/contract-tests/metal-bool-storage
-
-echo "== Retained CPU selections and native reduction faults"
-pixi run --locked mojo build -O3 -I providers/cpu -I . scripts/check_metal_selections.mojo \
-  -o build/contract-tests/metal-selections
-build/contract-tests/metal-selections
+  --output build/contract-tests/metal-division-oracle
+pixi run --locked mojo build -O3 -I . scripts/check_metal_float_division_device.mojo \
+  -o build/contract-tests/metal-float-division-device
+build/contract-tests/metal-float-division-device \
+  build/contract-tests/metal-division-oracle/fixtures.csv
 
 echo "== Parquet reader (the file-source contracts read Parquet)"
 pixi run --locked -e native build-dfparquet
