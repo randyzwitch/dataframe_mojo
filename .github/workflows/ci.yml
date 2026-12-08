@@ -44,10 +44,13 @@ jobs:
           done
       - name: Check Mojo test runner
         run: pixi run mojo run -I providers/cpu -I . tests/tooling/test_contract_runner.mojo
-      - name: Check public docstrings and API reference
+      - name: Check public docstrings, API reference and Narwhals conformance
         run: |
           pixi run docs
           git diff --exit-code docs/api.md
+          # Pinned to the version in scripts/narwhals_conformance.tsv.
+          pixi exec --spec narwhals==2.30.0 --spec python=3.12 \
+            python3 scripts/check_narwhals_conformance.py
       - name: Check test reachability
         run: python3 scripts/check_test_reachability.py
       - name: Check accelerator boundary

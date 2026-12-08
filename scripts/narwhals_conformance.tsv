@@ -1,0 +1,481 @@
+# Narwhals public API conformance: one row per public Narwhals name.
+# narwhals 2.30.0
+# Checked by scripts/check_narwhals_conformance.py (see its docstring).
+# status: implemented | differs (note says how) | missing (note names the
+# issue) | not applicable (note says why). `here` is our name when it
+# differs; a note `args: <diff>` is the computed argument difference and
+# must match it exactly (a comment may follow ` | `).
+scope	name	status	here	note
+top-level	Implementation	not applicable		enum of Python backends
+top-level	all	implemented		
+top-level	all_horizontal	differs		args: *exprs not variadic; no ignore_nulls | #1700
+top-level	any_horizontal	differs		args: *exprs not variadic; no ignore_nulls | #1700
+top-level	coalesce	differs		args: *more_exprs not variadic | #1700
+top-level	col	differs		args: *names not variadic | #1700
+top-level	concat	differs		args: no items | #1700
+top-level	concat_str	differs		args: *more_exprs not variadic | #1700
+top-level	corr	implemented		
+top-level	cov	implemented		
+top-level	dependencies	not applicable		Python backend detection
+top-level	exclude	differs		args: *names not variadic | #1700
+top-level	format	missing		#1700
+top-level	from_arrow	differs	import_arrow	named import_arrow (Arrow C Data Interface); the Narwhals alias is undecided (#1700)
+top-level	from_dict	missing		#1700
+top-level	from_dicts	missing		#1700
+top-level	from_native	not applicable		wraps a Python dataframe; this library is the native frame
+top-level	from_numpy	not applicable		NumPy is a Python package
+top-level	generate_temporary_column_name	missing		#1700
+top-level	get_native_namespace	not applicable		returns a Python backend module
+top-level	is_ordered_categorical	missing		#1700
+top-level	len	implemented		
+top-level	list	missing		#1700
+top-level	lit	implemented		
+top-level	max	missing		#1700
+top-level	max_horizontal	differs		args: *exprs not variadic | #1700
+top-level	maybe_align_index	not applicable		pandas index helper; there is no index here
+top-level	maybe_convert_dtypes	not applicable		pandas dtype helper
+top-level	maybe_get_index	not applicable		pandas index helper; there is no index here
+top-level	maybe_reset_index	not applicable		pandas index helper; there is no index here
+top-level	maybe_set_index	not applicable		pandas index helper; there is no index here
+top-level	mean	missing		#1700
+top-level	mean_horizontal	differs		args: *exprs not variadic | #1700
+top-level	median	missing		#1700
+top-level	min	missing		#1700
+top-level	min_horizontal	differs		args: *exprs not variadic | #1700
+top-level	narwhalify	not applicable		Python decorator over backend frames
+top-level	new_series	missing		#1700
+top-level	nth	differs		args: *indices not variadic | #1700
+top-level	read_csv	implemented		
+top-level	read_parquet	differs		args: no source | #1700
+top-level	scan_csv	differs		args: no source | #1700
+top-level	scan_parquet	differs		args: no source | #1700
+top-level	show_versions	not applicable		prints Python package versions
+top-level	struct	differs	as_struct	`struct` is a Mojo keyword; named as_struct (#1690)
+top-level	sum	missing		#1700
+top-level	sum_horizontal	differs		args: *exprs not variadic | #1700
+top-level	to_native	not applicable		unwraps to a Python dataframe; this library is the native frame
+top-level	to_py_scalar	not applicable		converts to a Python scalar
+top-level	when	differs		args: *predicates not variadic | #1700
+selectors	all	implemented		
+selectors	boolean	implemented		
+selectors	by_dtype	implemented		
+selectors	categorical	implemented		
+selectors	datetime	implemented		args: time_zone=('*', None), here required | the overload without time_zone selects any time zone or none, as the Narwhals default does
+selectors	enum	implemented		
+selectors	matches	implemented		
+selectors	numeric	implemented		
+selectors	string	implemented		
+Expr	abs	implemented		
+Expr	alias	implemented		
+Expr	all	implemented		
+Expr	any	implemented		
+Expr	any_value	missing		#1700
+Expr	bin_intervals	missing		#1700 (compare with cut)
+Expr	cast	implemented		
+Expr	cat	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.cat()`
+Expr	ceil	implemented		
+Expr	clip	differs		args: no lower_bound; no upper_bound | #1700
+Expr	cos	implemented		
+Expr	count	implemented		
+Expr	cum_count	implemented		
+Expr	cum_max	implemented		
+Expr	cum_min	implemented		
+Expr	cum_prod	implemented		
+Expr	cum_sum	implemented		
+Expr	diff	implemented		
+Expr	drop_nulls	implemented		
+Expr	dt	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.dt()`
+Expr	ewm_mean	implemented		
+Expr	exp	implemented		
+Expr	fill_nan	implemented		
+Expr	fill_null	differs		args: value=None, here required; no strategy; no limit | #1700
+Expr	filter	differs		args: *predicates not variadic | #1700
+Expr	first	differs		args: no order_by | #1700
+Expr	floor	implemented		
+Expr	is_between	differs		args: no lower_bound; no upper_bound | #1700
+Expr	is_close	implemented		
+Expr	is_duplicated	implemented		
+Expr	is_finite	implemented		
+Expr	is_first_distinct	implemented		
+Expr	is_in	differs		args: no other | #1700
+Expr	is_last_distinct	implemented		
+Expr	is_nan	implemented		
+Expr	is_null	implemented		
+Expr	is_unique	implemented		
+Expr	kurtosis	implemented		
+Expr	last	differs		args: no order_by | #1700
+Expr	len	implemented		
+Expr	list	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.list()`
+Expr	log	implemented		args: base=2.718281828459045, here required | log() is the natural log, as the Narwhals default base is
+Expr	map	missing		#1700
+Expr	map_batches	differs		args: return_dtype=None, here required | #1700
+Expr	max	implemented		
+Expr	mean	implemented		
+Expr	median	implemented		
+Expr	min	implemented		
+Expr	mode	differs		args: no keep | #1700
+Expr	n_unique	implemented		
+Expr	name	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.name()`
+Expr	null_count	implemented		
+Expr	over	differs		args: *partition_by not variadic | #1700
+Expr	pipe	missing		#1700
+Expr	quantile	implemented		
+Expr	rank	implemented		
+Expr	replace_strict	implemented		
+Expr	rolling_mean	implemented		
+Expr	rolling_std	implemented		
+Expr	rolling_sum	implemented		
+Expr	rolling_var	implemented		
+Expr	round	implemented		
+Expr	shift	implemented		
+Expr	sin	implemented		
+Expr	skew	implemented		
+Expr	sqrt	implemented		
+Expr	std	implemented		
+Expr	str	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.str()`
+Expr	struct	missing		#1690 (`struct` is a Mojo keyword)
+Expr	sum	implemented		
+Expr	unique	implemented		
+Expr	var	implemented		
+Expr.str	contains	implemented		
+Expr.str	ends_with	implemented		
+Expr.str	head	differs		args: n=5, here required | #1700
+Expr.str	len_chars	implemented		
+Expr.str	pad_end	differs		args: no length | #1700
+Expr.str	pad_start	differs		args: no length | #1700
+Expr.str	replace	implemented		
+Expr.str	replace_all	implemented		
+Expr.str	slice	implemented		
+Expr.str	split	implemented		
+Expr.str	starts_with	implemented		
+Expr.str	strip_chars	implemented		
+Expr.str	strip_chars_end	implemented		
+Expr.str	strip_chars_start	implemented		
+Expr.str	tail	differs		args: n=5, here required | #1700
+Expr.str	to_date	implemented		
+Expr.str	to_datetime	implemented		
+Expr.str	to_lowercase	implemented		
+Expr.str	to_time	missing		#1690
+Expr.str	to_titlecase	implemented		
+Expr.str	to_uppercase	implemented		
+Expr.str	zfill	implemented		
+Expr.dt	convert_time_zone	implemented		
+Expr.dt	date	implemented		
+Expr.dt	day	implemented		
+Expr.dt	hour	implemented		
+Expr.dt	microsecond	implemented		
+Expr.dt	millisecond	implemented		
+Expr.dt	minute	implemented		
+Expr.dt	month	implemented		
+Expr.dt	nanosecond	implemented		
+Expr.dt	offset_by	implemented		
+Expr.dt	ordinal_day	implemented		
+Expr.dt	replace_time_zone	implemented		
+Expr.dt	second	implemented		
+Expr.dt	timestamp	implemented		
+Expr.dt	to_string	missing		#1700
+Expr.dt	total_microseconds	missing		#1700
+Expr.dt	total_milliseconds	implemented		
+Expr.dt	total_minutes	implemented		
+Expr.dt	total_nanoseconds	missing		#1700
+Expr.dt	total_seconds	implemented		
+Expr.dt	truncate	implemented		
+Expr.dt	weekday	implemented		
+Expr.dt	year	implemented		
+Expr.list	contains	implemented		
+Expr.list	get	implemented		
+Expr.list	len	implemented		
+Expr.list	max	implemented		
+Expr.list	mean	implemented		
+Expr.list	median	implemented		
+Expr.list	min	implemented		
+Expr.list	sort	implemented		
+Expr.list	sum	implemented		
+Expr.list	unique	implemented		
+Expr.cat	get_categories	missing		#1700
+Expr.name	keep	implemented		
+Expr.name	map	implemented		
+Expr.name	prefix	implemented		
+Expr.name	suffix	implemented		
+Expr.name	to_lowercase	implemented		
+Expr.name	to_uppercase	implemented		
+Expr.struct	field	differs	field	`struct` is a Mojo keyword, so the namespace is flat: `col("s").field(name)` (#1690)
+DataFrame	cast	implemented		
+DataFrame	clone	missing		#1700
+DataFrame	collect_schema	missing		#1700
+DataFrame	columns	differs		property in Narwhals; Mojo has no properties, so here it is a method call
+DataFrame	drop	differs		args: *columns not variadic; no strict | #1700
+DataFrame	drop_nulls	implemented		
+DataFrame	estimated_size	implemented		
+DataFrame	explode	differs		args: *more_columns not variadic; no empty_as_null; no keep_nulls | #1700
+DataFrame	filter	differs		args: *predicates not variadic; **constraints not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+DataFrame	from_arrow	missing		#1700
+DataFrame	from_dict	missing		#1700
+DataFrame	from_dicts	missing		#1700
+DataFrame	from_numpy	not applicable		NumPy is a Python package
+DataFrame	gather_every	implemented		
+DataFrame	get_column	implemented		
+DataFrame	group_by	differs		args: *keys not variadic; no drop_null_keys | #1700
+DataFrame	head	implemented		
+DataFrame	implementation	not applicable		names the Python backend
+DataFrame	is_duplicated	implemented		
+DataFrame	is_empty	implemented		
+DataFrame	is_unique	implemented		
+DataFrame	item	implemented		
+DataFrame	iter_columns	implemented		
+DataFrame	iter_rows	differs		args: no named; no buffer_size | #1700
+DataFrame	join	differs		args: no other | #1700
+DataFrame	join_asof	differs		args: no other; no by_left; no by_right | #1700
+DataFrame	lazy	implemented		
+DataFrame	null_count	implemented		
+DataFrame	pipe	missing		#1700
+DataFrame	pivot	differs		args: index=None, here required; values=None, here required; no maintain_order; no separator | #1700
+DataFrame	rename	implemented		
+DataFrame	row	implemented		
+DataFrame	rows	differs		args: no named | #1700
+DataFrame	sample	implemented		
+DataFrame	schema	differs		property in Narwhals; Mojo has no properties, so here it is a method call; returns List[Field], not a Schema (#1700)
+DataFrame	select	differs		args: *exprs not variadic; **named_exprs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+DataFrame	shape	differs		property in Narwhals; Mojo has no properties, so here it is a method call
+DataFrame	sort	differs		args: *more_by not variadic; nulls_last=False, here True | #1700
+DataFrame	tail	implemented		
+DataFrame	to_arrow	missing		#1700
+DataFrame	to_dict	differs		args: no as_series | #1700
+DataFrame	to_native	not applicable		unwraps to a Python object
+DataFrame	to_numpy	not applicable		NumPy is a Python package
+DataFrame	to_pandas	not applicable		pandas is a Python package
+DataFrame	to_polars	not applicable		converts to a Python Polars object
+DataFrame	top_k	implemented		
+DataFrame	unique	differs		args: no order_by | #1700
+DataFrame	unpivot	implemented		
+DataFrame	with_columns	differs		args: *exprs not variadic; **named_exprs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+DataFrame	with_row_index	differs		args: no order_by | #1700
+DataFrame	write_csv	missing		#1700
+DataFrame	write_parquet	missing		#1700
+LazyFrame	cast	implemented		
+LazyFrame	collect	implemented		
+LazyFrame	collect_schema	implemented		
+LazyFrame	columns	missing		#1700
+LazyFrame	drop	differs		args: *columns not variadic; no strict | #1700
+LazyFrame	drop_nulls	implemented		
+LazyFrame	explode	differs		args: *more_columns not variadic; no empty_as_null; no keep_nulls | #1700
+LazyFrame	filter	differs		args: *predicates not variadic; **constraints not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+LazyFrame	gather_every	implemented		
+LazyFrame	group_by	differs		args: *keys not variadic; no drop_null_keys | #1700
+LazyFrame	head	implemented		
+LazyFrame	implementation	not applicable		names the Python backend
+LazyFrame	join	implemented		
+LazyFrame	join_asof	differs		args: no by_left; no by_right | #1700
+LazyFrame	lazy	missing		#1700
+LazyFrame	pipe	missing		#1700
+LazyFrame	rename	implemented		
+LazyFrame	schema	missing		#1700
+LazyFrame	select	differs		args: *exprs not variadic; **named_exprs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+LazyFrame	sink_parquet	differs		args: no file | #1700
+LazyFrame	sort	differs		args: *more_by not variadic; nulls_last=False, here True | #1700
+LazyFrame	tail	implemented		
+LazyFrame	to_native	not applicable		unwraps to a Python object
+LazyFrame	top_k	implemented		
+LazyFrame	unique	differs		args: no order_by | #1700
+LazyFrame	unpivot	implemented		
+LazyFrame	with_columns	differs		args: *exprs not variadic; **named_exprs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+LazyFrame	with_row_index	differs		args: no order_by | #1700
+GroupBy	agg	differs		args: *aggs not variadic; **named_aggs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+LazyGroupBy	agg	differs		args: *aggs not variadic; **named_aggs not accepted | Mojo has no **kwargs (language limit; name outputs with alias); the rest is #1700
+Series	abs	implemented		
+Series	alias	implemented		
+Series	all	implemented		
+Series	any	implemented		
+Series	any_value	implemented		
+Series	arg_max	implemented		
+Series	arg_min	implemented		
+Series	arg_true	implemented		
+Series	bin_intervals	missing		#1708
+Series	cast	implemented		
+Series	cat	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.cat()`
+Series	ceil	implemented		
+Series	clip	differs		args: lower_bound=None, here required; upper_bound=None, here required | #1700
+Series	cos	implemented		
+Series	count	implemented		
+Series	cum_count	implemented		
+Series	cum_max	implemented		
+Series	cum_min	implemented		
+Series	cum_prod	implemented		
+Series	cum_sum	implemented		
+Series	diff	implemented		
+Series	drop_nulls	implemented		
+Series	dt	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.dt()`
+Series	dtype	differs		property in Narwhals; Mojo has no properties, so here it is a method call
+Series	ewm_mean	implemented		
+Series	exp	implemented		
+Series	fill_nan	implemented		
+Series	fill_null	differs		args: value=None, here required; no strategy; no limit | #1700
+Series	filter	implemented		
+Series	first	implemented		
+Series	floor	implemented		
+Series	from_arrow	missing		#1700
+Series	from_iterable	implemented		
+Series	from_numpy	not applicable		NumPy is a Python package
+Series	gather_every	implemented		
+Series	head	differs		args: n=10, here 5 | #1700
+Series	hist	missing		#1708 (Expr.hist is #1689)
+Series	implementation	not applicable		names the Python backend
+Series	is_between	implemented		
+Series	is_close	missing		#1708
+Series	is_duplicated	implemented		
+Series	is_empty	implemented		
+Series	is_finite	implemented		
+Series	is_first_distinct	implemented		
+Series	is_in	differs		args: no other | #1700
+Series	is_last_distinct	implemented		
+Series	is_nan	implemented		
+Series	is_null	implemented		
+Series	is_sorted	implemented		
+Series	is_unique	implemented		
+Series	item	implemented		
+Series	kurtosis	implemented		
+Series	last	implemented		
+Series	len	implemented		
+Series	list	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.list()`
+Series	log	implemented		args: base=2.718281828459045, here required | log() is the natural log, as the Narwhals default base is
+Series	map	missing		#1700
+Series	max	implemented		
+Series	mean	implemented		
+Series	median	implemented		
+Series	min	implemented		
+Series	mode	differs		args: no keep | #1700
+Series	n_unique	implemented		
+Series	name	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.name()`
+Series	null_count	implemented		
+Series	pipe	differs		args: *args not variadic | #1700
+Series	quantile	implemented		
+Series	rank	implemented		
+Series	rename	implemented		
+Series	replace_strict	implemented		
+Series	rolling_mean	implemented		
+Series	rolling_std	implemented		
+Series	rolling_sum	implemented		
+Series	rolling_var	implemented		
+Series	round	implemented		
+Series	sample	implemented		
+Series	scatter	implemented		
+Series	shape	differs		property in Narwhals; Mojo has no properties, so here it is a method call
+Series	shift	implemented		
+Series	sin	implemented		
+Series	skew	implemented		
+Series	sort	differs		args: nulls_last=False, here True | #1700
+Series	sqrt	implemented		
+Series	std	implemented		
+Series	str	differs		namespace property in Narwhals; Mojo has no properties, so here it is a call: `.str()`
+Series	struct	missing		#1690 (`struct` is a Mojo keyword)
+Series	sum	implemented		
+Series	tail	differs		args: n=10, here 5 | #1700
+Series	to_arrow	missing		#1700
+Series	to_dummies	implemented		
+Series	to_frame	implemented		
+Series	to_list	implemented		
+Series	to_native	not applicable		unwraps to a Python object
+Series	to_numpy	not applicable		NumPy is a Python package
+Series	to_pandas	not applicable		pandas is a Python package
+Series	to_polars	not applicable		converts to a Python Polars object
+Series	unique	implemented		
+Series	value_counts	differs		args: sort=False, here True; no parallel; no normalize | #1700
+Series	var	implemented		
+Series	zip_with	implemented		
+Series.str	contains	implemented		
+Series.str	ends_with	implemented		
+Series.str	head	differs		args: n=5, here required | #1700
+Series.str	len_chars	implemented		
+Series.str	pad_end	differs		args: no length | #1700
+Series.str	pad_start	differs		args: no length | #1700
+Series.str	replace	implemented		
+Series.str	replace_all	implemented		
+Series.str	slice	implemented		
+Series.str	split	implemented		
+Series.str	starts_with	implemented		
+Series.str	strip_chars	implemented		
+Series.str	strip_chars_end	implemented		
+Series.str	strip_chars_start	implemented		
+Series.str	tail	differs		args: n=5, here required | #1700
+Series.str	to_date	implemented		
+Series.str	to_datetime	implemented		
+Series.str	to_lowercase	implemented		
+Series.str	to_time	missing		#1690
+Series.str	to_titlecase	implemented		
+Series.str	to_uppercase	implemented		
+Series.str	zfill	implemented		
+Series.dt	convert_time_zone	implemented		
+Series.dt	date	implemented		
+Series.dt	day	implemented		
+Series.dt	hour	implemented		
+Series.dt	microsecond	implemented		
+Series.dt	millisecond	implemented		
+Series.dt	minute	implemented		
+Series.dt	month	implemented		
+Series.dt	nanosecond	implemented		
+Series.dt	offset_by	implemented		
+Series.dt	ordinal_day	implemented		
+Series.dt	replace_time_zone	implemented		
+Series.dt	second	implemented		
+Series.dt	timestamp	implemented		
+Series.dt	to_string	missing		#1700
+Series.dt	total_microseconds	missing		#1700
+Series.dt	total_milliseconds	implemented		
+Series.dt	total_minutes	implemented		
+Series.dt	total_nanoseconds	missing		#1700
+Series.dt	total_seconds	implemented		
+Series.dt	truncate	implemented		
+Series.dt	weekday	implemented		
+Series.dt	year	implemented		
+Series.list	contains	implemented		
+Series.list	get	implemented		
+Series.list	len	implemented		
+Series.list	max	implemented		
+Series.list	mean	implemented		
+Series.list	median	implemented		
+Series.list	min	implemented		
+Series.list	sort	implemented		
+Series.list	sum	implemented		
+Series.list	unique	implemented		
+Series.cat	get_categories	missing		#1700
+Series.struct	field	differs	field	`struct` is a Mojo keyword, so the namespace is flat: `s.field(name)` (#1690)
+Schema	dtypes	missing		#1700
+Schema	from_arrow	missing		#1700
+Schema	from_native	not applicable		wraps a Python backend schema
+Schema	from_pandas_like	not applicable		pandas is a Python package
+Schema	from_polars	not applicable		converts from a Python Polars object
+Schema	len	missing		#1700
+Schema	names	missing		#1700
+Schema	to_arrow	missing		#1700
+Schema	to_pandas	not applicable		pandas is a Python package
+Schema	to_polars	not applicable		converts to a Python Polars object
+dtypes	Array	missing		#1700
+dtypes	Binary	missing		#1700
+dtypes	Boolean	missing		#1700
+dtypes	Categorical	missing		#1700
+dtypes	Date	missing		#1700
+dtypes	Datetime	missing		#1700
+dtypes	Decimal	missing		#1700
+dtypes	Duration	missing		#1700
+dtypes	Enum	missing		#1700
+dtypes	Field	missing		#1700
+dtypes	Float16	missing		#1700
+dtypes	Float32	missing		#1700
+dtypes	Float64	missing		#1700
+dtypes	Int128	missing		#1700
+dtypes	Int16	missing		#1700
+dtypes	Int32	missing		#1700
+dtypes	Int64	missing		#1700
+dtypes	Int8	missing		#1700
+dtypes	List	missing		#1700
+dtypes	Map	missing		#1700
+dtypes	Object	not applicable		Python object columns
+dtypes	String	missing		#1700
+dtypes	Struct	missing		#1700
+dtypes	Time	missing		#1700
+dtypes	UInt128	missing		#1700
+dtypes	UInt16	missing		#1700
+dtypes	UInt32	missing		#1700
+dtypes	UInt64	missing		#1700
+dtypes	UInt8	missing		#1700
+dtypes	Unknown	not applicable		placeholder for a backend dtype Narwhals cannot map; every dtype here is known
