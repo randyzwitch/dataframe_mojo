@@ -3,6 +3,8 @@
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
+from dataframe.kernels.gather import take_parallel
+from dataframe.parallel import worker_count
 from dataframe.join_type import JOIN_INNER, JOIN_RIGHT
 from dataframe.joins.validate import check_side_unique, key_columns
 from .accelerator.faults import data_fault
@@ -271,6 +273,25 @@ def _gather(
     var frame = source.select(names)
     if UInt32.max not in rows:
         return gather_row_tickets(frame, rows, ordered=False)._columns.copy()
+    var workers = worker_count(len(rows))
+    if workers > 1 and 0 < frame.height() <= len(rows):
+        var matches = 0
+        for row in rows:
+            matches += Int(row != UInt32.max)
+        # A dense result can amortize rechunking the input and write nulls
+        # directly into the result, without gathering a matched intermediate.
+        if matches >= frame.height():
+            var direct = List[Int](capacity=len(rows))
+            for row in rows:
+                if row == UInt32.max:
+                    direct.append(-1)
+                else:
+                    if Int(row) >= frame.height():
+                        raise Error(
+                            "Metal output row ticket is outside its bounds"
+                        )
+                    direct.append(Int(row))
+            return take_parallel(frame._columns, direct^, workers, or_null=True)
     # Gather sparse matches from each native payload owner first. Only this
     # result-sized intermediate needs nullable indexing for unmatched rows.
     var valid = List[UInt32]()
