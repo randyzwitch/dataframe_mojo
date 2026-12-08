@@ -19,7 +19,7 @@
 #
 # Run on an idle Apple silicon Mac with a clean dataframe/ tree.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
 scale=${APPLE_SCALE:-dev}
 suites=${APPLE_SUITES:-h2o_groupby,h2o_join,pdsh,tpcds}
@@ -44,17 +44,17 @@ fi
 
 rm -rf "$out"
 mkdir -p "$out"
-tools=benchmarks/tools
+tools=benchmarks/tools/apple
 
 echo "== exact CPU/Metal receipt ($scale)" >&2
 # It exits nonzero when any case gives a wrong answer or fails; the receipt
 # still holds the whole grid and the report lists those cases as excluded.
-python3 $tools/bench_metal_suites.py --suites "$suites" --scale "$scale" \
+python3 $tools/bench_apple.py coverage --suites "$suites" --scale "$scale" \
     ${queries[@]+"${queries[@]}"} --threads "$threads" \
     --output "$out/coverage.json" ||
     echo "some cases did not match; they are excluded from the ratios" >&2
 
-driver=(python3 $tools/bench_apple_performance.py --engine-tree .
+driver=(python3 $tools/bench_apple.py timing --engine-tree .
     --output "$out/performance.json" --suites "$suites" --scale "$scale"
     ${queries[@]+"${queries[@]}"} --rounds "$rounds" --reps "$reps"
     --warmups "$warmups" --threads "$threads")
@@ -67,6 +67,6 @@ echo "== build" >&2
 echo "== run" >&2
 "${driver[@]}" --strict-coverage "$out/coverage.json"
 echo "== render" >&2
-python3 $tools/apple_performance_html.py "$out/performance.json" \
+python3 $tools/apple_html.py "$out/performance.json" \
     --strict-coverage "$out/coverage.json" --output "$out/results.html"
 echo "report: $out/results.html" >&2

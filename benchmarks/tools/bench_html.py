@@ -139,11 +139,29 @@ def _band(ratio):
     return "s4"
 
 
-def _chip(ratio, label=""):
+def chip(ratio, label=""):
     if ratio is None:
         return '<span class="muted">—</span>'
     extra = f"<small>{html.escape(label)}</small>" if label else ""
     return f'<span class="chip {_band(ratio)}">{ratio:.2f}{extra}</span>'
+
+
+def prov(items):
+    """The header's provenance line: label/value pairs."""
+    return "".join(
+        f"<span>{html.escape(k)} <b>{html.escape(str(v))}</b></span>"
+        for k, v in items
+    )
+
+
+def legend():
+    return "".join(
+        f'<span class="chip {name}">{label}</span>' for _, name, label in BANDS
+    )
+
+
+def role(spec):
+    return "development" if spec.get("role") == "dev" else "held out"
 
 
 def _ms(cell):
@@ -154,7 +172,7 @@ def _ms(cell):
     return text
 
 
-def _geomean(values):
+def geomean(values):
     values = [v for v in values if v and v > 0]
     if not values:
         return None
@@ -212,8 +230,8 @@ def _suite_rows(suite, cells, all_engines, suites, variants_of):
         "engines": engines,
         "others": others,
         "variants": variants,
-        "geomean": {e: (_geomean(ratios[e]), len(ratios[e])) for e in others},
-        "worst": {e: _geomean(worsts[e]) for e in others},
+        "geomean": {e: (geomean(ratios[e]), len(ratios[e])) for e in others},
+        "worst": {e: geomean(worsts[e]) for e in others},
         "counts": counts,
     }
     return rows, summary
@@ -231,14 +249,14 @@ def _suite_table(suite, rows, summary, suites):
     for row in rows:
         cells = [f'<td class="q">{html.escape(row["query"])}</td>']
         cells += [f'<td class="num">{_ms(row["ms"][e])}</td>' for e in engines]
-        cells += [f"<td>{_chip(row['vs'][e])}</td>" for e in others]
+        cells += [f"<td>{chip(row['vs'][e])}</td>" for e in others]
         if len(variants) > 1:
             for e in others:
                 worst = row["worst"][e]
                 if worst is None:
                     cells.append('<td><span class="muted">—</span></td>')
                 elif isinstance(worst[0], float):
-                    cells.append(f"<td>{_chip(worst[0], worst[1])}</td>")
+                    cells.append(f"<td>{chip(worst[0], worst[1])}</td>")
                 else:
                     cells.append(
                         f'<td><span class="chip bad">{html.escape(worst[0])}'
@@ -271,9 +289,8 @@ def render(result, cells, suites, variants_of, instrumented):
         '<div class="eyebrow">External benchmark suites</div>',
         "<h1>dataframe_mojo against Polars and DuckDB</h1>",
         '<div class="prov">'
-        + "".join(
-            f"<span>{html.escape(k)} <b>{html.escape(str(v))}</b></span>"
-            for k, v in [
+        + prov(
+            [
                 ("revision", info["revision"][:10] + (" (dirty)" if info.get("dirty") else "")),
                 ("tier", info.get("tier", "full")),
                 ("scale", info.get("scale", "")),
@@ -292,9 +309,7 @@ def render(result, cells, suites, variants_of, instrumented):
         "milliseconds. A ratio is dataframe_mojo's time divided by the other "
         "engine's: below 1 is faster. Geometric means use only queries every "
         "engine answered correctly. Answers are checked against DuckDB.</p>",
-        '<div class="legend">'
-        + "".join(f'<span class="chip {name}">{label}</span>' for _, name, label in BANDS)
-        + "</div>",
+        '<div class="legend">' + legend() + "</div>",
         "</header>",
     ]
     parts.append(
@@ -357,13 +372,13 @@ def render(result, cells, suites, variants_of, instrumented):
             answered += f", {counts['other']} failed"
         row = (
             f'<td class="q"><a href="#{suite}">{html.escape(suite)}</a></td>'
-            f"<td>{'development' if suites[suite]['role'] == 'dev' else 'held out'}</td>"
+            f"<td>{role(suites[suite])}</td>"
             f'<td class="num">{sum(counts.values())}</td><td>{answered}</td>'
         )
         for e in others:
             g = summary["geomean"].get(e, (None, 0))[0]
             w = summary["worst"].get(e) if len(summary["variants"]) > 1 else None
-            row += f"<td>{_chip(g)}</td><td>{_chip(w) if w else '<span class="muted">—</span>'}</td>"
+            row += f"<td>{chip(g)}</td><td>{chip(w) if w else '<span class="muted">—</span>'}</td>"
         body.append(f"<tr>{row}</tr>")
     parts += [
         "<section>",
@@ -380,7 +395,7 @@ def render(result, cells, suites, variants_of, instrumented):
         variants = ", ".join(summary["variants"])
         parts += [
             f'<section id="{suite}">',
-            f'<div class="eyebrow">{"development" if suites[suite]["role"] == "dev" else "held out"}</div>',
+            f'<div class="eyebrow">{role(suites[suite])}</div>',
             f"<h2>{html.escape(suite)}</h2>",
             f'<p class="muted">{html.escape(suites[suite]["source"])}. '
             f"Data variants: {html.escape(variants)}; the query table shows "

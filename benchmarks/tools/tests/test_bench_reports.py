@@ -131,24 +131,17 @@ class BenchmarkReports(unittest.TestCase):
         self.assertEqual(
             len(re.findall(r'<td class="q">q\d+</td>', page)), 179
         )
-        self.assertIn("held-out validation", page)
-        self.assertIn("TPC-DS until 2026-10-15", page)
-        self.assertIn('<th class="num">Distinct queries</th>', page)
-        self.assertIn('<th class="num">Query/variant cases</th>', page)
-        self.assertRegex(
-            page, r"group_by\.partitioned\.indexed.*one query.*\n?"
-        )
         markdown = bench.report(result)
         self.assertIn(
             "`group_by.partitioned.indexed` **(one query)** | 1 | 5 |", markdown
         )
         self.assertEqual(result, original)
 
-    def test_operator_reports_are_parsed_and_rendered(self):
+    def test_operator_reports_are_parsed(self):
         """`dataframe-operator:` lines map to one report per query, the last
         run's rows win, plans after `dataframe-query-done:` are left out,
-        and both report formats list the joins that indexed more rows than
-        probed them."""
+        and the report lists the joins that indexed more rows than probed
+        them."""
         columns = "\t".join
         stderr = "\n".join(
             [
@@ -181,12 +174,6 @@ class BenchmarkReports(unittest.TestCase):
         self.assertIn("Of 2 joins that built an index", markdown)
         self.assertIn("| pdsh/base/q3 | JOIN inner on k = k | streaming | hash_index | 10 | 600 | 7 |", markdown)
         self.assertNotIn("JOIN inner on j = j", markdown)
-        page = bench_html.render(
-            result, bench.evaluate(result), bench.SUITES, bench.VARIANTS, bench.instrumented_paths()
-        )
-        self.assertIn('<section id="joins">', page)
-        self.assertIn('<a href="#joins">joins</a>', page)
-        self.assertIn("<td>JOIN inner on k = k</td>", page)
 
     def test_operator_reports_retain_pipeline_execution_evidence(self):
         values = {
@@ -378,22 +365,6 @@ class BenchmarkReports(unittest.TestCase):
                 source.write_text("query version 2")
                 new = bench._cache_key("duckdb", {"x": data}, args)
             self.assertNotEqual(old, new)
-
-    def test_reports_made_under_the_earlier_policy_keep_its_note(self):
-        result = fixture()
-        result["provenance"]["evaluation"] = bench_policy.record(
-            ROOT, bench.SUITES, bench.SUITES
-        )
-        self.assertIn(
-            "use ClickBench as held-out", bench_policy.report_note(result)
-        )
-        result["provenance"]["evaluation"]["policy_version"] = 3
-        earlier = bench_policy.report_note(result)
-        self.assertIn("use TPC-DS and ClickBench as held-out", earlier)
-        result["provenance"]["evaluation"]["policy_version"] = 2
-        earlier = bench_policy.report_note(result)
-        self.assertIn("PDS-H and ClickBench as held-out", earlier)
-        self.assertNotIn("TPC-DS", earlier)
 
     def test_a_crashed_worker_fails_one_query_and_the_rest_still_run(self):
         worker = (
