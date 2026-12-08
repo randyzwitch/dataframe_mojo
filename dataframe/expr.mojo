@@ -2108,6 +2108,10 @@ struct Expr(Copyable):
         """
         return self._binary(predicate, EXPR_FILTER)
 
+    def filter(self, *predicates: Self) raises -> Self:
+        """Keep values where every predicate is true (combined with `&`)."""
+        return self.filter(all_predicates(variadic_exprs(predicates)))
+
     def slice(self, offset: Int, length: Int = -1) -> Self:
         """Select a range; negative offsets count from the end, -1 means rest."""
         var nodes = self._nodes.copy()
@@ -3440,6 +3444,7 @@ struct Expr(Copyable):
     def over(
         self,
         partition_by: String,
+        *,
         order_by: String = "",
         descending: Bool = False,
         nulls_last: Bool = False,
@@ -3456,6 +3461,7 @@ struct Expr(Copyable):
     def over(
         self,
         partition_by: List[String] = List[String](),
+        *,
         order_by: String = "",
         descending: Bool = False,
         nulls_last: Bool = False,
@@ -3479,6 +3485,7 @@ struct Expr(Copyable):
     def over(
         self,
         partition_by: String,
+        *,
         order_by: List[String],
         descending: Bool = False,
         nulls_last: Bool = False,
@@ -3491,6 +3498,7 @@ struct Expr(Copyable):
     def over(
         self,
         partition_by: List[String],
+        *,
         order_by: List[String],
         descending: Bool = False,
         nulls_last: Bool = False,
@@ -3498,6 +3506,40 @@ struct Expr(Copyable):
     ) -> Self:
         return self._over_ordered(
             partition_by, order_by, descending, nulls_last, mapping_strategy
+        )
+
+    def over(
+        self,
+        *partition_by: String,
+        order_by: String = "",
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        mapping_strategy: String = "group_to_rows",
+    ) -> Self:
+        """`over` with the partition columns as separate arguments."""
+        return self._over_ordered(
+            variadic_strings(partition_by),
+            [order_by] if order_by != "" else List[String](),
+            descending,
+            nulls_last,
+            mapping_strategy,
+        )
+
+    def over(
+        self,
+        *partition_by: String,
+        order_by: List[String],
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        mapping_strategy: String = "group_to_rows",
+    ) -> Self:
+        """`over` with the partition columns as separate arguments."""
+        return self._over_ordered(
+            variadic_strings(partition_by),
+            order_by,
+            descending,
+            nulls_last,
+            mapping_strategy,
         )
 
     def over(
@@ -3892,6 +3934,41 @@ def grouping_value(expr: Expr, grouped: List[String]) -> Int64:
     return bits
 
 
+def variadic_strings(names: VariadicList[String, ...]) -> List[String]:
+    """The arguments of a `*names: String` overload as a List."""
+    var listed = List[String](capacity=len(names))
+    for name in names:
+        listed.append(name)
+    return listed^
+
+
+def variadic_cols(names: VariadicList[String, ...]) -> List[Expr]:
+    """`col` of each argument of a `*names: String` overload."""
+    var listed = List[Expr](capacity=len(names))
+    for name in names:
+        listed.append(col(name))
+    return listed^
+
+
+def variadic_exprs(exprs: VariadicList[Expr, ...]) -> List[Expr]:
+    """The arguments of a `*exprs: Expr` overload as a List."""
+    var listed = List[Expr](capacity=len(exprs))
+    for expr in exprs:
+        listed.append(expr.copy())
+    return listed^
+
+
+def all_predicates(predicates: List[Expr]) raises -> Expr:
+    """The Kleene AND of the predicates, left to right, for the variadic
+    `filter` and `when` forms. Raises on an empty list."""
+    if len(predicates) == 0:
+        raise Error("at least one predicate is required")
+    var result = predicates[0].copy()
+    for i in range(1, len(predicates)):
+        result = result._binary(predicates[i], AND)
+    return result^
+
+
 def col(name: String) -> Expr:
     """One column, or a regex selector when name starts with ^ and ends with $."""
     if name.startswith("^") and name.endswith("$"):
@@ -4039,6 +4116,11 @@ def col(names: List[String]) -> Expr:
     return _selector(SELECT_COLS, _joined(names))
 
 
+def col(*names: String) -> Expr:
+    """`col` with the names as separate arguments; one name is `col(name)`."""
+    return col(variadic_strings(names))
+
+
 def columns(pattern: String) -> Expr:
     """Columns matching a regular expression, in schema order.
 
@@ -4056,6 +4138,11 @@ def all() -> Expr:
 def exclude(names: List[String]) -> Expr:
     """Every column except the listed ones, in schema order."""
     return _selector(SELECT_EXCLUDE, _joined(names))
+
+
+def exclude(*names: String) -> Expr:
+    """`exclude` with the names as separate arguments."""
+    return exclude(variadic_strings(names))
 
 
 def by_dtype(dtypes: List[String]) -> Expr:
@@ -4079,6 +4166,18 @@ def by_dtype(dtypes: List[DataType]) -> Expr:
 def nth(index: Int) -> Expr:
     """The column at a position; negative positions count from the end."""
     return _selector(SELECT_NTH, "", index)
+
+
+def nth(*indices: Int) -> Expr:
+    """The columns at several positions, in the order given; negative
+    positions count from the end and a position out of range raises when
+    the expression is bound (`selectors.by_index`)."""
+    if len(indices) == 1:
+        return nth(indices[0])
+    var items: List[String] = ["index", "1", String(len(indices))]
+    for index in indices:
+        items.append(String(index))
+    return selector_set(join_names(items))
 
 
 def first() -> Expr:
@@ -4422,6 +4521,16 @@ def sum_horizontal(exprs: List[Expr], ignore_nulls: Bool = True) raises -> Expr:
     return _horizontal(exprs, H_SUM, ignore_nulls)
 
 
+def sum_horizontal(*exprs: Expr, ignore_nulls: Bool = True) raises -> Expr:
+    """`sum_horizontal` with the inputs as separate arguments."""
+    return sum_horizontal(variadic_exprs(exprs), ignore_nulls)
+
+
+def sum_horizontal(*names: String, ignore_nulls: Bool = True) raises -> Expr:
+    """`sum_horizontal` of the named columns."""
+    return sum_horizontal(variadic_cols(names), ignore_nulls)
+
+
 def min_horizontal(exprs: List[Expr]) raises -> Expr:
     """Least input in each row, at the inputs' common type. Nulls and NaN
     are skipped; a row with no other value is null (NaN when only NaN).
@@ -4429,11 +4538,31 @@ def min_horizontal(exprs: List[Expr]) raises -> Expr:
     return _horizontal(exprs, H_MIN)
 
 
+def min_horizontal(*exprs: Expr) raises -> Expr:
+    """`min_horizontal` with the inputs as separate arguments."""
+    return min_horizontal(variadic_exprs(exprs))
+
+
+def min_horizontal(*names: String) raises -> Expr:
+    """`min_horizontal` of the named columns."""
+    return min_horizontal(variadic_cols(names))
+
+
 def max_horizontal(exprs: List[Expr]) raises -> Expr:
     """Greatest input in each row, at the inputs' common type. Nulls and
     NaN are skipped; a row with no other value is null (NaN when only NaN).
     """
     return _horizontal(exprs, H_MAX)
+
+
+def max_horizontal(*exprs: Expr) raises -> Expr:
+    """`max_horizontal` with the inputs as separate arguments."""
+    return max_horizontal(variadic_exprs(exprs))
+
+
+def max_horizontal(*names: String) raises -> Expr:
+    """`max_horizontal` of the named columns."""
+    return max_horizontal(variadic_cols(names))
 
 
 def mean_horizontal(
@@ -4446,6 +4575,16 @@ def mean_horizontal(
     return _horizontal(exprs, H_MEAN, ignore_nulls)
 
 
+def mean_horizontal(*exprs: Expr, ignore_nulls: Bool = True) raises -> Expr:
+    """`mean_horizontal` with the inputs as separate arguments."""
+    return mean_horizontal(variadic_exprs(exprs), ignore_nulls)
+
+
+def mean_horizontal(*names: String, ignore_nulls: Bool = True) raises -> Expr:
+    """`mean_horizontal` of the named columns."""
+    return mean_horizontal(variadic_cols(names), ignore_nulls)
+
+
 def any_horizontal(exprs: List[Expr]) raises -> Expr:
     """Kleene OR across the inputs in each row: true if any is true, else
     null if any is null, else false. Numeric inputs read nonzero as true.
@@ -4453,11 +4592,31 @@ def any_horizontal(exprs: List[Expr]) raises -> Expr:
     return _horizontal(exprs, H_ANY)
 
 
+def any_horizontal(*exprs: Expr) raises -> Expr:
+    """`any_horizontal` with the inputs as separate arguments."""
+    return any_horizontal(variadic_exprs(exprs))
+
+
+def any_horizontal(*names: String) raises -> Expr:
+    """`any_horizontal` of the named columns."""
+    return any_horizontal(variadic_cols(names))
+
+
 def all_horizontal(exprs: List[Expr]) raises -> Expr:
     """Kleene AND across the inputs in each row: false if any is false,
     else null if any is null, else true. Numeric inputs read nonzero as
     true. A selector matching no columns gives a literal true."""
     return _horizontal(exprs, H_ALL)
+
+
+def all_horizontal(*exprs: Expr) raises -> Expr:
+    """`all_horizontal` with the inputs as separate arguments."""
+    return all_horizontal(variadic_exprs(exprs))
+
+
+def all_horizontal(*names: String) raises -> Expr:
+    """`all_horizontal` of the named columns."""
+    return all_horizontal(variadic_cols(names))
 
 
 def coalesce(exprs: List[Expr]) raises -> Expr:
@@ -4470,6 +4629,16 @@ def coalesce(exprs: List[Expr]) raises -> Expr:
     for i in range(1, len(exprs)):
         result = result.fill_null(exprs[i])
     return result^
+
+
+def coalesce(*exprs: Expr) raises -> Expr:
+    """`coalesce` with the inputs as separate arguments."""
+    return coalesce(variadic_exprs(exprs))
+
+
+def coalesce(*names: String) raises -> Expr:
+    """`coalesce` of the named columns."""
+    return coalesce(variadic_cols(names))
 
 
 def _conditional(
@@ -4518,6 +4687,10 @@ struct Then(Copyable):
         conditions.append(condition.copy())
         return When(conditions^, self._values.copy())
 
+    def when(self, *predicates: Expr) raises -> When:
+        """`when` with several predicates, all of which must hold."""
+        return self.when(all_predicates(variadic_exprs(predicates)))
+
     def otherwise(self, value: String) -> Expr:
         return self.otherwise(lit(value))
 
@@ -4553,6 +4726,12 @@ def when(condition: Expr) -> When:
     branch. Every branch value must share one dtype.
     """
     return When([condition.copy()], List[Expr]())
+
+
+def when(*predicates: Expr) raises -> When:
+    """`when` with several predicates, all of which must hold (combined
+    with `&`)."""
+    return when(all_predicates(variadic_exprs(predicates)))
 
 
 @fieldwise_init
@@ -5471,6 +5650,24 @@ def concat_str(
     if ignore_nulls:
         return result.fill_null(lit(""))
     return result^
+
+
+def concat_str(
+    *exprs: Expr, separator: String = "", ignore_nulls: Bool = False
+) raises -> Expr:
+    """`concat_str` with the inputs as separate arguments."""
+    return concat_str(
+        variadic_exprs(exprs), separator=separator, ignore_nulls=ignore_nulls
+    )
+
+
+def concat_str(
+    *names: String, separator: String = "", ignore_nulls: Bool = False
+) raises -> Expr:
+    """`concat_str` of the named columns."""
+    return concat_str(
+        variadic_cols(names), separator=separator, ignore_nulls=ignore_nulls
+    )
 
 
 def element() -> Expr:

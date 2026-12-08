@@ -20,6 +20,9 @@ from dataframe.table_scan import conjunction, scan_filtered
 from dataframe.kernels.segment_statistics import compute_table_statistics
 from .expr import (
     Expr,
+    all_predicates,
+    variadic_exprs,
+    variadic_strings,
     MODE,
     VALUE_COUNTS,
     conjuncts,
@@ -683,6 +686,10 @@ struct DataFrame(Copyable, Sized, Writable):
     def drop(self, name: String) raises -> Self:
         return self.drop([name])
 
+    def drop(self, *names: String) raises -> Self:
+        """`drop` with the names as separate arguments."""
+        return self.drop(variadic_strings(names))
+
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names."""
         return self.drop(selected_names(columns, self._columns))
@@ -849,6 +856,10 @@ struct DataFrame(Copyable, Sized, Writable):
             if column.name() == name:
                 raise Error("Row index name collides with column: " + name)
         return self._row_order(self.lazy().with_row_index(name, offset))
+
+    def select(self, *names: String) raises -> Self:
+        """`select` with the column names as separate arguments."""
+        return self.select(variadic_strings(names))
 
     def select(self, names: List[String]) raises -> Self:
         var columns = List[Series](capacity=len(names))
@@ -1337,6 +1348,10 @@ struct DataFrame(Copyable, Sized, Writable):
     def explode(self, column: String) raises -> Self:
         return self.explode([column])
 
+    def explode(self, *columns: String) raises -> Self:
+        """`explode` with the column names as separate arguments."""
+        return self.explode(variadic_strings(columns))
+
     def explode(self, columns: List[String]) raises -> Self:
         """One output row per list element; other columns repeat. An empty
         or null list gives one row holding null. Several columns explode
@@ -1561,6 +1576,74 @@ struct DataFrame(Copyable, Sized, Writable):
         """Per-column direction and null placement; list lengths match by.
         Equal keys in no particular order unless `maintain_order`."""
         return self._planned_sort(by, descending, nulls_last, maintain_order)
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
 
     def _planned_sort(
         self,
@@ -2320,6 +2403,10 @@ struct DataFrame(Copyable, Sized, Writable):
     ) raises -> Self:
         return self.select_exprs([expression.copy()], batch_size=batch_size)
 
+    def select(self, *exprs: Expr, batch_size: Int = 8192) raises -> Self:
+        """`select_exprs` with the expressions as separate arguments."""
+        return self.select_exprs(variadic_exprs(exprs), batch_size=batch_size)
+
     def select_exprs(
         self, expressions: List[Expr], *, batch_size: Int = 8192
     ) raises -> Self:
@@ -2438,6 +2525,10 @@ struct DataFrame(Copyable, Sized, Writable):
     ) raises -> Self:
         return self.with_columns([expression.copy()], batch_size=batch_size)
 
+    def with_columns(self, *exprs: Expr, batch_size: Int = 8192) raises -> Self:
+        """`with_columns` with the expressions as separate arguments."""
+        return self.with_columns(variadic_exprs(exprs), batch_size=batch_size)
+
     def with_columns(
         self, expressions: List[Expr], *, batch_size: Int = 8192
     ) raises -> Self:
@@ -2518,6 +2609,19 @@ struct DataFrame(Copyable, Sized, Writable):
                 columns[replacement] = result^
         _ = layouts^
         return Self(columns^, height=self._height)
+
+    def filter(
+        self,
+        *predicates: Expr,
+        batch_size: Int = 8192,
+        keep: List[String] = List[String](),
+    ) raises -> Self:
+        """The rows every predicate keeps (they are combined with `&`)."""
+        return self.filter(
+            all_predicates(variadic_exprs(predicates)),
+            batch_size=batch_size,
+            keep=keep,
+        )
 
     def filter(
         self,
@@ -3865,6 +3969,27 @@ struct DataFrame(Copyable, Sized, Writable):
         return self.group_by([key], maintain_order=maintain_order)
 
     def group_by(
+        self, *keys: String, maintain_order: Bool = False
+    ) raises -> GroupBy:
+        """`group_by` with the key columns as separate arguments."""
+        return self.group_by(
+            variadic_strings(keys), maintain_order=maintain_order
+        )
+
+    def group_by(
+        self,
+        *keys: Expr,
+        maintain_order: Bool = False,
+        batch_size: Int = 1024,
+    ) raises -> GroupBy:
+        """`group_by` with computed keys as separate arguments."""
+        return self.group_by(
+            variadic_exprs(keys),
+            maintain_order=maintain_order,
+            batch_size=batch_size,
+        )
+
+    def group_by(
         self, keys: List[String], *, maintain_order: Bool = False
     ) raises -> GroupBy:
         """Group by one or more columns of any dtype.
@@ -4434,6 +4559,12 @@ struct TimeGroupBy(Copyable):
         self, expression: Expr, *, batch_size: Int = 1024
     ) raises -> DataFrame:
         return self.agg([expression.copy()], batch_size=batch_size)
+
+    def agg(
+        self, *expressions: Expr, batch_size: Int = 1024
+    ) raises -> DataFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(expressions), batch_size=batch_size)
 
     def agg(
         self, expressions: List[Expr], *, batch_size: Int = 1024
