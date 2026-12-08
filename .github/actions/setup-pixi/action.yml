@@ -39,10 +39,10 @@ runs:
         [repodata-config."https://prefix.dev/conda-forge"]
         disable-sharded = true
         EOF
+        # Later Pixi commands can solve a fresh workspace in the same job.
+        printf 'PIXI_CONFIG_FILE=%s\n' "$RUNNER_TEMP/dataframe-pixi-retry.toml" >> "$GITHUB_ENV"
     - if: steps.first.outcome == 'failure'
       uses: prefix-dev/setup-pixi@v0.10.2
-      env:
-        PIXI_CONFIG_FILE: ${{ runner.temp }}/dataframe-pixi-retry.toml
       with:
         pixi-version: v0.84.2
         cache: true
