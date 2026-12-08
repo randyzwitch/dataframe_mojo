@@ -2434,7 +2434,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                     col("Returns_Loss"),
                 ]
             )
-            .sort("Returns_Loss", descending=True)
+            .sort("Returns_Loss", descending=True, nulls_last=True)
         )
     if q == "q96":
         return (
@@ -3532,7 +3532,9 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             .group_by(["c_last_name", "c_first_name", "s_store_name"])
             .agg([col("netpaid").sum(min_count=1).alias("paid")])
             .filter(above)
-            .sort(["c_last_name", "c_first_name", "s_store_name"])
+            .sort(
+                ["c_last_name", "c_first_name", "s_store_name"], nulls_last=True
+            )
         )
     if q == "q30":
         var found = returners(

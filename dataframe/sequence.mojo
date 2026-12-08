@@ -25,6 +25,7 @@ from dataframe.expr import (
 from dataframe.udf import (
     BATCH_SCALAR,
     UDF_SCHEMA_ONLY,
+    batch_result_dtype,
     call_batches,
     call_elements,
 )
@@ -145,11 +146,12 @@ def call_function(node: Node, input: Series) raises -> Series:
         var rows = 1 if (
             node.op == MAP_BATCHES and (node.min_count & BATCH_SCALAR) != 0
         ) else 0
-        return Series.full_null(named.name(), node.dtypes[0].value(), rows)
-    if node.op == MAP_BATCHES:
-        return call_batches(
-            node.integer, node.min_count, named, node.dtypes[0].value()
+        var dtype = node.dtypes[0].value() if node.dtypes[0] else (
+            batch_result_dtype(node.integer, named.name(), named.dtype())
         )
+        return Series.full_null(named.name(), dtype, rows)
+    if node.op == MAP_BATCHES:
+        return call_batches(node.integer, node.min_count, named, node.dtypes[0])
     var argument = node.dtypes[1].value()
     if named.dtype() != argument:
         named = named.cast(argument)

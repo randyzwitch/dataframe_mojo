@@ -950,7 +950,9 @@ def test_a_final_sort_and_eager_sorts_run_as_rounds_of_the_schedule() raises:
         maintain_order=True,
     )
     var by_expression = frame.sort(
-        [col("v") * lit(Int64(-1)), col("row")], descending=True
+        [col("v") * lit(Int64(-1)), col("row")],
+        descending=True,
+        nulls_last=True,
     )
     var top = frame.top_k(25, ["v", "row"])
     var bottom = frame.bottom_k(25, ["v", "row"])

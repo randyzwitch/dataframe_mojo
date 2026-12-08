@@ -250,7 +250,9 @@ def test_int128_filter_sort_and_compare() raises:
         assert_equal(kept.height(), 2)
         assert_equal(_int128(kept, 0, "h"), _big())
         var sorted = (
-            frame.lazy().sort("h").collect() if lazy else frame.sort("h")
+            frame.lazy()
+            .sort("h", nulls_last=True)
+            .collect() if lazy else frame.sort("h", nulls_last=True)
         )
         assert_equal(_int128(sorted, 0, "h"), Int128(-3))
         assert_equal(_int128(sorted, 1, "h"), Int128(5))
@@ -258,8 +260,10 @@ def test_int128_filter_sort_and_compare() raises:
         assert_true(sorted.item(3, "h").is_null())
         var down = (
             frame.lazy()
-            .sort("h", descending=True)
-            .collect() if lazy else frame.sort("h", descending=True)
+            .sort("h", descending=True, nulls_last=True)
+            .collect() if lazy else frame.sort(
+                "h", descending=True, nulls_last=True
+            )
         )
         assert_equal(_int128(down, 0, "h"), _big())
 
@@ -308,10 +312,10 @@ def test_int128_reductions_and_groups() raises:
             frame.lazy()
             .group_by("h")
             .agg(col("g").sum().alias("s"))
-            .sort("h")
+            .sort("h", nulls_last=True)
             .collect() if lazy else frame.group_by("h")
             .agg(col("g").sum().alias("s"))
-            .sort("h")
+            .sort("h", nulls_last=True)
         )
         assert_equal(keyed.height(), 4)
         assert_equal(_int128(keyed, 2, "h"), _big())

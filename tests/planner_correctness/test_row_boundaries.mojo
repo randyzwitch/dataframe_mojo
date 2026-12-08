@@ -59,14 +59,14 @@ def test_stable_sort_and_clipped_slices_keep_filter_barriers() raises:
                     source = chunk_layout(source)
                 _check(
                     source.lazy()
-                    .sort("i", maintain_order=True)
+                    .sort("i", maintain_order=True, nulls_last=True)
                     .filter(col("i") > 0),
                     model.sort_i().filter_i_gt(0),
                 )
                 _check(
                     source.lazy()
                     .filter(col("i") > 0)
-                    .sort("i", maintain_order=True),
+                    .sort("i", maintain_order=True, nulls_last=True),
                     model.filter_i_gt(0).sort_i(),
                 )
                 for bounds in slices:
@@ -79,12 +79,12 @@ def test_stable_sort_and_clipped_slices_keep_filter_barriers() raises:
                     _check(
                         source.lazy()
                         .slice(bounds[0], bounds[1])
-                        .sort("i", maintain_order=True),
+                        .sort("i", maintain_order=True, nulls_last=True),
                         model.slice(bounds[0], bounds[1]).sort_i(),
                     )
                     _check(
                         source.lazy()
-                        .sort("i", maintain_order=True)
+                        .sort("i", maintain_order=True, nulls_last=True)
                         .slice(bounds[0], bounds[1])
                         .filter(col("i") > 0),
                         model.sort_i()

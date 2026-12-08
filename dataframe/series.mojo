@@ -1506,7 +1506,8 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def all(self, ignore_nulls: Bool = True) raises -> AnyValue:
         return self._scalar(col(self._name).all(ignore_nulls))
 
-    def head(self, n: Int = 5) raises -> Self:
+    def head(self, n: Int = 10) raises -> Self:
+        """The first `n` values."""
         return self._frame().head(n).column(self._name)
 
     def sample(
@@ -1531,12 +1532,14 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             .column(self._name)
         )
 
-    def tail(self, n: Int = 5) raises -> Self:
+    def tail(self, n: Int = 10) raises -> Self:
+        """The last `n` values."""
         return self._frame()._tail_rows(n).column(self._name)
 
     def sort(
-        self, descending: Bool = False, nulls_last: Bool = True
+        self, descending: Bool = False, nulls_last: Bool = False
     ) raises -> Self:
+        """The values in order; nulls first unless `nulls_last`."""
         return self.take(self.arg_sort(descending, nulls_last))
 
     def unique(self, maintain_order: Bool = False) raises -> Self:
@@ -1558,17 +1561,35 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         )
 
     def value_counts(
-        self, sort: Bool = True, name: String = "count"
+        self,
+        *,
+        sort: Bool = False,
+        name: String = "",
+        normalize: Bool = False,
     ) raises -> DataFrame:
-        """Distinct values and their row counts (nulls included), most
-        frequent first when sort=True; ties keep first-occurrence order."""
+        """Distinct values and their row counts (nulls included), in
+        first-occurrence order, or most frequent first when sort=True.
+        The counts column is `name`, by default "count", or "proportion"
+        when `normalize` gives each value's Float64 share of the rows."""
+        var count_name = name
+        if count_name.byte_length() == 0:
+            count_name = "proportion" if normalize else "count"
         var counts = (
             self._frame()
             .group_by(self._name, maintain_order=True)
-            ._counts(name)
+            ._counts(count_name)
         )
+        if normalize:
+            counts = counts.with_columns(
+                [
+                    (
+                        col(count_name).cast(DataType.FLOAT64)
+                        / Float64(len(self))
+                    ).alias(count_name)
+                ]
+            )
         if sort:
-            return counts._sorted([name], [True], [True], False)
+            return counts._sorted([count_name], [True], [True], False)
         return counts^
 
     def alias(self, name: String) -> Self:
@@ -1650,17 +1671,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """Call `function` on this series and return its result."""
         return function(self.copy())
 
-    def is_in(self, values: List[Int]) raises -> Self:
-        """Whether each value is one of `values`."""
-        return self._apply(col(self._name).is_in(_int_literals(values)))
+    def is_in(self, other: List[Int]) raises -> Self:
+        """Whether each value is one of `other`."""
+        return self._apply(col(self._name).is_in(_int_literals(other)))
 
-    def is_in(self, values: List[Expr]) raises -> Self:
-        """Whether each value is one of `values`."""
-        return self._apply(col(self._name).is_in(values))
+    def is_in(self, other: List[Expr]) raises -> Self:
+        """Whether each value is one of `other`."""
+        return self._apply(col(self._name).is_in(other))
 
-    def is_in(self, values: List[String]) raises -> Self:
-        """Whether each value is one of `values`."""
-        return self._apply(col(self._name).is_in(values))
+    def is_in(self, other: List[String]) raises -> Self:
+        """Whether each value is one of `other`."""
+        return self._apply(col(self._name).is_in(other))
 
     def is_between(
         self, lower_bound: Expr, upper_bound: Expr, closed: String = "both"
@@ -1677,6 +1698,14 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def clip(self, lower_bound: Expr, upper_bound: Expr) raises -> Self:
         """Limit values to the bounds."""
         return self._apply(col(self._name).clip(lower_bound, upper_bound))
+
+    def clip(self, *, lower_bound: Expr) raises -> Self:
+        """Raise values below `lower_bound` to it."""
+        return self._apply(col(self._name).clip(lower_bound=lower_bound))
+
+    def clip(self, *, upper_bound: Expr) raises -> Self:
+        """Lower values above `upper_bound` to it."""
+        return self._apply(col(self._name).clip(upper_bound=upper_bound))
 
     def cum_sum(self, *, reverse: Bool = False) raises -> Self:
         """Running sum; see `Expr.cum_sum`."""

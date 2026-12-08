@@ -27,7 +27,7 @@ from ..decimal import format_decimal
 
 
 def read_csv(
-    path: String,
+    source: String,
     schema: CsvSchema,
     *,
     has_header: Bool = True,
@@ -69,7 +69,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            [path],
+            [source],
             Optional(schema.copy()),
             dataset_options,
             has_header=has_header,
@@ -89,9 +89,9 @@ def read_csv(
             try_parse_dates=False,
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return read_csv(
-            [path],
+            [source],
             schema,
             has_header=has_header,
             separator=separator,
@@ -108,7 +108,7 @@ def read_csv(
             glob=True,
         )
     var table = read_csv_explicit(
-        path,
+        source,
         schema,
         has_header=has_header,
         separator=separator,
@@ -127,7 +127,7 @@ def read_csv(
 
 
 def read_csv(
-    path: String,
+    source: String,
     schema: List[Tuple[String, DataType]],
     *,
     has_header: Bool = True,
@@ -166,7 +166,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            [path],
+            [source],
             Optional(_dataset_csv_schema(schema)),
             dataset_options,
             has_header=has_header,
@@ -186,9 +186,9 @@ def read_csv(
             try_parse_dates=False,
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return read_csv(
-            [path],
+            [source],
             schema,
             has_header=has_header,
             separator=separator,
@@ -209,7 +209,7 @@ def read_csv(
         fields.append(CsvField(field[0], field[1]))
     var explicit = CsvSchema(fields^)
     return read_csv(
-        path,
+        source,
         explicit,
         has_header=has_header,
         separator=separator,
@@ -228,7 +228,7 @@ def read_csv(
 
 
 def read_csv(
-    path: String,
+    source: String,
     *,
     infer_schema_length: Int = 100,
     schema_overrides: Dict[String, String] = Dict[String, String](),
@@ -270,7 +270,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            [path],
+            [source],
             Optional[CsvSchema](),
             dataset_options,
             has_header=has_header,
@@ -290,9 +290,9 @@ def read_csv(
             try_parse_dates=try_parse_dates,
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return read_csv(
-            [path],
+            [source],
             infer_schema_length=infer_schema_length,
             schema_overrides=schema_overrides,
             try_parse_dates=try_parse_dates,
@@ -311,7 +311,7 @@ def read_csv(
             glob=True,
         )
     var table = read_csv_inferred(
-        path,
+        source,
         infer_schema_length=infer_schema_length,
         schema_overrides=schema_overrides,
         try_parse_dates=try_parse_dates,
@@ -707,7 +707,7 @@ def _reject_nested(frame: DataFrame) raises:
 
 
 def read_csv(
-    paths: List[String],
+    source: List[String],
     *,
     infer_schema_length: Int = 100,
     schema_overrides: Dict[String, String] = Dict[String, String](),
@@ -748,7 +748,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            paths,
+            source,
             Optional[CsvSchema](),
             dataset_options,
             has_header=has_header,
@@ -768,7 +768,7 @@ def read_csv(
             try_parse_dates=try_parse_dates,
         )
 
-    var files = resolve_paths(paths, glob)
+    var files = resolve_paths(source, glob)
     var frames = List[DataFrame](capacity=len(files))
     var total = 0
     for path in files:
@@ -798,7 +798,7 @@ def read_csv(
 
 
 def read_csv(
-    paths: List[String],
+    source: List[String],
     schema: List[Tuple[String, DataType]],
     *,
     has_header: Bool = True,
@@ -837,7 +837,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            paths,
+            source,
             Optional(_dataset_csv_schema(schema)),
             dataset_options,
             has_header=has_header,
@@ -857,7 +857,7 @@ def read_csv(
             try_parse_dates=False,
         )
 
-    var files = resolve_paths(paths, glob)
+    var files = resolve_paths(source, glob)
     var frames = List[DataFrame](capacity=len(files))
     var total = 0
     for path in files:
@@ -885,7 +885,7 @@ def read_csv(
 
 
 def read_csv(
-    paths: List[String],
+    source: List[String],
     schema: CsvSchema,
     *,
     has_header: Bool = True,
@@ -924,7 +924,7 @@ def read_csv(
     )
     if dataset_options.active():
         return _read_dataset_csv(
-            paths,
+            source,
             Optional(schema.copy()),
             dataset_options,
             has_header=has_header,
@@ -944,7 +944,7 @@ def read_csv(
             try_parse_dates=False,
         )
 
-    var files = resolve_paths(paths, glob)
+    var files = resolve_paths(source, glob)
     var frames = List[DataFrame](capacity=len(files))
     var total = 0
     for path in files:

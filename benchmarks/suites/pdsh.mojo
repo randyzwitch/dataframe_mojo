@@ -81,7 +81,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                     col("l_quantity").len().alias("count_order"),
                 ]
             )
-            .sort(["l_returnflag", "l_linestatus"])
+            .sort(["l_returnflag", "l_linestatus"], nulls_last=True)
         )
     if q == "q2":
         var europe = (
@@ -153,7 +153,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             )
             .group_by(["o_orderpriority"])
             .agg([col("o_orderkey").len().alias("order_count")])
-            .sort(["o_orderpriority"])
+            .sort(["o_orderpriority"], nulls_last=True)
         )
     if q == "q5":
         var grouped = (
@@ -176,7 +176,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             .group_by(["n_name"])
             .agg([disc_price.sum().alias("revenue")])
         )
-        return grouped.sort("revenue", descending=True)
+        return grouped.sort("revenue", descending=True, nulls_last=True)
     if q == "q6":
         return line.filter(
             between_dates("l_shipdate", "1994-01-01", "1995-01-01")
@@ -229,7 +229,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             )
             .group_by(["supp_nation", "cust_nation", "l_year"])
             .agg([col("volume").sum().alias("revenue")])
-            .sort(["supp_nation", "cust_nation", "l_year"])
+            .sort(["supp_nation", "cust_nation", "l_year"], nulls_last=True)
         )
     if q == "q8":
         var n1 = nation.select(["n_nationkey", "n_regionkey"])
@@ -278,7 +278,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                     ).alias("mkt_share")
                 ]
             )
-            .sort(["o_year"])
+            .sort(["o_year"], nulls_last=True)
         )
     if q == "q9":
         var profit = (
@@ -345,7 +345,9 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                 ]
             )
         )
-        return grouped.sort("revenue", descending=True).head(20)
+        return grouped.sort("revenue", descending=True, nulls_last=True).head(
+            20
+        )
     if q == "q11":
         var german = (
             nation.filter(col("n_name") == "GERMANY")
@@ -374,7 +376,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             .join(threshold, how="cross")
             .filter(col("value") > col("threshold"))
             .select(["ps_partkey", "value"])
-            .sort("value", descending=True)
+            .sort("value", descending=True, nulls_last=True)
         )
     if q == "q12":
         var urgent: List[String] = ["1-URGENT", "2-HIGH"]
@@ -398,7 +400,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                     (~high).cast(DataType.INT64).sum().alias("low_line_count"),
                 ]
             )
-            .sort(["l_shipmode"])
+            .sort(["l_shipmode"], nulls_last=True)
         )
     if q == "q13":
         var counts = (
@@ -446,7 +448,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             .select(
                 ["s_suppkey", "s_name", "s_address", "s_phone", "total_revenue"]
             )
-            .sort(["s_suppkey"])
+            .sort(["s_suppkey"], nulls_last=True)
         )
     if q == "q16":
         var complaints = supp.filter(
@@ -595,7 +597,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                 how="semi",
             )
             .select(["s_name", "s_address"])
-            .sort(["s_name"])
+            .sort(["s_name"], nulls_last=True)
         )
     if q == "q21":
         var per_order = line.group_by(["l_orderkey"]).agg(
@@ -651,7 +653,7 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
                     col("c_acctbal").sum().alias("totacctbal"),
                 ]
             )
-            .sort(["cntrycode"])
+            .sort(["cntrycode"], nulls_last=True)
         )
     raise Error("unknown query " + q)
 
