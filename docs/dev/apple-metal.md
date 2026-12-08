@@ -305,26 +305,6 @@ CPU-adjudicated cases explicitly. Every Metal timing requires direct GPU
 execution. These are development calibration workloads, not external-suite
 performance results.
 
-To audit first-collect placement, supply the same native binary, its fresh-process
-capture file, an output directory and held-out row counts inside the training
-range. For the default training sizes:
-
-```sh
-DATAFRAME_THREADS=8 python3 benchmarks/tools/bench_metal_first_collect.py \
-  build/metal-calibration build/calibration/capture.jsonl build/first-collect \
-  --holdout 60000000 90000000
-```
-
-The audit runs the original bulk capture once to identify its cold-sampled
-keys. It compares the cold-complete profile with a profile using the same
-fitted costs and the original coverage. For every held-out shape, five
-rotated rounds measure public auto under both profiles, streaming CPU,
-materializing CPU and forced Metal. `summary.json` reports first, fourth and
-total time across four collects, measured against the fastest verified control.
-The native fixture checks each answer against its scalar reference. Separate
-profile processes record the operator, executor, fallback reason and completed
-GPU launches. Validated per-case receipts allow an interrupted audit to resume.
-
 For grouped `first`, `last`, `arg_min` and `arg_max`, the ordered calibration
 driver generates balanced and skewed Int32 keys with one or eight independently
 allocated chunks per column. Use the same identified packages for this run.
