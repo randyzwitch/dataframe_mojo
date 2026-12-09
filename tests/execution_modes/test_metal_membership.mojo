@@ -424,7 +424,6 @@ def test_metal_membership_ieee_empty_and_large_sets() raises:
             lit(Float32(0)),
             lit(tiny),
             lit(inf[DType.float32]()),
-            lit(nan),
             null(DataType.FLOAT32),
         ]
     )
@@ -439,6 +438,22 @@ def test_metal_membership_ieee_empty_and_large_sets() raises:
         var answer = execute_timed(query)[0].copy()
         assert_equal(answer.item(0, "s").int64(), Int64(17 if inverted else 19))
         assert_equal(answer.item(0, "n").int64(), Int64(4))
+        same_outcome(query)
+
+    # NaN equals NaN. The native membership table cannot encode it, so
+    # the public query uses CPU fallback for both forms of the predicate.
+    var with_nan = col("p").is_in([lit(Float32(0)), lit(nan)])
+    for inverted in [False, True]:
+        var query = (
+            frame.lazy()
+            .filter(~with_nan if inverted else with_nan.copy())
+            .select_exprs(
+                [col("v").sum().alias("s"), col("v").count().alias("n")]
+            )
+        )
+        var answer = query.collect(accelerator=runtime)
+        assert_equal(answer.item(0, "s").int64(), Int64(21 if inverted else 15))
+        assert_equal(answer.item(0, "n").int64(), Int64(5 if inverted else 3))
         same_outcome(query)
     var empty = col("p").is_in(List[Expr]())
     assert_equal(

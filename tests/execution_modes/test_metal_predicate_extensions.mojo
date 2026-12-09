@@ -226,8 +226,9 @@ def test_metal_negation_inequality_nan_zero_and_unknown_selection() raises:
             ~((col("f") >= 0) & (col("f") <= 1)),
         ]
     )
-    var sums = List[Int32]([Int32(23), 18, 28, 11, 22, 36, 13])
-    var counts = List[Int64]([Int64(5), 5, 7, 4, 6, 8, 3])
+    # NaN compares above zero, so the two negated predicates exclude it.
+    var sums = List[Int32]([Int32(23), 17, 28, 10, 22, 36, 13])
+    var counts = List[Int64]([Int64(5), 4, 7, 3, 6, 8, 3])
     for mode in range(len(predicates)):
         var query = (
             frame.lazy()
@@ -424,8 +425,9 @@ def test_metal_column_comparisons_boundaries_masks_chunks_and_ieee() raises:
                 ),
             ]
         )
-        var float_sums = List[Int32]([Int32(4), 15, 5, 16, 11, 10])
-        var float_counts = List[Int64]([Int64(1), 4, 1, 4, 3, 3])
+        # Equal NaNs contribute row 1 to equality and both inclusive comparisons.
+        var float_sums = List[Int32]([Int32(4), 16, 5, 17, 12, 9])
+        var float_counts = List[Int64]([Int64(1), 5, 1, 5, 4, 2])
         for frame in [contiguous^, chunked^]:
             var predicates = List[Expr](
                 [
