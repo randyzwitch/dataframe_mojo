@@ -15,18 +15,30 @@ ENTRIES = ROOT / "native/engine"
 CACHE = ROOT / "build/native-engine"
 
 
-def build_key(provider, compiler):
+def package_sources(provider):
+    packages = {
+        "dataframe": ROOT / "dataframe",
+        "dataframe_provider": ROOT / "dataframe_provider",
+    }
+    if provider == "cpu":
+        packages["dataframe_provider"] = ROOT / "providers/cpu/dataframe_provider"
+    else:
+        packages["dataframe_metal"] = ROOT / "dataframe_metal"
+    return packages
+
+
+def build_key(provider, compiler, metal):
     digest = hashlib.sha256()
     def add(value):
         digest.update(value)
         digest.update(b"\0")
-    for value in (provider, compiler, platform.machine(), platform.node(),
+    for value in (provider, compiler, str(metal), platform.machine(), platform.node(),
                   str(Path(shutil.which("mojo")).resolve())):
         add(value.encode())
     paths = [Path(__file__), ROOT / "pixi.lock", ENTRIES / "entries.c"]
-    for folder in (ROOT / "dataframe", ROOT / "dataframe_metal",
-                   ROOT / "dataframe_provider", ROOT / "providers" / provider, ENTRIES):
+    for folder in package_sources(provider).values():
         paths.extend(sorted(folder.rglob("*.mojo")))
+    paths.extend(sorted(ENTRIES.rglob("*.mojo")))
     for path in paths:
         add(str(path.relative_to(ROOT)).encode())
         add(path.read_bytes())
@@ -37,11 +49,8 @@ def build_engine(stage, provider, metal):
     # Each producer compiles its own implementation and imports typed entry
     # points for the others. The consumer imports all of those entry points.
     src = stage / "src"
-    packages = ["dataframe", "dataframe_provider", "dataframe_metal"]
-    for name in packages:
-        source = ROOT / name
-        if name == "dataframe_provider" and provider == "cpu":
-            source = ROOT / "providers/cpu" / name
+    packages = package_sources(provider)
+    for name, source in packages.items():
         shutil.copytree(source, src / name)
     config = src / "dataframe/_native_config.mojo"
     config.write_text(f"comptime SHARED_ENGINE = True\ncomptime METAL_OBJECTS = {metal}\n")
@@ -73,7 +82,7 @@ def build_engine(stage, provider, metal):
 def engine(provider, metal):
     version = subprocess.check_output(["mojo", "--version"], text=True)
     CACHE.mkdir(parents=True, exist_ok=True)
-    key = build_key(provider, version)
+    key = build_key(provider, version, metal)
     dest = CACHE / key
     with (CACHE / (key + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -82,7 +91,7 @@ def engine(provider, metal):
                 stage = Path(tmp) / "engine"
                 stage.mkdir()
                 build_engine(stage, provider, metal)
-                if build_key(provider, version) != key:
+                if build_key(provider, version, metal) != key:
                     raise RuntimeError("Engine sources changed during compilation. Retry the build.")
                 stage.rename(dest)
     return dest
