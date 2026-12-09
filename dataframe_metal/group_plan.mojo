@@ -39,7 +39,7 @@ def plan_grouped(
     if not compiled_keys:
         return None
     var dtype = compiled_keys.value().dtypes[0]
-    var offered = frame.lazy()
+    var offered = LazyFrame(_context=region._plan.with_input(frame))
     for i in range(1, n - 1):
         ref node = region._plan._nodes[i]
         if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:

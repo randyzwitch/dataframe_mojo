@@ -9,7 +9,7 @@ from tests.support.metal_outcomes import require_metal, same_outcome
 
 
 def test_arithmetic_and_compound_calibration_corpus_matches_cpu() raises:
-    from benchmarks.bench_metal_calibration import (
+    from benchmarks.metal.bench_metal_calibration import (
         _table,
         _chunks,
         _query,

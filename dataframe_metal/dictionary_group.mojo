@@ -269,7 +269,7 @@ def execute_dictionary_group(
                     col(plan.keys[0]).len().alias(root.exprs[i]._name)
                 )
         var lowered = (
-            frame.lazy()
+            LazyFrame(_context=region._plan.with_input(frame))
             .group_by(plan.keys, maintain_order=root.maintain_order)
             .agg(expressions)
         )

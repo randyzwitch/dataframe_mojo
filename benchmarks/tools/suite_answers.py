@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from metal_numerical_compare import DEFAULT_ATOL, DEFAULT_RTOL, _perfect_match
+from numeric_compare import DEFAULT_ATOL, DEFAULT_RTOL, _perfect_match
 
 
 FORMAT = "suite-answer-v1"
@@ -18,7 +18,7 @@ def tolerant_columns(suite, query, oracle):
     """Reuse only the reviewed aggregate/arithmetic field policy, never keys."""
     policy_path = Path(__file__).with_name("suite_numerical_policy.json")
     policy = json.loads(policy_path.read_text())
-    from metal_numerical_audit import validate_policy
+    from numeric_compare import validate_policy
 
     validate_policy(policy)
     root = Path(__file__).resolve().parents[2]
@@ -173,7 +173,7 @@ def _pinned_schema(record):
 
 def _check_parquet_schema(arrow_schema, height, schema, names):
     import pyarrow as pa
-    from metal_numerical_audit import _physical_dtype_matches
+    from numeric_compare import _physical_dtype_matches
 
     if names != arrow_schema.names or schema["rows"] != height:
         raise ValueError("Parquet names/height differ from original schema")
@@ -375,7 +375,7 @@ def compare_selection(
 
 # --- columnar comparison -------------------------------------------------------
 #
-# Semantics are those of metal_numerical_compare.compare_rows (whole relations)
+# Semantics are those of numeric_compare.compare_rows (whole relations)
 # and the injective LIMIT/rank pool matching that used to run over Python rows:
 #   * Rows fall into buckets by every non-tolerant column. Equality is exact,
 #     with nulls equal to nulls, NaN equal to NaN and -0.0 equal to 0.0.
@@ -543,7 +543,7 @@ class _Engine:
                     f"exact comparison value is unhashable: {kind}"
                 )
 
-    # Whole relations: metal_numerical_compare.compare_rows.
+    # Whole relations: numeric_compare.compare_rows.
     def equal(self, actual, expected, tolerant):
         if actual.num_rows != expected.num_rows:
             return {"status": "different", "reason": "row_count_mismatch"}

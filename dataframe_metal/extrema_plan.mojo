@@ -37,7 +37,7 @@ def plan_extrema(region: LazyFrame) raises -> Optional[ExtremaBundle]:
         if expression._name in names:
             return None
         names.append(expression._name.copy())
-        var offered = frame.lazy()
+        var offered = LazyFrame(_context=region._plan.with_input(frame))
         for i in range(1, nodes - 1):
             ref node = region._plan._nodes[i]
             if (

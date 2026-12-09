@@ -256,12 +256,13 @@ worker budget, and keep the packaged artifacts for the application:
 
 ```sh
 python3 scripts/build_package.py --output dist
-mojo build -O3 -I dist benchmarks/bench_metal_calibration.mojo -o build/metal-calibration
-DATAFRAME_THREADS=8 python3 benchmarks/tools/bench_metal_calibration.py build/metal-calibration build/calibration
+mojo build -O3 -I dist benchmarks/metal/bench_metal_calibration.mojo -o build/metal-calibration
+DATAFRAME_THREADS=8 python3 benchmarks/tools/apple/metal_calibration.py capture build/metal-calibration build/calibration
 export DATAFRAME_HANDOFF_CALIBRATION=/absolute/path/printed/by/the/capture/driver.json
 ```
 
-To install a profile on the target Mac, pass `--install` to the fitter.
+To install a profile on the target Mac, run
+`benchmarks/tools/apple/metal_calibration.py fit capture.jsonl --install`.
 It publishes the measured profile under `$XDG_CACHE_HOME` (default
 `~/.cache`) for the packaged CPU build and worker count. To measure startup
 for every shape, the capture driver starts a fresh process for each shape and
@@ -310,8 +311,8 @@ driver generates balanced and skewed Int32 keys with one or eight independently
 allocated chunks per column. Use the same identified packages for this run.
 
 ```sh
-mojo build -j 1 -O3 -I dist benchmarks/bench_ordered_calibration.mojo -o build/ordered-calibration
-DATAFRAME_THREADS=8 pixi run -e oracle python3 benchmarks/tools/bench_ordered_calibration.py build/ordered-calibration build/ordered-study
+mojo build -j 1 -O3 -I dist benchmarks/metal/bench_ordered_calibration.mojo -o build/ordered-calibration
+DATAFRAME_THREADS=8 pixi run -e oracle python3 benchmarks/tools/apple/bench_ordered_calibration.py build/ordered-calibration build/ordered-study
 ```
 
 Each training case starts in a fresh process and checks a scalar reference.
@@ -599,7 +600,7 @@ scripts/test_metal_local.sh
 `pixi run -e oracle report-apple` times CPU against forced Metal on the
 benchmark suites. Cases outside the accepted regions report `unsupported`.
 
-`benchmarks/bench_metal_selections.mojo` compares the same filtered join and
+`benchmarks/metal/bench_metal_selections.mojo` compares the same filtered join and
 reductions on the CPU, through ordinary materialized handoff ports, and
 through the runtime's retained-selection ports. Every result is checked
 against an independent scalar answer, the execution report must show the

@@ -40,7 +40,10 @@ from dataframe_metal.accelerator.gpu.typed_expression_value import (
     typed_expression_value,
 )
 from dataframe_metal.accelerator.gpu.expression_value import expression_value
-from dataframe_metal.accelerator.gpu.composed_reduce import mixed_partials
+from dataframe_metal.accelerator.gpu.composed_reduce import (
+    mixed_partials,
+    INT32_COUNT_SHIFT,
+)
 from dataframe_metal.accelerator.gpu.group_cached import (
     cached_grouped_partials,
 )
@@ -552,6 +555,8 @@ def _scalar_fields_run_check[D: DType](nullable: Bool, direct: Bool) raises:
     words[1] = BLOCKS * 256
     words[3] = BLOCKS * 2
     words[14] = 3 | (UInt64(3) << 4) | (UInt64(3) << 8) | (UInt64(2) << 16)
+    comptime if D == DType.int32:
+        words[14] |= UInt64(2) << UInt64(INT32_COUNT_SHIFT)
     if direct:
         words[14] |= UInt64(1) << SCALAR_FIELD_SHIFT
     words[16] = UInt64(TREE_OP)
@@ -621,7 +626,7 @@ def _scalar_fields_run_check[D: DType](nullable: Bool, direct: Bool) raises:
     var nc = ctx.enqueue_create_buffer[DType.uint32](4)
     var bins = ctx.enqueue_create_buffer[DType.int64](1)
     var specials = ctx.enqueue_create_buffer[DType.uint32](1)
-    var faults = ctx.enqueue_create_buffer[DType.uint32](BLOCKS)
+    var faults = ctx.enqueue_create_buffer[DType.uint32](BLOCKS * 2)
     ctx.enqueue_copy(dv, values.unsafe_ptr())
     ctx.enqueue_copy(db, bitmap.unsafe_ptr())
     ctx.enqueue_copy(dm, words.unsafe_ptr())
@@ -634,7 +639,6 @@ def _scalar_fields_run_check[D: DType](nullable: Bool, direct: Bool) raises:
             False,
             2,
             0,
-            2 if D == DType.int32 else 0,
             trees=True,
             cases=True,
         ]
@@ -667,13 +671,13 @@ def _scalar_fields_run_check[D: DType](nullable: Bool, direct: Bool) raises:
         bins,
         specials,
         faults,
-        grid_dim=BLOCKS,
+        grid_dim=BLOCKS * 2,
         block_dim=256,
     )
     var actual = List[Int64](length=20, fill=0)
     var actual_low = List[UInt64](length=4, fill=0)
     var actual_n = List[UInt32](length=4, fill=UInt32.max)
-    var actual_f = List[UInt32](length=BLOCKS, fill=UInt32.max)
+    var actual_f = List[UInt32](length=BLOCKS * 2, fill=UInt32.max)
     ctx.enqueue_copy(actual.unsafe_ptr(), high)
     ctx.enqueue_copy(actual_low.unsafe_ptr(), low)
     ctx.enqueue_copy(actual_n.unsafe_ptr(), nc)
