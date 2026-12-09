@@ -105,7 +105,22 @@ def locate_join_ranges(
     counts[unsafe_offset=row] = UInt32(lo - start)
 
 
-def emit_join_pairs(
+@always_inline
+def _find_probe(ends: ReadRows, lo: Int, hi: Int, output: Int) -> Int:
+    var low = lo
+    var high = hi
+    while low < high:
+        var mid = low + (high - low) // 2
+        if Int(ends[unsafe_offset=mid]) <= output:
+            low = mid + 1
+        else:
+            high = mid
+    return low
+
+
+def emit_join_pairs[
+    rows_per_thread: Int
+](
     starts: ReadRows,
     ends: ReadRows,
     sorted_build: ReadRows,
@@ -114,23 +129,30 @@ def emit_join_pairs(
     probe_tickets: WriteRows,
     build_tickets: WriteRows,
 ):
-    var outrow = global_idx.x
-    if outrow >= Int(total):
+    # Consecutive output ranks can share their probe interval and prefix
+    # lookups. Each thread emits a bounded number, even for a single hot key.
+    var first = global_idx.x * rows_per_thread
+    if first >= Int(total):
         return
-    # Find the preserved row's interval. One thread per output keeps a
-    # single high-multiplicity probe from serializing a large cross product.
-    var lo = 0
-    var hi = Int(probes)
-    while lo < hi:
-        var mid = lo + (hi - lo) // 2
-        if Int(ends[unsafe_offset=mid]) <= outrow:
-            lo = mid + 1
-        else:
-            hi = mid
-    var start = starts[unsafe_offset=lo]
-    var ticket = UInt32.max
-    if start != UInt32.max:
-        var previous = Int(ends[unsafe_offset=lo - 1]) if lo else 0
-        ticket = sorted_build[unsafe_offset=Int(start) + outrow - previous]
-    probe_tickets[unsafe_offset=outrow] = UInt32(lo)
-    build_tickets[unsafe_offset=outrow] = ticket
+    var probe = _find_probe(ends, 0, Int(probes), first)
+    var stop = Int(ends[unsafe_offset=probe])
+    var start = starts[unsafe_offset=probe]
+    var before = (
+        Int(ends[unsafe_offset=probe - 1]) if probe
+        and start != UInt32.max else 0
+    )
+    for output in range(first, min(first + rows_per_thread, Int(total))):
+        if output == stop:
+            probe += 1
+            stop = Int(ends[unsafe_offset=probe])
+            if stop <= output:
+                # Inner joins can have long stretches with no matches.
+                probe = _find_probe(ends, probe + 1, Int(probes), output)
+                stop = Int(ends[unsafe_offset=probe])
+            start = starts[unsafe_offset=probe]
+            before = output
+        var ticket = UInt32.max
+        if start != UInt32.max:
+            ticket = sorted_build[unsafe_offset=Int(start) + output - before]
+        probe_tickets[unsafe_offset=output] = UInt32(probe)
+        build_tickets[unsafe_offset=output] = ticket
