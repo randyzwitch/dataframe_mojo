@@ -50,9 +50,11 @@ groups="$(grep -rlE '^# requires: (metal|mojo_gpu)' tests \
 failed=""
 
 echo "== Metal contracts on the device: $groups"
+# Use the freshly built bridge even if the shell or Pixi prefix has another.
 # shellcheck disable=SC2086 # one argument per group
-pixi run --locked test --areas execution public --contracts $groups \
-  --capabilities metal mojo_gpu "$@" || failed="$failed contracts"
+DATAFRAME_PARQUET_LIBRARY="$PWD/build/dfparquet/libdfparquet.dylib" \
+  pixi run --locked test --areas execution public --contracts $groups \
+    --capabilities metal mojo_gpu "$@" || failed="$failed contracts"
 
 echo "== Metal suite tooling checks"
 for task in test-metal-suite-checks; do
