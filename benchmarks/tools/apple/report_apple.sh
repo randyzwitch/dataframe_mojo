@@ -15,6 +15,7 @@
 #   APPLE_REPS      warm repetitions per worker     (default 3)
 #   APPLE_WARMUPS   extra warmups per worker        (default 1)
 #   APPLE_THREADS   worker threads                  (default 8)
+#   APPLE_SHARED_ENGINE  1 to reuse the native engine for coverage and timing
 #   APPLE_OUT       output directory                (default build/reports/apple)
 #
 # Run on an idle Apple silicon Mac with a clean dataframe/ tree.
@@ -29,6 +30,10 @@ warmups=${APPLE_WARMUPS:-1}
 threads=${APPLE_THREADS:-8}
 out=${APPLE_OUT:-build/reports/apple}
 queries=()
+compiler=()
+if [ "${APPLE_SHARED_ENGINE:-0}" = 1 ]; then
+    compiler=(--shared-engine)
+fi
 if [ -n "${APPLE_QUERIES:-}" ]; then
     queries=(--queries "$APPLE_QUERIES")
 fi
@@ -51,7 +56,7 @@ echo "== exact CPU/Metal receipt ($scale)" >&2
 # still holds the whole grid and the report lists those cases as excluded.
 python3 $tools/bench_apple.py coverage --suites "$suites" --scale "$scale" \
     ${queries[@]+"${queries[@]}"} --threads "$threads" \
-    --output "$out/coverage.json" ||
+    ${compiler[@]+"${compiler[@]}"} --output "$out/coverage.json" ||
     echo "some cases did not match; they are excluded from the ratios" >&2
 
 driver=(python3 $tools/bench_apple.py timing --engine-tree .
@@ -63,7 +68,7 @@ echo "== prepare" >&2
 "${driver[@]}" --prepare-only >/dev/null
 "${driver[@]}" --prepare-inputs
 echo "== build" >&2
-"${driver[@]}" --build-only
+"${driver[@]}" --build-only ${compiler[@]+"${compiler[@]}"}
 echo "== run" >&2
 "${driver[@]}" --strict-coverage "$out/coverage.json"
 echo "== render" >&2
