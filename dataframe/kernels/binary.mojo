@@ -1,4 +1,7 @@
 """Batch kernels: operation/dtype dispatch occurs outside element loops."""
+from dataframe._native import SHARED_ENGINE
+from std.memory import Pointer
+from dataframe.expr import ROUND
 from dataframe.checked import (
     wide_add,
     wide_mul,
@@ -3324,6 +3327,32 @@ def binary[
 ](
     left: Series, right: Series, mask: List[Bool] = List[Bool]()
 ) raises -> Series:
+    comptime if SHARED_ENGINE and width == 8:
+        comptime for i in range(len(_ARITHMETIC_OPS)):
+            comptime if op == _ARITHMETIC_OPS[i]:
+                var address = external_call["dataframe_native_arithmetic", Int](
+                    Int(op)
+                )
+                return Pointer(to=address).unsafe_bitcast[_BinaryKernel]()[](
+                    left, right, mask
+                )
+    comptime if SHARED_ENGINE and width == 8:
+        comptime for i in range(len(_COMPARISONS_OPS)):
+            comptime if op == _COMPARISONS_OPS[i]:
+                var address = external_call[
+                    "dataframe_native_comparisons", Int
+                ](Int(op))
+                return Pointer(to=address).unsafe_bitcast[_BinaryKernel]()[](
+                    left, right, mask
+                )
+    return _impl_binary[op, width](left, right, mask)
+
+
+def _impl_binary[
+    op: Int, width: Int = 4
+](
+    left: Series, right: Series, mask: List[Bool] = List[Bool]()
+) raises -> Series:
     comptime if op == ADD or op == SUB or op == MUL or op == DIV or op == FLOORDIV or op == MOD or op == POW:
         if (
             left.dtype() == DataType.FLOAT16
@@ -3544,6 +3573,23 @@ def _float_predicate[
 
 
 def unary[
+    op: Int, width: Int = 4
+](
+    input: Series, integer: Int64, mask: List[Bool] = List[Bool]()
+) raises -> Series:
+    comptime if SHARED_ENGINE and width == 8:
+        comptime for i in range(len(_UNARY_OPS)):
+            comptime if op == _UNARY_OPS[i]:
+                var address = external_call["dataframe_native_unary", Int](
+                    Int(op)
+                )
+                return Pointer(to=address).unsafe_bitcast[_UnaryKernel]()[](
+                    input, integer, mask
+                )
+    return _impl_unary[op, width](input, integer, mask)
+
+
+def _impl_unary[
     op: Int, width: Int = 4
 ](
     input: Series, integer: Int64, mask: List[Bool] = List[Bool]()
@@ -4206,3 +4252,53 @@ def _window_bytes(
     bits: _BufferData[UInt8], offset: Int, length: Int, n: Int, empty: UInt8
 ) -> List[UInt8]:
     return _window_bytes(bits.span(), offset, length, n, empty)
+
+
+comptime _BinaryKernel = def(Series, Series, List[Bool]) raises thin -> Series
+comptime _ARITHMETIC_OPS = (
+    ADD,
+    DIV,
+    FLOORDIV,
+    MOD,
+    MUL,
+    POW,
+    SUB,
+)
+comptime _COMPARISONS_OPS = (
+    AND,
+    CLIP_HIGH,
+    CLIP_LOW,
+    EQ,
+    EQ_MISSING,
+    FILL_NAN,
+    FILL_NULL,
+    GE,
+    GT,
+    KEEP_NULLS,
+    LE,
+    LT,
+    NE,
+    NE_MISSING,
+    OR,
+    XOR,
+)
+
+
+comptime _UnaryKernel = def(Series, Int64, List[Bool]) raises thin -> Series
+comptime _UNARY_OPS = (
+    ABS,
+    CEIL,
+    EXP,
+    FLOOR,
+    IS_FINITE,
+    IS_INFINITE,
+    IS_NAN,
+    IS_NOT_NAN,
+    IS_NOT_NULL,
+    IS_NULL,
+    LOG,
+    NEG,
+    NOT,
+    ROUND,
+    SQRT,
+)

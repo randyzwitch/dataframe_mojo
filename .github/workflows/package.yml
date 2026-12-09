@@ -15,6 +15,10 @@ on:
       - 'pixi.lock'
       - 'providers/cpu/**'
       - 'recipe/**'
+      - 'native/engine/**'
+      - 'scripts/native_build.py'
+      - 'tests/runner.mojo'
+      - 'tests/run_tests.sh'
       - 'scripts/build_package.py'
       - 'scripts/build_identity.py'
       - 'tests/tooling/pixi_git_smoke.sh'
@@ -40,3 +44,17 @@ jobs:
       - uses: ./.github/actions/setup-pixi
       - name: Install the Git package in a fresh Pixi workspace and run the examples
         run: bash tests/tooling/pixi_git_smoke.sh "file://$PWD" "$(git rev-parse HEAD)"
+
+  shared-engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-pixi
+      - name: Build local examples with the native engine
+        run: pixi run build
+      - name: Run public contracts against the same native engine
+        run: pixi run test --areas public --contracts expr.approx_quantile

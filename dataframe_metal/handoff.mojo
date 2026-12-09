@@ -12,6 +12,7 @@ Int32, Int64, Float32 and Bool predicate inputs retain their physical widths.
 Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
+from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
 
@@ -810,6 +811,17 @@ def execute_timed(
     """Run an accepted region on Metal and report where the time went.
     With `zero_copy` (the default) the GPU reads every native chunk and
     its bitmap in place; without it the column is copied, for comparison."""
+    comptime if METAL_OBJECTS:
+        return linked[_ExecuteTimedEntry, "dataframe_native_execute_timed"]()(
+            region, zero_copy
+        )
+    else:
+        return _impl_execute_timed(region, zero_copy)
+
+
+def _impl_execute_timed(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal hand-off requires an Apple Metal compilation target")
     else:
@@ -890,6 +902,17 @@ def execute_timed(
 
 
 def _execute_on_device(
+    region: LazyFrame, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteOnDeviceEntry, "dataframe_native_execute_on_device"
+        ]()(region, zero_copy)
+    else:
+        return _impl_execute_on_device(region, zero_copy)
+
+
+def _impl_execute_on_device(
     region: LazyFrame, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var dictionary = plan_dictionary_group(region)
@@ -999,3 +1022,13 @@ def execute(
     var result = execute_timed(region)
     result[1].record(region._plan._device_observation)
     return result[0].copy()
+
+
+comptime _ExecuteTimedEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]
+
+
+comptime _ExecuteOnDeviceEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]

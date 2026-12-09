@@ -279,6 +279,8 @@ Categorical and enum expressions. The text operations read each row's label (com
 
 - `def physical(self) -> Expr`
   The codes that index the categories. An enum's codes are the positions of its categories as declared, as UInt8 for fewer than 256 categories, UInt16 for fewer than 65,536, else UInt32. A categorical's codes are UInt32.
+- `def get_categories(self) -> Expr`
+  The distinct non-null labels present, as String, in order of first appearance (not every declared enum category).
 - `def len_bytes(self) -> Expr`
   UTF-8 bytes of each label, as Int64.
 - `def len_chars(self) -> Expr`
@@ -487,6 +489,22 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Return an owned copy. Column lookup is linear in the schema width.
 - `def lazy(self) -> LazyFrame`
   Start a lazy query over this frame; see LazyFrame.
+- `def collect_schema(self) -> List[String]`
+  Names and dtypes as "name: dtype", as LazyFrame.collect_schema gives them.
+- `def clone(self) -> Self`
+  A copy of this frame; columns share their immutable buffers.
+- `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
+  Call `function` on this frame and return its result.
+- `def write_csv(self, *, has_header: Bool = True, separator: String = ",", quote_style: String = "necessary", null_value: String = "", line_terminator: String = "\n") -> String`
+  The frame as CSV text, as write_csv(file) would write it.
+- `def write_csv(self, file: String, *, has_header: Bool = True, separator: String = ",", quote_style: String = "necessary", null_value: String = "", line_terminator: String = "\n", buffer_size: Int = Int(65536))`
+  Write a UTF-8 CSV file; see the write_csv function.
+- `def write_parquet(self, file: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), partition_by: List[String] = List())`
+  Write a local Parquet file; see the write_parquet function.
+- `def from_dict(data: Dict[String, Series], schema: Optional[List[Field]] = None) -> Self`
+  See the from_dict function.
+- `def from_dicts(data: List[Dict[String, AnyValue]], schema: Optional[List[Field]] = None) -> Self`
+  See the from_dicts function.
 - `def get_column(self, name: String) -> Series`
 - `def null_count(self) -> Self`
   One row holding each column's null count as Int64.
@@ -941,8 +959,12 @@ duration arithmetic act on the UTC instant. Nulls propagate.
 - `def total_minutes(self) -> Expr`
 - `def total_seconds(self) -> Expr`
 - `def total_milliseconds(self) -> Expr`
+- `def total_microseconds(self) -> Expr`
+- `def total_nanoseconds(self) -> Expr`
 - `def strftime(self, format: String) -> Expr`
   Format as text; see dataframe/time/temporal.mojo for directives.
+- `def to_string(self, format: String) -> Expr`
+  Format as text; same as strftime.
 - `def replace_time_zone(self, time_zone: String, ambiguous: String = "raise", non_existent: String = "raise") -> Expr`
   Read each datetime's wall-clock time as local time in `time_zone` (empty makes it naive), keeping the wall time and changing the instant. `ambiguous` ("raise", "earliest", "latest", "null") picks between the two instants when clocks fall back; `non_existent` ("raise", "null") handles times skipped when clocks spring forward.
 - `def convert_time_zone(self, time_zone: String) -> Expr`
@@ -1289,6 +1311,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Remove null values, preserving the order of the remaining values.
 - `def drop_nans(self) -> Self`
   Remove NaNs while retaining nulls; a no-op for non-float values.
+- `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
+  Call `function` on this expression and return its result.
 - `def has_nulls(self) -> Self`
   Whether any value is null, as one Bool; false for empty input.
 - `def map_batches(self, function: def(Series) raises thin -> Series, return_dtype: DataType, *, is_elementwise: Bool = False, returns_scalar: Bool = False) -> Self`
@@ -1446,6 +1470,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Arithmetic mean of non-null values as Float64 (Float16 stays Float16, computed in Float64 and rounded once); null when empty. A Bool's mean is the share of true values.
 - `def first(self, *, ignore_nulls: Bool = False) -> Self`
   First value, optionally skipping nulls; null for an empty selection.
+- `def any_value(self, *, ignore_nulls: Bool = False) -> Self`
+  Any one value: here the first, or with ignore_nulls the first non-null; null for an empty selection.
 - `def last(self, *, ignore_nulls: Bool = False) -> Self`
   Last value, optionally skipping nulls; null for an empty selection.
 - `def n_unique(self, *, ignore_nulls: Bool = False) -> Self`
@@ -1490,6 +1516,34 @@ The first column in the schema.
 
 ```mojo
 def first() -> Expr
+```
+
+## `format`
+
+`format` with the expressions as separate arguments.
+
+```mojo
+def format(f_string: String, *args: Expr) -> Expr
+```
+
+```mojo
+def format(f_string: String, args: List[Expr]) -> Expr
+```
+
+## `from_dict`
+
+A frame from name-to-series pairs in insertion order, each series renamed to its key and cast to its `schema` dtype when a schema is given. With a schema, the columns are in schema order and the names must match. The inverse of DataFrame.to_dict.
+
+```mojo
+def from_dict(data: Dict[String, Series], schema: Optional[List[Field]] = None) -> DataFrame
+```
+
+## `from_dicts`
+
+A frame from rows of name-to-value pairs. The columns are every name seen, in order of first appearance (schema order when a schema is given); a name missing from a row is null there. Each column has its `schema` dtype, or else its values' common type. The inverse of DataFrame.to_dicts.
+
+```mojo
+def from_dicts(data: List[Dict[String, AnyValue]], schema: Optional[List[Field]] = None) -> DataFrame
 ```
 
 ## `from_geojson`
@@ -1849,6 +1903,14 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Collect the first n rows using an explicit provider.
 - `def collect_schema(self) -> List[String]`
   Output names and dtypes as "name: dtype", computed without reading rows: every scan yields zero rows, then the plan runs as usual, so binding validates each expression exactly as collect would.
+- `def schema(self) -> List[Field]`
+  Output names and dtypes, computed without reading rows; see collect_schema.
+- `def columns(self) -> List[String]`
+  Output names, computed without reading rows; see collect_schema.
+- `def lazy(self) -> Self`
+  This query, so code can call lazy() on a DataFrame or a LazyFrame.
+- `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
+  Call `function` on this query and return its result.
 
 ## `LazyGroupBy`
 
@@ -2134,6 +2196,18 @@ def lit(value: UInt8) -> Expr
 def lit[D: DType](value: Scalar[D]) -> Expr
 ```
 
+## `max`
+
+Maximum of each named column; see Expr.max.
+
+```mojo
+def max(*columns: String) -> Expr
+```
+
+```mojo
+def max(columns: List[String]) -> Expr
+```
+
 ## `max_horizontal`
 
 Greatest input in each row, at the inputs' common type. Nulls and NaN are skipped; a row with no other value is null (NaN when only NaN).
@@ -2142,12 +2216,36 @@ Greatest input in each row, at the inputs' common type. Nulls and NaN are skippe
 def max_horizontal(exprs: List[Expr]) -> Expr
 ```
 
+## `mean`
+
+Mean of each named column; see Expr.mean.
+
+```mojo
+def mean(*columns: String) -> Expr
+```
+
+```mojo
+def mean(columns: List[String]) -> Expr
+```
+
 ## `mean_horizontal`
 
 Mean of the inputs in each row: Float32 when their common type is Float32, otherwise Float64. With ignore_nulls the mean is over the row's non-null values, null when there are none; without it any null makes the row null.
 
 ```mojo
 def mean_horizontal(exprs: List[Expr], ignore_nulls: Bool = True) -> Expr
+```
+
+## `median`
+
+Median of each named column; see Expr.median.
+
+```mojo
+def median(*columns: String) -> Expr
+```
+
+```mojo
+def median(columns: List[String]) -> Expr
 ```
 
 ## `memory_limit`
@@ -2164,6 +2262,18 @@ Bytes the engine holds against the memory limit: column buffers, hash table and 
 
 ```mojo
 def memory_usage() -> Int
+```
+
+## `min`
+
+Minimum of each named column; see Expr.min.
+
+```mojo
+def min(*columns: String) -> Expr
+```
+
+```mojo
+def min(columns: List[String]) -> Expr
 ```
 
 ## `min_horizontal`
@@ -2197,6 +2307,30 @@ operations compose in the order they are written.
   Uppercase each output name.
 - `def replace(self, pattern: String, value: String, *, literal: Bool = False) -> Expr`
   Replace every match of the regex `pattern` in each output name with `value`, where `$1` or `${name}` insert a capture group; with `literal`, both are plain text.
+
+## `new_series`
+
+A series from values of any dtype, cast to `dtype` when given; otherwise the values' common type (integers and floats widen, as when stacking columns). All-null values without a dtype give a Null series.
+
+```mojo
+def new_series(name: String, values: List[AnyValue], dtype: Optional[DataType] = None) -> Series
+```
+
+```mojo
+def new_series(var name: String, var values: List[Bool], dtype: Optional[DataType] = None) -> Series
+```
+
+```mojo
+def new_series(var name: String, var values: List[Float64], dtype: Optional[DataType] = None) -> Series
+```
+
+```mojo
+def new_series(var name: String, var values: List[Int64], dtype: Optional[DataType] = None) -> Series
+```
+
+```mojo
+def new_series(var name: String, var values: List[String], dtype: Optional[DataType] = None) -> Series
+```
 
 ## `nth`
 
@@ -3015,6 +3149,8 @@ Binary operations: the `Expr.bin()` methods over this series.
 
 Categorical operations: the `Expr.cat()` methods over this series.
 
+- `def get_categories(self) -> Series`
+  See `Expr.cat().get_categories`.
 - `def physical(self) -> Series`
   See `Expr.cat().physical`.
 - `def len_bytes(self) -> Series`
@@ -3108,8 +3244,14 @@ Temporal operations: the `Expr.dt()` methods over this series.
   See `Expr.dt().total_seconds`.
 - `def total_milliseconds(self) -> Series`
   See `Expr.dt().total_milliseconds`.
+- `def total_microseconds(self) -> Series`
+  See `Expr.dt().total_microseconds`.
+- `def total_nanoseconds(self) -> Series`
+  See `Expr.dt().total_nanoseconds`.
 - `def strftime(self, format: String) -> Series`
   See `Expr.dt().strftime`.
+- `def to_string(self, format: String) -> Series`
+  See `Expr.dt().to_string`.
 - `def replace_time_zone(self, time_zone: String, ambiguous: String = "raise", non_existent: String = "raise") -> Series`
   See `Expr.dt().replace_time_zone`.
 - `def convert_time_zone(self, time_zone: String) -> Series`
@@ -3501,6 +3643,18 @@ A window onto named child series of equal length and a validity.
 - `def equals(self, other: Self) -> Bool`
 - `def validity(self) -> List[Bool]`
 - `def unsafe_validity(self) -> Int`
+
+## `sum`
+
+Sum of each named column; see Expr.sum.
+
+```mojo
+def sum(*columns: String) -> Expr
+```
+
+```mojo
+def sum(columns: List[String]) -> Expr
+```
 
 ## `sum_horizontal`
 

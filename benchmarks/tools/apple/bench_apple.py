@@ -905,6 +905,18 @@ def driver_provenance():
     }
 
 
+def worker_compiler(engine_tree, shared_engine):
+    if not shared_engine:
+        return ["mojo", "build", "-O3"], {"mode": "source"}
+    builder = engine_tree / "scripts/native_build.py"
+    if not builder.is_file():
+        raise ValueError(f"Shared-engine builder is missing from {engine_tree}")
+    return [sys.executable, str(builder), "build"], {
+        "mode": "shared_engine",
+        "driver_sha256": sha(builder),
+    }
+
+
 def coverage_main(argv):
     parser = argparse.ArgumentParser(prog="bench_apple.py coverage")
     parser.add_argument("--suites", default="h2o_groupby,h2o_join,pdsh")
@@ -918,7 +930,13 @@ def coverage_main(argv):
         "--output", type=Path, default=ROOT / "build/metal-suites/results.json"
     )
     parser.add_argument("--prepare-only", action="store_true")
-    parser.add_argument("--skip-build", action="store_true")
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument("--skip-build", action="store_true")
+    build.add_argument(
+        "--shared-engine",
+        action="store_true",
+        help="Build workers against the cached native engine",
+    )
     parser.add_argument(
         "--export-answers",
         action="store_true",
@@ -950,15 +968,20 @@ def coverage_main(argv):
         return
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("Execution requires an Apple Silicon Mac")
+    if args.skip_build:
+        worker_build = {"mode": "prebuilt"}
+    else:
+        try:
+            compiler, worker_build = worker_compiler(ROOT, args.shared_engine)
+        except ValueError as error:
+            parser.error(str(error))
     binaries = {}
     for name in sorted({suites.SUITES[s]["runner"] for s in selected}):
         binary = out / ("suite_" + name)
         if not args.skip_build:
             subprocess.run(
                 [
-                    "mojo",
-                    "build",
-                    "-O3",
+                    *compiler,
                     "-I",
                     str(ROOT),
                     "-I",
@@ -987,6 +1010,7 @@ def coverage_main(argv):
             **driver_provenance(),
             "answer_exports_requested": args.export_answers,
             "implementation": "mojo",
+            "worker_build": worker_build,
             "binaries_sha256": {
                 name: sha(path) for name, path in binaries.items()
             },
@@ -1546,6 +1570,11 @@ def timing_main(argv):
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument(
+        "--shared-engine",
+        action="store_true",
+        help="Build workers against the engine checkout's cached native engine",
+    )
     parser.add_argument("--prepare-inputs", action="store_true")
     parser.add_argument(
         "--strict-coverage", type=Path, action="append", default=[]
@@ -1554,6 +1583,8 @@ def timing_main(argv):
         "--case-metadata", type=Path, default=APPLE / "metal_case_metadata.json"
     )
     args = parser.parse_args(argv)
+    if args.shared_engine and not args.build_only:
+        parser.error("--shared-engine requires --build-only")
     selected = args.suites.split(",")
     if not set(selected) <= set(suites.SUITES) or len(set(selected)) != len(
         selected
@@ -1597,12 +1628,14 @@ def timing_main(argv):
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         parser.error("Execution/building requires Apple Silicon")
     if args.build_only:
+        try:
+            compiler, worker_build = worker_compiler(tree, args.shared_engine)
+        except ValueError as error:
+            parser.error(str(error))
         for name, binary in binaries.items():
             subprocess.run(
                 [
-                    "mojo",
-                    "build",
-                    "-O3",
+                    *compiler,
                     "-I",
                     str(tree),
                     "-I",
@@ -1619,6 +1652,7 @@ def timing_main(argv):
                     engine=engine,
                     staged=staged,
                     mojo=command(["mojo", "--version"]),
+                    worker_build=worker_build,
                     binaries={n: sha(p) for n, p in binaries.items()},
                 ),
                 indent=2,
@@ -1679,6 +1713,7 @@ def timing_main(argv):
             },
             staged=staged,
             mojo=mojo,
+            worker_build=build.get("worker_build", {"mode": "source"}),
             platform=platform.platform(),
             physical_memory_bytes=int(command(["sysctl", "-n", "hw.memsize"])),
             binaries_sha256={n: sha(p) for n, p in binaries.items()},

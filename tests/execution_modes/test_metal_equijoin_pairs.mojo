@@ -8,6 +8,7 @@ from dataframe_metal.accelerator.gpu.equijoin import (
     locate_join_ranges,
     emit_join_pairs,
 )
+from dataframe_metal.equijoin import JOIN_PAIRS_PER_THREAD
 from dataframe_metal.ticket_sort import sort_tickets
 
 
@@ -92,7 +93,7 @@ def test_metal_equijoin_pair_kernels() raises:
     ctx.enqueue_copy(counts, ends.unsafe_ptr())
     var a = ctx.enqueue_create_buffer[DType.uint32](10)
     var z = ctx.enqueue_create_buffer[DType.uint32](10)
-    ctx.enqueue_function[emit_join_pairs](
+    ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
         starts,
         counts,
         order,

@@ -4,6 +4,7 @@ Set DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX to a fresh owned output prefix.
 """
 from std.os import getenv
 from std.testing import assert_equal, assert_true
+from dataframe.parallel import Crew
 from dataframe import Column, DataFrame, Series, StringColumn, read_parquet
 from dataframe.json.value import JsonValue
 from metal_suite_answer_exports import export_answer, schema_receipt
@@ -28,7 +29,7 @@ def source() raises -> DataFrame:
     return DataFrame(columns^)
 
 
-def main() raises:
+def _run_probe() raises:
     var prefix = getenv("DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX")
     assert_true(Bool(prefix), "export probe requires an owned prefix")
     var frame = source()
@@ -50,4 +51,14 @@ def main() raises:
             assert_equal(
                 parsed.get("format").string(), "dataframe-answer-schema-v1"
             )
+
+
+def main() raises:
+    # Parked dataframe workers must exit before Mojo unloads JIT code.
+    try:
+        _run_probe()
+    except error:
+        Crew.shutdown()
+        raise error^
+    Crew.shutdown()
     print("PASS complete literal strings/nulls/Int64/Float32 export roundtrip")

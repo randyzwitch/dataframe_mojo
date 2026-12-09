@@ -75,7 +75,9 @@ def sort_ticket_tiles(
         ]
 
 
-def merge_ticket_runs(
+def merge_ticket_runs[
+    tickets_per_thread: Int
+](
     codes: Codes,
     source: ReadTickets,
     rows: UInt32,
@@ -85,17 +87,19 @@ def merge_ticket_runs(
     output_rows: UInt32,
     output: WriteTickets,
 ):
-    # Each output owns one rank. Binary search partitions the preceding ranks
-    # between the two runs; no worker waits for another workgroup.
-    var i = global_idx.x
-    if i >= Int(output_rows):
-        return
+    # Partition the output by rank. Each thread finds the start of its
+    # interval once, then merges the remaining tickets in that interval.
     var n = Int(rows)
     var width = Int(run_width)
     var stride = min(width, Int(limit))
     var next_stride = min(2 * width, Int(limit))
-    var pair = i // next_stride
-    var rank = i % next_stride
+    var intervals = (next_stride + tickets_per_thread - 1) // tickets_per_thread
+    var pair = global_idx.x // intervals
+    var rank = (global_idx.x % intervals) * tickets_per_thread
+    var pair_start = pair * next_stride
+    var pair_end = min(pair_start + next_stride, Int(output_rows))
+    if pair_start + rank >= pair_end:
+        return
     var remaining = n - pair * 2 * width
     var left_len = min(remaining, stride)
     var right_len = min(max(0, remaining - width), stride)
@@ -116,16 +120,22 @@ def merge_ticket_runs(
             lo = l + 1
         else:
             hi = l
-    var r = rank - lo
-    var chosen = left + lo
-    if lo == left_len:
-        chosen = right + r
-    elif r < right_len and _before(
-        codes,
-        n,
-        Int(planes),
-        source[unsafe_offset=right + r],
-        source[unsafe_offset=left + lo],
-    ):
-        chosen = right + r
-    output[unsafe_offset=i] = source[unsafe_offset=chosen]
+    var l = lo
+    var r = rank - l
+    var end = min(pair_start + rank + tickets_per_thread, pair_end)
+    for i in range(pair_start + rank, end):
+        if l < left_len and (
+            r == right_len
+            or _before(
+                codes,
+                n,
+                Int(planes),
+                source[unsafe_offset=left + l],
+                source[unsafe_offset=right + r],
+            )
+        ):
+            output[unsafe_offset=i] = source[unsafe_offset=left + l]
+            l += 1
+        else:
+            output[unsafe_offset=i] = source[unsafe_offset=right + r]
+            r += 1

@@ -67,6 +67,7 @@ from .expr import (
     list_distance,
     element,
     concat_str,
+    format,
     arctan2,
     lit,
     date,
@@ -82,6 +83,8 @@ from .expr import (
     when,
 )
 from .row_expressions import len, int_range
+from .column_shorthands import sum, mean, min, max, median
+from .constructors import new_series, from_dict, from_dicts
 from .storage.memory_limit import (
     memory_limit,
     memory_usage,
