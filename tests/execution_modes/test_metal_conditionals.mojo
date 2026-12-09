@@ -582,10 +582,11 @@ def test_metal_conditional_rounding_ieee_and_constant_predicates() raises:
     var rounded = (
         when(col("p") > 0).then((col("a") * col("b")) - 1).otherwise(0)
     )
-    assert_equal(
-        execute_timed(frame.lazy().select(rounded.sum()))[0].item().float32(),
-        Float32(0),
-    )
+    var rounded_query = frame.lazy().select(rounded.sum())
+    # The positive subnormal exercises product rounding. NaN also
+    # compares above zero and contributes 3 * 2 - 1.
+    assert_equal(execute_timed(rounded_query)[0].item().float32(), Float32(5))
+    same_outcome(rounded_query)
     var value = (
         when(~(col("p") > 0))
         .then(col("a"))
@@ -601,11 +602,11 @@ def test_metal_conditional_rounding_ieee_and_constant_predicates() raises:
             value.max().alias("hi"),
         ]
     )
-    # NaN satisfies NOT(p>0), a negative subnormal does too. The missing
-    # predicate is unknown in that comparison, then matches IS NULL.
+    # NaN sorts above zero. The negative subnormal matches NOT(p > 0).
+    # The missing predicate is unknown, then matches IS NULL.
     var answer = execute_timed(query)[0].copy()
-    assert_equal(answer.item(0, "s").float32(), Float32(7))
-    assert_equal(answer.item(0, "n").int64(), Int64(3))
+    assert_equal(answer.item(0, "s").float32(), Float32(4))
+    assert_equal(answer.item(0, "n").int64(), Int64(2))
     assert_equal(answer.item(0, "lo").float32(), Float32(0))
     assert_equal(answer.item(0, "hi").float32(), Float32(4))
     same_outcome(query)
