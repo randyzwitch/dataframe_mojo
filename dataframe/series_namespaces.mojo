@@ -534,10 +534,28 @@ struct SeriesDt(Copyable):
             col(self._series.name()).dt().total_milliseconds()
         )
 
+    def total_microseconds(self) raises -> Series:
+        """See `Expr.dt().total_microseconds`."""
+        return self._series.apply(
+            col(self._series.name()).dt().total_microseconds()
+        )
+
+    def total_nanoseconds(self) raises -> Series:
+        """See `Expr.dt().total_nanoseconds`."""
+        return self._series.apply(
+            col(self._series.name()).dt().total_nanoseconds()
+        )
+
     def strftime(self, format: String) raises -> Series:
         """See `Expr.dt().strftime`."""
         return self._series.apply(
             col(self._series.name()).dt().strftime(format)
+        )
+
+    def to_string(self, format: String) raises -> Series:
+        """See `Expr.dt().to_string`."""
+        return self._series.apply(
+            col(self._series.name()).dt().to_string(format)
         )
 
     def replace_time_zone(
@@ -827,6 +845,12 @@ struct SeriesCat(Copyable):
     """Categorical operations: the `Expr.cat()` methods over this series."""
 
     var _series: Series
+
+    def get_categories(self) raises -> Series:
+        """See `Expr.cat().get_categories`."""
+        return self._series.apply(
+            col(self._series.name()).cat().get_categories()
+        )
 
     def physical(self) raises -> Series:
         """See `Expr.cat().physical`."""

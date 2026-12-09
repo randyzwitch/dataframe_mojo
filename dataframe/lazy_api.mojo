@@ -2500,15 +2500,36 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         """Output names and dtypes as "name: dtype", computed without reading
         rows: every scan yields zero rows, then the plan runs as usual, so
         binding validates each expression exactly as collect would."""
+        var out = List[String]()
+        for field in self.schema():
+            out.append(field.name + ": " + field.dtype.name())
+        return out^
+
+    def schema(self) raises -> List[Field]:
+        """Output names and dtypes, computed without reading rows; see
+        collect_schema."""
         var plan = self._optimized()
         # User functions are not called: their results are empty values of
         # their declared types.
         plan_silence_functions(plan._plan)
-        var frame = plan._execute(len(plan._plan._nodes) - 1, True)
-        var out = List[String]()
-        for field in frame.schema():
-            out.append(field.name + ": " + field.dtype.name())
-        return out^
+        return plan._execute(len(plan._plan._nodes) - 1, True).schema()
+
+    def columns(self) raises -> List[String]:
+        """Output names, computed without reading rows; see collect_schema."""
+        var names = List[String]()
+        for field in self.schema():
+            names.append(field.name)
+        return names^
+
+    def lazy(self) -> Self:
+        """This query, so code can call lazy() on a DataFrame or a LazyFrame."""
+        return self.copy()
+
+    def pipe[
+        R: Copyable & Deinitable
+    ](self, function: def(Self) raises thin -> R) raises -> R:
+        """Call `function` on this query and return its result."""
+        return function(self.copy())
 
     def _joins_below(self, index: Int) -> Bool:
         return plan_joins_below(self._plan, index=index)
