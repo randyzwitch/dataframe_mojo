@@ -36,6 +36,7 @@ from dataframe_metal.accelerator.gpu.erased_input import (
 )
 from dataframe_metal.accelerator.gpu.query_scope import Scope
 from dataframe_metal.accelerator.gpu.target import METAL_TARGET
+from tests.support.float_order import total_gt
 from tests.support.metal_outcomes import require_metal
 
 
@@ -564,11 +565,14 @@ def _ballots_run_check[
             nbits[(physical + 3) // 8] |= UInt8(1) << UInt8((physical + 3) % 8)
         if bv:
             bbits[(physical + 7) // 8] |= UInt8(1) << UInt8((physical + 7) % 8)
-        if physical >= 5 and (not filtered or (nv and value > Scalar[D](-8))):
+        if physical >= 5 and (
+            not filtered or (nv and total_gt(value, Scalar[D](-8)))
+        ):
             expected[0] += 1
-            if (nv and value > 0) or (bv and b):
+            var positive = total_gt(value, Scalar[D](0))
+            if (nv and positive) or (bv and b):
                 expected[1] += 1
-            if nv and not (value > 0) and bv and not b:
+            if nv and not positive and bv and not b:
                 expected[2] += 1
     var selection_words = 15 if filtered else 9
     var pos = 4 + selection_words
