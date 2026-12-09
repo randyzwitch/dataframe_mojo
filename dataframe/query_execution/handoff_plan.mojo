@@ -3,8 +3,8 @@
 from std.collections import Optional
 from dataframe.frame import DataFrame
 from dataframe.io.csv import CsvSchema
-from dataframe.planning.context import QueryContext
-from dataframe.planning.model import FILTER
+from dataframe.planning.context import QueryContext, _context_supports
+from dataframe.planning.model import FILTER, SORT
 from dataframe.planning.node_builders import _frame_scan_node
 
 
@@ -41,3 +41,26 @@ def plan_handoff_plan(
         region._nodes.append(node^)
         return region^
     return region.push(self._nodes[index].copy())
+
+
+def plan_supported_handoff(
+    self: QueryContext,
+    index: Int,
+    mut filters: List[Int],
+    schema: DataFrame,
+    build: Optional[DataFrame] = None,
+    *,
+    allow_split_sort: Bool,
+) -> Optional[QueryContext]:
+    """Prefer a fused offer; a forced sort can also consume its filtered input."""
+    var region = plan_handoff_plan(self, index, filters, schema, build)
+    if _context_supports(region):
+        return region^
+    if allow_split_sort and filters and self._nodes[index].kind == SORT:
+        # Filtering preserves column names and types. Probe just the sort
+        # without running the predicates or materializing any source rows.
+        var sort = plan_handoff_plan(self, index, List[Int](), schema)
+        if _context_supports(sort):
+            filters.clear()
+            return sort^
+    return None

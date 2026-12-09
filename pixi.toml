@@ -54,7 +54,7 @@ check-version = "python3 scripts/check_version.py"
 example = "mojo run -I . examples/sales.mojo && mojo run -I . examples/expressions.mojo && mojo run -I . examples/read_csv.mojo"
 format = "mblack --target-version mojo --line-length 80 dataframe dataframe_metal dataframe_provider providers tests examples benchmarks"
 format-check = "mblack --check --target-version mojo --line-length 80 dataframe dataframe_metal dataframe_provider providers tests examples benchmarks"
-build = "mkdir -p build && mojo build -I . examples/sales.mojo -o build/sales && mojo build -I . examples/expressions.mojo -o build/expressions && mojo build -I . examples/read_csv.mojo -o build/read_csv"
+build = "python3 scripts/native_build.py examples"
 bench-csv = "mojo run -I . benchmarks/micro/bench_csv.mojo"
 package = "python3 scripts/build_package.py --output dist"
 test-metal-cpu-compile = "mkdir -p build && mojo build --target-accelerator=unknown -I . tests/tooling/mojo_gpu_cpu_compile.mojo -o build/cpu-compile && build/cpu-compile"
@@ -76,8 +76,8 @@ regenerate-compressed-csv-fixtures = "python3 tests/support/compressed_csv_oracl
 regenerate-json-string-fixtures = "python3 tests/support/json_decode_corpus.py && python3 tests/support/json_strings_corpus.py"
 bench-suites = "python3 benchmarks/tools/bench_suites.py"
 bench-operators = "python3 benchmarks/tools/bench_operators.py"
-report-apple = "bash benchmarks/tools/report_apple.sh"
-report-apple-quick = { cmd = "bash benchmarks/tools/report_apple.sh", env = { APPLE_SCALE = "smoke", APPLE_ROUNDS = "1" } }
+report-apple = "bash benchmarks/tools/apple/report_apple.sh"
+report-apple-quick = { cmd = "bash benchmarks/tools/apple/report_apple.sh", env = { APPLE_SCALE = "smoke", APPLE_ROUNDS = "1" } }
 report-cpu = "mkdir -p build/reports/cpu && python3 benchmarks/tools/bench_suites.py --tier full --all-suites --output build/reports/cpu/results.json"
 report-cpu-quick = "mkdir -p build/reports/cpu && python3 benchmarks/tools/bench_suites.py --tier quick --output build/reports/cpu/results.json"
 # Differential fuzzer against Polars (tests/fuzz/README.md); runs nightly in .github/workflows/fuzz.yml.
@@ -107,4 +107,4 @@ gpu = { features = ["gpu"] }
 platforms = ["osx-arm64"]
 
 [feature.gpu.tasks]
-test-metal-suite-checks = { cmd = "mkdir -p build/answer-probe && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_suite_diagnostics_probe.mojo && mojo run -I . -I benchmarks benchmarks/tools/tests/mojo_cpu_metal_answer_exports_probe.mojo", env = { DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX = "build/answer-probe/answer" } }
+test-metal-suite-checks = { cmd = "mkdir -p build/answer-probe && mojo run -I . -I benchmarks/metal benchmarks/tools/tests/mojo_cpu_metal_suite_diagnostics_probe.mojo && mojo run -I . -I benchmarks/metal benchmarks/tools/tests/mojo_cpu_metal_answer_exports_probe.mojo", env = { DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX = "build/answer-probe/answer" } }

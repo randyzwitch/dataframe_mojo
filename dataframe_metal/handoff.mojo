@@ -12,6 +12,7 @@ Int32, Int64, Float32 and Bool predicate inputs retain their physical widths.
 Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
+from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
 
@@ -33,6 +34,18 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
+from .general_sort_plan import (
+    plan_general_sort,
+    general_sort_key,
+    general_sort_layout_keys,
+)
+from .general_sort_reduce import execute_general_sort
+from .equijoin import (
+    plan_equijoin,
+    equijoin_key,
+    equijoin_layout_keys,
+    execute_equijoin,
+)
 from .semijoin import (
     plan_semijoin,
     semijoin_key,
@@ -124,7 +137,9 @@ def supports(region: LazyFrame) -> Bool:
         if (
             Bool(plan_row_filter(region))
             or Bool(plan_topk(region))
+            or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
+            or Bool(plan_equijoin(region))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -194,9 +209,15 @@ def region_key(region: LazyFrame) raises -> String:
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    var general_sort = plan_general_sort(region)
+    if general_sort:
+        return general_sort_key(region, general_sort.value())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
+    var equijoin = plan_equijoin(region)
+    if equijoin:
+        return equijoin_key(region, equijoin.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -368,9 +389,15 @@ def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
+    var general_sort = plan_general_sort(region)
+    if general_sort:
+        return general_sort_layout_keys(region, general_sort.value())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
+    var equijoin = plan_equijoin(region)
+    if equijoin:
+        return equijoin_layout_keys(region, equijoin.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
@@ -784,6 +811,17 @@ def execute_timed(
     """Run an accepted region on Metal and report where the time went.
     With `zero_copy` (the default) the GPU reads every native chunk and
     its bitmap in place; without it the column is copied, for comparison."""
+    comptime if METAL_OBJECTS:
+        return linked[_ExecuteTimedEntry, "dataframe_native_execute_timed"]()(
+            region, zero_copy
+        )
+    else:
+        return _impl_execute_timed(region, zero_copy)
+
+
+def _impl_execute_timed(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal hand-off requires an Apple Metal compilation target")
     else:
@@ -791,8 +829,12 @@ def execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if plan_general_sort(region):
+            return execute_general_sort(region, zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        if plan_equijoin(region):
+            return execute_equijoin(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):
@@ -860,6 +902,17 @@ def execute_timed(
 
 
 def _execute_on_device(
+    region: LazyFrame, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteOnDeviceEntry, "dataframe_native_execute_on_device"
+        ]()(region, zero_copy)
+    else:
+        return _impl_execute_on_device(region, zero_copy)
+
+
+def _impl_execute_on_device(
     region: LazyFrame, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var dictionary = plan_dictionary_group(region)
@@ -969,3 +1022,13 @@ def execute(
     var result = execute_timed(region)
     result[1].record(region._plan._device_observation)
     return result[0].copy()
+
+
+comptime _ExecuteTimedEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]
+
+
+comptime _ExecuteOnDeviceEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]

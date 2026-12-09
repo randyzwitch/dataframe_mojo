@@ -1,4 +1,5 @@
 """Streaming pipeline lowering and execution."""
+from dataframe._native import SHARED_ENGINE, linked
 from dataframe.io.dataset_scan import _DatasetBatches
 from dataframe.io.csv_reader import _open_csv_batches
 from dataframe.io.csv_types import _CsvScanOptions
@@ -122,7 +123,6 @@ from dataframe.planning.context import (
     QueryContext,
     SharedResults,
     _ReadyIndex,
-    _context_supports,
     plan_computed_slot,
     plan_shared_id,
     plan_slot_table,
@@ -142,7 +142,7 @@ from dataframe.query_execution.reduction_sink import (
 )
 from dataframe.query_execution.handoff_plan import (
     plan_handoff_input,
-    plan_handoff_plan,
+    plan_supported_handoff,
 )
 from dataframe.query_execution.sort_sink import SortSink
 from dataframe.query_execution.top_rows_sink import (
@@ -297,6 +297,17 @@ def plan_selection_batches(
 def plan_stream_execute(
     self: QueryContext, index: Int, batch_size: Int, sink: Int = 0
 ) raises -> Optional[DataFrame]:
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanStreamExecuteEntry, "dataframe_native_plan_stream_execute"
+        ]()(self, index, batch_size, sink)
+    else:
+        return _impl_plan_stream_execute(self, index, batch_size, sink)
+
+
+def _impl_plan_stream_execute(
+    self: QueryContext, index: Int, batch_size: Int, sink: Int = 0
+) raises -> Optional[DataFrame]:
     if not self._prefetched or not self._prefetched_indexes:
         # A stream reads what its input pipelines made from a memo: a
         # plan with none runs on a copy that has one.
@@ -306,6 +317,19 @@ def plan_stream_execute(
             ArcPointer(Dict[Int, _ReadyIndex]())
         )
         return plan_stream_execute(plan, index, batch_size, sink)
+    ref node = self._nodes[index]
+    if (
+        sink == 0
+        and self._handoff != HANDOFF_OFF
+        and node.kind == SELECT
+        and node.left >= 0
+        and self._nodes[node.left].kind == SORT
+        and _column_projection(node)
+    ):
+        # The executor offers the sort before taking its fused CPU path.
+        # A projection stream would schedule the sort as a whole input and
+        # materialize keys that the fused path can drop without gathering.
+        return None
     if sink == 0 and _renames_frame(self, index):
         # Columns of an in-memory table, renamed or reordered, or a struct
         # column's fields in its place: no row is
@@ -584,8 +608,10 @@ def _decide_head(
             var found = plan_handoff_input(self, cursor)
             if found[0] >= 0:
                 var schema = self._execute(found[0], True, True, batch_size)
-                var offered = plan_handoff_plan(self, cursor, found[1], schema)
-                if _context_supports(offered):
+                var filters = found[1].copy()
+                if plan_supported_handoff(
+                    self, cursor, filters, schema, allow_split_sort=True
+                ):
                     # Let SLICE execute its SORT child through ordinary handoff.
                     # Taking the sort into this stream would bypass that offer.
                     return _HeadOutcome()
@@ -1021,6 +1047,17 @@ def plan_execute_inputs(
     """Independent inputs `nodes`, computed as pipelines of one
     schedule: an input that is a stream adds its own pipelines
     (`_add_input`), any other runs as one subplan pipeline."""
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanExecuteInputsEntry, "dataframe_native_plan_execute_inputs"
+        ]()(self, nodes, streaming, batch_size)
+    else:
+        return _impl_plan_execute_inputs(self, nodes, streaming, batch_size)
+
+
+def _impl_plan_execute_inputs(
+    self: QueryContext, nodes: List[Int], streaming: Bool, batch_size: Int
+) raises -> List[DataFrame]:
     var schedule = _StreamSchedule()
     var at = List[Int](capacity=len(nodes))
     for node in nodes:
@@ -1093,6 +1130,24 @@ def plan_run_shared(
     pipeline scanning one depends on that sink, so the query's other
     pipelines run while it is made. `sink` receives the query's rows
     when it streams."""
+    comptime if SHARED_ENGINE:
+        return linked[
+            _PlanRunSharedEntry, "dataframe_native_plan_run_shared"
+        ]()(self, shared, index, streaming, batch_size, sink)
+    else:
+        return _impl_plan_run_shared(
+            self, shared, index, streaming, batch_size, sink
+        )
+
+
+def _impl_plan_run_shared(
+    self: QueryContext,
+    shared: List[QueryContext],
+    index: Int,
+    streaming: Bool,
+    batch_size: Int,
+    sink: Int = 0,
+) raises -> DataFrame:
     # The subplans the query reads, directly or through others'.
     var needed = List[Bool](length=len(shared), fill=False)
     _mark_shared_reads(self, index, needed)
@@ -2627,6 +2682,14 @@ def _probe_start(
         plan._schemas.append(Optional[CsvSchema]())
         plan._computed_slots.append(len(plan._frames) - 1)
         plan._nodes[first] = _frame_scan_node(slot=len(plan._frames) - 1)
+        # The restarted pipeline reads a materialized result at the same
+        # logical node index. Keep the execution already recorded for it.
+        if self._report:
+            var recorded = self._report.value()[].find(
+                first + self._report_node_base
+            )
+            if recorded and recorded.value().executions > 0:
+                plan._reported_materializations.append(first)
         return _probe_restart(plan^, index, batch_size, sink, head^, build)
     while cursor >= 0:
         ref node = self._nodes[cursor]
@@ -3125,6 +3188,7 @@ def _probe_start(
             late_operations^,
             input^,
             counting,
+            cursor not in self._reported_materializations,
             cursor,
             step_count,
             operation_nodes.copy(),
@@ -3287,9 +3351,12 @@ def _probe_finish(
         piped.run.selection_output.value()[].rows if piped.run.selection_output else piped_result.height()
     )
     if counting:
-        plan_record(
-            self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
-        )
+        # Finish sees the scheduler's original context. The probe may have
+        # started on a copy with an already-reported source materialized.
+        if piped.report_source:
+            plan_record(
+                self, cursor, "pipeline", 0, piped_counts[0], pipeline=index
+            )
         var into_terminal = piped_counts[0]
         for k in range(step_count):
             plan_record(
@@ -3403,6 +3470,7 @@ struct _PipedProbe(Movable):
     var late_operations: Optional[List[PlanNode]]
     var input: DataFrame
     var counting: Bool
+    var report_source: Bool
     var cursor: Int
     var step_count: Int
     var operation_nodes: List[Int]
@@ -3427,6 +3495,7 @@ struct _PipedProbe(Movable):
         var late_operations: Optional[List[PlanNode]],
         var input: DataFrame,
         counting: Bool,
+        report_source: Bool,
         cursor: Int,
         step_count: Int,
         var operation_nodes: List[Int],
@@ -3449,6 +3518,7 @@ struct _PipedProbe(Movable):
         self.late_operations = late_operations^
         self.input = input^
         self.counting = counting
+        self.report_source = report_source
         self.cursor = cursor
         self.step_count = step_count
         self.operation_nodes = operation_nodes^
@@ -3953,3 +4023,18 @@ def _published_filters(
             )
         )
     return filters^
+
+
+comptime _PlanStreamExecuteEntry = def(
+    QueryContext, Int, Int, Int
+) raises thin -> Optional[DataFrame]
+
+
+comptime _PlanExecuteInputsEntry = def(
+    QueryContext, List[Int], Bool, Int
+) raises thin -> List[DataFrame]
+
+
+comptime _PlanRunSharedEntry = def(
+    QueryContext, List[QueryContext], Int, Bool, Int, Int
+) raises thin -> DataFrame

@@ -1,4 +1,5 @@
 """Host ownership and submission for bounded GPU hash aggregation."""
+from dataframe._native import METAL_OBJECTS, linked
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, LazyFrame
 from .composition_plan import needs_general_values
@@ -295,6 +296,17 @@ def _scan_grouped[
 def execute_grouped(
     region: LazyFrame, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteGroupedEntry, "dataframe_native_execute_grouped"
+        ]()(region, zero_copy)
+    else:
+        return _impl_execute_grouped(region, zero_copy)
+
+
+def _impl_execute_grouped(
+    region: LazyFrame, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
     var matched = plan_grouped(region)
     if not matched:
         raise Error(
@@ -434,3 +446,8 @@ def _dispatch_grouped(
                         plan, frame, scope, zero_copy, timings
                     )
     raise Error("Metal grouped value arity was not dispatched")
+
+
+comptime _ExecuteGroupedEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]

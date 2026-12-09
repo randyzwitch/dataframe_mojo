@@ -35,6 +35,17 @@ process failure.
 Test functions are discovered automatically. `--contracts` selects named module
 groups; it does not require assigning every test to a coverage registry.
 
+The local runner and `pixi run build` share the engine archive under
+`build/native-engine/`. The first invocation compiles the engine components
+serially with one compiler worker at `-O3`. Later invocations link the
+matching archive when compiling each example or test executable. A change to
+the engine sources, native entry points, provider, locked dependencies or
+compiler selects a new archive. Builds of the same archive share a lock.
+Use `--compiler mojo` to compile a test area directly from source.
+The examples workflow builds the archive and exercises it with public
+contracts in the same job. The individual CI shards select their compiler
+explicitly because each runs on a fresh machine.
+
 Builds use the default (Metal) provider, as the library does. `--provider cpu`
 (`pixi run test-cpu`) adds `-I providers/cpu` ahead of `-I .` to every build, so
 no GPU code is compiled; the Linux CI areas use it. `--capabilities metal` (or

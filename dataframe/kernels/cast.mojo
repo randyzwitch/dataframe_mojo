@@ -6,6 +6,7 @@ are range-checked; float to integer truncates toward zero and rejects NaN,
 infinities, and out-of-range values. Float to decimal rounds half to even at
 the target scale (see `float_to_decimal`).
 """
+from dataframe._native import SHARED_ENGINE, linked
 from std.math import isinf, isnan, trunc
 from std.sys import size_of
 from std.bit import count_trailing_zeros
@@ -2382,6 +2383,17 @@ def cast_series(
     input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
 ) raises -> Series:
     """Convert every valid, observed row; others become null."""
+    comptime if SHARED_ENGINE:
+        return linked[_CastSeriesEntry, "dataframe_native_cast_series"]()(
+            input, target, strict, offset, mask
+        )
+    else:
+        return _impl_cast_series(input, target, strict, offset, mask)
+
+
+def _impl_cast_series(
+    input: Series, target: DataType, strict: Bool, offset: Int, mask: List[Bool]
+) raises -> Series:
     if (
         input.dtype() == DataType.NULL
         and target != DataType.NULL
@@ -2642,3 +2654,8 @@ def cast_series(
                     ) if values.is_float else _to_integer[D](values.ints[i])
             return Series(input.name(), Column[Scalar[D]](out^, valid))
     raise Error("Unsupported cast target " + target.name())
+
+
+comptime _CastSeriesEntry = def(
+    Series, DataType, Bool, Int, List[Bool]
+) raises thin -> Series

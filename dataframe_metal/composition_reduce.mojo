@@ -1,5 +1,6 @@
 """Host orchestration for composed arithmetic and column aggregates."""
 from max.gpu.host import DeviceBuffer
+from dataframe._native import METAL_OBJECTS, linked
 from std.time import perf_counter_ns
 from std.memory import bitcast
 from std.math import isfinite
@@ -1163,6 +1164,17 @@ def _mixed_dispatch[
 def execute_composition(
     region: LazyFrame, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteCompositionEntry, "dataframe_native_execute_composition"
+        ]()(region, zero_copy)
+    else:
+        return _impl_execute_composition(region, zero_copy)
+
+
+def _impl_execute_composition(
+    region: LazyFrame, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
     var matched = plan_composition(region)
     if not matched:
         raise Error(
@@ -1325,3 +1337,8 @@ def finish_composition(
                     )
                 )
     return DataFrame(columns^)
+
+
+comptime _ExecuteCompositionEntry = def(LazyFrame, Bool) raises thin -> Tuple[
+    DataFrame, HandoffTimings
+]
