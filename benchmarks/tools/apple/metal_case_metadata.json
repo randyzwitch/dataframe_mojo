@@ -6,8 +6,8 @@
       "execution_boundary": "hybrid",
       "audit_reason": "After the explicit ssales collect, DataFrame.select(mean).item executes an eager CPU aggregate before the final LazyFrame collect. Applies to both data variants, including empty outputs.",
       "source_path": "benchmarks/suites/tpcds.mojo",
-      "source_sha256": "9b7495c65df82028e0086bf4e86f0414c7571071084e4a00ca837135167605d0",
-      "metal_derived_source_sha256": "793ecec8e10fff175a2765a9a7b393ded8f3089dcdc6ba79472efd4981ede69e"
+      "source_sha256": "b859fa697323046c2439428081c421439cdaaede4f5f6c95f8b72ddf43a03761",
+      "metal_derived_source_sha256": "b80d6e9fe59b0b56b3f5c93ae3791c00b85e809206f4160686451f3bf26fd24c"
     },
     "h2o_groupby/q1": {
       "workload_kind": "canonical",
@@ -121,59 +121,59 @@
       "execution_boundary": "gpu_collects",
       "audit_reason": "Declared output group keys from the retained query source; runtime diagnostics independently verify uniqueness and exact key membership. Does not certify all eager operations or tie order.",
       "source_path": "benchmarks/suites/pdsh.mojo",
-      "source_sha256": "fa0d127ee6c823e13cb2e115f86a82c1de1c1903000ce456c3a889255b0450d9",
+      "source_sha256": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
       "alignment_keys": [
         "l_returnflag",
         "l_linestatus"
       ],
-      "metal_derived_source_sha256": "fd564cca0e69a099fdfe044139c69111665cf4468c06544d74d1d8e4461f0a3d"
+      "metal_derived_source_sha256": "d489665871599e1dd60c15763071bf43bf96db70efa0cb42e8b874364666329e"
     },
     "pdsh/q5": {
       "workload_kind": "canonical",
       "execution_boundary": "gpu_collects",
       "audit_reason": "Declared output group keys from the retained query source; runtime diagnostics independently verify uniqueness and exact key membership. Does not certify all eager operations or tie order.",
       "source_path": "benchmarks/suites/pdsh.mojo",
-      "source_sha256": "fa0d127ee6c823e13cb2e115f86a82c1de1c1903000ce456c3a889255b0450d9",
+      "source_sha256": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
       "alignment_keys": [
         "n_name"
       ],
-      "metal_derived_source_sha256": "fd564cca0e69a099fdfe044139c69111665cf4468c06544d74d1d8e4461f0a3d"
+      "metal_derived_source_sha256": "d489665871599e1dd60c15763071bf43bf96db70efa0cb42e8b874364666329e"
     },
     "pdsh/q7": {
       "workload_kind": "canonical",
       "execution_boundary": "gpu_collects",
       "audit_reason": "Declared output group keys from the retained query source; runtime diagnostics independently verify uniqueness and exact key membership. Does not certify all eager operations or tie order.",
       "source_path": "benchmarks/suites/pdsh.mojo",
-      "source_sha256": "fa0d127ee6c823e13cb2e115f86a82c1de1c1903000ce456c3a889255b0450d9",
+      "source_sha256": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
       "alignment_keys": [
         "supp_nation",
         "cust_nation",
         "l_year"
       ],
-      "metal_derived_source_sha256": "fd564cca0e69a099fdfe044139c69111665cf4468c06544d74d1d8e4461f0a3d"
+      "metal_derived_source_sha256": "d489665871599e1dd60c15763071bf43bf96db70efa0cb42e8b874364666329e"
     },
     "pdsh/q9": {
       "workload_kind": "canonical",
       "execution_boundary": "gpu_collects",
       "audit_reason": "Declared output group keys from the retained query source; runtime diagnostics independently verify uniqueness and exact key membership. Does not certify all eager operations or tie order.",
       "source_path": "benchmarks/suites/pdsh.mojo",
-      "source_sha256": "fa0d127ee6c823e13cb2e115f86a82c1de1c1903000ce456c3a889255b0450d9",
+      "source_sha256": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
       "alignment_keys": [
         "nation",
         "o_year"
       ],
-      "metal_derived_source_sha256": "fd564cca0e69a099fdfe044139c69111665cf4468c06544d74d1d8e4461f0a3d"
+      "metal_derived_source_sha256": "d489665871599e1dd60c15763071bf43bf96db70efa0cb42e8b874364666329e"
     },
     "pdsh/q15": {
       "workload_kind": "canonical",
       "execution_boundary": "gpu_collects",
       "audit_reason": "Declared output group keys from the retained query source; runtime diagnostics independently verify uniqueness and exact key membership. Does not certify all eager operations or tie order.",
       "source_path": "benchmarks/suites/pdsh.mojo",
-      "source_sha256": "fa0d127ee6c823e13cb2e115f86a82c1de1c1903000ce456c3a889255b0450d9",
+      "source_sha256": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
       "alignment_keys": [
         "s_suppkey"
       ],
-      "metal_derived_source_sha256": "fd564cca0e69a099fdfe044139c69111665cf4468c06544d74d1d8e4461f0a3d"
+      "metal_derived_source_sha256": "d489665871599e1dd60c15763071bf43bf96db70efa0cb42e8b874364666329e"
     }
   }
 }
