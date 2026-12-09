@@ -333,7 +333,7 @@ def _check_bool_storage() raises:
     for row in range(1024):
         values.append(row % 5 < 2)
         valid.append(row % 11 != 0)
-    var original = Series("b", BoolColumn(values^, valid^))
+    var original = Series("b", BoolColumn(values, valid))
     var scope = Scope()
     var ctx = scope.context()
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
@@ -357,8 +357,8 @@ def _check_bool_storage() raises:
                 right_valid.append((i + offset) % 11 != 0)
         var independent = Series._from_chunks(
             [
-                Series("b", BoolColumn(left_values^, left_valid^)),
-                Series("b", BoolColumn(right_values^, right_valid^)),
+                Series("b", BoolColumn(left_values, left_valid)),
+                Series("b", BoolColumn(right_values, right_valid)),
             ]
         )
         assert_equal(single_native_span(shared), True)

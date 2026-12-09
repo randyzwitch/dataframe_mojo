@@ -64,7 +64,7 @@ def _numeric_bits_probe(
     var tag = tags[unsafe_offset=row]
     var a = left[unsafe_offset=row]
     var b = right[unsafe_offset=row]
-    var answer = (UInt64(0), True, UInt32(0))
+    var answer: Tuple[UInt64, Bool, UInt32]
     if numeric_unary(op):
         if tag == 2:
             answer = (
@@ -121,7 +121,7 @@ def _check_numeric_bits() raises:
         for tag in range(3):
             if op == DIV and tag != 2:
                 continue
-            for i in range(512):
+            for _ in range(512):
                 state = state * 6364136223846793005 + 1442695040888963407
                 var a = state
                 state = state * 6364136223846793005 + 1442695040888963407
@@ -136,7 +136,7 @@ def _check_numeric_bits() raises:
                 elif tag == 2:
                     a = UInt64(UInt32(a))
                     b = UInt64(UInt32(b))
-                var answer = (UInt64(0), True, UInt32(0))
+                var answer: Tuple[UInt64, Bool, UInt32]
                 if numeric_unary(op):
                     if tag == 2:
                         answer = (
