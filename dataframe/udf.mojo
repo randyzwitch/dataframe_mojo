@@ -129,21 +129,55 @@ def element_loop_address[
     return Pointer(to=loop).unsafe_bitcast[Int64]()[]
 
 
+def batch_result_dtype(
+    function: Int64, name: String, input: DataType
+) raises -> DataType:
+    """The type a map_batches function returns for input of type `input`,
+    when the call gave no `return_dtype`: the type of its result on two
+    sample values of the input type (1 for numbers, so a function that
+    divides by its input still runs; empty text; false; null for other
+    types). Plans need the type before any data flows, and a function is
+    never called on zero rows, so a small sample stands in for the data."""
+    var sample: Series
+    if input.is_numeric() or input.is_decimal() or input.is_temporal():
+        sample = Series.from_iterable(name, [Int64(1), Int64(1)]).cast(input)
+    elif input == DataType.STRING:
+        sample = Series.from_iterable(name, [String(""), String("")])
+    elif input == DataType.BOOL:
+        sample = Series.from_iterable(name, [False, False])
+    else:
+        sample = Series.full_null(name, input, 2)
+    var held = function
+    var call = Pointer(to=held).unsafe_bitcast[BatchFunction]()[]
+    try:
+        return call(sample).dtype()
+    except e:
+        raise Error(
+            "map_batches without return_dtype could not find its result"
+            " type: calling the function on sample "
+            + input.name()
+            + " values raised: "
+            + String(e)
+            + ". Pass return_dtype."
+        )
+
+
 def call_batches(
-    function: Int64, flags: Int, input: Series, dtype: DataType
+    function: Int64, flags: Int, input: Series, dtype: Optional[DataType]
 ) raises -> Series:
     """Call the function at address `function` on `input` and check that
-    it kept its promises: values of `dtype`, one value with
-    BATCH_SCALAR, and one value per input value with BATCH_ELEMENTWISE."""
+    it kept its promises: values of `dtype` (when the call named one), one
+    value with BATCH_SCALAR, and one value per input value with
+    BATCH_ELEMENTWISE."""
     var held = function
     var call = Pointer(to=held).unsafe_bitcast[BatchFunction]()[]
     var output = call(input)
-    if output.dtype() != dtype:
+    if dtype and output.dtype() != dtype.value():
         raise Error(
             "map_batches: the function returned "
             + output.dtype().name()
             + " values, but return_dtype is "
-            + dtype.name()
+            + dtype.value().name()
         )
     if (flags & BATCH_SCALAR) != 0 and len(output) != 1:
         raise Error(

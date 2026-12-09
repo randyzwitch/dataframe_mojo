@@ -253,7 +253,7 @@ def _call_writer(
 
 
 def read_parquet(
-    path: String,
+    source: String,
     *,
     columns: List[String] = List[String](),
     row_groups: Optional[List[Int]] = None,
@@ -315,7 +315,7 @@ def read_parquet(
             selected = columns.copy()
         return (
             read_dataset(
-                DatasetSpec([path], options),
+                DatasetSpec([source], options),
                 True,
                 columns=selected,
                 row_groups=row_groups,
@@ -325,15 +325,15 @@ def read_parquet(
             ._with_storage_statistics()
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return read_parquet(
-            [path],
+            [source],
             columns=columns,
             row_groups=row_groups,
             use_threads=use_threads,
             glob=True,
         )
-    if path == "":
+    if source == "":
         raise Error("read_parquet requires a path")
     for i in range(len(columns)):
         if columns[i] == "":
@@ -352,7 +352,7 @@ def read_parquet(
                 raise Error("read_parquet: row group indices must be >= 0")
             groups.append(Int32(g))
     return (
-        _read_with_dfparquet(path, columns, groups, group_count, use_threads)
+        _read_with_dfparquet(source, columns, groups, group_count, use_threads)
         ._with_statistics()
         ._with_storage_statistics()
     )
@@ -955,7 +955,7 @@ def _narrow_decimals(
 
 
 def read_parquet(
-    paths: List[String],
+    source: List[String],
     *,
     columns: List[String] = List[String](),
     row_groups: Optional[List[Int]] = None,
@@ -998,7 +998,7 @@ def read_parquet(
             selected = columns.copy()
         return (
             read_dataset(
-                DatasetSpec(paths, options),
+                DatasetSpec(source, options),
                 True,
                 columns=selected,
                 row_groups=row_groups,
@@ -1008,7 +1008,7 @@ def read_parquet(
             ._with_storage_statistics()
         )
 
-    var files = resolve_paths(paths, glob)
+    var files = resolve_paths(source, glob)
     var frames = List[DataFrame](capacity=len(files))
     for path in files:
         var frame = read_parquet(

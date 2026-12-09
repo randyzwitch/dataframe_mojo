@@ -16,7 +16,11 @@ def top(
     offset: Int = 0,
     descending: Bool = True,
 ) raises -> DataFrame:
-    return frame.sort(by, descending=descending).slice(offset, k).collect()
+    return (
+        frame.sort(by, descending=descending, nulls_last=True)
+        .slice(offset, k)
+        .collect()
+    )
 
 
 def count() -> Expr:
@@ -67,7 +71,7 @@ def query(q: String, t: Dict[String, DataFrame]) raises -> DataFrame:
             hits.filter(col("AdvEngineID") != 0)
             .group_by("AdvEngineID")
             .agg([count().alias("c")])
-            .sort("c", descending=True)
+            .sort("c", descending=True, nulls_last=True)
             .collect()
         )
     if n == 8:
@@ -188,7 +192,7 @@ def query(q: String, t: Dict[String, DataFrame]) raises -> DataFrame:
         return (
             hits.filter(phrase)
             .select(["EventTime", "SearchPhrase"])
-            .sort("EventTime")
+            .sort("EventTime", nulls_last=True)
             .head(10)
             .select(["SearchPhrase"])
             .collect()
@@ -203,7 +207,7 @@ def query(q: String, t: Dict[String, DataFrame]) raises -> DataFrame:
         return (
             hits.filter(phrase)
             .select(["EventTime", "SearchPhrase"])
-            .sort(["EventTime", "SearchPhrase"])
+            .sort(["EventTime", "SearchPhrase"], nulls_last=True)
             .head(10)
             .select(["SearchPhrase"])
             .collect()

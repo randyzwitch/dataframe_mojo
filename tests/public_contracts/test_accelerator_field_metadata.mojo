@@ -69,7 +69,7 @@ def field_row_query(frame: DataFrame) raises -> LazyFrame:
         .with_columns((col("x") + 1).alias("computed"))
         .filter(col("k") >= 0)
         .select_exprs([col("copy").alias("alias"), col("computed"), col("k")])
-        .sort("alias")
+        .sort("alias", nulls_last=True)
         .slice(1, 2)
     )
 

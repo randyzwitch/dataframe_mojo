@@ -573,7 +573,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self,
         by: List[String],
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) -> Self:
@@ -615,16 +615,20 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self,
         by: String,
         descending: Bool = False,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) -> Self:
-        return self.sort([by], descending, maintain_order=maintain_order)
+        """Sort by one column; see the List overload."""
+        return self.sort(
+            [by], descending, nulls_last, maintain_order=maintain_order
+        )
 
     def sort(
         self,
         by: Expr,
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
@@ -637,7 +641,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self,
         by: List[Expr],
         descending: Bool = False,
-        nulls_last: Bool = True,
+        nulls_last: Bool = False,
         *,
         maintain_order: Bool = False,
     ) raises -> Self:
@@ -1888,7 +1892,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def sink_parquet(
         self,
-        path: String,
+        file: String,
         *,
         compression: String = "zstd",
         row_group_size: Int = 1_000_000,
@@ -1904,7 +1908,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         usual memory requirements.
         """
         self._sink_file(
-            path,
+            file,
             "parquet",
             compression=compression,
             row_group_size=row_group_size,
@@ -4034,7 +4038,7 @@ struct LazyTimeGroupBy(Copyable):
 
 
 def scan_csv(
-    path: String,
+    source: String,
     *,
     has_header: Bool = True,
     separator: String = ",",
@@ -4088,12 +4092,12 @@ def scan_csv(
             try_parse_dates,
         )
         return _scan_dataset_csv(
-            [path], Optional[CsvSchema](), dataset_options, scan
+            [source], Optional[CsvSchema](), dataset_options, scan
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return scan_csv(
-            [path],
+            [source],
             has_header=has_header,
             separator=separator,
             quote_char=quote_char,
@@ -4124,14 +4128,14 @@ def scan_csv(
     )
     # Scan slots are parallel: frames[k] and schemas[k] belong to one scan.
     return LazyFrame(
-        [_csv_scan_node(path, options)],
+        [_csv_scan_node(source, options)],
         [DataFrame([])],
         [Optional[CsvSchema]()],
     )
 
 
 def scan_csv(
-    path: String,
+    source: String,
     schema: CsvSchema,
     *,
     has_header: Bool = True,
@@ -4179,12 +4183,12 @@ def scan_csv(
             False,
         )
         return _scan_dataset_csv(
-            [path], Optional(schema.copy()), dataset_options, scan
+            [source], Optional(schema.copy()), dataset_options, scan
         )
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return scan_csv(
-            [path],
+            [source],
             schema,
             has_header=has_header,
             separator=separator,
@@ -4208,7 +4212,7 @@ def scan_csv(
     options.truncate_ragged_lines = truncate_ragged_lines
     options.encoding = encoding
     return LazyFrame(
-        [_csv_scan_node(path, options)],
+        [_csv_scan_node(source, options)],
         [DataFrame([])],
         [Optional[CsvSchema](schema.copy())],
     )
@@ -4259,7 +4263,7 @@ def scan_ipc(path: String, *, memory_map: Bool = True) raises -> LazyFrame:
 
 
 def scan_parquet(
-    path: String,
+    source: String,
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
@@ -4282,15 +4286,15 @@ def scan_parquet(
         glob=glob,
     )
     if dataset_options.active():
-        return _scan_dataset_parquet([path], dataset_options)
+        return _scan_dataset_parquet([source], dataset_options)
 
-    if glob and has_pattern(path):
+    if glob and has_pattern(source):
         return scan_parquet(
-            [path],
+            [source],
             glob=True,
         )
     return LazyFrame(
-        [_parquet_scan_node(path=path, slot=0)],
+        [_parquet_scan_node(path=source, slot=0)],
         [DataFrame([])],
         [Optional[CsvSchema]()],
     )
@@ -4442,7 +4446,7 @@ def _from_context(
 
 
 def scan_csv(
-    paths: List[String],
+    source: List[String],
     schema: CsvSchema,
     *,
     has_header: Bool = True,
@@ -4491,12 +4495,12 @@ def scan_csv(
         False,
     )
     return _scan_dataset_csv(
-        paths, Optional(schema.copy()), dataset_options, scan
+        source, Optional(schema.copy()), dataset_options, scan
     )
 
 
 def scan_csv(
-    paths: List[String],
+    source: List[String],
     *,
     has_header: Bool = True,
     separator: String = ",",
@@ -4547,12 +4551,12 @@ def scan_csv(
         try_parse_dates,
     )
     return _scan_dataset_csv(
-        paths, Optional[CsvSchema](), dataset_options, scan
+        source, Optional[CsvSchema](), dataset_options, scan
     )
 
 
 def scan_parquet(
-    paths: List[String],
+    source: List[String],
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
@@ -4576,7 +4580,7 @@ def scan_parquet(
         union_by_name=union_by_name,
         glob=glob,
     )
-    return _scan_dataset_parquet(paths, dataset_options)
+    return _scan_dataset_parquet(source, dataset_options)
 
 
 def _scan_dataset_csv(

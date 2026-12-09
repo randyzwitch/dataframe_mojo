@@ -615,18 +615,18 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Add a struct column built from existing columns (kept as they are); unnest(name) gives them back.
 - `def with_column(self, var column: Series) -> Self`
   Replace by name or append; the input dataframe is unchanged.
-- `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by an expression, evaluated once before sorting.
 - `def sort(self, by: List[Expr], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
   Sort by expression keys with a direction and null placement each.
-- `def sort(self, by: List[Expr], descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: List[Expr], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by expression keys with common direction and null placement.
 - `def sort(self, by: List[String], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
   Per-column direction and null placement; list lengths match by. Equal keys in no particular order unless `maintain_order`.
-- `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Lexicographic sort by several columns, one direction; equal keys in no particular order unless `maintain_order`.
-- `def sort(self, by: String, descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
-  Single-column sort. NaNs follow non-null numbers. Rows with equal keys come out in no particular order unless `maintain_order` keeps their input order.
+- `def sort(self, by: String, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
+  Single-column sort. Nulls come first unless `nulls_last`; NaNs follow non-null numbers. Rows with equal keys come out in no particular order unless `maintain_order` keeps their input order.
 - `def arg_sort(self, by: List[String], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> List[Int]`
   Return row indices ordered by normalized sort keys. Equal keys come in no particular order unless `maintain_order` keeps their input order.
 - `def arg_sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> List[Int]`
@@ -636,25 +636,25 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def bottom_k(self, k: Int, by: List[String], *, reverse: Bool = False) -> Self`
   The k rows that sort(by) would put first (sort(by, descending=True) with reverse=True); nulls rank last, and equal keys keep input order.
 - `def bottom_k(self, k: Int, by: String, *, reverse: Bool = False) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
   Match each left row to an ordered right key, optionally within `by`.
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, right: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join(self, right: Self, *, how: String, suffix: String = "_right") -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join(self, other: Self, *, how: String, suffix: String = "_right") -> Self`
   Cross join: every left row paired with every right row, in an unspecified order.
-- `def join(self, right: Self, *, left_on: List[Expr], right_on: List[Expr], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
-  Join on key expressions, as `left.join(right, left_on=[col("email").str().to_lowercase()], right_on=[col("email").str().to_lowercase()])`: left_on[i], computed over this frame's rows, matches right_on[i], computed over `right`'s. Each key is computed once per side and the output keeps the inputs' columns, not the computed keys. When any key is more than a plain column, both sides' columns are all kept (the keys do not coalesce, so `coalesce` applies only to keys that are all plain columns); see `join` on key names for the rest.
-- `def join(self, right: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+- `def join(self, other: Self, *, left_on: List[Expr], right_on: List[Expr], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+  Join on key expressions, as `left.join(other, left_on=[col("email").str().to_lowercase()], right_on=[col("email").str().to_lowercase()])`: left_on[i], computed over this frame's rows, matches right_on[i], computed over `other`'s. Each key is computed once per side and the output keeps the inputs' columns, not the computed keys. When any key is more than a plain column, both sides' columns are all kept (the keys do not coalesce, so `coalesce` applies only to keys that are all plain columns); see `join` on key names for the rest.
+- `def join(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
   Hash join on key columns of any dtype; null keys never match.
-- `def join(self, right: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
-- `def join(self, right: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
-- `def join_where(self, right: Self, predicates: List[Expr], suffix: String = "_right") -> Self`
+- `def join(self, other: Self, on: List[String], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+- `def join(self, other: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
+- `def join_where(self, other: Self, predicates: List[Expr], suffix: String = "_right") -> Self`
   Inner join on arbitrary predicates over both frames' columns: every pair of a left and a right row for which all predicates hold; see `LazyFrame.join_where`. Right columns whose names the left side has are named with `suffix`, in the predicates as in the output.
 - `def select_exprs(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   Evaluate against the original frame. Scalar-only output has one row.
@@ -1096,9 +1096,9 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def fill_null(self, value: Self) -> Self`
   Replace nulls with value. Numeric types of the two sides promote to the type that holds both; other types must match.
 - `def fill_null(self, value: String) -> Self`
-- `def is_in(self, values: List[Self]) -> Self`
-  True when equal to any value; null input stays null.
-- `def is_in(self, values: List[String]) -> Self`
+- `def is_in(self, other: List[Self]) -> Self`
+  True when equal to any value of `other`; null input stays null.
+- `def is_in(self, other: List[String]) -> Self`
 - `def abs(self) -> Self`
 - `def sqrt(self) -> Self`
 - `def exp(self) -> Self`
@@ -1150,8 +1150,12 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def ceil(self) -> Self`
 - `def round(self, decimals: Int = Int(0)) -> Self`
   Round half away from zero to `decimals` places.
-- `def clip(self, lower: Self, upper: Self) -> Self`
-  Bound values to [lower, upper]; nulls and NaN pass through.
+- `def clip(self, *, lower_bound: Self) -> Self`
+  Raise values below `lower_bound` to it; no upper bound.
+- `def clip(self, *, upper_bound: Self) -> Self`
+  Lower values above `upper_bound` to it; no lower bound.
+- `def clip(self, lower_bound: Self, upper_bound: Self) -> Self`
+  Bound values to [lower_bound, upper_bound]; nulls and NaN pass through.
 - `def clip_min(self, lower: Self) -> Self`
 - `def clip_max(self, upper: Self) -> Self`
 - `def shift_left(self, n: Self) -> Self`
@@ -1200,8 +1204,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def is_infinite(self) -> Self`
 - `def fill_nan(self, value: Self) -> Self`
   Replace valid NaNs in a Float64 expression with value.
-- `def is_between(self, lower: Self, upper: Self, closed: String = "both") -> Self`
-  True when lower <= x <= upper; `closed` is both, left, right, or none.
+- `def is_between(self, lower_bound: Self, upper_bound: Self, closed: String = "both") -> Self`
+  True when lower_bound <= x <= upper_bound; `closed` is both, left, right, or none.
 - `def replace(self, mapping: Dict[Int, Int]) -> Self`
   Replace each key of `mapping` with its value.
 - `def replace(self, mapping: Dict[String, String]) -> Self`
@@ -1315,7 +1319,7 @@ A flat, topologically ordered tree; composition never evaluates data.
   Call `function` on this expression and return its result.
 - `def has_nulls(self) -> Self`
   Whether any value is null, as one Bool; false for empty input.
-- `def map_batches(self, function: def(Series) raises thin -> Series, return_dtype: DataType, *, is_elementwise: Bool = False, returns_scalar: Bool = False) -> Self`
+- `def map_batches(self, function: def(Series) raises thin -> Series, return_dtype: Optional[DataType] = None, *, is_elementwise: Bool = False, returns_scalar: Bool = False) -> Self`
   Call a Mojo function on the whole column: `def(Series) raises -> Series`, such as a domain-specific parser or a call into another library.
 - `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
   Call a Mojo function on each value: `def(In) raises -> Out`.
@@ -1730,17 +1734,18 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Every subset of the keys as a grouping set, for 2^n sets. A repeated key in `keys` yields repeated sets. Finish with `agg`.
 - `def group_by_grouping_sets(self, sets: List[List[String]]) -> LazyGroupingSets`
   One grouping per listed set; an empty set produces the grand total. A set listed twice yields its rows twice. Finish with `agg`.
-- `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by an expression, evaluated once before sorting.
 - `def sort(self, by: List[Expr], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
   Sort by expression keys with a direction and null placement each.
-- `def sort(self, by: List[Expr], descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: List[Expr], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by expression keys with common direction and null placement.
 - `def sort(self, by: List[String], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
   Sort with a direction and null placement per key, as the eager DataFrame.sort takes them; equal keys in no particular order unless `maintain_order`.
-- `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = True, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by `by`. Rows with equal keys have unspecified order unless `maintain_order` preserves their input order.
-- `def sort(self, by: String, descending: Bool = False, *, maintain_order: Bool = False) -> Self`
+- `def sort(self, by: String, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
+  Sort by one column; see the List overload.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Self`
   Take every nth row from a nonnegative offset; n must be positive.
 - `def insert_column(self, index: Int, column: Series) -> Self`
@@ -1881,7 +1886,7 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def join(self, other: Self, on: String, how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
 - `def join_where(self, other: Self, predicates: List[Expr], suffix: String = "_right") -> Self`
   Inner join on arbitrary predicates over both inputs' columns, as `events.join_where(sessions, [col("ts") >= col("start"), col("ts") < col("end")])`: every pair of a left and a right row for which all predicates hold. Predicates name right columns as the output does: a right name the left side also has carries `suffix`. The output is every left column, then every right column, in an unspecified row order.
-- `def sink_parquet(self, path: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), batch_size: Int = Int(65536), optimize: Bool = True)`
+- `def sink_parquet(self, file: String, *, compression: String = "zstd", row_group_size: Int = Int(1000000), batch_size: Int = Int(65536), optimize: Bool = True)`
   Execute the query into an atomic Parquet output, rows in the query's order.
 - `def sink_csv(self, path: String, *, has_header: Bool = True, separator: String = ",", quote_style: String = "necessary", null_value: String = "", line_terminator: String = "\n", buffer_size: Int = Int(65536), batch_size: Int = Int(65536), optimize: Bool = True)`
   Execute the query into CSV in the query's row order, publishing after successful close.
@@ -2381,30 +2386,6 @@ def parquet_row_group_statistics(path: String) -> DataFrame
 Read CSV through the range-splitting scanner and typed builders.
 
 ```mojo
-def read_csv(path: String, *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
-def read_csv(path: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
-def read_csv(path: String, schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
-def read_csv(paths: List[String], *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
-def read_csv(paths: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
-def read_csv(paths: List[String], schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
-```
-
-```mojo
 def read_csv(source: CsvBuffer, *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
 ```
 
@@ -2414,6 +2395,30 @@ def read_csv(source: CsvBuffer, schema: CsvSchema, *, has_header: Bool = True, s
 
 ```mojo
 def read_csv(source: CsvBuffer, schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536)) -> DataFrame
+```
+
+```mojo
+def read_csv(source: List[String], *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+```
+
+```mojo
+def read_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+```
+
+```mojo
+def read_csv(source: List[String], schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+```
+
+```mojo
+def read_csv(source: String, *, infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+```
+
+```mojo
+def read_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+```
+
+```mojo
+def read_csv(source: String, schema: List[Tuple[String, DataType]], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), n_rows: Int = Int(-1), columns: List[String] = List(), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", buffer_size: Int = Int(65536), glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ## `read_geojson`
@@ -2477,11 +2482,11 @@ def read_ndjson(path: String, schema: Optional[DataType] = None, *, infer_schema
 Read a local Parquet file into a DataFrame.
 
 ```mojo
-def read_parquet(path: String, *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_parquet(source: List[String], *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ```mojo
-def read_parquet(paths: List[String], *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
+def read_parquet(source: String, *, columns: List[String] = List(), row_groups: Optional[List[Int]] = None, use_threads: Bool = True, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> DataFrame
 ```
 
 ## `read_shapefile`
@@ -2542,19 +2547,19 @@ An owned row reference; cells convert to AnyValue when accessed.
 Lazily read a CSV file with an inferred schema. Nothing is read until collect; projection and head() are pushed into the reader.
 
 ```mojo
-def scan_csv(path: String, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: List[String], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(path: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(paths: List[String], *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: String, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", infer_schema_length: Int = Int(100), schema_overrides: Dict[String, String] = Dict(), try_parse_dates: Bool = False, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_csv(paths: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_csv(source: String, schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ## `scan_ipc`
@@ -2578,11 +2583,11 @@ def scan_ndjson(path: String, schema: Optional[DataType] = None, *, infer_schema
 Lazily read a Parquet file. Nothing is read until collect; projection is pushed into the reader, and a filter directly above the scan decodes only the row groups whose footer statistics can hold a match.
 
 ```mojo
-def scan_parquet(path: String, *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_parquet(source: List[String], *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ```mojo
-def scan_parquet(paths: List[String], *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+def scan_parquet(source: String, *, glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Dict[String, String] = Dict(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
 ```
 
 ## `Series`
@@ -2706,17 +2711,20 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def last(self) -> AnyValue`
 - `def any(self, ignore_nulls: Bool = True) -> AnyValue`
 - `def all(self, ignore_nulls: Bool = True) -> AnyValue`
-- `def head(self, n: Int = Int(5)) -> Self`
+- `def head(self, n: Int = Int(10)) -> Self`
+  The first `n` values.
 - `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Self`
   A random sample of values; see DataFrame.sample.
-- `def tail(self, n: Int = Int(5)) -> Self`
-- `def sort(self, descending: Bool = False, nulls_last: Bool = True) -> Self`
+- `def tail(self, n: Int = Int(10)) -> Self`
+  The last `n` values.
+- `def sort(self, descending: Bool = False, nulls_last: Bool = False) -> Self`
+  The values in order; nulls first unless `nulls_last`.
 - `def unique(self, maintain_order: Bool = False) -> Self`
   Distinct values, null counted once, in first-occurrence order (which also satisfies maintain_order=False).
 - `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> DataFrame`
   One UInt8 indicator column per distinct value; see DataFrame.to_dummies.
-- `def value_counts(self, sort: Bool = True, name: String = "count") -> DataFrame`
-  Distinct values and their row counts (nulls included), most frequent first when sort=True; ties keep first-occurrence order.
+- `def value_counts(self, *, sort: Bool = False, name: String = "", normalize: Bool = False) -> DataFrame`
+  Distinct values and their row counts (nulls included), in first-occurrence order, or most frequent first when sort=True. The counts column is `name`, by default "count", or "proportion" when `normalize` gives each value's Float64 share of the rows.
 - `def alias(self, name: String) -> Self`
   The same values under another name; `rename` is the same.
 - `def to_frame(self) -> DataFrame`
@@ -2739,16 +2747,20 @@ A named column of one supported dtype, plus expression-backed methods.
   The value at `index`, or the only value when none is given.
 - `def pipe[R: Copyable & Deinitable](self, function: def(Self) raises thin -> R) -> R`
   Call `function` on this series and return its result.
-- `def is_in(self, values: List[Expr]) -> Self`
-  Whether each value is one of `values`.
-- `def is_in(self, values: List[Int]) -> Self`
-  Whether each value is one of `values`.
-- `def is_in(self, values: List[String]) -> Self`
-  Whether each value is one of `values`.
+- `def is_in(self, other: List[Expr]) -> Self`
+  Whether each value is one of `other`.
+- `def is_in(self, other: List[Int]) -> Self`
+  Whether each value is one of `other`.
+- `def is_in(self, other: List[String]) -> Self`
+  Whether each value is one of `other`.
 - `def is_between(self, lower_bound: Expr, upper_bound: Expr, closed: String = "both") -> Self`
   Whether each value lies between the bounds.
 - `def fill_nan(self, value: Expr) -> Self`
   Replace NaN with `value`.
+- `def clip(self, *, lower_bound: Expr) -> Self`
+  Raise values below `lower_bound` to it.
+- `def clip(self, *, upper_bound: Expr) -> Self`
+  Lower values above `upper_bound` to it.
 - `def clip(self, lower_bound: Expr, upper_bound: Expr) -> Self`
   Limit values to the bounds.
 - `def cum_sum(self, *, reverse: Bool = False) -> Self`
@@ -3398,15 +3410,15 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().replace_all`.
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
   See `Expr.str().slice`.
-- `def head(self, n: Int) -> Series`
+- `def head(self, n: Int = Int(5)) -> Series`
   See `Expr.str().head`.
-- `def tail(self, n: Int) -> Series`
+- `def tail(self, n: Int = Int(5)) -> Series`
   See `Expr.str().tail`.
 - `def reverse(self) -> Series`
   See `Expr.str().reverse`.
-- `def pad_start(self, width: Int, fill_char: String = " ") -> Series`
+- `def pad_start(self, length: Int, fill_char: String = " ") -> Series`
   See `Expr.str().pad_start`.
-- `def pad_end(self, width: Int, fill_char: String = " ") -> Series`
+- `def pad_end(self, length: Int, fill_char: String = " ") -> Series`
   See `Expr.str().pad_end`.
 - `def strptime(self, dtype: String, format: String = "", strict: Bool = True) -> Series`
   See `Expr.str().strptime`.
@@ -3571,13 +3583,16 @@ is searched as a substring.
   Replace every non-overlapping match, as `replace`.
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Expr`
   Code points [offset, offset + length); a negative offset counts from the end and length=-1 takes the rest. Out-of-range parts clip.
-- `def head(self, n: Int) -> Expr`
-- `def tail(self, n: Int) -> Expr`
+- `def head(self, n: Int = Int(5)) -> Expr`
+  The first `n` code points of each string.
+- `def tail(self, n: Int = Int(5)) -> Expr`
+  The last `n` code points of each string.
 - `def reverse(self) -> Expr`
   Reverse code point order.
-- `def pad_start(self, width: Int, fill_char: String = " ") -> Expr`
-  Left-pad to width code points; longer strings are unchanged.
-- `def pad_end(self, width: Int, fill_char: String = " ") -> Expr`
+- `def pad_start(self, length: Int, fill_char: String = " ") -> Expr`
+  Left-pad to `length` code points; longer strings are unchanged.
+- `def pad_end(self, length: Int, fill_char: String = " ") -> Expr`
+  Right-pad to `length` code points; longer strings are unchanged.
 - `def strptime(self, dtype: String, format: String = "", strict: Bool = True) -> Expr`
   Parse text as "date", "datetime[unit]", or "time" using a strftime-style format (ISO 8601 when empty); unparseable text raises when strict, or is null otherwise.
 - `def to_date(self, format: String = "") -> Expr`
