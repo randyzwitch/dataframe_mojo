@@ -1,4 +1,5 @@
 """Measured whole-plan CPU producers with a retained-input Metal reducer."""
+from dataframe._native import METAL_OBJECTS, linked
 from std.memory import ArcPointer
 from dataframe import DataFrame, DataType, Expr, LazyFrame
 from dataframe.expr import COL
@@ -216,6 +217,22 @@ def execute_retained(
     *,
     allow_budget_fallback: Bool = False,
 ) raises -> DataFrame:
+    comptime if METAL_OBJECTS:
+        return linked[
+            _ExecuteRetainedEntry, "dataframe_native_execute_retained"
+        ]()(plan, require_native, allow_budget_fallback)
+    else:
+        return _impl_execute_retained(
+            plan, require_native, allow_budget_fallback=allow_budget_fallback
+        )
+
+
+def _impl_execute_retained(
+    plan: LazyFrame,
+    require_native: Bool = False,
+    *,
+    allow_budget_fallback: Bool = False,
+) raises -> DataFrame:
     var ctx = plan._plan.copy()
     if not ctx._retained_reduction:
         ctx._retained_reduction = ArcPointer(RetainedReduction(String(), -1))
@@ -241,3 +258,16 @@ def execute_retained(
     except error:
         crew.release()
         raise error^
+
+
+comptime _ExecuteRetainedEntry = def(
+    LazyFrame, Bool, Bool
+) raises thin -> DataFrame
+
+
+def _native_execute_retained(
+    plan: LazyFrame, require_native: Bool, allow_budget_fallback: Bool
+) raises -> DataFrame:
+    return _impl_execute_retained(
+        plan, require_native, allow_budget_fallback=allow_budget_fallback
+    )

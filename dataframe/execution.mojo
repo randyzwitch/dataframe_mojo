@@ -4,6 +4,7 @@ Reductions are separate passes, not per-row callbacks or per-group dataframes.
 The reference reduction schedule is serial; Float64 results may be reassociated
 by future parallel implementations. Int64 sums use exact wide states and check final overflow.
 """
+from dataframe._native import SHARED_ENGINE, linked
 from dataframe.kernels.validity import _valid_lanes
 from dataframe.storage.bitmap import _bitmap_word
 from dataframe.kernels.bitmap_input import _BoolInput, _write_bitmap_byte
@@ -5441,6 +5442,52 @@ def evaluate[
     `workers`, when not 0, is how many workers evaluate a row-valued
     expression's rows (1: on this thread alone).
     """
+    comptime if SHARED_ENGINE and width == 8:
+        return linked[_EvaluateEntry, "dataframe_native_evaluate"]()(
+            bound,
+            columns,
+            height,
+            batch_size,
+            grouped,
+            groups,
+            group_count,
+            layouts,
+            group_rows,
+            reduced,
+            workers,
+        )
+    else:
+        return _impl_evaluate[width](
+            bound,
+            columns,
+            height,
+            batch_size=batch_size,
+            grouped=grouped,
+            groups=groups,
+            group_count=group_count,
+            layouts=layouts,
+            group_rows=group_rows,
+            reduced=reduced,
+            workers=workers,
+        )
+
+
+def _impl_evaluate[
+    width: Int = 8
+](
+    bound: BoundExpr,
+    columns: List[Series],
+    height: Int,
+    *,
+    batch_size: Int = 1024,
+    grouped: Bool = False,
+    groups: List[Int] = List[Int](),
+    group_count: Int = 1,
+    layouts: Int = 0,
+    group_rows: Optional[ArcPointer[GroupRows]] = None,
+    reduced: Dict[Int, Series] = Dict[Int, Series](),
+    workers: Int = 0,
+) raises -> Series:
     if batch_size <= 0:
         raise Error("batch_size must be positive")
     if grouped and len(groups) != height:
@@ -5885,3 +5932,46 @@ def _whole_masked_branch[
         _and_validity(flags, masked._bits[], masked._offset, height)
     )
     return Series("", masked^).with_dtype(then.dtype())
+
+
+comptime _EvaluateEntry = def(
+    BoundExpr,
+    List[Series],
+    Int,
+    Int,
+    Bool,
+    List[Int],
+    Int,
+    Int,
+    Optional[ArcPointer[GroupRows]],
+    Dict[Int, Series],
+    Int,
+) raises thin -> Series
+
+
+def _native_evaluate(
+    bound: BoundExpr,
+    columns: List[Series],
+    height: Int,
+    batch_size: Int,
+    grouped: Bool,
+    groups: List[Int],
+    group_count: Int,
+    layouts: Int,
+    group_rows: Optional[ArcPointer[GroupRows]],
+    reduced: Dict[Int, Series],
+    workers: Int,
+) raises -> Series:
+    return _impl_evaluate[8](
+        bound,
+        columns,
+        height,
+        batch_size=batch_size,
+        grouped=grouped,
+        groups=groups,
+        group_count=group_count,
+        layouts=layouts,
+        group_rows=group_rows,
+        reduced=reduced,
+        workers=workers,
+    )
