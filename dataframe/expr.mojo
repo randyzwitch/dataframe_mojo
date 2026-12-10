@@ -3494,7 +3494,7 @@ struct Expr(Copyable):
         *,
         labels: List[String],
         right_closed: Bool = False,
-    ) -> Self:
+    ) raises -> Self:
         """Assign each number to a bin, as an Enum of `labels`.
 
         `intervals` are strictly increasing, finite breakpoints, and
@@ -3504,8 +3504,9 @@ struct Expr(Copyable):
         bins, one unique label each, and is the Enum's category order.
         Nulls stay null; NaN goes in the last bin. Values are compared as
         Float64, so integers beyond 2**53 in magnitude may land next to
-        their bin.
+        their bin. Repeated labels raise.
         """
+        var enum = DataType.enum(labels)
         return self._bins(
             CUT,
             intervals,
@@ -3514,7 +3515,7 @@ struct Expr(Copyable):
             False,
             False,
             BINS_INDEX | BINS_ENUM,
-        )
+        ).cast(enum)
 
     def bin_intervals(
         self,

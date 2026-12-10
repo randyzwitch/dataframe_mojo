@@ -2541,7 +2541,8 @@ def _bind(
                                 + " labels (one more than intervals), got "
                                 + String(len(labels))
                             )
-                        dtype = DataType.enum(labels)
+                        # The method casts the labels to its enum.
+                        dtype = DataType.STRING
                     else:
                         dtype = DataType.UINT32
                 elif (node.integer & 2) != 0:

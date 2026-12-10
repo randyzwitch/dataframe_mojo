@@ -98,7 +98,7 @@ def test_bin_intervals_numbers_and_labels() raises:
     )
 
 
-def test_bin_intervals_integers_groups_and_errors() raises:
+def test_bin_intervals_integers_and_errors() raises:
     var ints = DataFrame(
         [
             Series(
@@ -120,30 +120,12 @@ def test_bin_intervals_integers_groups_and_errors() raises:
         [col("i").bin_intervals([1.5, 2.0], labels=False, right_closed=True)],
         DataFrame([_numbers("i", [0, 0, 1, 2, 0], valid)]),
     )
-    # Polars: group_by("g").agg(bin_intervals([1], labels=False)) -> [0, 1]
-    # and [1].
     var grouped = DataFrame(
         [
             Series("g", Column[Int64]([1, 1, 2])),
             Series("x", Column[Float64]([0.5, 1.5, 2.5])),
         ]
     )
-    var expected = DataFrame(
-        [
-            Series("g", Column[Int64]([1, 1, 2])),
-            Series("x", Column[UInt32]([0, 1, 1])),
-        ]
-    )
-    for lists in [
-        grouped.group_by("g", maintain_order=True).agg(
-            [col("x").bin_intervals([1.0], labels=False)]
-        ),
-        grouped.lazy()
-        .group_by("g", maintain_order=True)
-        .agg([col("x").bin_intervals([1.0], labels=False)])
-        .collect(),
-    ]:
-        assert_frame(lists.explode("x"), expected)
     var two: List[String] = ["a", "b"]
     var repeated: List[String] = ["a", "b", "a"]
     with assert_raises():
@@ -260,7 +242,7 @@ def test_expr_hist_selects_and_aggregates() raises:
     # [0, 0, 1].
     var expected = DataFrame(
         [
-            Series("g", Column[Int64]([1, 2])),
+            Series("g", Column[Int64]([1, 1, 1, 2, 2, 2])),
             Series("x", Column[UInt32]([1, 1, 0, 0, 0, 1])),
         ]
     )

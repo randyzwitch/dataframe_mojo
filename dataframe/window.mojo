@@ -1113,7 +1113,7 @@ def _bin_label(edges: List[Float64], bin: Int, left_closed: Bool) -> String:
 
 
 def _bin_numbers(input: Series, node: Node) raises -> Series:
-    """bin_intervals: each value's bin number, or its label as an Enum.
+    """bin_intervals: each value's bin number, or its label.
     A value lands past every breakpoint it reaches (at or above for
     left-closed bins, above for right-closed ones); NaN goes in the last
     bin."""
@@ -1146,18 +1146,20 @@ def _bin_numbers(input: Series, node: Node) raises -> Series:
             else:
                 hi = mid
         codes[row] = UInt32(lo)
-    var numbers = Series(
+    if (node.integer & BINS_ENUM) != 0:
+        # Labels as text; the method casts them to its enum.
+        var labels = (
+            split_names(node.text2) if node.text2.byte_length()
+            > 0 else List[String]()
+        )
+        var texts = List[String](capacity=n)
+        for row in range(n):
+            texts.append(labels[Int(codes[row])] if valid[row] else String())
+        return Series("", StringColumn(texts, valid))
+    return Series(
         "",
         Column[UInt32](codes^, valid) if any_null else Column[UInt32](codes^),
     )
-    if (node.integer & BINS_ENUM) == 0:
-        return numbers^
-    var labels = (
-        split_names(node.text2) if node.text2.byte_length()
-        > 0 else List[String]()
-    )
-    var dtype = DataType.enum(labels)
-    return numbers.cast(dtype.code_type()).with_dtype(dtype)
 
 
 def _bins(input: Series, groups: List[List[Int]], node: Node) raises -> Series:
