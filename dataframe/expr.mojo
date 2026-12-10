@@ -3884,12 +3884,15 @@ struct Expr(Copyable):
         """Index of the first maximum; see arg_min."""
         return self._unary(ARG_MAX)
 
-    def mode(self, *, keep: String = "all") raises -> Self:
+    def mode(self) -> Self:
         """Every most frequent value, ascending with null last (a null
         counts as a value). select() returns one row per mode; group_by()
-        .agg() returns a list per group. Not available in over().
-        keep="any" keeps one of them (here the first), a scalar per
-        selection or group."""
+        .agg() returns a list per group. Not available in over()."""
+        return self._unary(MODE)
+
+    def mode(self, *, keep: String) raises -> Self:
+        """`mode` with keep="all" (every mode, as `mode()`) or keep="any"
+        (one of them, here the first: a scalar per selection or group)."""
         if keep == "all":
             return self._unary(MODE)
         if keep == "any":
