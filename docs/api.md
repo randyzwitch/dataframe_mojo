@@ -735,8 +735,17 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Unpivot the columns a selector (or `col`) names; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column).
-- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, batch_size: Int = Int(1024)) -> Self`
-  Long to wide: one row per distinct index key, one column per distinct `on` value (first-occurrence order unless sort_columns).
+- `def pivot(self, on: List[String], *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+  Long to wide: one row per distinct index key (first-appearance order), one column per distinct `on` value (first-appearance order unless sort_columns) and `values` column.
+- `def pivot(self, on: List[String], *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: String, *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: String, *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: String, *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
 - `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
   `to_dummies` of every column.
 - `def to_dummies(self, column: String, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
@@ -1880,6 +1889,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Self`
 - `def head(self, n: Int = Int(5)) -> Self`
 - `def limit(self, n: Int = Int(5)) -> Self`
+- `def pivot(self, on: List[String], on_columns: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", separator: String = "_") -> Self`
+  `pivot` of several `on` or `values` columns, named as DataFrame.pivot names them: with several `on` columns, `on_columns` are their labels (`{"x",1}`); with several `values`, each value's columns are prefixed with its name and `separator` (one named pivot per value, side by side).
 - `def pivot(self, on: String, on_columns: List[String], *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   Long to wide, as DataFrame.pivot, with the new columns named up front so the plan's schema is known before it runs: one column per entry of `on_columns`, in that order, holding the cells whose `on` value reads as that name ("null" for a null). A name no row has gives a column of nulls; rows whose `on` value is not listed still give their index key a row. Filters above it on index columns alone move below it.
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
