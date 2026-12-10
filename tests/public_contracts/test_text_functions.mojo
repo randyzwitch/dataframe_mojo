@@ -111,7 +111,8 @@ def _expressions() -> List[Expr]:
         s.split_exact(" ", 1).struct().field("field_1").alias("exact1"),
         s.split_exact(" ", 1).struct().field("field_0").alias("exact0"),
         s.split_exact(" ", 1, inclusive=True)
-        .struct().field("field_1")
+        .struct()
+        .field("field_1")
         .alias("inclusive"),
         s.split_exact("", 2).struct().field("field_2").alias("chars"),
         s.splitn(" ", 2).struct().field("field_1").alias("rest"),
@@ -406,10 +407,30 @@ def test_split_struct_dtype_fields_and_null_rows() raises:
     assert_true(not exact.item(1, "s").is_null())
     var fields = frame.select_exprs(
         [
-            col("s").str().split_exact(" ", 1).struct().field("field_0").alias("a"),
-            col("s").str().split_exact(" ", 1).struct().field("field_1").alias("b"),
-            col("s").str().splitn(" ", 1).struct().field("field_0").alias("whole"),
-            col("s").str().split_exact(" ", 0).struct().field("field_0").alias("first"),
+            col("s")
+            .str()
+            .split_exact(" ", 1)
+            .struct()
+            .field("field_0")
+            .alias("a"),
+            col("s")
+            .str()
+            .split_exact(" ", 1)
+            .struct()
+            .field("field_1")
+            .alias("b"),
+            col("s")
+            .str()
+            .splitn(" ", 1)
+            .struct()
+            .field("field_0")
+            .alias("whole"),
+            col("s")
+            .str()
+            .split_exact(" ", 0)
+            .struct()
+            .field("field_0")
+            .alias("first"),
         ]
     )
     assert_frame(

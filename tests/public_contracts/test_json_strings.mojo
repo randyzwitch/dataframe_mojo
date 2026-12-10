@@ -577,7 +577,8 @@ def test_json_decode_group_window_streaming_and_dictionary() raises:
         col("s")
         .str()
         .json_decode(DataType.struct(["x"], [DataType.INT64]))
-        .struct().field("x")
+        .struct()
+        .field("x")
     )
     var exprs: List[Expr] = [
         value.alias("x"),

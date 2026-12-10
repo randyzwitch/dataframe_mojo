@@ -73,7 +73,9 @@ def test_struct_field_metadata_empty_batched_nullable_and_computed_roots() raise
                 var actual = source.select_exprs(
                     [
                         col("record").struct().field("value").alias("out"),
-                        (col("record").struct().field("value") + 1).alias("computed"),
+                        (col("record").struct().field("value") + 1).alias(
+                            "computed"
+                        ),
                     ],
                     batch_size=batch,
                 )
@@ -104,7 +106,8 @@ def test_struct_field_metadata_empty_batched_nullable_and_computed_roots() raise
     # The _full accumulator is used for the field feeding a window, whereas
     # the computed cumulative result itself starts with fresh metadata.
     var running = raw.select_exprs(
-        [col("record").struct().field("value").cum_sum().alias("running")], batch_size=1
+        [col("record").struct().field("value").cum_sum().alias("running")],
+        batch_size=1,
     )
     assert_false(Bool(running.column("running")._field_metadata))
     assert_equal(running.item(0, "running").int64(), Int64(7))
@@ -157,7 +160,8 @@ def test_struct_field_metadata_zero_rows_do_not_evaluate_packed_siblings() raise
             ],
             "record",
         )
-        .struct().field("value")
+        .struct()
+        .field("value")
         .alias("out")
     )
     var actual = source.clear().select_exprs([expression.copy()], batch_size=1)
@@ -170,7 +174,11 @@ def test_struct_field_metadata_zero_rows_do_not_evaluate_packed_siblings() raise
 
 def _identity_field() -> Expr:
     return (
-        col("record").struct().field("value").cast(DataType.INT64).cast(DataType.INT64)
+        col("record")
+        .struct()
+        .field("value")
+        .cast(DataType.INT64)
+        .cast(DataType.INT64)
     )
 
 
@@ -185,13 +193,15 @@ def test_struct_field_identity_cast_metadata_empty_batched_masks_and_computed() 
                 var actual = source.select_exprs(
                     [
                         col("record")
-                        .struct().field("value")
+                        .struct()
+                        .field("value")
                         .cast(DataType.INT64)
                         .alias("once"),
                         _identity_field().alias("chain"),
                         (_identity_field() + 1).alias("computed"),
                         col("record")
-                        .struct().field("value")
+                        .struct()
+                        .field("value")
                         .cast(DataType.INT32)
                         .cast(DataType.INT32)
                         .alias("changed"),
@@ -290,7 +300,8 @@ def test_struct_field_identity_cast_worker_and_zero_row_packed_siblings() raises
             ],
             "record",
         )
-        .struct().field("value")
+        .struct()
+        .field("value")
         .cast(DataType.INT64)
         .cast(DataType.INT64)
         .alias("out")

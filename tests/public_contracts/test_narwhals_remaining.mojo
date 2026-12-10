@@ -33,7 +33,9 @@ def _both(frame: DataFrame, exprs: List[Expr], expected: DataFrame) raises:
 def _times(
     name: String, nanos: List[Int64], valid: List[Bool]
 ) raises -> Series:
-    return Series(name, Column[Int64](nanos.copy(), valid.copy())).with_dtype(DataType.TIME)
+    return Series(name, Column[Int64](nanos.copy(), valid.copy())).with_dtype(
+        DataType.TIME
+    )
 
 
 def test_str_to_time_infers_iso_or_reads_format() raises:
@@ -96,9 +98,7 @@ def test_struct_namespace_reads_one_field() raises:
         [Series("s", Column[String](["x", "y", ""], [True, True, False]))]
     )
     _both(frame, [col("r").struct().field("s")], expected)
-    assert_frame(
-        DataFrame([frame.column("r").struct().field("s")]), expected
-    )
+    assert_frame(DataFrame([frame.column("r").struct().field("s")]), expected)
     var a = frame.column("r").struct().field("a")
     assert_equal(a.name(), "a")
     assert_equal(a.dtype(), DataType.INT64)
@@ -110,7 +110,8 @@ def test_struct_namespace_reads_one_field() raises:
 def test_series_is_close_pairs_rows_or_takes_a_number() raises:
     var missing = nan[DType.float64]()
     var a = Series(
-        "a", Column[Float64]([1.0, 2.0, missing, 0.0], [True, True, True, False])
+        "a",
+        Column[Float64]([1.0, 2.0, missing, 0.0], [True, True, True, False]),
     )
     var b = Series("b", Column[Float64]([1.0000000001, 2.1, missing, 1.0]))
     # Polars: a.is_close(b) -> [T, F, F, null]; nans_equal -> [T, F, T,
@@ -162,14 +163,10 @@ def test_generate_temporary_column_name_avoids_given_names() raises:
 
 def test_is_ordered_categorical_is_true_for_enums_only() raises:
     var labels = Series("s", Column[String](["b", "a", "b"]))
-    assert_true(
-        is_ordered_categorical(labels.cast(DataType.enum(["b", "a"])))
-    )
+    assert_true(is_ordered_categorical(labels.cast(DataType.enum(["b", "a"]))))
     assert_false(is_ordered_categorical(labels.cast(DataType.CATEGORICAL)))
     assert_false(is_ordered_categorical(labels))
-    assert_false(
-        is_ordered_categorical(Series("i", Column[Int64]([1, 2, 3])))
-    )
+    assert_false(is_ordered_categorical(Series("i", Column[Int64]([1, 2, 3]))))
 
 
 def test_arrow_aliases_round_trip_frames_and_series() raises:
@@ -192,6 +189,4 @@ def test_arrow_aliases_round_trip_frames_and_series() raises:
     frame.column("s").to_arrow(series_array, series_schema)
     var back = Series.from_arrow("t", series_array, series_schema)
     assert_equal(back.name(), "t")
-    assert_frame(
-        DataFrame([back^]), DataFrame([frame.column("s").rename("t")])
-    )
+    assert_frame(DataFrame([back^]), DataFrame([frame.column("s").rename("t")]))

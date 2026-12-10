@@ -895,7 +895,10 @@ def test_nested_parent_child_bitmaps_cross_window_and_batch_boundaries() raises:
                     var actual = source.select_exprs(
                         [
                             col("xs").list().first().alias("list_value"),
-                            col("record").struct().field("value").alias("struct_value"),
+                            col("record")
+                            .struct()
+                            .field("value")
+                            .alias("struct_value"),
                             col("xs").list().len().alias("length"),
                         ],
                         batch_size=batch,
