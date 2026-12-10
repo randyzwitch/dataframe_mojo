@@ -131,7 +131,7 @@ from .accelerator.gpu.typed_storage import (
 )
 
 
-def supports(region: LazyFrame) -> Bool:
+def supports(region: LazyFrame, *, allow_join_group: Bool = True) -> Bool:
     """Whether Metal runs `region`; never raises."""
     comptime if not METAL_TARGET:
         return False
@@ -142,7 +142,7 @@ def supports(region: LazyFrame) -> Bool:
             or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
-            or Bool(plan_equijoin_group(region))
+            or (allow_join_group and Bool(plan_equijoin_group(region)))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -164,8 +164,10 @@ def supports(region: LazyFrame) -> Bool:
                 residual._plan._nodes[
                     len(residual._plan._nodes) - 1
                 ].exprs = ballot.value().residual.copy()
-                return supports(residual)
-            return supports(logical.value().region)
+                return supports(residual, allow_join_group=allow_join_group)
+            return supports(
+                logical.value().region, allow_join_group=allow_join_group
+            )
         if plan_moments(region):
             return True
         var normalized = normalize_region(region)

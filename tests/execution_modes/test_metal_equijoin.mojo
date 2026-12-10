@@ -376,6 +376,13 @@ def test_metal_join_group_reduces_match_tickets_without_gathering() raises:
         )
         assert_equal(profile[1].item(2, "result_device").string(), "metal")
         assert_true(profile[1].item(2, "gpu_completed_launches").int64() > 0)
+    var streamed = query.profile(accelerator=runtime, streaming=True)
+    assert_true(streamed[0].sort(names).equals(expected.sort(names)))
+    for row in range(streamed[1].height()):
+        assert_true(
+            streamed[1].item(row, "algorithm").string()
+            != "handoff join aggregation"
+        )
     var empty = (
         left.lazy()
         .join(right.clear().lazy(), on=["id"], suffix="_build")
