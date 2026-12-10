@@ -836,7 +836,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 nulls_last=nulls_last,
                 maintain_order=maintain_order,
             )
-            .drop(names)
+            ._push(_drop_node(columns=names))
         )
 
     def gather_every(self, n: Int, offset: Int = 0) raises -> Self:
@@ -1002,7 +1002,16 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         raises, or with strict=False is ignored. The input's names are
         resolved here, as collect_schema resolves them, without reading
         rows."""
-        var schema = self._input_schema()
+        var schema: DataFrame
+        try:
+            schema = self._input_schema()
+        except e:
+            # A plan whose schema only resolves once optimized (a join on
+            # keys a later cast makes alike) reports its own errors at
+            # collect; drop then names what it was given.
+            if not strict:
+                raise e^
+            return self._push(_drop_node(columns=names))
         var present = schema.columns()
         var kept = List[String]()
         for name in names:
@@ -2178,7 +2187,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var hidden = left_keys.copy()
         if code != JOIN_SEMI and code != JOIN_ANTI:
             hidden.extend(right_keys.copy())
-        return joined.drop(hidden)
+        return joined._push(_drop_node(columns=hidden))
 
     def join(
         self,
