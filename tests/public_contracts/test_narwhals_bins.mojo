@@ -21,7 +21,7 @@ def _both(frame: DataFrame, exprs: List[Expr], expected: DataFrame) raises:
     assert_frame(frame.lazy().select_exprs(exprs).collect(), expected)
 
 
-def _values() -> DataFrame:
+def _values() raises -> DataFrame:
     var missing = nan[DType.float64]()
     var big = inf[DType.float64]()
     return DataFrame(
@@ -37,8 +37,8 @@ def _values() -> DataFrame:
     )
 
 
-def _numbers(name: String, values: List[UInt32], valid: List[Bool]) -> Series:
-    return Series(name, Column[UInt32](values, valid))
+def _numbers(name: String, values: List[UInt32], valid: List[Bool]) raises -> Series:
+    return Series(name, Column[UInt32](values.copy(), valid.copy()))
 
 
 def test_bin_intervals_numbers_and_labels() raises:
@@ -68,17 +68,18 @@ def test_bin_intervals_numbers_and_labels() raises:
     var named = Series(
         "x",
         Column[String](
-            ["lo", "mid", "mid", "hi", "hi", "", "hi", "hi", "lo"], valid
+            ["lo", "mid", "mid", "hi", "hi", "", "hi", "hi", "lo"],
+            valid.copy(),
         ),
     ).cast(enum)
     _both(
         frame,
         [col("x").bin_intervals([1.0, 2.0], labels=labels)],
-        DataFrame([named]),
+        DataFrame([named.copy()]),
     )
     var series = frame.column("x").bin_intervals([1.0, 2.0], labels=labels)
     assert_true(series.dtype() == enum)
-    assert_frame(DataFrame([series]), DataFrame([named]))
+    assert_frame(DataFrame([series^]), DataFrame([named^]))
     assert_frame(
         DataFrame([frame.column("x").bin_intervals([1.0, 2.0], labels=False)]),
         DataFrame([_numbers("x", [0, 1, 1, 2, 2, 0, 2, 2, 0], valid)]),
@@ -149,7 +150,7 @@ def test_bin_intervals_integers_groups_and_errors() raises:
         )
 
 
-def _hist_frame() -> DataFrame:
+def _hist_frame() raises -> DataFrame:
     var missing = nan[DType.float64]()
     return DataFrame(
         [
@@ -169,8 +170,8 @@ def _hist_expected(
 ) raises -> DataFrame:
     return DataFrame(
         [
-            Series("breakpoint", Column[Float64](breakpoints)),
-            Series("count", Column[UInt32](counts)),
+            Series("breakpoint", Column[Float64](breakpoints.copy())),
+            Series("count", Column[UInt32](counts.copy())),
         ]
     )
 
@@ -284,8 +285,8 @@ def _window_max(window: Series) raises -> AnyValue:
     return window.max()
 
 
-def _floats(name: String, values: List[Float64], valid: List[Bool]) -> Series:
-    return Series(name, Column[Float64](values, valid))
+def _floats(name: String, values: List[Float64], valid: List[Bool]) raises -> Series:
+    return Series(name, Column[Float64](values.copy(), valid.copy()))
 
 
 def test_rolling_map_calls_the_function_per_window() raises:
