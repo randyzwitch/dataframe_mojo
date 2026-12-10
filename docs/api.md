@@ -14,34 +14,34 @@ def all() -> Expr
 
 ## `all_horizontal`
 
-Kleene AND across the inputs in each row: false if any is false, else null if any is null, else true. Numeric inputs read nonzero as true. A selector matching no columns gives a literal true.
+Kleene AND across the inputs in each row: false if any is false, else null if any is null, else true. Numeric inputs read nonzero as true. ignore_nulls=True reads nulls as true, so the result is never null. A selector matching no columns gives a literal true.
 
 ```mojo
-def all_horizontal(*exprs: Expr) -> Expr
+def all_horizontal(*exprs: Expr, *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ```mojo
-def all_horizontal(*names: String) -> Expr
+def all_horizontal(*names: String, *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ```mojo
-def all_horizontal(exprs: List[Expr]) -> Expr
+def all_horizontal(exprs: List[Expr], *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ## `any_horizontal`
 
-Kleene OR across the inputs in each row: true if any is true, else null if any is null, else false. Numeric inputs read nonzero as true. A selector matching no columns gives a literal false.
+Kleene OR across the inputs in each row: true if any is true, else null if any is null, else false. Numeric inputs read nonzero as true. ignore_nulls=True reads nulls as false, so the result is never null. A selector matching no columns gives a literal false.
 
 ```mojo
-def any_horizontal(*exprs: Expr) -> Expr
+def any_horizontal(*exprs: Expr, *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ```mojo
-def any_horizontal(*names: String) -> Expr
+def any_horizontal(*names: String, *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ```mojo
-def any_horizontal(exprs: List[Expr]) -> Expr
+def any_horizontal(exprs: List[Expr], *, ignore_nulls: Bool = False) -> Expr
 ```
 
 ## `AnyValue`
@@ -401,11 +401,11 @@ def columns(pattern: String) -> Expr
 Combine frames: 'vertical', 'diagonal', or 'horizontal'.
 
 ```mojo
-def concat(frames: List[DataFrame], how: String = "vertical") -> DataFrame
+def concat(items: List[DataFrame], *, how: String = "vertical") -> DataFrame
 ```
 
 ```mojo
-def concat(frames: List[LazyFrame], how: String = "vertical") -> LazyFrame
+def concat(items: List[LazyFrame], *, how: String = "vertical") -> LazyFrame
 ```
 
 ## `concat_list`
@@ -551,14 +551,20 @@ Own equal-length, uniquely named columns; transformations copy storage.
   One row holding each column's null count as Int64.
 - `def row(self, index: Int) -> List[AnyValue]`
   Return one row as tagged values, in schema order.
-- `def rows(self) -> List[List[AnyValue]]`
-  Materialize every row; intended for small frames and tests.
-- `def to_dict(self) -> Dict[String, Series]`
-  Map column names to owned Series sharing their immutable buffers.
+- `def rows[named: Bool = False](self) -> List[List[AnyValue]] where not named`
+  Materialize every row; intended for small frames and tests. `rows[named=True]()` gives each row as a name-to-value dictionary (a compile-time parameter, since it changes the result's type).
+- `def rows[named: Bool](self) -> List[Dict[String, AnyValue]] where named`
+  Every row as a name-to-value dictionary, as `to_dicts`.
+- `def to_dict[as_series: Bool = True](self) -> Dict[String, Series] where as_series`
+  Map column names to owned Series sharing their immutable buffers. `to_dict[as_series=False]()` maps them to lists of values instead (a compile-time parameter, since it changes the result's type).
+- `def to_dict[as_series: Bool](self) -> Dict[String, List[AnyValue]] where not as_series`
+  Map column names to their values as lists of tagged values.
 - `def to_dicts(self) -> List[Dict[String, AnyValue]]`
   Materialize every row as a name-to-value dictionary.
-- `def iter_rows(self) -> RowIterator`
+- `def iter_rows[named: Bool = False](self) -> RowIterator where not named`
   Iterate owned row views, converting cells only when accessed.
+- `def iter_rows[named: Bool](self) -> NamedRowIterator where named`
+  Iterate rows as name-to-value dictionaries, converted up front (so a cell that cannot convert raises here).
 - `def iter_columns(self) -> ColumnIterator`
   Yield one owned Series at a time, sharing immutable buffers.
 - `def iter_slices(self, n: Int = Int(10000)) -> SliceIterator`
@@ -588,13 +594,13 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Append other's columns; heights must match, names stay unique.
 - `def clear(self, n: Int = Int(0)) -> Self`
   The same schema with n rows of nulls (zero rows by default).
-- `def drop(self, *names: String) -> Self`
+- `def drop(self, *names: String, *, strict: Bool = True) -> Self`
   `drop` with the names as separate arguments.
 - `def drop(self, columns: Expr) -> Self`
   Remove the columns a selector (or `col`) names.
-- `def drop(self, name: String) -> Self`
-- `def drop(self, names: List[String]) -> Self`
-  Remove columns; every name must exist and appear once.
+- `def drop(self, name: String, *, strict: Bool = True) -> Self`
+- `def drop(self, names: List[String], *, strict: Bool = True) -> Self`
+  Remove columns; every name must appear once, and exist unless strict=False, which ignores names this frame lacks.
 - `def rename(self, function: def(String) raises thin -> String) -> Self`
   Rename every column using a Mojo function; reject duplicate outputs.
 - `def rename(self, function: def(String) thin -> String) -> Self`
@@ -614,6 +620,9 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def upsample(self, time_column: String, *, every: String, group_by: String, maintain_order: Bool = False) -> Self`
 - `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0)) -> Self`
   Prepend an Int64 row index starting at offset.
+- `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0), *, order_by: List[String]) -> Self`
+  Prepend each row's Int64 position in `order_by` order (ascending, nulls first, ties in input order), plus offset; rows stay where they are.
+- `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0), *, order_by: String) -> Self`
 - `def select(self, *exprs: Expr, *, batch_size: Int = Int(8192)) -> Self`
   `select_exprs` with the expressions as separate arguments.
 - `def select(self, *names: String) -> Self`
@@ -655,11 +664,11 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Filter with a byte-per-value Boolean column (packed first).
 - `def filter(self, predicate: Expr, *, batch_size: Int = Int(8192), keep: List[String] = List()) -> Self`
   The rows `predicate` keeps. Given `keep`, only those columns are returned: the predicate still reads any column, but columns only it reads are never copied (a lazy filter whose later steps read fewer columns than it does).
-- `def explode(self, *columns: String) -> Self`
+- `def explode(self, *columns: String, *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
   `explode` with the column names as separate arguments.
-- `def explode(self, column: String) -> Self`
-- `def explode(self, columns: List[String]) -> Self`
-  One output row per list element; other columns repeat. An empty or null list gives one row holding null. Several columns explode together and must have the same element count in every row.
+- `def explode(self, column: String, *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
+- `def explode(self, columns: List[String], *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
+  One output row per list element; other columns repeat. An empty list gives one row holding null, or no row with empty_as_null=False; a null list gives one null row, or no row with keep_nulls=False. Several columns explode together and must have the same element count in every row; the first column decides whether a row with an empty or null list is kept.
 - `def unnest(self, column: String) -> Self`
   Replace a struct column with its fields as top-level columns, in its position. Field names must not clash with other columns.
 - `def pack_struct(self, name: String, columns: List[String]) -> Self`
@@ -695,16 +704,16 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def bottom_k(self, k: Int, by: List[String], *, reverse: Bool = False) -> Self`
   The k rows that sort(by) would put first (sort(by, descending=True) with reverse=True); nulls rank last, and equal keys keep input order.
 - `def bottom_k(self, k: Int, by: String, *, reverse: Bool = False) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
   Match each left row to an ordered right key, optionally within `by`.
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
 - `def join(self, other: Self, *, how: String, suffix: String = "_right") -> Self`
   Cross join: every left row paired with every right row, in an unspecified order.
 - `def join(self, other: Self, *, left_on: List[Expr], right_on: List[Expr], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
@@ -747,7 +756,7 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Cast named columns in place of the originals; order is kept.
 - `def cast(self, dtypes: Dict[String, String], *, strict: Bool = True) -> Self`
   Cast named columns in place of the originals; order is kept.
-- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
+- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: List[String] = List()) -> Self`
   Drop duplicate rows compared on subset (default: every column).
 - `def n_unique(self, subset: List[String] = List()) -> Int`
   Number of distinct rows on subset (default: every column).
@@ -758,6 +767,7 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def drop_nulls(self, subset: List[String] = List()) -> Self`
   Keep rows with no null in subset (default: every column).
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
+- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: String) -> Self`
   Fill nulls with forward/backward, min/max/mean, zero, or one.
 - `def fill_null(self, value: Expr, subset: Expr) -> Self`
   Fill nulls in the columns a selector (or `col`) names, as a listed subset fills. A selector matching nothing changes nothing.
@@ -781,14 +791,14 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", *, group_by: String) -> TimeGroupBy`
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", group_by: List[String] = List()) -> TimeGroupBy`
   Aggregate a duration window for each temporal input row.
-- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
+- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False, drop_null_keys: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
   `group_by` with computed keys as separate arguments.
-- `def group_by(self, *keys: String, *, maintain_order: Bool = False) -> GroupBy`
+- `def group_by(self, *keys: String, *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> GroupBy`
   `group_by` with the key columns as separate arguments.
-- `def group_by(self, key: String, *, maintain_order: Bool = False) -> GroupBy`
-- `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
-  Group by computed keys; each key is evaluated once and named by its output name. Aggregations still see the original columns.
-- `def group_by(self, keys: List[String], *, maintain_order: Bool = False) -> GroupBy`
+- `def group_by(self, key: String, *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> GroupBy`
+- `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False, drop_null_keys: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
+  Group by computed keys; each key is evaluated once and named by its output name. Aggregations still see the original columns. drop_null_keys=True drops every row where a key is null first.
+- `def group_by(self, keys: List[String], *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> GroupBy`
   Group by one or more columns of any dtype.
 - `def group_by_rollup(self, keys: List[String]) -> GroupingSets`
   Group by the rollup sets (k1, k2, ...), (k1, ..., k(n-1)), ..., (k1), and (). Finish with `agg`; see GroupingSets for the output. Runs the lazy plan.
@@ -1175,6 +1185,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def abs(self) -> Self`
 - `def sqrt(self) -> Self`
 - `def exp(self) -> Self`
+- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
+  Fill nulls by strategy: forward (`forward_fill`) or backward (`backward_fill`), with `limit` bounding how many nulls in a row are filled; or min or max, the expression's own extreme. Use `fill_null(value)` for a constant.
 - `def log(self) -> Self`
   Natural logarithm.
 - `def log(self, base: Float64) -> Self`
@@ -1562,10 +1574,18 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def std(self, ddof: Int = Int(1)) -> Self`
   Standard deviation; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def var(self, ddof: Int = Int(1)) -> Self`
+- `def first(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
+  First value in the order of several `order_by` columns.
+- `def first(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
+  First value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).first()`.
   Variance; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def median(self) -> Self`
   The median of the valid values: Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> Self`
+- `def last(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
+  Last value in the order of several `order_by` columns.
+- `def last(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
+  Last value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).last()`.
   Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
@@ -1588,6 +1608,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def count(self) -> Self`
   Number of non-null values, as Int64.
 
+- `def mode(self, *, keep: String) -> Self`
+  `mode` with keep="all" (every mode, as `mode()`) or keep="any" (one of them, here the first: a scalar per selection or group).
 ## `Field`
 
 One schema entry: a column (or struct field) name and its dtype.
@@ -1816,15 +1838,15 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   `with_columns` with the expressions as separate arguments.
 - `def with_columns(self, expr: Expr) -> Self`
 - `def with_columns(self, exprs: List[Expr]) -> Self`
-- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False) -> LazyGroupBy`
+- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> LazyGroupBy`
   `group_by` with computed keys as separate arguments.
-- `def group_by(self, *keys: String, *, maintain_order: Bool = False) -> LazyGroupBy`
+- `def group_by(self, *keys: String, *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> LazyGroupBy`
   `group_by` with the key columns as separate arguments.
-- `def group_by(self, key: String, *, maintain_order: Bool = False) -> LazyGroupBy`
-- `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False) -> LazyGroupBy`
-  Group by computed keys, as DataFrame.group_by(List[Expr]): each key is evaluated once and named by its output name, and the aggregations still read the input's columns. Keys that are columns under their own names group as names do.
-- `def group_by(self, keys: List[String], *, maintain_order: Bool = False) -> LazyGroupBy`
-  Group by one or more columns, as DataFrame.group_by: the group output order is unspecified (it may differ between runs and thread counts) unless maintain_order=True, which guarantees first-occurrence order.
+- `def group_by(self, key: String, *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> LazyGroupBy`
+- `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> LazyGroupBy`
+  Group by computed keys, as DataFrame.group_by(List[Expr]): each key is evaluated once and named by its output name, and the aggregations still read the input's columns. Keys that are columns under their own names group as names do. drop_null_keys=True filters out rows where a key is null first.
+- `def group_by(self, keys: List[String], *, maintain_order: Bool = False, drop_null_keys: Bool = False) -> LazyGroupBy`
+  Group by one or more columns, as DataFrame.group_by: the group output order is unspecified (it may differ between runs and thread counts) unless maintain_order=True, which guarantees first-occurrence order. drop_null_keys=True filters out rows with a null key first.
 - `def group_by_rollup(self, keys: List[String]) -> LazyGroupingSets`
   Expand to the rollup sets (k1, k2, ...), (k1, ..., k(n-1)), ..., (k1), and () in one plan. Finish with `agg`; see LazyGroupingSets for the output.
 - `def group_by_cube(self, keys: List[String]) -> LazyGroupingSets`
@@ -1862,12 +1884,15 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Long to wide, as DataFrame.pivot, with the new columns named up front so the plan's schema is known before it runs: one column per entry of `on_columns`, in that order, holding the cells whose `on` value reads as that name ("null" for a null). A name no row has gives a column of nulls; rows whose `on` value is not listed still give their index key a row. Filters above it on index columns alone move below it.
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   `pivot` with the new columns given as `on` values, named as DataFrame.pivot names them.
-- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
-- `def drop(self, *names: String) -> Self`
+- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: List[String] = List()) -> Self`
+  Drop duplicate rows, as DataFrame.unique. With `order_by`, keep 'first' and 'last' mean first and last in that order (nulls first, ties in input order) instead of input order. maintain_order=True still returns the surviving rows in input order.
+- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: String) -> Self`
+- `def drop(self, *names: String, *, strict: Bool = True) -> Self`
   `drop` with the names as separate arguments.
 - `def drop(self, columns: Expr) -> Self`
   Remove the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built.
-- `def drop(self, names: List[String]) -> Self`
+- `def drop(self, names: List[String], *, strict: Bool = True) -> Self`
+  Remove columns, as DataFrame.drop: a name the input lacks raises, or with strict=False is ignored. The input's names are resolved here, as collect_schema resolves them, without reading rows.
 - `def rename(self, function: def(String) raises thin -> String) -> Self`
   Rename every column using a Mojo function, resolving only schema.
 - `def rename(self, function: def(String) thin -> String) -> Self`
@@ -1926,11 +1951,14 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Every column moved n rows later (earlier when negative), the vacated rows null or `fill_value`; see DataFrame.shift.
 - `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0)) -> Self`
   Prepend an Int64 row number starting at offset; see DataFrame.with_row_index. The numbers count the rows this plan produces here, so filters and slices above it stay above it.
-- `def explode(self, *columns: String) -> Self`
+- `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0), *, order_by: List[String]) -> Self`
+  Prepend each row's Int64 position in `order_by` order (ascending, nulls first, ties in input order), plus offset, keeping the rows where they are: `int_range(len()).over(order_by=...)` before every column.
+- `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0), *, order_by: String) -> Self`
+- `def explode(self, *columns: String, *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
   `explode` with the column names as separate arguments.
-- `def explode(self, column: String) -> Self`
-- `def explode(self, columns: List[String]) -> Self`
-  One row per list element; see DataFrame.explode.
+- `def explode(self, column: String, *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
+- `def explode(self, columns: List[String], *, empty_as_null: Bool = True, keep_nulls: Bool = True) -> Self`
+  One row per list element; see DataFrame.explode. Without empty_as_null or keep_nulls, a filter on the first column drops the rows whose empty or null list gives no row, before the explode.
 - `def unnest(self, column: String) -> Self`
   Replace a struct column with its fields; see DataFrame.unnest.
 - `def unpivot(self, on: Expr, index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
@@ -1978,16 +2006,16 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", *, group_by: String) -> LazyTimeGroupBy`
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", group_by: List[String] = List()) -> LazyTimeGroupBy`
   Aggregate a duration window ending at each row's index value; see DataFrame.rolling.
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: List[String] = List(), by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
   As-of join, sorting unsorted sides at execution; see DataFrame.join_asof.
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
-- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: NoneType, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Float64, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Int, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
+- `def join_asof(self, other: Self, on: String = "", *, left_on: String = "", right_on: String = "", by: String, by_left: List[String] = List(), by_right: List[String] = List(), strategy: String = "backward", tolerance: Optional[AnyValue] = None, suffix: String = "_right", allow_exact_matches: Bool = True) -> Self`
 - `def join(self, other: Self, *, how: String, suffix: String = "_right") -> Self`
   Cross join: every row of this plan paired with every row of `other`, in an unspecified order; see DataFrame.join(right, how="cross").
 - `def join(self, other: Self, *, left_on: List[Expr], right_on: List[Expr], how: String = "inner", suffix: String = "_right", coalesce: Bool = True, validate: String = "m:m") -> Self`
@@ -2443,6 +2471,15 @@ expression's current output name, an alias included:
 `col("a").alias("b").name().suffix("_x")` is named "b_x". The
 operations compose in the order they are written.
 
+## `NamedRowIterator`
+
+Yield each row as a name-to-value dictionary (`DataFrame.iter_rows[named=True]`). The rows are converted when the iterator is made, so a cell that cannot convert raises there.
+
+- `def __init__(out self, frame: DataFrame)`
+- `def __iter__(var self) -> Self`
+- `def __next__(mut self) -> Dict[String, AnyValue]`
+- `def bounds(self) -> Tuple[Int, Optional[Int]]`
+
 - `def keep(self) -> Expr`
   Name the output after the column the expression starts from, undoing aliases and earlier name operations. A selector's outputs take their columns' names again. An expression that starts from no column keeps its name.
 - `def map(self, function: def(String) raises thin -> String) -> Expr`
@@ -2699,6 +2736,8 @@ def scan_csv(source: List[String], *, has_header: Bool = True, separator: String
 
 ```mojo
 def scan_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
+- `def to_dict(self) -> Dict[String, AnyValue]`
+  Materialize this row as a name-to-value dictionary.
 ```
 
 ```mojo
@@ -2908,6 +2947,8 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def median(self) -> AnyValue`
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> AnyValue`
 - `def std(self, ddof: Int = Int(1)) -> AnyValue`
+- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
+  Fill nulls by strategy, as DataFrame.fill_null(strategy=...): forward or backward (`limit` bounds each run of filled nulls), min, max, mean, zero or one.
 - `def var(self, ddof: Int = Int(1)) -> AnyValue`
 - `def count(self) -> Int`
 - `def n_unique(self, *, ignore_nulls: Bool = False) -> Int`
@@ -3092,8 +3133,8 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.shift`.
 - `def diff(self, n: Int = Int(1)) -> Self`
   See `Expr.diff`.
-- `def mode(self) -> Self`
-  See `Expr.mode`.
+- `def mode(self, *, keep: String = "all") -> Self`
+  See `Expr.mode`. keep="any" gives a series of one mode.
 - `def has_nulls(self) -> Bool`
   Whether any value is null.
 - `def approx_n_unique(self) -> Int`
