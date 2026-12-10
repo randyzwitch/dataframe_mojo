@@ -399,6 +399,69 @@ def checked_profile(records):
     return profile
 
 
+def _repeatable_warm_win(trials, margin):
+    if any(record["status"] != "measured" for record in trials):
+        return False
+    if len({record["capture_round"] for record in trials}) < 2:
+        return False
+    for record in trials:
+        cpu = min(
+            median(record[engine])
+            for engine in ("cpu_ns", "cpu_materialized_ns")
+            if engine in record
+        )
+        if median(record["accel_ns"]) * (1 + margin) >= cpu:
+            return False
+    return True
+
+
+def fit_warm_windows(records):
+    """Fit one contiguous, repeatably faster interval per exact layout."""
+    full = checked_profile(records)
+    layouts = defaultdict(lambda: defaultdict(list))
+    for record in records:
+        if record["status"] == "measured":
+            round_id = record.get("capture_round")
+            if type(round_id) is not int or round_id < 0:
+                raise ValueError("Warm windows require fresh captures with round IDs")
+        if record.get("key") in full["regions"] and "rows" in record:
+            layouts[record["key"]][record["rows"]].append(record)
+
+    selected = []
+    windows = {}
+    for key, sizes in sorted(layouts.items()):
+        margin = full["regions"][key]["switch_margin"]
+        intervals = []
+        current = []
+        for rows, trials in sorted(sizes.items()):
+            if _repeatable_warm_win(trials, margin):
+                current.append(rows)
+            else:
+                if len(current) >= 3:
+                    intervals.append(current)
+                current = []
+        if len(current) >= 3:
+            intervals.append(current)
+        if not intervals:
+            continue
+        # Placement profiles hold one interval per key. Prefer the interval
+        # measured at more scales, then the larger proportional row range.
+        window = max(intervals, key=lambda r: (len(r), r[-1] / r[0], -r[0]))
+        selected.extend(record for rows in window for record in sizes[rows])
+        windows[key] = {
+            "measured_rows": window,
+            "all_observed_rows": sorted(sizes),
+            "training_switch_margin": margin,
+        }
+    if not selected:
+        raise ValueError(
+            "No layout won in two fresh rounds at three consecutive scales"
+        )
+    profile = checked_profile(selected)
+    profile["warm_windows"] = windows
+    return profile
+
+
 def capture_main(argv):
     """Capture every built-in Metal shape in a fresh process, then fit its profile."""
     parser = argparse.ArgumentParser(prog="metal_calibration.py capture")
@@ -444,16 +507,22 @@ def capture_main(argv):
 def fit_main(argv):
     parser = argparse.ArgumentParser(prog="metal_calibration.py fit")
     parser.add_argument("capture", type=Path)
+    parser.add_argument(
+        "--warm-windows",
+        action="store_true",
+        help="fit contiguous row ranges with repeatable warm GPU wins",
+    )
     dest = parser.add_mutually_exclusive_group(required=True)
     dest.add_argument("--output-dir", type=Path)
     dest.add_argument("--install", action="store_true", help="use this profile for local auto placement")
     args = parser.parse_args(argv)
-    records = [
-        json.loads(line)
-        for line in args.capture.read_text().splitlines()
-        if line.strip()
-    ]
-    profile = fit(records)
+    payload = args.capture.read_bytes()
+    records = [json.loads(line) for line in payload.splitlines() if line.strip()]
+    if args.warm_windows:
+        profile = fit_warm_windows(records)
+        profile["full_capture_sha256"] = hashlib.sha256(payload).hexdigest()
+    else:
+        profile = fit(records)
     if args.install:
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         print(install(profile, cache))
