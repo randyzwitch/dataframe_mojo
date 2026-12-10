@@ -300,7 +300,7 @@ def test_metal_equijoin_duplicates_across_build_sort_runs() raises:
 
 # requires: metal
 def test_metal_join_group_reduces_match_tickets_without_gathering() raises:
-    from dataframe import col
+    from dataframe import Expr, col
     from dataframe_metal.equijoin import plan_equijoin_group
     from dataframe_metal.handoff import execute_timed
 
@@ -338,7 +338,7 @@ def test_metal_join_group_reduces_match_tickets_without_gathering() raises:
         ]
     )
     var names: List[String] = ["g", "j"]
-    var outputs = [
+    var outputs: List[Expr] = [
         col("v").sum().alias("left_sum"),
         col("v_build").sum(min_count=1).alias("right_sum"),
         col("v_build").count().alias("right_count"),
