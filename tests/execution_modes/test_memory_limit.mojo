@@ -2,6 +2,7 @@
 `out of memory` error raised in place of being killed by the system."""
 # contract-group: execution.lifecycle
 from std.os import makedirs
+from std.sys import CompilationTarget
 from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
@@ -82,6 +83,9 @@ def _write(path: String, text: String) raises:
 
 
 def test_cgroup_limit_takes_the_smallest_limit_up_the_tree() raises:
+    comptime if not CompilationTarget.is_linux():
+        assert_equal(cgroup_memory_limit(), 0)
+        return
     var base = String("build/memory-limit-cgroup-test")
     # cgroup v2: the scope has no limit of its own, its parent does.
     makedirs(base + "/v2/user.slice/app.scope", exist_ok=True)
