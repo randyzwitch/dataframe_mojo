@@ -31,6 +31,13 @@ struct RowView(Copyable, Sized):
         """Materialize this row in schema order, propagating conversion errors."""
         return self._frame[].row(self._row)
 
+    def to_dict(self) raises -> Dict[String, AnyValue]:
+        """Materialize this row as a name-to-value dictionary."""
+        var values = Dict[String, AnyValue]()
+        for column in self._frame[]._columns:
+            values[column.name()] = column.get(self._row)
+        return values^
+
 
 struct RowIterator(Iterator, Movable):
     """Yield owned row views without converting unvisited cells."""
@@ -55,6 +62,33 @@ struct RowIterator(Iterator, Movable):
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
         var remaining = self._frame[].height() - self._next
+        return (remaining, Optional(remaining))
+
+
+struct NamedRowIterator(Iterator, Movable):
+    """Yield each row as a name-to-value dictionary
+    (`DataFrame.iter_rows[named=True]`). The rows are converted when the
+    iterator is made, so a cell that cannot convert raises there."""
+
+    comptime Element = Dict[String, AnyValue]
+    var _rows: List[Dict[String, AnyValue]]
+    var _next: Int
+
+    def __init__(out self, frame: DataFrame) raises:
+        self._rows = frame.to_dicts()
+        self._next = 0
+
+    def __iter__(var self) -> Self:
+        return self^
+
+    def __next__(mut self) raises StopIteration -> Dict[String, AnyValue]:
+        if self._next == len(self._rows):
+            raise StopIteration()
+        self._next += 1
+        return self._rows[self._next - 1].copy()
+
+    def bounds(self) -> Tuple[Int, Optional[Int]]:
+        var remaining = len(self._rows) - self._next
         return (remaining, Optional(remaining))
 
 

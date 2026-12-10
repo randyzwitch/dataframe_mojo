@@ -1718,6 +1718,34 @@ struct Expr(Copyable):
         to the type that holds both; other types must match."""
         return self._binary(value, FILL_NULL)
 
+    def fill_null(
+        self, *, strategy: String, limit: Optional[Int] = None
+    ) raises -> Self:
+        """Fill nulls by strategy: forward (`forward_fill`) or backward
+        (`backward_fill`), with `limit` bounding how many nulls in a row
+        are filled; or min or max, the expression's own extreme. Use
+        `fill_null(value)` for a constant."""
+        if limit and strategy != "forward" and strategy != "backward":
+            raise Error("limit is only valid for forward/backward fill")
+        var run = -1
+        if limit:
+            run = limit.value()
+            if run < 0:
+                raise Error("fill limit must be nonnegative")
+        if strategy == "forward":
+            return self.forward_fill(run)
+        if strategy == "backward":
+            return self.backward_fill(run)
+        if strategy == "min":
+            return self.fill_null(self.min())
+        if strategy == "max":
+            return self.fill_null(self.max())
+        raise Error(
+            "Unknown fill_null strategy for an expression: "
+            + strategy
+            + " (forward, backward, min or max)"
+        )
+
     def fill_nan(self, value: Self) -> Self:
         """Replace valid NaNs in a Float64 expression with value."""
         return self._binary(value, FILL_NAN)
@@ -3737,6 +3765,23 @@ struct Expr(Copyable):
             FIRST
         )
 
+    def first(
+        self, order_by: String, *, ignore_nulls: Bool = False
+    ) raises -> Self:
+        """First value in `order_by` order (ascending, nulls first, ties
+        in input order): `sort_by(order_by).first()`."""
+        return self.sort_by(order_by).first(ignore_nulls=ignore_nulls)
+
+    def first(
+        self, order_by: List[String], *, ignore_nulls: Bool = False
+    ) raises -> Self:
+        """First value in the order of several `order_by` columns."""
+        if len(order_by) == 0:
+            return self.first(ignore_nulls=ignore_nulls)
+        if len(order_by) == 1:
+            return self.first(order_by[0], ignore_nulls=ignore_nulls)
+        return self.sort_by(order_by).first(ignore_nulls=ignore_nulls)
+
     def any_value(self, *, ignore_nulls: Bool = False) -> Self:
         """Any one value: here the first, or with ignore_nulls the first
         non-null; null for an empty selection."""
@@ -3747,6 +3792,23 @@ struct Expr(Copyable):
         return self.drop_nulls()._unary(LAST) if ignore_nulls else self._unary(
             LAST
         )
+
+    def last(
+        self, order_by: String, *, ignore_nulls: Bool = False
+    ) raises -> Self:
+        """Last value in `order_by` order (ascending, nulls first, ties in
+        input order): `sort_by(order_by).last()`."""
+        return self.sort_by(order_by).last(ignore_nulls=ignore_nulls)
+
+    def last(
+        self, order_by: List[String], *, ignore_nulls: Bool = False
+    ) raises -> Self:
+        """Last value in the order of several `order_by` columns."""
+        if len(order_by) == 0:
+            return self.last(ignore_nulls=ignore_nulls)
+        if len(order_by) == 1:
+            return self.last(order_by[0], ignore_nulls=ignore_nulls)
+        return self.sort_by(order_by).last(ignore_nulls=ignore_nulls)
 
     def n_unique(self, *, ignore_nulls: Bool = False) -> Self:
         """Distinct values, counting null once unless ignore_nulls=True.
@@ -3822,11 +3884,17 @@ struct Expr(Copyable):
         """Index of the first maximum; see arg_min."""
         return self._unary(ARG_MAX)
 
-    def mode(self) -> Self:
+    def mode(self, *, keep: String = "all") raises -> Self:
         """Every most frequent value, ascending with null last (a null
         counts as a value). select() returns one row per mode; group_by()
-        .agg() returns a list per group. Not available in over()."""
-        return self._unary(MODE)
+        .agg() returns a list per group. Not available in over().
+        keep="any" keeps one of them (here the first), a scalar per
+        selection or group."""
+        if keep == "all":
+            return self._unary(MODE)
+        if keep == "any":
+            return self._unary(MODE).list().first()
+        raise Error("mode: keep must be 'all' or 'any', got " + keep)
 
     def value_counts(
         self, sort: Bool = False, name: String = "", normalize: Bool = False
@@ -4585,38 +4653,57 @@ def mean_horizontal(*names: String, ignore_nulls: Bool = True) raises -> Expr:
     return mean_horizontal(variadic_cols(names), ignore_nulls)
 
 
-def any_horizontal(exprs: List[Expr]) raises -> Expr:
+def _nulls_read_as(exprs: List[Expr], value: Bool) -> List[Expr]:
+    """Each input read as Bool with nulls replaced by `value`: what
+    `any_horizontal`/`all_horizontal` combine with ignore_nulls=True."""
+    var filled = List[Expr](capacity=len(exprs))
+    for e in exprs:
+        filled.append(e.cast(DataType.BOOL).fill_null(lit(value)))
+    return filled^
+
+
+def any_horizontal(
+    exprs: List[Expr], *, ignore_nulls: Bool = False
+) raises -> Expr:
     """Kleene OR across the inputs in each row: true if any is true, else
     null if any is null, else false. Numeric inputs read nonzero as true.
+    ignore_nulls=True reads nulls as false, so the result is never null.
     A selector matching no columns gives a literal false."""
+    if ignore_nulls:
+        return _horizontal(_nulls_read_as(exprs, False), H_ANY)
     return _horizontal(exprs, H_ANY)
 
 
-def any_horizontal(*exprs: Expr) raises -> Expr:
+def any_horizontal(*exprs: Expr, ignore_nulls: Bool = False) raises -> Expr:
     """`any_horizontal` with the inputs as separate arguments."""
-    return any_horizontal(variadic_exprs(exprs))
+    return any_horizontal(variadic_exprs(exprs), ignore_nulls=ignore_nulls)
 
 
-def any_horizontal(*names: String) raises -> Expr:
+def any_horizontal(*names: String, ignore_nulls: Bool = False) raises -> Expr:
     """`any_horizontal` of the named columns."""
-    return any_horizontal(variadic_cols(names))
+    return any_horizontal(variadic_cols(names), ignore_nulls=ignore_nulls)
 
 
-def all_horizontal(exprs: List[Expr]) raises -> Expr:
+def all_horizontal(
+    exprs: List[Expr], *, ignore_nulls: Bool = False
+) raises -> Expr:
     """Kleene AND across the inputs in each row: false if any is false,
     else null if any is null, else true. Numeric inputs read nonzero as
-    true. A selector matching no columns gives a literal true."""
+    true. ignore_nulls=True reads nulls as true, so the result is never
+    null. A selector matching no columns gives a literal true."""
+    if ignore_nulls:
+        return _horizontal(_nulls_read_as(exprs, True), H_ALL)
     return _horizontal(exprs, H_ALL)
 
 
-def all_horizontal(*exprs: Expr) raises -> Expr:
+def all_horizontal(*exprs: Expr, ignore_nulls: Bool = False) raises -> Expr:
     """`all_horizontal` with the inputs as separate arguments."""
-    return all_horizontal(variadic_exprs(exprs))
+    return all_horizontal(variadic_exprs(exprs), ignore_nulls=ignore_nulls)
 
 
-def all_horizontal(*names: String) raises -> Expr:
+def all_horizontal(*names: String, ignore_nulls: Bool = False) raises -> Expr:
     """`all_horizontal` of the named columns."""
-    return all_horizontal(variadic_cols(names))
+    return all_horizontal(variadic_cols(names), ignore_nulls=ignore_nulls)
 
 
 def coalesce(exprs: List[Expr]) raises -> Expr:

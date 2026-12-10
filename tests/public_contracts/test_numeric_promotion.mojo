@@ -704,11 +704,11 @@ def _stacked(
     frames: List[DataFrame], how: String, lazy: Bool
 ) raises -> DataFrame:
     if not lazy:
-        return concat(frames, how)
+        return concat(frames, how=how)
     var plans = List[LazyFrame]()
     for frame in frames:
         plans.append(frame.lazy())
-    return concat(plans, how).collect()
+    return concat(plans, how=how).collect()
 
 
 def test_concat_stacks_numeric_columns_of_different_types() raises:
@@ -743,7 +743,7 @@ def test_concat_stacks_numeric_columns_of_different_types() raises:
             assert_equal(out.column("d").rechunk()._decimal_raw(2), 700)
     # Operators above the union read the promoted column from every input.
     var summed = (
-        concat([top.lazy(), bottom.lazy()], "vertical")
+        concat([top.lazy(), bottom.lazy()], how="vertical")
         .group_by(["s"])
         .agg([col("k").sum().alias("k"), col("f").max().alias("f")])
         .sort("s")
@@ -752,7 +752,7 @@ def test_concat_stacks_numeric_columns_of_different_types() raises:
     assert_equal(_short(summed.column("k").dtype()), "i64")
     assert_equal(summed.item(2, "k").int64(), 4000000000)
     var kept = (
-        concat([top.lazy(), bottom.lazy()], "vertical")
+        concat([top.lazy(), bottom.lazy()], how="vertical")
         .filter(col("k") > 1)
         .select(["k", "d"])
         .collect()

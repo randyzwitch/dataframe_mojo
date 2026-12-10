@@ -237,14 +237,14 @@ def test_vertical_and_diagonal_concat() raises:
         concat([first.copy(), first.copy(), first.copy()]),
     )
     var diagonal = concat(
-        [first.lazy(), second.lazy(), third.lazy()], "diagonal"
+        [first.lazy(), second.lazy(), third.lazy()], how="diagonal"
     )
     check(
         diagonal,
-        concat([first.copy(), second.copy(), third.copy()], "diagonal"),
+        concat([first.copy(), second.copy(), third.copy()], how="diagonal"),
     )
     var expected = concat(
-        [first.copy(), second.copy(), third.copy()], "diagonal"
+        [first.copy(), second.copy(), third.copy()], how="diagonal"
     )
     assert_equal(expected.columns(), ["k", "s", "f", "u"])
     # A filter above reaches every input, below the select that aligns
@@ -253,7 +253,7 @@ def test_vertical_and_diagonal_concat() raises:
     var narrowed = diagonal.filter(col("k") > 2).select(["k", "u"])
     check(
         narrowed,
-        concat([first.copy(), second.copy(), third.copy()], "diagonal")
+        concat([first.copy(), second.copy(), third.copy()], how="diagonal")
         .filter(col("k") > 2)
         .select(["k", "u"]),
     )
@@ -264,14 +264,14 @@ def test_vertical_and_diagonal_concat() raises:
     # eagerly.
     var other = DataFrame([Series("k", Column[String](["x"]))])
     with assert_raises(contains="concat diagonal: column k"):
-        _ = concat([first.lazy(), other.lazy()], "diagonal")
+        _ = concat([first.lazy(), other.lazy()], how="diagonal")
     with assert_raises(contains="concat diagonal: column k"):
-        _ = concat([first.copy(), other.copy()], "diagonal")
+        _ = concat([first.copy(), other.copy()], how="diagonal")
     with assert_raises():
-        _ = concat(List[LazyFrame](), "diagonal")
+        _ = concat(List[LazyFrame](), how="diagonal")
     with assert_raises():
-        _ = concat([first.lazy()], "sideways")
-    check(concat([first.lazy()], "diagonal"), first)
+        _ = concat([first.lazy()], how="sideways")
+    check(concat([first.lazy()], how="diagonal"), first)
 
 
 def test_concat_of_joins_pruned_apart() raises:
@@ -472,21 +472,21 @@ def test_horizontal_concat() raises:
             .select(["f", "u"])
             .with_columns((col("u") * 2).alias("twice")),
         ],
-        "horizontal",
+        how="horizontal",
     )
-    check(plan, concat([left.copy(), right.copy()], "horizontal"))
+    check(plan, concat([left.copy(), right.copy()], how="horizontal"))
     var third = (
         frame.select(["u"]).with_columns(col("u").alias("v")).drop(["u"])
     )
     check(
-        concat([left.lazy(), right.lazy(), third.lazy()], "horizontal"),
-        concat([left.copy(), right.copy(), third.copy()], "horizontal"),
+        concat([left.lazy(), right.lazy(), third.lazy()], how="horizontal"),
+        concat([left.copy(), right.copy(), third.copy()], how="horizontal"),
     )
     # A column selection reaches both inputs; a filter stays above.
     var selected = plan.select(["s", "twice"]).filter(col("twice") > 50)
     check(
         selected,
-        concat([left.copy(), right.copy()], "horizontal")
+        concat([left.copy(), right.copy()], how="horizontal")
         .select(["s", "twice"])
         .filter(col("twice") > 50),
     )
@@ -495,5 +495,5 @@ def test_horizontal_concat() raises:
     assert_true("WITH_COLUMNS twice\n" in text, text)
     assert_true(line_of(text, "FILTER") < line_of(text, "HCONCAT"), text)
     # Heights must match and names must not repeat.
-    check_fails(concat([left.lazy(), right.lazy().head(3)], "horizontal"))
-    check_fails(concat([left.lazy(), left.lazy()], "horizontal"))
+    check_fails(concat([left.lazy(), right.lazy().head(3)], how="horizontal"))
+    check_fails(concat([left.lazy(), left.lazy()], how="horizontal"))
