@@ -582,7 +582,8 @@ def _late_distinct_capacity(grow_groups: Bool) raises:
     assert_true(execute_distinct(query)[0].equals(expected))
     assert_equal(obs[].completed_launches.load(), Int64(8))
     # Each attempt copies control and the three result arrays together.
-    var replay_groups = 131072 if grow_groups else 512
+    # The first retry doubles the group table only when it overflowed.
+    var replay_groups = 1024 if grow_groups else 512
     assert_equal(
         obs[].download_bytes.load(), Int64(32 + 3 * (512 + replay_groups) * 4)
     )

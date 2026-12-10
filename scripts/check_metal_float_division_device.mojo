@@ -1,10 +1,16 @@
-"""Actual Metal division/remainder against exact host-generated expectations."""
+"""Actual Metal Float32 division against the exact Fraction oracle's fixtures.
+
+usage: check_metal_float_division_device FIXTURES.csv, where FIXTURES.csv is
+written by scripts/check_metal_numeric_accuracy.py. Integer floor division
+and modulo are device contracts in
+tests/execution_modes/test_metal_device_primitives.mojo.
+"""
 from std.memory import Pointer, bitcast
 from std.sys import argv
 from std.testing import assert_equal
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
-from dataframe.expr import DIV, FLOORDIV, MOD
+from dataframe.expr import DIV
 from dataframe_metal.accelerator.gpu.native_numeric import native_numeric_binary
 
 
@@ -54,41 +60,9 @@ def main() raises:
             expected.append(UInt64(Int(parts[2])))
             expected.append(1)
             expected.append(0)
-    var state = UInt64(70031)
-    for tag in range(2):
-        var smallest = Int64(Int32.min) if tag == 0 else Int64.min
-        var largest = Int64(Int32.max) if tag == 0 else Int64.max
-        for i in range(4096):
-            state = state * 6364136223846793005 + 1442695040888963407
-            var a = bitcast[DType.int64](state)
-            state = state * 6364136223846793005 + 1442695040888963407
-            var b = bitcast[DType.int64](state)
-            if tag == 0:
-                a = Int64(bitcast[DType.int32](UInt32(state >> 32)))
-                b = Int64(bitcast[DType.int32](UInt32(state)))
-            if i % 3 == 0:
-                b = Int64(1) << Int64(i % (31 if tag == 0 else 63))
-                if i % 2:
-                    b = -b
-            if i < 12:
-                a = smallest if i % 2 == 0 else largest
-                b = smallest if i < 4 else Int64(-1 if i < 8 else 0)
-            for op in [FLOORDIV, MOD]:
-                var present = b != 0
-                var fault = a == smallest and b == -1 and op == FLOORDIV
-                var value = Int64(0)
-                if present and not fault:
-                    value = a // b if op == FLOORDIV else (
-                        Int64(0) if b == -1 else a % b
-                    )
-                left.append(bitcast[DType.uint64](a))
-                right.append(bitcast[DType.uint64](b))
-                tags.append(UInt32(tag))
-                ops.append(Int32(op))
-                expected.append(bitcast[DType.uint64](value))
-                expected.append(UInt64(present))
-                expected.append(UInt64(fault))
     var n = len(left)
+    if not n:
+        raise Error("no oracle fixtures in " + String(args[1]))
     var scope = Scope()
     var ctx = scope.context()
     var a = ctx.enqueue_create_buffer[DType.uint64](n)
@@ -120,6 +94,6 @@ def main() raises:
             assert_equal(actual[row * 3], expected[row * 3], String(row))
     scope.mark_success()
     print(
-        "PASS actual Metal exact Float32 and signed Int32/Int64 division/modulo:",
+        "PASS actual Metal Float32 division against the exact oracle:",
         n,
     )
