@@ -83,8 +83,8 @@ def test_json_nested_categorical_field_get_and_repack_across_batches() raises:
         [DataType.CATEGORICAL, DataType.list(DataType.CATEGORICAL)],
     )
     var value = col("s").str().json_decode(dtype)
-    var field = value.field("c")
-    var element = value.field("items").list().get(0)
+    var field = value.struct().field("c")
+    var element = value.struct().field("items").list().get(0)
     var expected: List[String] = ["z", "é", "", "z", ""]
     var expected_element: List[String] = ["é", "z", "", "", ""]
     var present: List[Bool] = [True, True, False, True, False]

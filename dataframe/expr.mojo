@@ -1600,7 +1600,7 @@ struct Expr(Copyable):
 
         Equal values hash equal (every NaN alike, -0.0 as 0.0); a string
         hashes its bytes, and a list or struct its whole value, so
-        `struct([...]).hash()` hashes several columns together. A null
+        `as_struct([...]).hash()` hashes several columns together. A null
         hashes to a value of its own. Different seeds give unrelated
         hashes. For bucketing, sampling (`hash() % 100 < 10`) and change
         checks; hashes are stable within one release of the library only.
@@ -3721,11 +3721,9 @@ struct Expr(Copyable):
         row holding every value, in input order (nulls included)."""
         return self._unary(IMPLODE)
 
-    def field(self, name: String) -> Self:
-        """One field of a struct column, null where the struct is null."""
-        var nodes = self._nodes.copy()
-        nodes.append(_node(STRUCT_FIELD, len(nodes) - 1, text=name))
-        return Self(nodes^, name)
+    def struct(self) -> StructNamespace:
+        """Struct operations: col("record").struct().field("a")."""
+        return StructNamespace(self.copy())
 
     def str(self) -> StrNamespace:
         """String operations: col("name").str().to_uppercase()."""
@@ -5043,6 +5041,20 @@ struct CatNamespace(Copyable):
 
 
 @fieldwise_init
+struct StructNamespace(Copyable):
+    """Struct expressions."""
+
+    var _expr: Expr
+
+    def field(self, name: String) -> Expr:
+        """One field of a struct column, named after the field and null
+        where the struct is null."""
+        var nodes = self._expr._nodes.copy()
+        nodes.append(_node(STRUCT_FIELD, len(nodes) - 1, text=name))
+        return Expr(nodes^, name)
+
+
+@fieldwise_init
 struct StrNamespace(Copyable):
     """String expressions. Character operations work on Unicode code points;
     there is no grapheme clustering or locale-specific case mapping. Nulls
@@ -5229,6 +5241,11 @@ struct StrNamespace(Copyable):
                 "datetime[" + unit + ", " + time_zone + "]", format
             )
         return self.strptime("datetime[" + unit + "]", format)
+
+    def to_time(self, format: String = "") -> Expr:
+        """Parse as a time of day; with no format, ISO 8601 (`HH:MM`,
+        `HH:MM:SS` or `HH:MM:SS.fff`). Unparseable text raises."""
+        return self.strptime("time", format)
 
     def zfill(self, width: Int) -> Expr:
         """Left-pad with zeros, after a leading + or - sign."""

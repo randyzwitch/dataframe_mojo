@@ -375,8 +375,8 @@ def test_struct_fields_unnest_and_pack_preserve_schema_and_parent_validity() rai
         )
         var extracted = source.select_exprs(
             [
-                col("record").field("number").alias("number"),
-                col("record").field("text").alias("text"),
+                col("record").struct().field("number").alias("number"),
+                col("record").struct().field("text").alias("text"),
             ]
         )
         assert_equal(extracted.columns(), ["number", "text"])
@@ -843,7 +843,7 @@ def test_nested_constructors_and_expression_validation_reject_malformed_inputs()
         with assert_raises():
             _ = source.select(col("xs").list().join(","))
         with assert_raises():
-            _ = source.select(col("id").field("missing"))
+            _ = source.select(col("id").struct().field("missing"))
         with assert_raises():
             _ = source.unnest("id")
         with assert_raises():
@@ -854,7 +854,7 @@ def test_nested_constructors_and_expression_validation_reject_malformed_inputs()
             )
     for source in [records.copy(), records.clear()]:
         with assert_raises():
-            _ = source.select(col("record").field("missing"))
+            _ = source.select(col("record").struct().field("missing"))
 
 
 def test_nested_parent_child_bitmaps_cross_window_and_batch_boundaries() raises:
@@ -895,7 +895,7 @@ def test_nested_parent_child_bitmaps_cross_window_and_batch_boundaries() raises:
                     var actual = source.select_exprs(
                         [
                             col("xs").list().first().alias("list_value"),
-                            col("record").field("value").alias("struct_value"),
+                            col("record").struct().field("value").alias("struct_value"),
                             col("xs").list().len().alias("length"),
                         ],
                         batch_size=batch,

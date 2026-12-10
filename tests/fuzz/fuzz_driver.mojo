@@ -883,7 +883,7 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
     if op == "concat_list":
         return concat_list([ea(t, i, 1), ea(t, i, 2)])
     if op == "field":
-        return ea(t, i, 1).field(t.text(t.kid(i, 2)))
+        return ea(t, i, 1).struct().field(t.text(t.kid(i, 2)))
     raise Error("fuzz driver: unknown expression " + op)
 
 

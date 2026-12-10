@@ -747,8 +747,8 @@ def test_list_to_struct() raises:
         )
         var fields = result.select_exprs(
             [
-                col("s").field("x").alias("x"),
-                col("s").field("y").alias("y"),
+                col("s").struct().field("x").alias("x"),
+                col("s").struct().field("y").alias("y"),
                 col("s").is_null().alias("n"),
             ]
         )

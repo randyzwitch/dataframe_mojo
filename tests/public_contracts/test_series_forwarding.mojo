@@ -293,7 +293,7 @@ def test_list_cat_and_struct_namespaces() raises:
         [as_struct([col("i"), col("f")]).alias("p")]
     )
     var p = packed.column("p")
-    var field = p.field("i")
+    var field = p.struct().field("i")
     assert_equal(field.name(), "i")
     assert_equal(field.get(0).int64(), 3)
     assert_true(field.get(4).is_null())

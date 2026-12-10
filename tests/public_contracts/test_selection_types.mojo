@@ -143,7 +143,7 @@ def test_typed_boolean_predicates_select_rows_and_preserve_unrelated_payloads() 
                 col("v15") > lit("0.00").cast(selection_dtype(15)),
                 col("v16") > lit("0.00").cast(selection_dtype(16)),
                 col("v26").list().len() == 0,
-                col("v27").field("number").is_null(),
+                col("v27").struct().field("number").is_null(),
                 ((col("v12") == "") | (col("v13") == "a\x00")) & col("v10"),
             ]
             for predicate in range(len(predicates)):

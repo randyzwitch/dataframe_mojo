@@ -9,6 +9,7 @@ from dataframe.storage.column import Column
 from dataframe.storage.string import StringColumn
 from .series import Series
 from .schema import Schema
+from .io.arrow import ArrowArray, ArrowSchema
 from dataframe.kernels.distinct_statistics import (
     TableStatistics,
     statistics_distinct,
@@ -469,6 +470,23 @@ struct DataFrame(Copyable, Sized, Writable):
         from .constructors import from_dicts
 
         return from_dicts(data, schema)
+
+    @staticmethod
+    def from_arrow(
+        mut array: ArrowArray, mut schema: ArrowSchema, *, copy: Bool = True
+    ) raises -> Self:
+        """See the from_arrow function."""
+        from .io.arrow import import_arrow
+
+        return import_arrow(array, schema, copy=copy)
+
+    def to_arrow(self, mut array: ArrowArray, mut schema: ArrowSchema) raises:
+        """Export as an Arrow C Data Interface record batch; see
+        `export_arrow`. The consumer owns both structs afterwards and must
+        call each `release` once."""
+        from .io.arrow import export_arrow
+
+        export_arrow(self, array, schema)
 
     def get_column(self, name: String) raises -> Series:
         return self.column(name)
