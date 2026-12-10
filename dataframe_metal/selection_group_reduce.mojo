@@ -2,6 +2,7 @@
 
 from std.collections import Dict
 from std.memory import ArcPointer, bitcast
+from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.execution_observation import DeviceObservation
@@ -63,18 +64,19 @@ def grouped_selection_inputs_supported(
         if not batch.count:
             continue
         for c in columns:
-            ref series = batch.columns[c]
-            if series.is_chunked() or series._residence():
-                return False
-            if series.dtype() == DataType.INT32:
-                if not _supported_owner[DType.int32](series):
-                    return False
-            elif series.dtype() == DataType.INT64:
-                if not _supported_owner[DType.int64](series):
-                    return False
-            elif not _supported_owner[DType.float32](series):
+            if not grouped_selection_column_supported(batch.columns[c]):
                 return False
     return True
+
+
+def grouped_selection_column_supported(series: Series) -> Bool:
+    if series.is_chunked() or series._residence():
+        return False
+    if series.dtype() == DataType.INT32:
+        return _supported_owner[DType.int32](series)
+    if series.dtype() == DataType.INT64:
+        return _supported_owner[DType.int64](series)
+    return _supported_owner[DType.float32](series)
 
 
 def _input_words(
@@ -300,6 +302,8 @@ def execute_selection_group(
     batches: SelectionBatches,
     observation: Optional[ArcPointer[DeviceObservation]],
     budget: Int,
+    *,
+    zero_copy: Bool = True,
 ) raises -> DataFrame:
     if not batches.rows:
         return _finish_groups(
@@ -308,6 +312,7 @@ def execute_selection_group(
     comptime if not METAL_TARGET:
         raise Error("Metal selected grouping requires an Apple target")
     else:
+        var began = Int(perf_counter_ns())
         var scope = Scope(
             budget=budget, service=shared_service(), observation=observation
         )
@@ -320,7 +325,9 @@ def execute_selection_group(
         var sources = SelectionInputs()
         var maps = List[UInt32](capacity=input_size[0])
         var windows = _build_windows(plan, batches, sources, maps)
+        var before_context = Int(perf_counter_ns())
         var ctx = scope.context()
+        var context_ready = Int(perf_counter_ns())
         var reservations = List[_NativeReservation]()
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var views = List[NumericView]()
@@ -332,7 +339,11 @@ def execute_selection_group(
                 if sources.tags[i] == tag:
                     views.append(
                         map_selection_owner[D](
-                            sources.owners[i], scope, empty, reservations
+                            sources.owners[i],
+                            scope,
+                            empty,
+                            reservations,
+                            zero_copy=zero_copy,
                         )
                     )
         var metadata = _metadata(plan, windows, views)
@@ -344,6 +355,7 @@ def execute_selection_group(
         var descriptors = List[DeviceBuffer[DType.uint64]]()
         for _ in range(len(metadata)):
             descriptors.append(ctx.enqueue_create_buffer[DType.uint64](8))
+        var submitted = Int(perf_counter_ns())
         var capacity = 512
         while capacity < min(batches.rows, 4096):
             capacity *= 2
@@ -479,10 +491,18 @@ def execute_selection_group(
                 continue
             if Int(status[2]) != len(windows) * len(plan.fields):
                 raise Error("Metal retained grouping did not complete")
+            var finishing = Int(perf_counter_ns())
             var result = _finish_groups(
                 plan, batches, windows, host_first, states
             )
             scope.mark_success()
+            if observation:
+                observation.value()[].phases(
+                    context_ready - before_context,
+                    before_context - began + submitted - context_ready,
+                    finishing - submitted,
+                    Int(perf_counter_ns()) - finishing,
+                )
             # Keep wrapped sources and their accounting alive until after the
             # final drain and result reconstruction (also true on retry).
             _ = (sources^, views^, reservations^, input_budget^, scratch^)

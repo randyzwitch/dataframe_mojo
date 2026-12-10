@@ -270,18 +270,51 @@ def map_selection_owner[
     scope: Scope,
     empty: DeviceBuffer[DType.uint8],
     mut reservations: List[_NativeReservation],
+    *,
+    zero_copy: Bool = True,
 ) raises -> NumericView:
     ref column = series._data[Column[Scalar[D]]]
-    var page = Int(external_call["getpagesize", Int32]())
     var count = checked_mul(len(column), size_of[Scalar[D]]())
     var address = Int(column.unsafe_values())
+    var bit_length = len(column._bits[])
+    var tag = 0 if D == DType.int32 else (1 if D == DType.int64 else 2)
+    if not zero_copy:
+        reservations.append(
+            _NativeReservation(scope, checked_add(count, bit_length))
+        )
+        var ctx = scope.context()
+        var values = ctx.enqueue_create_buffer[DType.uint8](count)
+        var bits = empty.copy()
+        try:
+            ctx.enqueue_copy(
+                values,
+                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address),
+            )
+            if bit_length:
+                bits = ctx.enqueue_create_buffer[DType.uint8](bit_length)
+                ctx.enqueue_copy(
+                    bits,
+                    Pointer[UInt8, ImmutAnyOrigin](
+                        unsafe_from_address=Int(column.unsafe_validity())
+                    ),
+                )
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (values^, bits^)
+            raise error^
+        scope.record_upload(count + bit_length)
+        return NumericView(values^, bits^, 0, len(column), tag, bit_length != 0)
+    var page = Int(external_call["getpagesize", Int32]())
     if address % size_of[Scalar[D]]():
         raise Error("Metal selection source is not naturally aligned")
     var base = address - address % page
     var length = (
         checked_add(checked_add(address - base, count), page - 1) // page * page
     )
-    var bit_length = len(column._bits[])
     var bit_address = 0
     var bit_base = 0
     var bit_size = 0
@@ -307,7 +340,6 @@ def map_selection_owner[
         bits = ctx.wrap_host_memory[DType.uint8](
             Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bit_base), bit_size
         )
-    var tag = 0 if D == DType.int32 else (1 if D == DType.int64 else 2)
     return NumericView(
         mapped.create_sub_buffer[DType.uint8](address - base, count),
         bits^,

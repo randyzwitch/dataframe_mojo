@@ -21,6 +21,7 @@ from dataframe.planning.context import (
     _context_estimate,
     _context_handoff,
     _context_supports,
+    plan_computed_slot,
 )
 from dataframe.planning.explain import (
     plan_label,
@@ -35,6 +36,7 @@ from dataframe.planning.model import (
     HANDOFF_FORCED,
     HANDOFF_OFF,
     JOIN,
+    SCAN_FRAME,
     SELECT,
     SORT,
     WITH_COLUMNS,
@@ -104,6 +106,20 @@ def plan_handoff_region(
     var kind = self._nodes[index].kind
     if not _handoff_kind(kind):
         return None
+    if kind == AGG and not streaming and self._handoff == HANDOFF_FORCED:
+        var joined = _resident_join_aggregate(self, index)
+        if joined:
+            var region = joined.take()
+            var rows = region._frames[0].height()
+            return _execute_handoff(
+                self,
+                index,
+                region^,
+                rows,
+                "handoff join aggregation",
+                streaming,
+                batch_size,
+            )
     var observation = plan_observe(self, index)
     # Pipeline placement may already have kept this region on the CPU.
     # A later handoff decline must retain that measured decision.
@@ -246,6 +262,61 @@ def plan_handoff_region(
             wall_ns=Int(perf_counter_ns()) - began,
         )
         return placed^
+    return _execute_handoff(
+        self, index, region^, rows, algorithm, streaming, batch_size
+    )
+
+
+def _resident_join_aggregate(
+    self: QueryContext, index: Int
+) raises -> Optional[QueryContext]:
+    """Offer a resident join and its terminal aggregate without gathering rows."""
+    var join = self._nodes[index].left
+    if join < 0 or self._nodes[join].kind != JOIN:
+        return None
+    ref node = self._nodes[join]
+    if self._prefetched:
+        ref ready = self._prefetched.value()[]
+        if join in ready or node.left in ready or node.right in ready:
+            return None
+    var inputs = List[DataFrame](capacity=2)
+    for at in [node.left, node.right]:
+        if at < 0:
+            return None
+        ref scan = self._nodes[at]
+        if (
+            scan.kind != SCAN_FRAME
+            or scan.source_failure
+            or plan_computed_slot(self, scan.source_slot())
+        ):
+            return None
+        ref frame = self._frames[scan.source_slot()]
+        inputs.append(
+            frame.select(
+                scan.scan_projection()
+            ) if scan.scan_projection() else frame.copy()
+        )
+    var offered = plan_handoff_plan(
+        self, join, List[Int](), inputs[0], Optional(inputs[1].copy())
+    ).push(self._nodes[index].copy())
+    if not _context_supports(offered):
+        return None
+    # Read the original scan nodes once so their execution is reported.
+    _ = self._execute(node.left, False)
+    _ = self._execute(node.right, False)
+    return offered^
+
+
+def _execute_handoff(
+    self: QueryContext,
+    index: Int,
+    var region: QueryContext,
+    rows: Int,
+    algorithm: String,
+    streaming: Bool,
+    batch_size: Int,
+) raises -> DataFrame:
+    var observation = plan_observe(self, index)
     var began = Int(perf_counter_ns())
     region._device_observation = observation
     if observation:
