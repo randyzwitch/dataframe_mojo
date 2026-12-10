@@ -180,6 +180,21 @@ def _find_probe(ends: ReadRows, lo: Int, hi: Int, output: Int) -> Int:
     return low
 
 
+def emit_single_outer_build_tickets(
+    starts: ReadRows,
+    sorted_build: ReadRows,
+    probes: UInt32,
+    build_tickets: WriteRows,
+):
+    var row = global_idx.x
+    if row < Int(probes):
+        var start = starts[unsafe_offset=row]
+        build_tickets[unsafe_offset=row] = (
+            UInt32.max if start
+            == UInt32.max else sorted_build[unsafe_offset=Int(start)]
+        )
+
+
 def emit_join_pairs[
     rows_per_thread: Int
 ](

@@ -486,3 +486,61 @@ def test_metal_equijoin_device_prefix_empty_and_overflow_totals() raises:
         contains="equijoin output exceeds UInt32 ticket capacity"
     ):
         _ = execute_equijoin(overflow)
+
+
+# requires: metal
+def test_metal_outer_join_reuses_preserved_rows_with_one_result_each() raises:
+    _ = require_metal()
+    var preserved = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [1, 99, 0, 2, 1, 7], [True, True, False, True, True, True]
+                ),
+            ),
+            _cut[DType.int64](
+                "l",
+                [11, 12, 13, 14, 15, 16],
+                [True, False, True, True, True, False],
+                2,
+            ),
+        ]
+    )
+    var build = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1, 8])),
+            _cut[DType.int32]("r", [10, 20, 80], [False, True, True], 1),
+        ]
+    )
+    var matched: List[Int] = [1, -1, -1, 0, 1, -1]
+    var missing = List[Int](length=preserved.height(), fill=-1)
+    for how in ["left", "right"]:
+        for empty in [False, True]:
+            var other = build.clear() if empty else build.copy()
+            var query = preserved.lazy().join(
+                other.lazy(), on=["k"], how=how
+            ) if how == "left" else other.lazy().join(
+                preserved.lazy(), on=["k"], how=how
+            )
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            var result = execute_equijoin(query)[0].copy()
+            var expected = preserved.column("l")
+            assert_equal(result.height(), preserved.height())
+            assert_true(result.column("l").equals(expected))
+            assert_equal(result.column("l").n_chunks(), expected.n_chunks())
+            assert_true(result.column("k").equals(preserved.column("k")))
+            assert_true(
+                result.column("r").equals(
+                    other.column("r").take_or_null(
+                        missing if empty else matched
+                    )
+                )
+            )
+            assert_equal(
+                obs[].download_bytes.load(),
+                Int64(0 if empty else 12 + 4 * preserved.height()),
+            )
+            if not empty:
+                assert_true(obs[].completed_launches.load() > 0)
