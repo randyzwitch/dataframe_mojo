@@ -1,6 +1,7 @@
 """Exact tuple equality, per-probe multiplicity and stable equijoin pair emission."""
 
-from max.gpu import global_idx
+from max.gpu import block_idx, global_idx, thread_idx
+from max.gpu.primitives import block
 from std.memory import Pointer, bitcast
 from .group_tuple_hash import _key_valid, _tuple_value
 from .group_state import atomic_or
@@ -11,6 +12,9 @@ comptime ReadWords = Pointer[UInt64, UntrackedOrigin[mut=False]]
 comptime WriteWords = Pointer[UInt64, MutUntrackedOrigin]
 comptime ReadRows = Pointer[UInt32, UntrackedOrigin[mut=False]]
 comptime WriteRows = Pointer[UInt32, MutUntrackedOrigin]
+comptime JOIN_SCAN_BLOCK = 256
+comptime JOIN_CODE_OUT_OF_DOMAIN = UInt32(1)
+comptime JOIN_INVALID_RANGE = UInt32(2)
 
 
 def encode_join_field(
@@ -38,7 +42,7 @@ def encode_join_field(
         )
         if domain != UInt32.max:
             if word >= UInt64(domain):
-                atomic_or(fault, UInt32(1))
+                atomic_or(fault, JOIN_CODE_OUT_OF_DOMAIN)
             elif lookup:
                 word = lut[unsafe_offset=Int(lookup - 1) + Int(word)]
     var at = 2 * Int(field) * Int(stride) + Int(base) + local
@@ -103,6 +107,64 @@ def locate_join_ranges(
             hi = mid
     starts[unsafe_offset=row] = UInt32(start)
     counts[unsafe_offset=row] = UInt32(lo - start)
+
+
+def scan_join_counts(
+    starts: ReadRows,
+    counts: WriteRows,
+    totals: WriteWords,
+    probes: UInt32,
+    build_rows: UInt32,
+    outer: UInt32,
+    fault: WriteRows,
+):
+    var row = global_idx.x
+    var contribution = UInt64(0)
+    if row < Int(probes):
+        var count = counts[unsafe_offset=row]
+        if count > build_rows:
+            atomic_or(fault, JOIN_INVALID_RANGE)
+        else:
+            var start = starts[unsafe_offset=row]
+            if (count == 0 and start != UInt32.max) or (
+                count != 0 and start > build_rows - count
+            ):
+                atomic_or(fault, JOIN_INVALID_RANGE)
+            contribution = UInt64(max(count, outer))
+    var end = block.prefix_sum[block_size=JOIN_SCAN_BLOCK, exclusive=False](
+        contribution
+    )
+    if row < Int(probes):
+        # The host checks the wide root total before any ticket is emitted.
+        counts[unsafe_offset=row] = UInt32(end)
+    if thread_idx.x == JOIN_SCAN_BLOCK - 1:
+        totals[unsafe_offset=block_idx.x] = end
+
+
+def scan_join_tiles(ends: WriteWords, totals: WriteWords, rows: UInt32):
+    var row = global_idx.x
+    var count = UInt64(0)
+    if row < Int(rows):
+        count = ends[unsafe_offset=row]
+    var end = block.prefix_sum[block_size=JOIN_SCAN_BLOCK, exclusive=False](
+        count
+    )
+    if row < Int(rows):
+        ends[unsafe_offset=row] = end
+    if thread_idx.x == JOIN_SCAN_BLOCK - 1:
+        totals[unsafe_offset=block_idx.x] = end
+
+
+def carry_join_tiles(ends: WriteWords, tiles: ReadWords, rows: UInt32):
+    var row = global_idx.x
+    if row < Int(rows) and block_idx.x:
+        ends[unsafe_offset=row] += tiles[unsafe_offset=block_idx.x - 1]
+
+
+def carry_join_counts(ends: WriteRows, tiles: ReadWords, rows: UInt32):
+    var row = global_idx.x
+    if row < Int(rows) and block_idx.x:
+        ends[unsafe_offset=row] += UInt32(tiles[unsafe_offset=block_idx.x - 1])
 
 
 @always_inline

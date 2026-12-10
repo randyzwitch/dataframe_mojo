@@ -14,6 +14,13 @@ from .accelerator.gpu.equijoin import (
     encode_join_field,
     locate_join_ranges,
     emit_join_pairs,
+    JOIN_CODE_OUT_OF_DOMAIN,
+    JOIN_INVALID_RANGE,
+    JOIN_SCAN_BLOCK,
+    scan_join_counts,
+    scan_join_tiles,
+    carry_join_counts,
+    carry_join_tiles,
 )
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -40,32 +47,104 @@ from .selection_group_reduce import (
 comptime JOIN_PAIRS_PER_THREAD = 4
 
 
-def _emit(
+def _scan_join_output(
     ctx: MetalContext,
     scope: Scope,
     starts: DeviceBuffer[DType.uint32],
     counts: DeviceBuffer[DType.uint32],
+    fault: DeviceBuffer[DType.uint32],
+    probes: Int,
+    build_rows: Int,
+    outer: Bool,
+) raises -> Int:
+    var sizes = List[Int]()
+    var rows = probes
+    var words = 0
+    while rows > 1 or not sizes:
+        rows = (rows + JOIN_SCAN_BLOCK - 1) // JOIN_SCAN_BLOCK
+        sizes.append(rows)
+        words += rows
+    var reserved = _NativeReservation(scope, checked_mul(words, 8))
+    var levels = List[DeviceBuffer[DType.uint64]]()
+    var status = List[UInt32](length=1, fill=UInt32.max)
+    var total = List[UInt64](length=1, fill=UInt64.max)
+    try:
+        for size in sizes:
+            levels.append(ctx.enqueue_create_buffer[DType.uint64](size))
+        ctx.enqueue_function[scan_join_counts](
+            starts,
+            counts,
+            levels[0],
+            UInt32(probes),
+            UInt32(build_rows),
+            UInt32(outer),
+            fault,
+            grid_dim=sizes[0],
+            block_dim=JOIN_SCAN_BLOCK,
+        )
+        scope.record_launches(1)
+        for level in range(len(levels) - 1):
+            ctx.enqueue_function[scan_join_tiles](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                grid_dim=sizes[level + 1],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        for step in range(len(levels) - 2):
+            var level = len(levels) - 3 - step
+            ctx.enqueue_function[carry_join_tiles](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                grid_dim=sizes[level + 1],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        if len(levels) > 1:
+            ctx.enqueue_function[carry_join_counts](
+                counts,
+                levels[0],
+                UInt32(probes),
+                grid_dim=sizes[0],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        ctx.enqueue_copy(status.unsafe_ptr(), fault)
+        ctx.enqueue_copy(total.unsafe_ptr(), levels[len(levels) - 1])
+        scope.synchronize()
+        scope.record_download(12)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (levels^, reserved^, status^, total^)
+        raise error^
+    _ = (levels^, reserved^)
+    if status[0] & JOIN_CODE_OUT_OF_DOMAIN:
+        raise data_fault("dictionary code exceeds equijoin key domain")
+    if status[0] & JOIN_INVALID_RANGE:
+        raise Error("Incomplete Metal equijoin range")
+    if total[0] >= UInt64(UInt32.max):
+        raise data_fault("equijoin output exceeds UInt32 ticket capacity")
+    if outer and total[0] < UInt64(probes):
+        raise Error("Incomplete outer equijoin tickets")
+    return Int(total[0])
+
+
+def _emit(
+    ctx: MetalContext,
+    scope: Scope,
+    starts: DeviceBuffer[DType.uint32],
+    ends: DeviceBuffer[DType.uint32],
     sorted_build: DeviceBuffer[DType.uint32],
-    mut lengths: List[UInt32],
+    probes: Int,
     nbuild: Int,
+    total: Int,
     outer: Bool,
 ) raises -> Tuple[List[UInt32], List[UInt32]]:
-    # Prefix ends alone cannot distinguish an unmatched outer row from a
-    # single match. Preserve that distinction until both tickets are checked.
-    var unmatched = List[UInt8](
-        length=(len(lengths) + 7) // 8 if outer else 0, fill=0
-    )
-    var total = 0
-    for row in range(len(lengths)):
-        var count = Int(lengths[row])
-        if count > nbuild:
-            raise Error("Incomplete Metal equijoin range")
-        if outer and count == 0:
-            unmatched[row // 8] |= UInt8(1) << UInt8(row % 8)
-        total = checked_add(total, max(Int(outer), count))
-        if total >= Int(UInt32.max):
-            raise data_fault("equijoin output exceeds UInt32 ticket capacity")
-        lengths[row] = UInt32(total)
     if not total:
         return (List[UInt32](), List[UInt32]())
     var bytes = checked_mul(total, 8)
@@ -75,17 +154,15 @@ def _emit(
     var probe = List[UInt32](length=total, fill=UInt32.max)
     var build = List[UInt32](length=total, fill=UInt32.max)
     try:
-        ctx.enqueue_copy(counts, lengths.unsafe_ptr())
-        scope.record_upload(4 * len(lengths))
         ctx.enqueue_memset(a, UInt32.max)
         var workers = (
             total + JOIN_PAIRS_PER_THREAD - 1
         ) // JOIN_PAIRS_PER_THREAD
         ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
             starts,
-            counts,
+            ends,
             sorted_build,
-            UInt32(len(lengths)),
+            UInt32(probes),
             UInt32(total),
             a,
             b,
@@ -105,26 +182,24 @@ def _emit(
         _ = (a^, b^, reserved^, probe^, build^)
         raise error^
     _ = (a^, b^, reserved^)
-    var pos = 0
-    for row in range(len(lengths)):
-        var stop = Int(lengths[row])
-        var begin = pos
-        var previous = -1
-        var missing = outer and Bool(
-            unmatched[row // 8] & (UInt8(1) << UInt8(row % 8))
-        )
-        while pos < stop:
-            if probe[pos] != UInt32(row):
-                raise Error("Invalid preserved equijoin ticket")
-            var no_build = build[pos] == UInt32.max
-            if no_build != missing or (no_build and stop - begin != 1):
+    var last_row = -1
+    var last_build = -1
+    for pos in range(total):
+        var row = Int(probe[pos])
+        if row >= probes or row < last_row or (outer and row > last_row + 1):
+            raise Error("Invalid preserved equijoin ticket")
+        if row != last_row:
+            last_row = row
+            last_build = -1
+        var ticket = Int(build[pos])
+        if ticket == Int(UInt32.max):
+            if not outer or last_build != -1:
                 raise Error("Invalid null equijoin ticket")
-            if not no_build:
-                var ticket = Int(build[pos])
-                if ticket >= nbuild or ticket <= previous:
-                    raise Error("Invalid build equijoin ticket")
-                previous = ticket
-            pos += 1
+        elif ticket >= nbuild or ticket <= last_build:
+            raise Error("Invalid build equijoin ticket")
+        last_build = ticket
+    if outer and last_row != probes - 1:
+        raise Error("Incomplete outer equijoin tickets")
     return (probe^, build^)
 
 
@@ -174,8 +249,6 @@ def _pairs(
         var starts = ctx.enqueue_create_buffer[DType.uint32](p)
         var counts = ctx.enqueue_create_buffer[DType.uint32](p)
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
-        var status = List[UInt32](length=1, fill=UInt32.max)
-        var lengths = List[UInt32](length=p, fill=UInt32.max)
         timings.upload_ns += Int(perf_counter_ns()) - t
         t = Int(perf_counter_ns())
         var result: Tuple[List[UInt32], List[UInt32]]
@@ -223,13 +296,12 @@ def _pairs(
                 block_dim=256,
             )
             scope.record_launches(1)
-            ctx.enqueue_copy(status.unsafe_ptr(), fault)
-            ctx.enqueue_copy(lengths.unsafe_ptr(), counts)
-            scope.synchronize()
-            scope.record_download(4 * (p + 1))
-            if status[0]:
-                raise data_fault("dictionary code exceeds equijoin key domain")
-            result = _emit(ctx, scope, starts, counts, order, lengths, b, outer)
+            var total = _scan_join_output(
+                ctx, scope, starts, counts, fault, p, b, outer
+            )
+            result = _emit(
+                ctx, scope, starts, counts, order, p, b, total, outer
+            )
         except error:
             try:
                 scope.synchronize()
@@ -247,8 +319,6 @@ def _pairs(
                 starts^,
                 counts^,
                 fault^,
-                status^,
-                lengths^,
                 fixed^,
             )
             raise error^
@@ -264,8 +334,6 @@ def _pairs(
             starts^,
             counts^,
             fault^,
-            status^,
-            lengths^,
             fixed^,
         )
         timings.kernel_ns += Int(perf_counter_ns()) - t
