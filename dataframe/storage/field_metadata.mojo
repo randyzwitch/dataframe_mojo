@@ -83,14 +83,25 @@ def _has_extension_name(data: List[UInt8]) -> Bool:
 def _without_extensions(
     data: Optional[ArcPointer[List[UInt8]]],
 ) -> Optional[ArcPointer[List[UInt8]]]:
+    return _without_keys(
+        data, ["ARROW:extension:name", "ARROW:extension:metadata"]
+    )
+
+
+def _without_keys(
+    data: Optional[ArcPointer[List[UInt8]]], keys: List[String]
+) -> Optional[ArcPointer[List[UInt8]]]:
+    """The metadata without the entries under `keys`; None when nothing
+    is left."""
     if not data:
         return None
     var result = List[UInt8](length=4, fill=0)
     var count = 0
     for entry in _entries(data.value()[]):
-        if _key_is(entry, "ARROW:extension:name") or _key_is(
-            entry, "ARROW:extension:metadata"
-        ):
+        var dropped = False
+        for key in keys:
+            dropped = dropped or _key_is(entry, key)
+        if dropped:
             continue
         result.extend(entry.copy())
         count += 1

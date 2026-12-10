@@ -225,8 +225,11 @@ def test_ipc_ordered_dictionaries_carry_enums() raises:
     assert_equal(frame.column("size").dtype().categories(), sizes)
     assert_true(frame.column("label").dtype().is_categorical())
     assert_true(not frame.column("label").dtype().is_enum())
+    # A schema alone holds no dictionary values, so it can name the
+    # categories only when the writer listed them in the field metadata,
+    # as this library does; PyArrow does not.
     var schema = read_ipc_schema(fixture("ordered-dictionary.arrow"))
-    assert_true(schema["size"].is_enum())
+    assert_true(schema["size"].is_categorical())
     var expected: List[String] = ["high", "low", "", "medium"]
     for row in range(4):
         assert_equal(frame.item(row, "size").is_null(), row == 2)
@@ -237,6 +240,9 @@ def test_ipc_ordered_dictionaries_carry_enums() raises:
     var root = getenv("COVERAGE_TEST_TMP") + "/ipc-written-enum"
     write_ipc(frame, root + ".arrow")
     write_ipc_stream(frame, root + ".stream")
+    assert_true(
+        read_ipc_schema(root + ".arrow")["size"] == frame.column("size").dtype()
+    )
     for back in [read_ipc(root + ".arrow"), read_ipc_stream(root + ".stream")]:
         assert_true(back.column("size").dtype() == frame.column("size").dtype())
         assert_true(not back.column("label").dtype().is_enum())
