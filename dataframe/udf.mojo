@@ -253,7 +253,7 @@ def call_rolling(
             for k in range(hi - lo):
                 scaled.append(floats._get(k) * weights[first + k])
                 kept.append(floats._valid(k))
-            frame = Series(input.name(), Column[Float64](scaled^, kept^))
+            frame = Series(input.name(), Column[Float64](scaled^, kept))
         results.append(call(frame))
     return new_series(input.name(), results, target)
 
