@@ -66,6 +66,13 @@ def _key_is(entry: List[UInt8], key: String) -> Bool:
     return True
 
 
+def _has_key(data: List[UInt8], key: String) -> Bool:
+    for entry in _entries(data):
+        if _key_is(entry, key):
+            return True
+    return False
+
+
 def _has_extension_name(data: List[UInt8]) -> Bool:
     for entry in _entries(data):
         if _key_is(entry, "ARROW:extension:name"):
