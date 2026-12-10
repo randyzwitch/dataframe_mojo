@@ -30,7 +30,9 @@ def _both(frame: DataFrame, exprs: List[Expr], expected: DataFrame) raises:
     assert_frame(frame.lazy().select_exprs(exprs).collect(), expected)
 
 
-def _times(name: String, nanos: List[Int64], valid: List[Bool]) -> Series:
+def _times(
+    name: String, nanos: List[Int64], valid: List[Bool]
+) raises -> Series:
     return Series(name, Column[Int64](nanos.copy(), valid.copy())).with_dtype(DataType.TIME)
 
 
