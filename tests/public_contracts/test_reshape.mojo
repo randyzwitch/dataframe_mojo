@@ -206,7 +206,6 @@ def test_pivot_associations_missing_cells_and_aggregate_policies() raises:
                                     values="i",
                                     aggregate_function=function,
                                     sort_columns=sorted_columns,
-                                    batch_size=7,
                                 ),
                                 model,
                                 index,
