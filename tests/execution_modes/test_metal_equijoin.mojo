@@ -406,3 +406,83 @@ def test_metal_join_group_reduces_match_tickets_without_gathering() raises:
         .sort(names)
         .equals(outer.collect(engine="cpu", streaming=False).sort(names))
     )
+
+
+# requires: metal
+def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
+    _ = require_metal()
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2, 1, 3, 1])),
+            Series("r", Column[Int32]([0, 1, 2, 3, 4])),
+        ]
+    )
+    var build_keys: List[Int32] = [1, 2, 1, 3, 1]
+    # The partial last tile and the transition across the second scan level
+    # need carries. Entire empty inner tiles can share the same prefix.
+    for rows in [255, 256, 257, 65537]:
+        var key = List[Int32](capacity=rows)
+        var valid = List[Bool](capacity=rows)
+        var tickets = List[Int32](capacity=rows)
+        for row in range(rows):
+            key.append(Int32(1 + row % 5) if row % 1024 < 257 else Int32(9))
+            valid.append(row % 17 != 0)
+            tickets.append(Int32(row))
+        var left = DataFrame(
+            [
+                Series("k", Column[Int32](key.copy(), valid)),
+                Series("l", Column[Int32](tickets^)),
+            ]
+        )
+        for how in ["inner", "left"]:
+            var expected_left = List[Int32]()
+            var expected_right = List[Int32]()
+            var found_right = List[Bool]()
+            for row in range(rows):
+                var matched = False
+                if valid[row]:
+                    for build_row in range(len(build_keys)):
+                        if key[row] == build_keys[build_row]:
+                            expected_left.append(Int32(row))
+                            expected_right.append(Int32(build_row))
+                            found_right.append(True)
+                            matched = True
+                if how == "left" and not matched:
+                    expected_left.append(Int32(row))
+                    expected_right.append(0)
+                    found_right.append(False)
+            var query = left.lazy().join(right.lazy(), on=["k"], how=how)
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            var actual = execute_equijoin(query)[0].select(["l", "r"])
+            var expected = DataFrame(
+                [
+                    Series("l", Column[Int32](expected_left^)),
+                    Series("r", Column[Int32](expected_right^, found_right)),
+                ]
+            )
+            assert_true(actual.equals(expected))
+            assert_equal(
+                obs[].download_bytes.load(), Int64(12 + 8 * actual.height())
+            )
+
+
+# requires: metal
+def test_metal_equijoin_device_prefix_empty_and_overflow_totals() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [Series("k", Column[Int32](List[Int32](length=65536, fill=7)))]
+    )
+    var right = DataFrame([Series("k", Column[Int32]([1]))])
+    var empty = left.lazy().join(right.lazy(), on=["k"], how="inner")
+    var obs = ArcPointer(DeviceObservation())
+    empty._plan._device_observation = obs
+    assert_equal(execute_equijoin(empty)[0].height(), 0)
+    assert_equal(obs[].download_bytes.load(), Int64(12))
+    assert_true(obs[].completed_launches.load() > 0)
+
+    var overflow = left.lazy().join(left.lazy(), on=["k"], how="inner")
+    with assert_raises(
+        contains="equijoin output exceeds UInt32 ticket capacity"
+    ):
+        _ = execute_equijoin(overflow)
