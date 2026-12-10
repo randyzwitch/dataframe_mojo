@@ -758,6 +758,7 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Cast named columns in place of the originals; order is kept.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: List[String] = List()) -> Self`
   Drop duplicate rows compared on subset (default: every column).
+- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: String) -> Self`
 - `def n_unique(self, subset: List[String] = List()) -> Int`
   Number of distinct rows on subset (default: every column).
 - `def is_duplicated(self, subset: List[String] = List()) -> Series`
@@ -767,7 +768,6 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def drop_nulls(self, subset: List[String] = List()) -> Self`
   Keep rows with no null in subset (default: every column).
 - `def fill_null(self, *, strategy: String, limit: Optional[Int] = None, subset: List[String] = List()) -> Self`
-- `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: String) -> Self`
   Fill nulls with forward/backward, min/max/mean, zero, or one.
 - `def fill_null(self, value: Expr, subset: Expr) -> Self`
   Fill nulls in the columns a selector (or `col`) names, as a listed subset fills. A selector matching nothing changes nothing.
@@ -1176,6 +1176,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   The Boolean complement of eq_missing, with no null results.
 - `def ne_missing(self, other: String) -> Self`
   Null-safe inequality with a string literal; see the Expr overload.
+- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
+  Fill nulls by strategy: forward (`forward_fill`) or backward (`backward_fill`), with `limit` bounding how many nulls in a row are filled; or min or max, the expression's own extreme. Use `fill_null(value)` for a constant.
 - `def fill_null(self, value: Self) -> Self`
   Replace nulls with value. Numeric types of the two sides promote to the type that holds both; other types must match.
 - `def fill_null(self, value: String) -> Self`
@@ -1185,8 +1187,6 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def abs(self) -> Self`
 - `def sqrt(self) -> Self`
 - `def exp(self) -> Self`
-- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
-  Fill nulls by strategy: forward (`forward_fill`) or backward (`backward_fill`), with `limit` bounding how many nulls in a row are filled; or min or max, the expression's own extreme. Use `fill_null(value)` for a constant.
 - `def log(self) -> Self`
   Natural logarithm.
 - `def log(self, base: Float64) -> Self`
@@ -1565,27 +1565,27 @@ A flat, topologically ordered tree; composition never evaluates data.
   Arithmetic mean of non-null values as Float64 (Float16 stays Float16, computed in Float64 and rounded once); null when empty. A Bool's mean is the share of true values.
 - `def first(self, *, ignore_nulls: Bool = False) -> Self`
   First value, optionally skipping nulls; null for an empty selection.
+- `def first(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
+  First value in the order of several `order_by` columns.
+- `def first(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
+  First value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).first()`.
 - `def any_value(self, *, ignore_nulls: Bool = False) -> Self`
   Any one value: here the first, or with ignore_nulls the first non-null; null for an empty selection.
 - `def last(self, *, ignore_nulls: Bool = False) -> Self`
   Last value, optionally skipping nulls; null for an empty selection.
+- `def last(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
+  Last value in the order of several `order_by` columns.
+- `def last(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
+  Last value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).last()`.
 - `def n_unique(self, *, ignore_nulls: Bool = False) -> Self`
   Distinct values, counting null once unless ignore_nulls=True.
 - `def std(self, ddof: Int = Int(1)) -> Self`
   Standard deviation; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def var(self, ddof: Int = Int(1)) -> Self`
-- `def first(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
-  First value in the order of several `order_by` columns.
-- `def first(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
-  First value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).first()`.
   Variance; null when fewer than ddof + 1 values. Float64, or Float16 for a Float16 input (see mean).
 - `def median(self) -> Self`
   The median of the valid values: Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> Self`
-- `def last(self, order_by: List[String], *, ignore_nulls: Bool = False) -> Self`
-  Last value in the order of several `order_by` columns.
-- `def last(self, order_by: String, *, ignore_nulls: Bool = False) -> Self`
-  Last value in `order_by` order (ascending, nulls first, ties in input order): `sort_by(order_by).last()`.
   Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
@@ -1599,6 +1599,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Index of the first maximum; see arg_min.
 - `def mode(self) -> Self`
   Every most frequent value, ascending with null last (a null counts as a value). select() returns one row per mode; group_by() .agg() returns a list per group. Not available in over().
+- `def mode(self, *, keep: String) -> Self`
+  `mode` with keep="all" (every mode, as `mode()`) or keep="any" (one of them, here the first: a scalar per selection or group).
 - `def value_counts(self, sort: Bool = False, name: String = "", normalize: Bool = False) -> Self`
   Each distinct value (null included) with its count, as a struct of the value (named after this expression) and `name` ("count", or "proportion" when normalize gives Float64 shares; counts are UInt32). Ascending by value with null last, or by count descending (ties by value) when sort. select() returns one row per value; group_by() .agg() returns a list per group. Not available in over().
 - `def skew(self, bias: Bool = True) -> Self`
@@ -1608,8 +1610,6 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def count(self) -> Self`
   Number of non-null values, as Int64.
 
-- `def mode(self, *, keep: String) -> Self`
-  `mode` with keep="all" (every mode, as `mode()`) or keep="any" (one of them, here the first: a scalar per selection or group).
 ## `Field`
 
 One schema entry: a column (or struct field) name and its dtype.
@@ -2460,6 +2460,15 @@ def min_horizontal(*names: String) -> Expr
 def min_horizontal(exprs: List[Expr]) -> Expr
 ```
 
+## `NamedRowIterator`
+
+Yield each row as a name-to-value dictionary (`DataFrame.iter_rows[named=True]`). The rows are converted when the iterator is made, so a cell that cannot convert raises there.
+
+- `def __init__(out self, frame: DataFrame)`
+- `def __iter__(var self) -> Self`
+- `def __next__(mut self) -> Dict[String, AnyValue]`
+- `def bounds(self) -> Tuple[Int, Optional[Int]]`
+
 ## `NameNamespace`
 
 Output name operations.
@@ -2470,15 +2479,6 @@ name when the selector expands. Otherwise it is applied to the
 expression's current output name, an alias included:
 `col("a").alias("b").name().suffix("_x")` is named "b_x". The
 operations compose in the order they are written.
-
-## `NamedRowIterator`
-
-Yield each row as a name-to-value dictionary (`DataFrame.iter_rows[named=True]`). The rows are converted when the iterator is made, so a cell that cannot convert raises there.
-
-- `def __init__(out self, frame: DataFrame)`
-- `def __iter__(var self) -> Self`
-- `def __next__(mut self) -> Dict[String, AnyValue]`
-- `def bounds(self) -> Tuple[Int, Optional[Int]]`
 
 - `def keep(self) -> Expr`
   Name the output after the column the expression starts from, undoing aliases and earlier name operations. A selector's outputs take their columns' names again. An expression that starts from no column keeps its name.
@@ -2725,6 +2725,8 @@ An owned row reference; cells convert to AnyValue when accessed.
 - `def __len__(self) -> Int`
 - `def to_list(self) -> List[AnyValue]`
   Materialize this row in schema order, propagating conversion errors.
+- `def to_dict(self) -> Dict[String, AnyValue]`
+  Materialize this row as a name-to-value dictionary.
 
 ## `scan_csv`
 
@@ -2736,8 +2738,6 @@ def scan_csv(source: List[String], *, has_header: Bool = True, separator: String
 
 ```mojo
 def scan_csv(source: List[String], schema: CsvSchema, *, has_header: Bool = True, separator: String = ",", quote_char: String = "\22", comment_prefix: String = "", skip_rows: Int = Int(0), null_values: List[String] = List(), ignore_errors: Bool = False, truncate_ragged_lines: Bool = False, encoding: String = "utf8", glob: Bool = True, hive_partitioning: Bool = False, hive_schema: Schema = Schema(), include_file_paths: String = "", missing_columns: String = "raise", extra_columns: String = "raise", union_by_name: Bool = False) -> LazyFrame
-- `def to_dict(self) -> Dict[String, AnyValue]`
-  Materialize this row as a name-to-value dictionary.
 ```
 
 ```mojo
@@ -2936,6 +2936,8 @@ A named column of one supported dtype, plus expression-backed methods.
   Call a Mojo function on each value; see `Expr.map_elements`.
 - `def is_null(self) -> Self`
 - `def is_not_null(self) -> Self`
+- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
+  Fill nulls by strategy, as DataFrame.fill_null(strategy=...): forward or backward (`limit` bounds each run of filled nulls), min, max, mean, zero or one.
 - `def fill_null(self, value: Expr) -> Self`
 - `def fill_null(self, value: String) -> Self`
 - `def abs(self) -> Self`
@@ -2947,8 +2949,6 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def median(self) -> AnyValue`
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> AnyValue`
 - `def std(self, ddof: Int = Int(1)) -> AnyValue`
-- `def fill_null(self, *, strategy: String, limit: Optional[Int] = None) -> Self`
-  Fill nulls by strategy, as DataFrame.fill_null(strategy=...): forward or backward (`limit` bounds each run of filled nulls), min, max, mean, zero or one.
 - `def var(self, ddof: Int = Int(1)) -> AnyValue`
 - `def count(self) -> Int`
 - `def n_unique(self, *, ignore_nulls: Bool = False) -> Int`
