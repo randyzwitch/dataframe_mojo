@@ -546,6 +546,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   See the from_dict function.
 - `def from_dicts(data: List[Dict[String, AnyValue]], schema: Schema = Schema()) -> Self`
   See the from_dicts function.
+- `def from_arrow(mut array: ArrowArray, mut schema: ArrowSchema, *, copy: Bool = True) -> Self`
+  See the from_arrow function.
+- `def to_arrow(self, mut array: ArrowArray, mut schema: ArrowSchema)`
+  Export as an Arrow C Data Interface record batch; see `export_arrow`. The consumer owns both structs afterwards and must call each `release` once.
 - `def get_column(self, name: String) -> Series`
 - `def null_count(self) -> Self`
   One row holding each column's null count as Int64.
@@ -1556,8 +1560,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Operations on array (fixed-size list) columns.
 - `def implode(self) -> Self`
   Gather values into one list: per group inside agg, otherwise one row holding every value, in input order (nulls included).
-- `def field(self, name: String) -> Self`
-  One field of a struct column, null where the struct is null.
+- `def struct(self) -> StructNamespace`
+  Struct operations: col("record").struct().field("a").
 - `def str(self) -> StrNamespace`
   String operations: col("name").str().to_uppercase().
 - `def dt(self) -> DtNamespace`
@@ -1646,6 +1650,18 @@ def format(f_string: String, *args: Expr) -> Expr
 def format(f_string: String, args: List[Expr]) -> Expr
 ```
 
+## `from_arrow`
+
+Another name for `import_arrow`.
+
+```mojo
+def from_arrow(array_address: Int, schema_address: Int, *, copy: Bool = True) -> DataFrame
+```
+
+```mojo
+def from_arrow(mut array: ArrowArray, mut schema: ArrowSchema, *, copy: Bool = True) -> DataFrame
+```
+
 ## `from_dict`
 
 A frame from name-to-series pairs in insertion order, each series renamed to its key and cast to its `schema` dtype when a schema is given. With a schema, the columns are in schema order and the names must match. The inverse of DataFrame.to_dict.
@@ -1676,6 +1692,14 @@ Validate binary WKB and attach GeoArrow metadata, sharing buffers.
 
 ```mojo
 def from_wkb(binary: Series, metadata: String = "{}") -> Series
+```
+
+## `generate_temporary_column_name`
+
+A name not in `columns`: `prefix` followed by `n_bytes - 1` random bytes written as hex. Raises if 100 tries all collide.
+
+```mojo
+def generate_temporary_column_name(n_bytes: Int, columns: List[String], prefix: String = "nw") -> String
 ```
 
 ## `geometry_type`
@@ -1816,6 +1840,14 @@ def int_range(end: Expr, *, step: Int = Int(1)) -> Expr
 
 ```mojo
 def int_range(start: Expr, end: Expr, step: Int = Int(1)) -> Expr
+```
+
+## `is_ordered_categorical`
+
+Whether the order of a categorical series' categories means something: true for an Enum, whose categories keep their declared order in sorts and comparisons; false for a Categorical, which compares by label, and for every other dtype.
+
+```mojo
+def is_ordered_categorical(series: Series) -> Bool
 ```
 
 ## `last`
@@ -3012,6 +3044,10 @@ A named column of one supported dtype, plus expression-backed methods.
   Whether each value is one of `other`.
 - `def is_between(self, lower_bound: Expr, upper_bound: Expr, closed: String = "both") -> Self`
   Whether each value lies between the bounds.
+- `def is_close(self, other: Expr, *, abs_tol: Float64 = 0, rel_tol: Float64 = 1.0000000000000001E-9, nans_equal: Bool = False) -> Self`
+  See `Expr.is_close`; `other` is a number or an expression over this series' name.
+- `def is_close(self, other: Self, *, abs_tol: Float64 = 0, rel_tol: Float64 = 1.0000000000000001E-9, nans_equal: Bool = False) -> Self`
+  See `Expr.is_close`; rows pair by position.
 - `def fill_nan(self, value: Expr) -> Self`
   Replace NaN with `value`.
 - `def clip(self, *, lower_bound: Expr) -> Self`
@@ -3074,8 +3110,8 @@ A named column of one supported dtype, plus expression-backed methods.
   List operations: `series.list().len()`.
 - `def cat(self) -> SeriesCat`
   Categorical operations.
-- `def field(self, name: String) -> Self`
-  One field of a struct series, named after the field.
+- `def struct(self) -> SeriesStruct`
+  Struct operations: `series.struct().field("a")`.
 - `def sqrt(self) -> Self`
   See `Expr.sqrt`.
 - `def exp(self) -> Self`
@@ -3274,6 +3310,10 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.qcut`.
 - `def implode(self) -> Self`
   See `Expr.implode`.
+- `def from_arrow(name: String, mut array: ArrowArray, mut schema: ArrowSchema, *, copy: Bool = True) -> Self`
+  An exported Arrow array as a series named `name`; see `import_arrow_series`. Both structs are released, even on errors.
+- `def to_arrow(self, mut array: ArrowArray, mut schema: ArrowSchema)`
+  Export as an Arrow C Data Interface array; see `export_arrow_series`. The consumer owns both structs afterwards and must call each `release` once.
 - `def to_list(self) -> List[AnyValue]`
 - `def int64(self) -> Column[Int64]`
   Return an owned typed copy, raising on a dtype mismatch.
@@ -3683,6 +3723,8 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().strptime`.
 - `def to_date(self, format: String = "") -> Series`
   See `Expr.str().to_date`.
+- `def to_time(self, format: String = "") -> Series`
+  See `Expr.str().to_time`.
 - `def to_datetime(self, format: String = "", unit: String = "us", time_zone: String = "") -> Series`
   See `Expr.str().to_datetime`.
 - `def zfill(self, width: Int) -> Series`
@@ -3723,6 +3765,13 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().to_integer`.
 - `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Series`
   See `Expr.str().join`.
+
+## `SeriesStruct`
+
+Struct operations: the `Expr.struct()` methods over this series.
+
+- `def field(self, name: String) -> Series`
+  See `Expr.struct().field`; the result is named after the field.
 
 ## `set_memory_limit`
 
@@ -3859,6 +3908,8 @@ is searched as a substring.
 - `def to_date(self, format: String = "") -> Expr`
 - `def to_datetime(self, format: String = "", unit: String = "us", time_zone: String = "") -> Expr`
   Parse as a datetime. A format with %z gives UTC-aware values; with `time_zone`, text without an offset is local time there.
+- `def to_time(self, format: String = "") -> Expr`
+  Parse as a time of day; with no format, ISO 8601 (`HH:MM`, `HH:MM:SS` or `HH:MM:SS.fff`). Unparseable text raises.
 - `def zfill(self, width: Int) -> Expr`
   Left-pad with zeros, after a leading + or - sign.
 - `def split(self, by: String, inclusive: Bool = False, literal: Bool = True, strict: Bool = True) -> Expr`
@@ -3919,6 +3970,13 @@ A window onto named child series of equal length and a validity.
 - `def equals(self, other: Self) -> Bool`
 - `def validity(self) -> List[Bool]`
 - `def unsafe_validity(self) -> Int`
+
+## `StructNamespace`
+
+Struct expressions.
+
+- `def field(self, name: String) -> Expr`
+  One field of a struct column, named after the field and null where the struct is null.
 
 ## `sum`
 
