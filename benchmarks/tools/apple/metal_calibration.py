@@ -4,9 +4,9 @@
     metal_calibration.py capture BINARY OUTPUT   # one shape per fresh process, then fit
     metal_calibration.py fit CAPTURE.jsonl (--output-dir DIR | --install)
 
-BINARY is benchmarks/metal/bench_metal_calibration.mojo built against the
-packaged provider being calibrated. Its records come from
-dataframe_metal.calibration.capture, which verifies CPU and direct GPU
+Build the selected workload's BINARY against the packaged provider being
+calibrated. Records come from dataframe_metal.calibration_capture, which
+verifies CPU and direct GPU
 answers before timing. Publish to a new content-addressed filename; the CPU
 placement cache deliberately retains a file's first models.
 """
@@ -354,6 +354,16 @@ def install(profile, cache):
 
 # --- capture: one shape and scale per fresh process --------------------------
 
+RELATIONAL_SIZES = (8191, 16381, 32771, 65537, 131101)
+WORKLOADS = {
+    "reductions": (
+        32, 100_000_000, (50_000_000, 75_000_000, 100_000_000), (1, 8), range(11)
+    ),
+    "topk": (1556, 1_000_000, RELATIONAL_SIZES, (1, 4), range(1)),
+    "equijoin": (4097, 1_000_000, RELATIONAL_SIZES, (1, 4), range(2)),
+}
+
+
 def validate_capture(record, rows):
     if not isinstance(record, dict):
         raise ValueError("Capture record must be a JSON object")
@@ -467,13 +477,18 @@ def capture_main(argv):
     parser = argparse.ArgumentParser(prog="metal_calibration.py capture")
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--sizes", nargs="+", type=int, default=[50_000_000, 75_000_000, 100_000_000])
+    parser.add_argument("--workload", choices=WORKLOADS, default="reductions")
+    parser.add_argument("--sizes", nargs="+", type=int)
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args(argv)
-    if len(set(args.sizes)) < 3 or any(n < 32 or n > 100_000_000 for n in args.sizes):
-        parser.error("Use at least three distinct sizes between 32 and 100M rows")
+    minimum, maximum, defaults, chunks, modes = WORKLOADS[args.workload]
+    sizes = sorted(set(args.sizes if args.sizes is not None else defaults))
+    if len(sizes) < 3 or any(n < minimum or n > maximum for n in sizes):
+        parser.error(
+            f"Use at least three distinct sizes between {minimum:,} and {maximum:,} rows"
+        )
     if args.repetitions < 3 or args.rounds < 1 or not 0 < args.timeout < float("inf"):
         parser.error("Use at least three repetitions, one round and a finite positive timeout")
     binary = args.binary.resolve(strict=True)
@@ -483,7 +498,7 @@ def capture_main(argv):
     records = []
     with (output / "capture.jsonl").open("w") as capture:
         for round_id in range(args.rounds):
-            cases = list(product(sorted(set(args.sizes)), (False, True), (1, 8), range(11)))
+            cases = list(product(sizes, (False, True), chunks, modes))
             random.Random(1729 + round_id).shuffle(cases)
             for case in cases:
                 record = invoke(binary, case, args.repetitions, environment, args.timeout)
@@ -498,6 +513,7 @@ def capture_main(argv):
         "process_isolation": "one_shape_and_scale_per_process",
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "rounds": args.rounds,
+        "workload": args.workload,
         "paired_cold_regions": len(profile["regions"]),
     }
     path = publish(profile, output / "profiles")

@@ -1,16 +1,20 @@
 """Placement models stay conservative and reject incomparable measurements;
 new captures cannot silently price cold GPU work as warm."""
+from contextlib import redirect_stderr, redirect_stdout
 import copy
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "benchmarks/tools/apple"))
 from metal_calibration import (
     _typical,
+    capture_main,
     checked_profile,
     fit,
     fit_warm_windows,
@@ -412,6 +416,39 @@ class MetalColdCaptureTests(unittest.TestCase):
         validate_capture(skipped, 100)
         profile = checked_profile(self.records() + [skipped])
         self.assertEqual(profile["skipped"], [skipped])
+
+    def test_relational_capture_selects_only_the_workloads_modes_and_layouts(self):
+        for workload, modes in (("topk", {0}), ("equijoin", {0, 1})):
+            with self.subTest(workload=workload), tempfile.TemporaryDirectory() as directory:
+                binary = Path(directory) / "capture"
+                binary.write_bytes(b"fixture")
+                output = binary.with_name("results")
+                sizes = (8191, 16381, 32771)
+
+                def invoke_case(binary_path, case, repetitions, environment, timeout):
+                    record = self.records()[0]
+                    record["rows"] = case[0]
+                    return record
+
+                with (
+                    patch("metal_calibration.invoke", side_effect=invoke_case),
+                    redirect_stdout(io.StringIO()),
+                    redirect_stderr(io.StringIO()),
+                ):
+                    capture_main([
+                        str(binary), str(output), "--workload", workload,
+                        "--sizes", *map(str, sizes), "--rounds", "2",
+                    ])
+                records = [
+                    json.loads(line)
+                    for line in (output / "capture.jsonl").read_text().splitlines()
+                ]
+                self.assertEqual(len(records), len(sizes) * 2 * 2 * len(modes) * 2)
+                self.assertEqual({r["capture_case"]["mode"] for r in records}, modes)
+                self.assertEqual({r["capture_case"]["chunks"] for r in records}, {1, 4})
+                self.assertEqual({r["capture_round"] for r in records}, {0, 1})
+                profile = json.loads(next((output / "profiles").glob("*.json")).read_text())
+                self.assertEqual(profile["capture_strategy"]["workload"], workload)
 
     def test_invocations_are_distinct_processes_with_no_active_profile(self):
         with tempfile.TemporaryDirectory() as temporary:
