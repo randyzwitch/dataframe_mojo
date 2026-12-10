@@ -284,6 +284,30 @@ submission marks the shape warm on the reusable Metal context. If materializing
 execution fails its answer check or raises, the capture records
 `cpu_materialized_error` and retains the verified streaming CPU and Metal timings.
 
+
+When a workload wins on Metal over a limited range of row counts, capture at
+least two fresh rounds across scales below, inside and above that range. Fit
+the bounded profile to a separate file:
+
+```sh
+python3 benchmarks/tools/apple/metal_calibration.py fit build/calibration/capture.jsonl --warm-windows --output-dir build/window-profile
+```
+
+This profile includes only exact layouts with at least three consecutive
+measured sizes where every round cleared the measured timing margin against
+the fastest measured CPU executor. The fitted range stays inside those
+observations, and the profile still charges measured startup. Use
+`DATAFRAME_HANDOFF_CALIBRATION` to test the file and
+`profile(engine="auto")` to verify completed Metal launches on separate sizes
+and inputs before installing it.
+
+For application-specific workloads, the same fitter accepts JSONL from
+`dataframe_metal.calibration_capture.capture` with a nonnegative
+`capture_round` ID added to each fresh-process record. Supply an independently
+checked reference result for each captured unit. For a bounded sort with a
+trailing slice, capture the sort prefix from the optimized placement plan and
+verify the original sliced query separately.
+
 On a warm context, automatic placement compares the observed time of each
 completed Metal execution with the fitted time at that row count. Four
 successive observations for the same calibrated shape, each less than a
