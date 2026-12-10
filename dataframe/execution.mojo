@@ -45,6 +45,7 @@ from .expr import (
     EXPR_FILTER,
     EXPR_ARG_SORT,
     EXPR_UNIQUE_COUNTS,
+    EXPR_HIST,
     SHIFT,
     _node,
     _set_node_children,
@@ -363,7 +364,8 @@ def _empty_output(
     if node.left >= 0 and bound.dtypes[index] == bound.dtypes[node.left]:
         if node.op == SHIFT or (
             is_sequence(node.op)
-            and node.op not in [INT_RANGE, EXPR_ARG_SORT, EXPR_UNIQUE_COUNTS]
+            and node.op
+            not in [INT_RANGE, EXPR_ARG_SORT, EXPR_UNIQUE_COUNTS, EXPR_HIST]
         ):
             return _empty_output(bound, columns, node.left)
     if node.op == IMPLODE:

@@ -25,15 +25,25 @@ from dataframe.series import Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
 from dataframe.storage.string import StringColumn
+from dataframe.value import AnyValue
 
 comptime BatchFunction = def(Series) raises thin -> Series
 """The function `Expr.map_batches` calls: values in, values out."""
+
+comptime RollingFunction = def(Series) raises thin -> AnyValue
+"""The function `Expr.rolling_map` calls on each window: values in, one
+value out."""
 
 comptime _ElementLoop = def(Int, Series, Bool) raises thin -> Series
 
 # MAP_BATCHES flags (Node.min_count).
 comptime BATCH_ELEMENTWISE = 1
 comptime BATCH_SCALAR = 2
+# The function is a RollingFunction called on each row's window (text2
+# holds the window); with weights, the window's values are weighted
+# Float64.
+comptime BATCH_ROLLING = 8
+comptime BATCH_ROLLING_WEIGHTED = 16
 # MAP_ELEMENTS flags (Node.min_count).
 comptime ELEMENTS_SKIP_NULLS = 1
 comptime ELEMENTS_SEES_NULLS = 2
@@ -113,6 +123,29 @@ def batch_address(function: BatchFunction) -> Int64:
     return Pointer(to=held).unsafe_bitcast[Int64]()[]
 
 
+def rolling_address(function: RollingFunction) -> Int64:
+    """A rolling_map `function` as the integer a node stores."""
+    var held = function
+    return Pointer(to=held).unsafe_bitcast[Int64]()[]
+
+
+def rolling_window_text(
+    window_size: Int, min_samples: Int, center: Bool, weights: List[Float64]
+) -> String:
+    """A rolling_map window as node text: size, minimum valid values,
+    centering, then the weights, comma-separated."""
+    var text = (
+        String(window_size)
+        + ","
+        + String(min_samples)
+        + ","
+        + String(Int(center))
+    )
+    for weight in weights:
+        text += "," + String(weight)
+    return text^
+
+
 def element_address[
     In: Copyable & Deinitable, Out: Copyable & Deinitable
 ](function: def(In) raises thin -> Out) -> Int64:
@@ -130,7 +163,7 @@ def element_loop_address[
 
 
 def batch_result_dtype(
-    function: Int64, name: String, input: DataType
+    function: Int64, name: String, input: DataType, flags: Int = 0
 ) raises -> DataType:
     """The type a map_batches function returns for input of type `input`,
     when the call gave no `return_dtype`: the type of its result on two
@@ -138,6 +171,10 @@ def batch_result_dtype(
     divides by its input still runs; empty text; false; null for other
     types). Plans need the type before any data flows, and a function is
     never called on zero rows, so a small sample stands in for the data."""
+    if (flags & BATCH_ROLLING_WEIGHTED) != 0:
+        return DataType.FLOAT64
+    if (flags & BATCH_ROLLING) != 0:
+        return input
     var sample: Series
     if input.is_numeric() or input.is_decimal() or input.is_temporal():
         sample = Series.from_iterable(name, [Int64(1), Int64(1)]).cast(input)
@@ -160,6 +197,65 @@ def batch_result_dtype(
             + String(e)
             + ". Pass return_dtype."
         )
+
+
+def call_rolling(
+    function: Int64, flags: Int, window: String, input: Series
+) raises -> Series:
+    """The rolling_map function at address `function` on each row's
+    window of `input`: the window_size rows ending at the row, or centered
+    on it (the extra row of an even window before it), cut short at the
+    ends. A window with fewer valid values than the minimum is null without
+    a call. Results take the input's type (Float64 with weights)."""
+    from dataframe.constructors import new_series
+    from dataframe.kernels.binary import validity
+
+    var parts = window.split(",")
+    var size = Int(String(parts[0]))
+    var needed = Int(String(parts[1]))
+    if needed < 0:
+        needed = size
+    var center = Int(String(parts[2])) != 0
+    var weights = List[Float64]()
+    for k in range(3, len(parts)):
+        weights.append(Float64(String(parts[k])))
+    var weighted = (flags & BATCH_ROLLING_WEIGHTED) != 0
+    var target = DataType.FLOAT64 if weighted else input.dtype()
+    var n = len(input)
+    var valid = validity(input)
+    # counts[i]: valid values before row i.
+    var counts = List[Int](capacity=n + 1)
+    counts.append(0)
+    for i in range(n):
+        counts.append(counts[i] + Int(valid[i]))
+    var base = input.rechunk() if input.is_chunked() else input.copy()
+    if weighted:
+        base = base.cast(DataType.FLOAT64)
+    var held = function
+    var call = Pointer(to=held).unsafe_bitcast[RollingFunction]()[]
+    var after = (size + 1) // 2 if center else 1
+    var before = size - after
+    var results = List[AnyValue](capacity=n)
+    for j in range(n):
+        var lo = max(0, j - before)
+        var hi = min(n, j + after)
+        if counts[hi] - counts[lo] < needed or hi <= lo:
+            results.append(AnyValue.null(target))
+            continue
+        var frame = base.slice(lo, hi - lo)
+        if weighted:
+            # The weights line up with a full window; one cut short at the
+            # start drops its first weights.
+            ref floats = frame._data[Column[Float64]]
+            var first = lo - (j - before)
+            var scaled = List[Float64](capacity=hi - lo)
+            var kept = List[Bool](capacity=hi - lo)
+            for k in range(hi - lo):
+                scaled.append(floats._get(k) * weights[first + k])
+                kept.append(floats._valid(k))
+            frame = Series(input.name(), Column[Float64](scaled^, kept^))
+        results.append(call(frame))
+    return new_series(input.name(), results, target)
 
 
 def call_batches(

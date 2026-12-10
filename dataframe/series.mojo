@@ -24,6 +24,7 @@ from dataframe.storage.nested import ListColumn, StructColumn, _fields_at
 from dataframe.storage.string import StringCodes, StringColumn
 from dataframe.storage.string_view import StringViewStorage
 from .value import AnyValue
+from .udf import RollingFunction
 from .io.arrow import ArrowArray, ArrowSchema
 from .display import render_series
 from .parallel import (
@@ -2531,6 +2532,26 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             )
         )
 
+    def rolling_map(
+        self,
+        function: RollingFunction,
+        window_size: Int,
+        weights: List[Float64] = List[Float64](),
+        *,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) raises -> Self:
+        """See `Expr.rolling_map`."""
+        return self._apply(
+            col(self._name).rolling_map(
+                function,
+                window_size,
+                weights,
+                min_samples=min_samples,
+                center=center,
+            )
+        )
+
     def rolling_median(
         self,
         window_size: Int,
@@ -2720,6 +2741,69 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         return self._apply(
             col(self._name).cut(breaks, labels, left_closed, include_breaks)
         )
+
+    def bin_intervals(
+        self,
+        intervals: List[Float64],
+        *,
+        labels: List[String],
+        right_closed: Bool = False,
+    ) raises -> Self:
+        """See `Expr.bin_intervals`."""
+        return self._apply(
+            col(self._name).bin_intervals(
+                intervals, labels=labels, right_closed=right_closed
+            )
+        )
+
+    def bin_intervals(
+        self,
+        intervals: List[Float64],
+        *,
+        labels: Bool,
+        right_closed: Bool = False,
+    ) raises -> Self:
+        """See `Expr.bin_intervals`: UInt32 bin numbers with
+        `labels=False`."""
+        return self._apply(
+            col(self._name).bin_intervals(
+                intervals, labels=labels, right_closed=right_closed
+            )
+        )
+
+    def hist(
+        self, bins: List[Float64], *, include_breakpoint: Bool = True
+    ) raises -> DataFrame:
+        """Counts per bin as a frame, empty bins included: a `breakpoint`
+        column (each bin's upper edge) and a UInt32 `count` column, or
+        `count` alone without `include_breakpoint`. Bins as in
+        `Expr.hist`."""
+        return Self._hist_frame(
+            self._apply(
+                col(self._name).hist(bins, include_breakpoint=include_breakpoint)
+            ),
+            include_breakpoint,
+        )
+
+    def hist(
+        self, *, bin_count: Int = 10, include_breakpoint: Bool = True
+    ) raises -> DataFrame:
+        """`hist` over `bin_count` equal-width bins; see `Expr.hist`."""
+        return Self._hist_frame(
+            self._apply(
+                col(self._name).hist(
+                    bin_count=bin_count, include_breakpoint=include_breakpoint
+                )
+            ),
+            include_breakpoint,
+        )
+
+    @staticmethod
+    def _hist_frame(counted: Series, include_breakpoint: Bool) raises -> DataFrame:
+        if not include_breakpoint:
+            return DataFrame([counted.rename("count")])
+        var fields = counted.struct_column()
+        return DataFrame([fields.field(0), fields.field(1)])
 
     def qcut(
         self,

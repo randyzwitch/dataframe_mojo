@@ -1,6 +1,7 @@
 """Whole-expression row operations, restarted within each aggregation group."""
 from dataframe.expr import (
     EXPR_EXPLODE,
+    EXPR_HIST,
     Node,
     EXPR_FILTER,
     EXPR_SLICE,
@@ -21,17 +22,22 @@ from dataframe.expr import (
     MAP_BATCHES,
     MAP_ELEMENTS,
     split_names,
+    SEP,
 )
 from dataframe.udf import (
+    BATCH_ROLLING,
     BATCH_SCALAR,
     UDF_SCHEMA_ONLY,
     batch_result_dtype,
     call_batches,
+    call_rolling,
     call_elements,
 )
 from dataframe.dtype import DataType
 from dataframe.kernels.gather import take_rows
 from dataframe.kernels.list_transforms import explode
+from dataframe.kernels.histogram import histogram
+from dataframe.text.parse import parse_float64
 from dataframe.series import Series, sort_indices
 from dataframe.categorical import sort_ranks as categorical_sort_ranks
 from dataframe.kernels.binary import validity
@@ -147,9 +153,15 @@ def call_function(node: Node, input: Series) raises -> Series:
             node.op == MAP_BATCHES and (node.min_count & BATCH_SCALAR) != 0
         ) else 0
         var dtype = node.dtypes[0].value() if node.dtypes[0] else (
-            batch_result_dtype(node.integer, named.name(), named.dtype())
+            batch_result_dtype(
+                node.integer, named.name(), named.dtype(), node.min_count
+            )
         )
         return Series.full_null(named.name(), dtype, rows)
+    if node.op == MAP_BATCHES and (node.min_count & BATCH_ROLLING) != 0:
+        return call_rolling(
+            node.integer, node.min_count, node.text2, named
+        ).rename(named.name())
     if node.op == MAP_BATCHES:
         return call_batches(node.integer, node.min_count, named, node.dtypes[0])
     var argument = node.dtypes[1].value()
@@ -197,6 +209,18 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
         )
     if node.op == EXPR_UNIQUE:
         return input.unique(maintain_order=node.integer != 0)
+    if node.op == EXPR_HIST:
+        var edges = List[Float64]()
+        if node.text.byte_length() > 0:
+            for part in node.text.split(SEP):
+                edges.append(parse_float64(String(part)))
+        return histogram(
+            input,
+            edges,
+            (node.min_count & 2) != 0,
+            Int(node.integer),
+            (node.min_count & 1) != 0,
+        )
     if node.op == EXPR_UNIQUE_COUNTS:
         # Renaming avoids collisions with the count output. This uses the
         # existing exact grouping equality, including null/NaN equivalence.
