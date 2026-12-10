@@ -219,7 +219,9 @@ def test_arrow_ordered_dictionaries_carry_enums() raises:
     var array = ArrowArray()
     var schema = ArrowSchema()
     export_arrow(frame, array, schema)
-    ref enum_field = at[ArrowSchema](at[Int](schema.children)[unsafe_offset=0])[]
+    ref enum_field = at[ArrowSchema](
+        at[Int](schema.children)[unsafe_offset=0]
+    )[]
     ref cat_field = at[ArrowSchema](at[Int](schema.children)[unsafe_offset=1])[]
     assert_equal(enum_field.flags & 1, Int64(1))
     assert_equal(cat_field.flags & 1, Int64(0))
