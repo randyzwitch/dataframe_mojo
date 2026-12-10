@@ -296,3 +296,113 @@ def test_metal_equijoin_duplicates_across_build_sort_runs() raises:
     )
     var query = left.lazy().join(right.lazy(), on=["k"], how="left")
     assert_true(execute_equijoin(query)[0].select(["l", "r"]).equals(expected))
+
+
+# requires: metal
+def test_metal_join_group_reduces_match_tickets_without_gathering() raises:
+    from dataframe import Expr, col
+    from dataframe_metal.equijoin import plan_equijoin_group
+    from dataframe_metal.handoff import execute_timed
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series(
+                "id",
+                Column[Int32](
+                    [2, 1, 2, 1, 3, 0], [True, True, True, True, True, False]
+                ),
+            ),
+            Series(
+                "g",
+                Column[Int32](
+                    [8, 0, 7, 0, 9, 4], [True, False, True, False, True, True]
+                ),
+            ),
+            Series("v", Column[Int64]([5, 6, 8, 10, 100, 100])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series(
+                "id",
+                Column[Int32]([1, 2, 2, 1, 0], [True, True, True, True, False]),
+            ),
+            Series("j", Column[Int64]([4, 3, 9, 4, 4])),
+            Series(
+                "v",
+                Column[Int64](
+                    [11, 13, 17, 19, 100], [True, False, True, True, True]
+                ),
+            ),
+        ]
+    )
+    var names: List[String] = ["g", "j"]
+    var outputs: List[Expr] = [
+        col("v").sum().alias("left_sum"),
+        col("v_build").sum(min_count=1).alias("right_sum"),
+        col("v_build").count().alias("right_count"),
+    ]
+    var join = left.lazy().join(right.lazy(), on=["id"], suffix="_build")
+    var query = join.group_by(names, maintain_order=True).agg(outputs)
+    var expected = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int32]([8, 8, 0, 7, 7], [True, True, False, True, True]),
+            ),
+            Series("j", Column[Int64]([3, 9, 4, 3, 9])),
+            Series("left_sum", Column[Int64]([5, 5, 32, 8, 8])),
+            Series(
+                "right_sum",
+                Column[Int64](
+                    [0, 17, 60, 0, 17], [False, True, True, False, True]
+                ),
+            ),
+            Series("right_count", Column[Int64]([0, 1, 4, 0, 1])),
+        ]
+    )
+    assert_true(Bool(plan_equijoin_group(query)))
+    for mapped in [True, False]:
+        assert_true(execute_timed(query, mapped)[0].equals(expected))
+    for optimize in [True, False]:
+        var profile = query.profile(
+            accelerator=runtime, streaming=False, optimize=optimize
+        )
+        assert_true(profile[0].sort(names).equals(expected.sort(names)))
+        assert_equal(profile[1].height(), 3)
+        assert_equal(
+            profile[1].item(2, "algorithm").string(), "handoff join aggregation"
+        )
+        assert_equal(profile[1].item(2, "result_device").string(), "metal")
+        assert_true(profile[1].item(2, "gpu_completed_launches").int64() > 0)
+    var streamed = query.profile(accelerator=runtime, streaming=True)
+    assert_true(streamed[0].sort(names).equals(expected.sort(names)))
+    for row in range(streamed[1].height()):
+        assert_true(
+            streamed[1].item(row, "algorithm").string()
+            != "handoff join aggregation"
+        )
+    var empty = (
+        left.lazy()
+        .join(right.clear().lazy(), on=["id"], suffix="_build")
+        .group_by(names, maintain_order=True)
+        .agg(outputs)
+    )
+    assert_true(
+        empty.collect(accelerator=runtime, streaming=False).equals(
+            expected.clear()
+        )
+    )
+    var outer = (
+        left.lazy()
+        .join(right.lazy(), on=["id"], how="left", suffix="_build")
+        .group_by(names)
+        .agg(outputs)
+    )
+    assert_true(not Bool(plan_equijoin_group(outer)))
+    assert_true(
+        outer.collect(accelerator=runtime, streaming=False)
+        .sort(names)
+        .equals(outer.collect(engine="cpu", streaming=False).sort(names))
+    )

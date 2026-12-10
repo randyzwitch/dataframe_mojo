@@ -176,7 +176,8 @@ struct MetalRuntime(AcceleratorBackend):
 
         var optimize = settings.optimize
         var offered = query.copy()
-        if supports(query):
+        # The executor offers join aggregation after join optimization.
+        if supports(query, allow_join_group=False):
             # Every accepted region is already a complete device program.
             # This also covers logical, ordered and distinct reductions,
             # whose repeated values CPU CSE could otherwise materialize.
