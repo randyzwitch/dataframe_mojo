@@ -2530,9 +2530,10 @@ def _bind(
                         previous = edge
                         k += 1
                     if (node.integer & BINS_ENUM) != 0:
-                        var labels = split_names(
-                            node.text2
-                        ) if node.text2.byte_length() > 0 else List[String]()
+                        var labels = (
+                            split_names(node.text2) if node.text2.byte_length()
+                            > 0 else List[String]()
+                        )
                         if len(labels) != edge_count + 1:
                             raise Error(
                                 "bin_intervals expects "

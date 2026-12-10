@@ -94,9 +94,10 @@ def histogram(
     else:
         if bin_count < 0:
             raise Error("hist bin_count must be nonnegative")
-        edges = _uniform_edges(
-            values, bin_count
-        ) if bin_count > 0 else List[Float64]()
+        edges = (
+            _uniform_edges(values, bin_count) if bin_count
+            > 0 else List[Float64]()
+        )
     var count = max(len(edges) - 1, 0)
     var counts = List[UInt32](length=count, fill=0)
     if count > 0:

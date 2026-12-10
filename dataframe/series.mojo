@@ -2780,7 +2780,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         `Expr.hist`."""
         return Self._hist_frame(
             self._apply(
-                col(self._name).hist(bins, include_breakpoint=include_breakpoint)
+                col(self._name).hist(
+                    bins, include_breakpoint=include_breakpoint
+                )
             ),
             include_breakpoint,
         )
@@ -2799,7 +2801,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         )
 
     @staticmethod
-    def _hist_frame(counted: Series, include_breakpoint: Bool) raises -> DataFrame:
+    def _hist_frame(
+        counted: Series, include_breakpoint: Bool
+    ) raises -> DataFrame:
         if not include_breakpoint:
             return DataFrame([counted.rename("count")])
         var fields = counted.struct_column()

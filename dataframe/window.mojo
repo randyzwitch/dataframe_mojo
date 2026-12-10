@@ -1152,9 +1152,10 @@ def _bin_numbers(input: Series, node: Node) raises -> Series:
     )
     if (node.integer & BINS_ENUM) == 0:
         return numbers^
-    var labels = split_names(
-        node.text2
-    ) if node.text2.byte_length() > 0 else List[String]()
+    var labels = (
+        split_names(node.text2) if node.text2.byte_length()
+        > 0 else List[String]()
+    )
     var dtype = DataType.enum(labels)
     return numbers.cast(dtype.code_type()).with_dtype(dtype)
 

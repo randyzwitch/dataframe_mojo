@@ -935,9 +935,10 @@ def changes_length(expr: Expr) -> Bool:
         if node.op == OVER and (node.integer & OVER_EXPLODE) != 0:
             changed = True
         # A batch function may return any number of values.
-        if node.op == MAP_BATCHES and (
-            node.min_count & (BATCH_ELEMENTWISE | BATCH_ROLLING)
-        ) == 0:
+        if (
+            node.op == MAP_BATCHES
+            and (node.min_count & (BATCH_ELEMENTWISE | BATCH_ROLLING)) == 0
+        ):
             changed = True
         if not is_reduction(node.op) and node.op != OVER:
             for child in node_children(node):

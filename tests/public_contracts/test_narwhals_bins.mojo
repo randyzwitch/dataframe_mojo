@@ -37,13 +37,25 @@ def _values() raises -> DataFrame:
     )
 
 
-def _numbers(name: String, values: List[UInt32], valid: List[Bool]) raises -> Series:
+def _numbers(
+    name: String, values: List[UInt32], valid: List[Bool]
+) raises -> Series:
     return Series(name, Column[UInt32](values.copy(), valid.copy()))
 
 
 def test_bin_intervals_numbers_and_labels() raises:
     var frame = _values()
-    var valid: List[Bool] = [True, True, True, True, True, False, True, True, True]
+    var valid: List[Bool] = [
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+        True,
+        True,
+        True,
+    ]
     # Polars: x.bin_intervals([1, 2], labels=False) -> [0, 1, 1, 2, 2, null,
     # 2, 2, 0]; right_closed=True -> [0, 0, 1, 1, 2, null, 2, 2, 0];
     # intervals [] -> every value in bin 0.
@@ -135,7 +147,9 @@ def test_bin_intervals_integers_groups_and_errors() raises:
     var two: List[String] = ["a", "b"]
     var repeated: List[String] = ["a", "b", "a"]
     with assert_raises():
-        _ = grouped.select_exprs([col("x").bin_intervals([1.0, 2.0], labels=two)])
+        _ = grouped.select_exprs(
+            [col("x").bin_intervals([1.0, 2.0], labels=two)]
+        )
     with assert_raises():
         _ = grouped.select_exprs(
             [col("x").bin_intervals([1.0, 2.0], labels=repeated)]
@@ -186,9 +200,7 @@ def test_series_hist_matches_narwhals() raises:
     )
     assert_frame(
         x.hist(bin_count=3),
-        _hist_expected(
-            [4.0 / 3.0, 2.0 * (4.0 / 3.0), 4.0], [2, 2, 2]
-        ),
+        _hist_expected([4.0 / 3.0, 2.0 * (4.0 / 3.0), 4.0], [2, 2, 2]),
     )
     assert_frame(
         x.hist(bin_count=3, include_breakpoint=False),
@@ -203,17 +215,11 @@ def test_series_hist_matches_narwhals() raises:
     # Polars: no values -> [0, 1] in two bins; one value v -> [v - 0.5,
     # v + 0.5]; fewer than two edges -> no bins.
     var empty = Series("x", Column[Float64](List[Float64]()))
-    assert_frame(
-        empty.hist(bin_count=2), _hist_expected([0.5, 1.0], [0, 0])
-    )
+    assert_frame(empty.hist(bin_count=2), _hist_expected([0.5, 1.0], [0, 0]))
     var nulls = Series("x", Column[Float64]([0.0, 0.0], [False, False]))
-    assert_frame(
-        nulls.hist(bin_count=2), _hist_expected([0.5, 1.0], [0, 0])
-    )
+    assert_frame(nulls.hist(bin_count=2), _hist_expected([0.5, 1.0], [0, 0]))
     var single = Series("x", Column[Float64]([5.0, 5.0]))
-    assert_frame(
-        single.hist(bin_count=2), _hist_expected([5.0, 5.5], [2, 0])
-    )
+    assert_frame(single.hist(bin_count=2), _hist_expected([5.0, 5.5], [2, 0]))
     assert_equal(x.hist(List[Float64]()).height(), 0)
     assert_equal(x.hist([2.0]).height(), 0)
     assert_equal(x.hist(bin_count=0).height(), 0)
@@ -285,7 +291,9 @@ def _window_max(window: Series) raises -> AnyValue:
     return window.max()
 
 
-def _floats(name: String, values: List[Float64], valid: List[Bool]) raises -> Series:
+def _floats(
+    name: String, values: List[Float64], valid: List[Bool]
+) raises -> Series:
     return Series(name, Column[Float64](values.copy(), valid.copy()))
 
 
