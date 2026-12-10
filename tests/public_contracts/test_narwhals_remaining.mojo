@@ -31,7 +31,7 @@ def _both(frame: DataFrame, exprs: List[Expr], expected: DataFrame) raises:
 
 
 def _times(name: String, nanos: List[Int64], valid: List[Bool]) -> Series:
-    return Series(name, Column[Int64](nanos, valid)).with_dtype(DataType.TIME)
+    return Series(name, Column[Int64](nanos.copy(), valid.copy())).with_dtype(DataType.TIME)
 
 
 def test_str_to_time_infers_iso_or_reads_format() raises:
@@ -190,4 +190,6 @@ def test_arrow_aliases_round_trip_frames_and_series() raises:
     frame.column("s").to_arrow(series_array, series_schema)
     var back = Series.from_arrow("t", series_array, series_schema)
     assert_equal(back.name(), "t")
-    assert_frame(DataFrame([back]), DataFrame([frame.column("s").rename("t")]))
+    assert_frame(
+        DataFrame([back^]), DataFrame([frame.column("s").rename("t")])
+    )
