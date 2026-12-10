@@ -21,6 +21,7 @@ operation picks come in schema order.
 A selector matching no columns adds no outputs.
 """
 from std.collections import Optional
+from .dtype import DataType
 from .expr import Expr, encode_name, join_names, selector_set
 
 
@@ -148,6 +149,25 @@ def by_dtype(dtypes: List[String]) -> Expr:
 def by_dtype(*dtypes: String) -> Expr:
     """`by_dtype` with the dtypes as separate arguments."""
     var listed = List[String](capacity=len(dtypes))
+    for dtype in dtypes:
+        listed.append(dtype)
+    return by_dtype(listed)
+
+
+def by_dtype(dtypes: List[DataType]) -> Expr:
+    """Columns of exactly one of the listed dtypes (`dtypes.Int32`,
+    `dtypes.Datetime("ms")`). A categorical without a dictionary matches
+    every categorical; select a whole family by its name instead
+    (`by_dtype("datetime")`)."""
+    var names = List[String](capacity=len(dtypes))
+    for dtype in dtypes:
+        names.append(dtype.name())
+    return by_dtype(names)
+
+
+def by_dtype(*dtypes: DataType) -> Expr:
+    """`by_dtype` with the dtypes as separate arguments."""
+    var listed = List[DataType](capacity=len(dtypes))
     for dtype in dtypes:
         listed.append(dtype)
     return by_dtype(listed)

@@ -90,6 +90,7 @@ from ..categorical import decode_contiguous
 from dataframe.storage.column import Column
 from ..dtype import DataType
 from ..series import Series
+from ..schema import Schema
 from dataframe.storage.string import StringCodes, StringColumn
 
 # int dfq_read_parquet_stream(path, threads, columns, n_columns,
@@ -260,7 +261,7 @@ def read_parquet(
     use_threads: Bool = True,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -962,7 +963,7 @@ def read_parquet(
     use_threads: Bool = True,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",

@@ -112,7 +112,7 @@ def window(
         raise Error("unknown window function " + kind)
     if len(part) == 0:
         return e.over(order_by=order).alias("w")
-    return e.over(part, order).alias("w")
+    return e.over(part, order_by=order).alias("w")
 
 
 def plan(

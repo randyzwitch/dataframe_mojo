@@ -180,6 +180,11 @@ def _dtype_matches(name: String, dtype: DataType) raises -> Bool:
         return dtype.is_array()
     if name == "struct":
         return dtype.is_struct()
+    if dtype.name() == name:
+        return True
+    if name.startswith("struct["):
+        # A struct's name is not parsed back; it matches by name alone.
+        return False
     var parsed: DataType
     try:
         parsed = DataType.parse(name)

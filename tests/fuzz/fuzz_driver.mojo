@@ -488,7 +488,7 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
             return ea(t, i, 1).over(keys)
         return ea(t, i, 1).over(
             keys,
-            order,
+            order_by=order,
             descending=t.flag(t.kid(i, 4)),
             nulls_last=t.flag(t.kid(i, 5)),
         )

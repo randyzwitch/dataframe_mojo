@@ -12,7 +12,8 @@ from .series_namespaces import (
     SeriesList,
     SeriesStr,
 )
-from .frame import DataFrame, Field, GroupBy, GroupingSets, TimeGroupBy, concat
+from .frame import DataFrame, GroupBy, GroupingSets, TimeGroupBy, concat
+from .schema import Field, Schema
 from .frame_iter import RowView, RowIterator, ColumnIterator, SliceIterator
 from .groups import GroupIndices
 from .value import AnyValue

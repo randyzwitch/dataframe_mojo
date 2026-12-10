@@ -1,7 +1,16 @@
 """SQL distinct counts and the existing null-inclusive policy share kernels."""
 # contract-group: reduce.distinct_nulls
 from std.testing import assert_equal
-from dataframe import Column, DataFrame, DataType, Expr, Series, col, when
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    col,
+    when,
+    Schema,
+)
 from tests.support.coverage_compare import assert_frame
 from tests.support.coverage_generators import offset_layout, chunk_layout
 from tests.support.reduction_types_reference import (
@@ -76,11 +85,13 @@ def test_distinct_null_policy_across_types_layouts_empty_and_lazy() raises:
                 )
                 assert_equal(
                     frame.lazy().select_exprs(_expressions()).collect_schema(),
-                    [
-                        String("inclusive: int64"),
-                        String("sql: int64"),
-                        String("explicit: int64"),
-                    ],
+                    Schema(
+                        {
+                            "inclusive": "int64",
+                            "sql": "int64",
+                            "explicit": "int64",
+                        }
+                    ),
                 )
 
 

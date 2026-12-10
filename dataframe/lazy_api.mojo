@@ -92,6 +92,9 @@ from dataframe.execution_settings import (
 from dataframe.expr import (
     COL,
     Expr,
+    all_predicates,
+    variadic_exprs,
+    variadic_strings,
     group_sequence_rows,
     col,
     exclude,
@@ -101,9 +104,9 @@ from dataframe.expr import (
     null,
 )
 from dataframe.frame_udf import FrameFunction, frame_address, schema_type
+from dataframe.schema import Schema
 from dataframe.frame import (
     DataFrame,
-    Field,
     _describe_percentiles,
     concat,
 )
@@ -487,8 +490,20 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     def filter(self, predicate: Expr) -> Self:
         return self._push(_filter_node(exprs=[predicate.copy()]))
 
+    def filter(self, *predicates: Expr) raises -> Self:
+        """The rows every predicate keeps (they are combined with `&`)."""
+        return self.filter(all_predicates(variadic_exprs(predicates)))
+
     def select(self, expr: Expr) -> Self:
         return self.select_exprs([expr.copy()])
+
+    def select(self, *exprs: Expr) -> Self:
+        """`select_exprs` with the expressions as separate arguments."""
+        return self.select_exprs(variadic_exprs(exprs))
+
+    def select(self, *names: String) -> Self:
+        """`select` with the column names as separate arguments."""
+        return self.select(variadic_strings(names))
 
     def select(self, names: List[String]) -> Self:
         var exprs = List[Expr]()
@@ -501,6 +516,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def with_columns(self, expr: Expr) -> Self:
         return self.with_columns([expr.copy()])
+
+    def with_columns(self, *exprs: Expr) -> Self:
+        """`with_columns` with the expressions as separate arguments."""
+        return self.with_columns(variadic_exprs(exprs))
 
     def with_columns(self, exprs: List[Expr]) -> Self:
         return self._push(_with_columns_node(exprs=exprs))
@@ -520,6 +539,22 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self, key: String, *, maintain_order: Bool = False
     ) -> LazyGroupBy:
         return LazyGroupBy(self.copy(), [key], maintain_order, List[Expr]())
+
+    def group_by(
+        self, *keys: String, maintain_order: Bool = False
+    ) -> LazyGroupBy:
+        """`group_by` with the key columns as separate arguments."""
+        return self.group_by(
+            variadic_strings(keys), maintain_order=maintain_order
+        )
+
+    def group_by(
+        self, *keys: Expr, maintain_order: Bool = False
+    ) -> LazyGroupBy:
+        """`group_by` with computed keys as separate arguments."""
+        return self.group_by(
+            variadic_exprs(keys), maintain_order=maintain_order
+        )
 
     def group_by(
         self, keys: List[Expr], *, maintain_order: Bool = False
@@ -568,6 +603,74 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         """One grouping per listed set; an empty set produces the grand
         total. A set listed twice yields its rows twice. Finish with `agg`."""
         return LazyGroupingSets(self.copy(), sets.copy())
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
 
     def sort(
         self,
@@ -819,6 +922,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     def drop(self, names: List[String]) -> Self:
         return self._push(_drop_node(columns=names))
 
+    def drop(self, *names: String) -> Self:
+        """`drop` with the names as separate arguments."""
+        return self.drop(variadic_strings(names))
+
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names, resolved against
         this plan's schema while the plan is built."""
@@ -871,6 +978,28 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         for name in self._input_schema().columns():
             mapping[name] = function(name)
         return self.rename(mapping)
+
+    def cast(
+        self, columns: Expr, dtype: DataType, *, strict: Bool = True
+    ) raises -> Self:
+        """Cast the columns a selector (or `col`) names to `dtype`, resolved
+        against this plan's schema while the plan is built."""
+        var dtypes = Dict[String, DataType]()
+        for name in selected_names(columns, self._input_schema()._columns):
+            dtypes[name] = dtype
+        return self.cast(dtypes, strict=strict)
+
+    def cast(
+        self, dtypes: Dict[String, DataType], *, strict: Bool = True
+    ) -> Self:
+        """Cast named columns in place, as the `Dict[String, String]` form
+        does."""
+        var casts = List[Expr](capacity=len(dtypes))
+        for item in dtypes.items():
+            casts.append(col(item.key).cast(item.value, strict))
+        if len(casts) == 0:
+            return self.copy()
+        return self.with_columns(casts)
 
     def cast(
         self, columns: Expr, dtype: String, *, strict: Bool = True
@@ -1101,6 +1230,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     def explode(self, column: String) -> Self:
         return self.explode([column])
 
+    def explode(self, *columns: String) -> Self:
+        """`explode` with the column names as separate arguments."""
+        return self.explode(variadic_strings(columns))
+
     def unnest(self, column: String) -> Self:
         """Replace a struct column with its fields; see DataFrame.unnest."""
         return self._push(_unnest_node(column=column))
@@ -1204,7 +1337,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         return self._map_batches(function, None)
 
     def map_batches(
-        self, function: FrameFunction, schema: List[Field]
+        self, function: FrameFunction, schema: Schema
     ) raises -> Self:
         """Call a Mojo function on the whole frame: `def(DataFrame) raises
         -> DataFrame`.
@@ -2541,16 +2674,13 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             batch_size,
         )
 
-    def collect_schema(self) raises -> List[String]:
-        """Output names and dtypes as "name: dtype", computed without reading
-        rows: every scan yields zero rows, then the plan runs as usual, so
-        binding validates each expression exactly as collect would."""
-        var out = List[String]()
-        for field in self.schema():
-            out.append(field.name + ": " + field.dtype.name())
-        return out^
+    def collect_schema(self) raises -> Schema:
+        """Output names and dtypes, computed without reading rows: every
+        scan yields zero rows, then the plan runs as usual, so binding
+        validates each expression exactly as collect would."""
+        return self.schema()
 
-    def schema(self) raises -> List[Field]:
+    def schema(self) raises -> Schema:
         """Output names and dtypes, computed without reading rows; see
         collect_schema."""
         var plan = self._optimized()
@@ -2561,10 +2691,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def columns(self) raises -> List[String]:
         """Output names, computed without reading rows; see collect_schema."""
-        var names = List[String]()
-        for field in self.schema():
-            names.append(field.name)
-        return names^
+        return self.schema().names()
 
     def lazy(self) -> Self:
         """This query, so code can call lazy() on a DataFrame or a LazyFrame."""
@@ -3793,7 +3920,7 @@ struct LazyGroupBy(Copyable):
         return self._map_groups(function, None)
 
     def map_groups(
-        self, function: FrameFunction, schema: List[Field]
+        self, function: FrameFunction, schema: Schema
     ) raises -> LazyFrame:
         """Call a Mojo function on each group's rows: `def(DataFrame)
         raises -> DataFrame`, the results stacked in order of the groups'
@@ -3889,6 +4016,10 @@ struct LazyGroupBy(Copyable):
 
     def agg(self, expr: Expr) -> LazyFrame:
         return self.agg([expr.copy()])
+
+    def agg(self, *exprs: Expr) -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs))
 
     def len(self, name: String = "len") -> LazyFrame:
         """Rows per group as Int64, rows with nulls included; see
@@ -4018,6 +4149,10 @@ struct LazyGroupingSets(Copyable):
     def agg(self, expr: Expr) raises -> LazyFrame:
         return self.agg([expr.copy()])
 
+    def agg(self, *exprs: Expr) raises -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs))
+
 
 @fieldwise_init
 struct LazyTimeGroupBy(Copyable):
@@ -4036,6 +4171,10 @@ struct LazyTimeGroupBy(Copyable):
     def agg(self, expr: Expr, *, batch_size: Int = 1024) -> LazyFrame:
         return self.agg([expr.copy()], batch_size=batch_size)
 
+    def agg(self, *exprs: Expr, batch_size: Int = 1024) -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs), batch_size=batch_size)
+
 
 def scan_csv(
     source: String,
@@ -4050,11 +4189,11 @@ def scan_csv(
     truncate_ragged_lines: Bool = False,
     encoding: String = "utf8",
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4088,7 +4227,7 @@ def scan_csv(
             truncate_ragged_lines,
             encoding,
             infer_schema_length,
-            schema_overrides.copy(),
+            schema_overrides._dtype_names(),
             try_parse_dates,
         )
         return _scan_dataset_csv(
@@ -4123,7 +4262,7 @@ def scan_csv(
         truncate_ragged_lines,
         encoding,
         infer_schema_length,
-        schema_overrides.copy(),
+        schema_overrides._dtype_names(),
         try_parse_dates,
     )
     # Scan slots are parallel: frames[k] and schemas[k] belong to one scan.
@@ -4149,7 +4288,7 @@ def scan_csv(
     encoding: String = "utf8",
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4267,7 +4406,7 @@ def scan_parquet(
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4319,7 +4458,7 @@ def _concat_plans(frames: List[LazyFrame], how: String) raises -> LazyFrame:
         var schemas = List[DataFrame](capacity=len(frames))
         for f in range(len(frames)):
             schemas.append(frames[f]._input_schema())
-            for field in schemas[f].schema():
+            for field in schemas[f].schema().items():
                 if field.name not in dtypes:
                     dtypes[field.name] = field.dtype
                     names.append(field.name)
@@ -4460,7 +4599,7 @@ def scan_csv(
     encoding: String = "utf8",
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4512,11 +4651,11 @@ def scan_csv(
     truncate_ragged_lines: Bool = False,
     encoding: String = "utf8",
     infer_schema_length: Int = 100,
-    schema_overrides: Dict[String, String] = Dict[String, String](),
+    schema_overrides: Schema = Schema(),
     try_parse_dates: Bool = False,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",
@@ -4547,7 +4686,7 @@ def scan_csv(
         truncate_ragged_lines,
         encoding,
         infer_schema_length,
-        schema_overrides.copy(),
+        schema_overrides._dtype_names(),
         try_parse_dates,
     )
     return _scan_dataset_csv(
@@ -4560,7 +4699,7 @@ def scan_parquet(
     *,
     glob: Bool = True,
     hive_partitioning: Bool = False,
-    hive_schema: Dict[String, String] = Dict[String, String](),
+    hive_schema: Schema = Schema(),
     include_file_paths: String = "",
     missing_columns: String = "raise",
     extra_columns: String = "raise",

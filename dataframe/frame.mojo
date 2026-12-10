@@ -8,6 +8,7 @@ from dataframe.storage.boolean import BoolColumn, both_true, true_count
 from dataframe.storage.column import Column
 from dataframe.storage.string import StringColumn
 from .series import Series
+from .schema import Schema
 from dataframe.kernels.distinct_statistics import (
     TableStatistics,
     statistics_distinct,
@@ -19,6 +20,9 @@ from dataframe.table_scan import conjunction, scan_filtered
 from dataframe.kernels.segment_statistics import compute_table_statistics
 from .expr import (
     Expr,
+    all_predicates,
+    variadic_exprs,
+    variadic_strings,
     MODE,
     VALUE_COUNTS,
     conjuncts,
@@ -149,14 +153,6 @@ from dataframe.joins.eager import (
     join_frames,
 )
 from dataframe.joins.hash_table import JoinHashTable
-
-
-@fieldwise_init
-struct Field(Copyable):
-    """One schema entry: a column name and its dtype."""
-
-    var name: String
-    var dtype: DataType
 
 
 # Up to this many columns, names are checked pair by pair: no dictionary is
@@ -331,11 +327,9 @@ struct DataFrame(Copyable, Sized, Writable):
     def width(self) -> Int:
         return len(self._columns)
 
-    def schema(self) -> List[Field]:
-        var fields = List[Field](capacity=self.width())
-        for column in self._columns:
-            fields.append(Field(column.name(), column.dtype()))
-        return fields^
+    def schema(self) -> Schema:
+        """Column names and dtypes, in order."""
+        return Schema._unchecked(self.columns(), self.dtypes())
 
     def shape(self) -> Tuple[Int, Int]:
         return (self._height, self.width())
@@ -372,13 +366,9 @@ struct DataFrame(Copyable, Sized, Writable):
         """Start a lazy query over this frame; see LazyFrame."""
         return LazyFrame(self)
 
-    def collect_schema(self) -> List[String]:
-        """Names and dtypes as "name: dtype", as LazyFrame.collect_schema
-        gives them."""
-        var out = List[String](capacity=self.width())
-        for column in self._columns:
-            out.append(column.name() + ": " + column.dtype().name())
-        return out^
+    def collect_schema(self) -> Schema:
+        """Column names and dtypes, in order (as `schema`)."""
+        return self.schema()
 
     def clone(self) -> Self:
         """A copy of this frame; columns share their immutable buffers."""
@@ -457,7 +447,7 @@ struct DataFrame(Copyable, Sized, Writable):
 
     @staticmethod
     def from_dict(
-        data: Dict[String, Series], schema: Optional[List[Field]] = None
+        data: Dict[String, Series], schema: Schema = Schema()
     ) raises -> Self:
         """See the from_dict function."""
         from .constructors import from_dict
@@ -467,7 +457,7 @@ struct DataFrame(Copyable, Sized, Writable):
     @staticmethod
     def from_dicts(
         data: List[Dict[String, AnyValue]],
-        schema: Optional[List[Field]] = None,
+        schema: Schema = Schema(),
     ) raises -> Self:
         """See the from_dicts function."""
         from .constructors import from_dicts
@@ -696,6 +686,10 @@ struct DataFrame(Copyable, Sized, Writable):
     def drop(self, name: String) raises -> Self:
         return self.drop([name])
 
+    def drop(self, *names: String) raises -> Self:
+        """`drop` with the names as separate arguments."""
+        return self.drop(variadic_strings(names))
+
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names."""
         return self.drop(selected_names(columns, self._columns))
@@ -862,6 +856,10 @@ struct DataFrame(Copyable, Sized, Writable):
             if column.name() == name:
                 raise Error("Row index name collides with column: " + name)
         return self._row_order(self.lazy().with_row_index(name, offset))
+
+    def select(self, *names: String) raises -> Self:
+        """`select` with the column names as separate arguments."""
+        return self.select(variadic_strings(names))
 
     def select(self, names: List[String]) raises -> Self:
         var columns = List[Series](capacity=len(names))
@@ -1350,6 +1348,10 @@ struct DataFrame(Copyable, Sized, Writable):
     def explode(self, column: String) raises -> Self:
         return self.explode([column])
 
+    def explode(self, *columns: String) raises -> Self:
+        """`explode` with the column names as separate arguments."""
+        return self.explode(variadic_strings(columns))
+
     def explode(self, columns: List[String]) raises -> Self:
         """One output row per list element; other columns repeat. An empty
         or null list gives one row holding null. Several columns explode
@@ -1574,6 +1576,74 @@ struct DataFrame(Copyable, Sized, Writable):
         """Per-column direction and null placement; list lengths match by.
         Equal keys in no particular order unless `maintain_order`."""
         return self._planned_sort(by, descending, nulls_last, maintain_order)
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
 
     def _planned_sort(
         self,
@@ -2333,6 +2403,10 @@ struct DataFrame(Copyable, Sized, Writable):
     ) raises -> Self:
         return self.select_exprs([expression.copy()], batch_size=batch_size)
 
+    def select(self, *exprs: Expr, batch_size: Int = 8192) raises -> Self:
+        """`select_exprs` with the expressions as separate arguments."""
+        return self.select_exprs(variadic_exprs(exprs), batch_size=batch_size)
+
     def select_exprs(
         self, expressions: List[Expr], *, batch_size: Int = 8192
     ) raises -> Self:
@@ -2451,6 +2525,10 @@ struct DataFrame(Copyable, Sized, Writable):
     ) raises -> Self:
         return self.with_columns([expression.copy()], batch_size=batch_size)
 
+    def with_columns(self, *exprs: Expr, batch_size: Int = 8192) raises -> Self:
+        """`with_columns` with the expressions as separate arguments."""
+        return self.with_columns(variadic_exprs(exprs), batch_size=batch_size)
+
     def with_columns(
         self, expressions: List[Expr], *, batch_size: Int = 8192
     ) raises -> Self:
@@ -2531,6 +2609,19 @@ struct DataFrame(Copyable, Sized, Writable):
                 columns[replacement] = result^
         _ = layouts^
         return Self(columns^, height=self._height)
+
+    def filter(
+        self,
+        *predicates: Expr,
+        batch_size: Int = 8192,
+        keep: List[String] = List[String](),
+    ) raises -> Self:
+        """The rows every predicate keeps (they are combined with `&`)."""
+        return self.filter(
+            all_predicates(variadic_exprs(predicates)),
+            batch_size=batch_size,
+            keep=keep,
+        )
 
     def filter(
         self,
@@ -3304,6 +3395,26 @@ struct DataFrame(Copyable, Sized, Writable):
         return Self(output^, height=frame.width())
 
     def cast(
+        self, columns: Expr, dtype: DataType, *, strict: Bool = True
+    ) raises -> Self:
+        """Cast the columns a selector (or `col`) names to `dtype`, in
+        place of the originals."""
+        var dtypes = Dict[String, DataType]()
+        for name in selected_names(columns, self._columns):
+            dtypes[name] = dtype
+        return self.cast(dtypes, strict=strict)
+
+    def cast(
+        self, dtypes: Dict[String, DataType], *, strict: Bool = True
+    ) raises -> Self:
+        """Cast named columns in place of the originals; order is kept."""
+        var casts = List[Expr]()
+        for item in dtypes.items():
+            _ = self._index(item.key)
+            casts.append(col(item.key).cast(item.value, strict))
+        return self._with_columns(casts)
+
+    def cast(
         self, columns: Expr, dtype: String, *, strict: Bool = True
     ) raises -> Self:
         """Cast the columns a selector (or `col`) names to `dtype`, in
@@ -3858,6 +3969,27 @@ struct DataFrame(Copyable, Sized, Writable):
         return self.group_by([key], maintain_order=maintain_order)
 
     def group_by(
+        self, *keys: String, maintain_order: Bool = False
+    ) raises -> GroupBy:
+        """`group_by` with the key columns as separate arguments."""
+        return self.group_by(
+            variadic_strings(keys), maintain_order=maintain_order
+        )
+
+    def group_by(
+        self,
+        *keys: Expr,
+        maintain_order: Bool = False,
+        batch_size: Int = 1024,
+    ) raises -> GroupBy:
+        """`group_by` with computed keys as separate arguments."""
+        return self.group_by(
+            variadic_exprs(keys),
+            maintain_order=maintain_order,
+            batch_size=batch_size,
+        )
+
+    def group_by(
         self, keys: List[String], *, maintain_order: Bool = False
     ) raises -> GroupBy:
         """Group by one or more columns of any dtype.
@@ -4079,9 +4211,9 @@ def _concat_exact(frames: List[DataFrame]) raises -> DataFrame:
     files is a schema mismatch to report, as a multi-file scan does, not
     a reason to widen it."""
     if len(frames) > 0:
-        var first = frames[0].schema()
+        var first = frames[0].schema().items()
         for f in range(1, len(frames)):
-            var schema = frames[f].schema()
+            var schema = frames[f].schema().items()
             for c in range(min(len(schema), len(first))):
                 # Categoricals with their own dictionaries are moved onto
                 # one by `concat`; any other type difference is a mismatch.
@@ -4132,14 +4264,14 @@ def concat(
     if len(shared) == 0:
         raise Error("concat requires at least one dataframe")
     if how == "vertical":
-        var first = shared[0].schema()
+        var first = shared[0].schema().items()
         # The type each column stacks as: numeric types that differ
         # between frames widen to one that holds them all.
         var targets = List[DataType](capacity=len(first))
         for field in first:
             targets.append(field.dtype)
         for f in range(1, len(shared)):
-            var schema = shared[f].schema()
+            var schema = shared[f].schema().items()
             for c in range(min(len(schema), len(first))):
                 if schema[c].name != first[c].name:
                     continue
@@ -4148,7 +4280,7 @@ def concat(
                     targets[c] = found.value()
         var height = 0
         for f in range(len(shared)):
-            var schema = shared[f].schema()
+            var schema = shared[f].schema().items()
             if len(schema) != len(first):
                 raise Error(
                     "concat vertical: frame "
@@ -4193,7 +4325,7 @@ def concat(
         var names = List[String]()
         var dtypes = Dict[String, DataType]()
         for f in range(len(shared)):
-            for field in shared[f].schema():
+            for field in shared[f].schema().items():
                 if field.name not in dtypes:
                     dtypes[field.name] = field.dtype
                     names.append(field.name)
@@ -4427,6 +4559,12 @@ struct TimeGroupBy(Copyable):
         self, expression: Expr, *, batch_size: Int = 1024
     ) raises -> DataFrame:
         return self.agg([expression.copy()], batch_size=batch_size)
+
+    def agg(
+        self, *expressions: Expr, batch_size: Int = 1024
+    ) raises -> DataFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(expressions), batch_size=batch_size)
 
     def agg(
         self, expressions: List[Expr], *, batch_size: Int = 1024

@@ -4,7 +4,16 @@ slices kept on their own side of the call."""
 # contract-group: expr.udf
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import Column, DataFrame, DataType, Expr, Series, col, lit
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    col,
+    lit,
+    Schema,
+)
 from dataframe.row_expressions import len as row_len
 from tests.support.group_strategy_reference import (
     ScopedEnvironment,
@@ -175,7 +184,7 @@ def test_map_batches_return_dtype_checked() raises:
             .select(col("x").map_batches(_as_text, DataType.STRING))
             .collect_schema()
         )
-        assert_equal(schema, ["x: string"])
+        assert_equal(schema, Schema({"x": "string"}))
         var unused = (
             frame.lazy()
             .select_exprs(
@@ -189,7 +198,9 @@ def test_map_batches_return_dtype_checked() raises:
             )
             .collect_schema()
         )
-        assert_equal(unused, ["x: float64", "b: bool", "e: int64"])
+        assert_equal(
+            unused, Schema({"x": "float64", "b": "bool", "e": "int64"})
+        )
         with assert_raises(contains="return_dtype is int64"):
             _ = _select(
                 frame, [col("x").map_batches(_as_text, DataType.INT64)], lazy

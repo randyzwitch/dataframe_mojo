@@ -18,6 +18,7 @@ from dataframe import (
     Expr,
     Field,
     LazyFrame,
+    Schema,
     Series,
     col,
     format,
@@ -150,10 +151,10 @@ def test_schema_names_clone_and_lazy() raises:
     assert_equal(frame.collect_schema(), frame.lazy().collect_schema())
     assert_equal(
         frame.collect_schema(),
-        List[String](["a: int64", "b: float64", "s: string"]),
+        Schema({"a": "int64", "b": "float64", "s": "string"}),
     )
     assert_equal(plan.columns(), List[String](["a", "b", "s", "c"]))
-    var fields = plan.schema()
+    var fields = plan.schema().items()
     assert_equal(len(fields), 4)
     assert_equal(fields[3].name, "c")
     assert_true(fields[3].dtype == DataType.INT64)
@@ -288,13 +289,13 @@ def test_new_series_and_dict_constructors_invert_exports() raises:
     # column is String (as in Polars); the schema restores the dtype.
     assert_equal(
         from_dicts(mixed.to_dicts()).collect_schema(),
-        List[String](["s: decimal[10,2]", "c: string"]),
+        Schema({"s": "decimal[10,2]", "c": "string"}),
     )
     var restore: List[Field] = [
         Field("s", DataType.parse("decimal[10,2]")),
         Field("c", DataType.parse("categorical")),
     ]
-    var mixed_rows = from_dicts(mixed.to_dicts(), Optional(restore^))
+    var mixed_rows = from_dicts(mixed.to_dicts(), restore)
     assert_equal(mixed_rows.collect_schema(), mixed.collect_schema())
     assert_frame(mixed_rows, mixed)
     var lists = DataFrame(
@@ -330,7 +331,7 @@ def test_new_series_and_dict_constructors_invert_exports() raises:
         Field("b", DataType.STRING),
         Field("a", DataType.FLOAT32),
     ]
-    var typed = from_dicts(rows, Optional(schema^))
+    var typed = from_dicts(rows, schema)
     assert_equal(typed.columns(), List[String](["c", "b", "a"]))
     assert_true(typed.column("a").dtype() == DataType.FLOAT32)
     var wide: List[Field] = [
@@ -338,11 +339,11 @@ def test_new_series_and_dict_constructors_invert_exports() raises:
         Field("b", DataType.FLOAT64),
         Field("s", DataType.STRING),
     ]
-    var cast = from_dict(frame.to_dict(), Optional(wide^))
+    var cast = from_dict(frame.to_dict(), wide)
     assert_true(cast.column("a").dtype() == DataType.FLOAT64)
     with assert_raises(contains="not in the schema"):
         var narrow: List[Field] = [Field("a", DataType.FLOAT64)]
-        _ = from_dicts(rows, Optional(narrow^))
+        _ = from_dicts(rows, narrow)
     # new_series: typed lists, or values of any dtype with an optional cast.
     var ints: List[Int64] = [1, 2]
     assert_frame(
