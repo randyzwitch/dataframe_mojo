@@ -186,7 +186,7 @@ def test_cat_namespace() raises:
         assert_true(not out.item(0, "x").bool())
         assert_true(out.item(4, "l").bool())
         assert_equal(out.item(2, "first").string(), "X")
-        assert_true(out.column("cat_codes").dtype() == DataType.UINT8)
+        assert_true(out.column("cat_codes").dtype() == DataType.UINT32)
         with assert_raises(contains="categorical"):
             _ = _run(frame, [col("v").cat().physical()], lazy)
 
