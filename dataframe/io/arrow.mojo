@@ -29,6 +29,7 @@ producer after the last dependent view. Layout conversions still allocate.
 Pointers in the C structs are held as `Int` addresses: C pointer fields are
 nullable and Mojo `Pointer`s are not.
 """
+from std.collections import Dict
 from std.memory import (
     Allocation,
     ArcPointer,
@@ -128,6 +129,7 @@ comptime _ArrayRelease = def(Pointer[ArrowArray, MutAnyOrigin]) thin abi(
 ) -> None
 
 # ArrowSchema.flags
+comptime ARROW_FLAG_DICTIONARY_ORDERED: Int64 = 1
 comptime ARROW_FLAG_NULLABLE: Int64 = 2
 
 
@@ -480,6 +482,10 @@ def _fill_schema(mut schema: ArrowSchema, series: Series) raises:
         state.metadata
     ) else 0
     schema.flags = ARROW_FLAG_NULLABLE
+    if dtype.is_enum():
+        # An enum's categories are fixed and ordered as declared, which is
+        # what an ordered dictionary says; a categorical's are not.
+        schema.flags |= ARROW_FLAG_DICTIONARY_ORDERED
     schema.n_children = Int64(len(state.children))
     schema.children = (
         Int(state.children.unsafe_ptr()) if len(state.children) > 0 else 0
@@ -898,6 +904,37 @@ comptime _INDEX_DTYPES: List[DType] = [
 
 
 def _import_dictionary(
+    array: ArrowArray,
+    schema: ArrowSchema,
+    name: String,
+    owner: Optional[ArcPointer[_ForeignOwner]] = None,
+) raises -> Series:
+    """A dictionary-encoded array as a categorical, or as an enum when the
+    dictionary is ordered: its values, in order, are then the enum's
+    categories. An ordered dictionary that holds a null or a repeated
+    value cannot be an enum's categories and stays a categorical."""
+    var result = _import_categorical(array, schema, name, owner)
+    if (schema.flags & ARROW_FLAG_DICTIONARY_ORDERED) == 0:
+        return result^
+    var values = _import_child(
+        _at[ArrowArray](array.dictionary)[],
+        _at[ArrowSchema](schema.dictionary)[],
+        owner,
+    )
+    if values.null_count() > 0:
+        return result^
+    var labels = List[String](capacity=len(values))
+    var seen = Dict[String, Bool]()
+    for i in range(len(values)):
+        var label = values.get(i).string()
+        if label in seen:
+            return result^
+        seen[label] = True
+        labels.append(label^)
+    return result.cast(DataType.enum(labels))
+
+
+def _import_categorical(
     array: ArrowArray,
     schema: ArrowSchema,
     name: String,
