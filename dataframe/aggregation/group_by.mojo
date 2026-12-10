@@ -40,6 +40,7 @@ from dataframe.execution import (
 )
 from dataframe.expr import (
     Expr,
+    variadic_exprs,
     SELECTOR,
     group_sequence_rows,
     col,
@@ -176,6 +177,10 @@ struct GroupingSets(Copyable):
     def agg(self, expr: Expr) raises -> DataFrame:
         return self.agg([expr.copy()])
 
+    def agg(self, *exprs: Expr) raises -> DataFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs))
+
 
 @fieldwise_init
 struct GroupBy(Copyable):
@@ -247,6 +252,12 @@ struct GroupBy(Copyable):
         self, expression: Expr, *, batch_size: Int = 1024
     ) raises -> DataFrame:
         return self.agg([expression.copy()], batch_size=batch_size)
+
+    def agg(
+        self, *expressions: Expr, batch_size: Int = 1024
+    ) raises -> DataFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(expressions), batch_size=batch_size)
 
     def agg(
         self, expressions: List[Expr], *, batch_size: Int = 1024

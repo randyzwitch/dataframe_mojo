@@ -17,12 +17,28 @@ def all() -> Expr
 Kleene AND across the inputs in each row: false if any is false, else null if any is null, else true. Numeric inputs read nonzero as true. A selector matching no columns gives a literal true.
 
 ```mojo
+def all_horizontal(*exprs: Expr) -> Expr
+```
+
+```mojo
+def all_horizontal(*names: String) -> Expr
+```
+
+```mojo
 def all_horizontal(exprs: List[Expr]) -> Expr
 ```
 
 ## `any_horizontal`
 
 Kleene OR across the inputs in each row: true if any is true, else null if any is null, else false. Numeric inputs read nonzero as true. A selector matching no columns gives a literal false.
+
+```mojo
+def any_horizontal(*exprs: Expr) -> Expr
+```
+
+```mojo
+def any_horizontal(*names: String) -> Expr
+```
 
 ```mojo
 def any_horizontal(exprs: List[Expr]) -> Expr
@@ -299,12 +315,24 @@ Categorical and enum expressions. The text operations read each row's label (com
 First non-null value per row, left to right. Numeric inputs of different types promote to the type that holds all of them; other types must match.
 
 ```mojo
+def coalesce(*exprs: Expr) -> Expr
+```
+
+```mojo
+def coalesce(*names: String) -> Expr
+```
+
+```mojo
 def coalesce(exprs: List[Expr]) -> Expr
 ```
 
 ## `col`
 
 One column, or a regex selector when name starts with ^ and ends with $.
+
+```mojo
+def col(*names: String) -> Expr
+```
 
 ```mojo
 def col(name: String) -> Expr
@@ -391,6 +419,14 @@ def concat_list(exprs: List[Expr]) -> Expr
 ## `concat_str`
 
 Join String expressions row-wise; any null input makes the row null. With ignore_nulls, null inputs are skipped along with their separator; a row whose inputs are all null is an empty string.
+
+```mojo
+def concat_str(*exprs: Expr, *, separator: String = "", ignore_nulls: Bool = False) -> Expr
+```
+
+```mojo
+def concat_str(*names: String, *, separator: String = "", ignore_nulls: Bool = False) -> Expr
+```
 
 ```mojo
 def concat_str(exprs: List[Expr], separator: String = "", ignore_nulls: Bool = False) -> Expr
@@ -552,6 +588,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Append other's columns; heights must match, names stay unique.
 - `def clear(self, n: Int = Int(0)) -> Self`
   The same schema with n rows of nulls (zero rows by default).
+- `def drop(self, *names: String) -> Self`
+  `drop` with the names as separate arguments.
 - `def drop(self, columns: Expr) -> Self`
   Remove the columns a selector (or `col`) names.
 - `def drop(self, name: String) -> Self`
@@ -576,6 +614,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def upsample(self, time_column: String, *, every: String, group_by: String, maintain_order: Bool = False) -> Self`
 - `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0)) -> Self`
   Prepend an Int64 row index starting at offset.
+- `def select(self, *exprs: Expr, *, batch_size: Int = Int(8192)) -> Self`
+  `select_exprs` with the expressions as separate arguments.
+- `def select(self, *names: String) -> Self`
+  `select` with the column names as separate arguments.
 - `def select(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
 - `def select(self, names: List[String]) -> Self`
 - `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Self`
@@ -605,12 +647,16 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def gather(self, indices: List[Int], *, null_on_oob: Bool = False) -> Self`
   The rows at `indices`, in that order: a negative index counts from the end. An index out of range raises, or with null_on_oob=True gives a row of nulls.
 - `def take(self, indices: List[Int]) -> Self`
+- `def filter(self, *predicates: Expr, *, batch_size: Int = Int(8192), keep: List[String] = List()) -> Self`
+  The rows every predicate keeps (they are combined with `&`).
 - `def filter(self, mask: BoolColumn) -> Self`
   Keep true rows, dropping false and null mask entries, in input order.
 - `def filter(self, mask: Column[Bool]) -> Self`
   Filter with a byte-per-value Boolean column (packed first).
 - `def filter(self, predicate: Expr, *, batch_size: Int = Int(8192), keep: List[String] = List()) -> Self`
   The rows `predicate` keeps. Given `keep`, only those columns are returned: the predicate still reads any column, but columns only it reads are never copied (a lazy filter whose later steps read fewer columns than it does).
+- `def explode(self, *columns: String) -> Self`
+  `explode` with the column names as separate arguments.
 - `def explode(self, column: String) -> Self`
 - `def explode(self, columns: List[String]) -> Self`
   One output row per list element; other columns repeat. An empty or null list gives one row holding null. Several columns explode together and must have the same element count in every row.
@@ -620,6 +666,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Add a struct column built from existing columns (kept as they are); unnest(name) gives them back.
 - `def with_column(self, var column: Series) -> Self`
   Replace by name or append; the input dataframe is unchanged.
+- `def sort(self, by: Expr, *more_by: Expr, *, descending: Bool = False, nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, one direction.
+- `def sort(self, by: Expr, *more_by: Expr, *, descending: List[Bool], nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, with a direction per key.
 - `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by an expression, evaluated once before sorting.
 - `def sort(self, by: List[Expr], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
@@ -630,6 +680,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Per-column direction and null placement; list lengths match by. Equal keys in no particular order unless `maintain_order`.
 - `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Lexicographic sort by several columns, one direction; equal keys in no particular order unless `maintain_order`.
+- `def sort(self, by: String, *more_by: String, *, descending: Bool = False, nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, one direction.
+- `def sort(self, by: String, *more_by: String, *, descending: List[Bool], nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, with a direction per key.
 - `def sort(self, by: String, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Single-column sort. Nulls come first unless `nulls_last`; NaNs follow non-null numbers. Rows with equal keys come out in no particular order unless `maintain_order` keeps their input order.
 - `def arg_sort(self, by: List[String], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> List[Int]`
@@ -663,6 +717,8 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Inner join on arbitrary predicates over both frames' columns: every pair of a left and a right row for which all predicates hold; see `LazyFrame.join_where`. Right columns whose names the left side has are named with `suffix`, in the predicates as in the output.
 - `def select_exprs(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   Evaluate against the original frame. Scalar-only output has one row.
+- `def with_columns(self, *exprs: Expr, *, batch_size: Int = Int(8192)) -> Self`
+  `with_columns` with the expressions as separate arguments.
 - `def with_columns(self, expression: Expr, *, batch_size: Int = Int(8192)) -> Self`
 - `def with_columns(self, expressions: List[Expr], *, batch_size: Int = Int(8192)) -> Self`
   All siblings see the original schema and data; aliases are outputs.
@@ -725,6 +781,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", *, group_by: String) -> TimeGroupBy`
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right", group_by: List[String] = List()) -> TimeGroupBy`
   Aggregate a duration window for each temporal input row.
+- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
+  `group_by` with computed keys as separate arguments.
+- `def group_by(self, *keys: String, *, maintain_order: Bool = False) -> GroupBy`
+  `group_by` with the key columns as separate arguments.
 - `def group_by(self, key: String, *, maintain_order: Bool = False) -> GroupBy`
 - `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False, batch_size: Int = Int(1024)) -> GroupBy`
   Group by computed keys; each key is evaluated once and named by its output name. Aggregations still see the original columns.
@@ -1000,6 +1060,10 @@ def element() -> Expr
 Every column except the listed ones, in schema order.
 
 ```mojo
+def exclude(*names: String) -> Expr
+```
+
+```mojo
 def exclude(names: List[String]) -> Expr
 ```
 
@@ -1265,6 +1329,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Number of null values, as Int64.
 - `def approx_n_unique(self) -> Self`
   Estimate distinct values as UInt32 using 256 HyperLogLog registers.
+- `def filter(self, *predicates: Self) -> Self`
+  Keep values where every predicate is true (combined with `&`).
 - `def filter(self, predicate: Self) -> Self`
   Keep values whose corresponding predicate is true; null is false.
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Self`
@@ -1450,11 +1516,15 @@ A flat, topologically ordered tree; composition never evaluates data.
   Bin numeric values at linear quantiles of the non-null column. Duplicate edges raise unless `allow_duplicates` is true.
 - `def over(self, *, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
   One globally ordered partition, accepting multiple ordering columns.
-- `def over(self, partition_by: List[String] = List(), order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+- `def over(self, *partition_by: String, *, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+  `over` with the partition columns as separate arguments.
+- `def over(self, *partition_by: String, *, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+  `over` with the partition columns as separate arguments.
+- `def over(self, partition_by: List[String] = List(), *, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
   Evaluate per partition, optionally ordered, with a result mapping.
-- `def over(self, partition_by: List[String], order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
-- `def over(self, partition_by: String, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
-- `def over(self, partition_by: String, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+- `def over(self, partition_by: List[String], *, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+- `def over(self, partition_by: String, *, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
+- `def over(self, partition_by: String, *, order_by: String = "", descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
 - `def rolling(self, index_column: Self, period: String, offset: Optional[String] = None, closed: String = "right") -> Self`
   Aggregate, for each row, the rows whose index falls in a duration window: `col("x").mean().rolling("time", "2d")`.
 - `def rolling(self, index_column: String, period: String, offset: Optional[String] = None, closed: String = "right") -> Self`
@@ -1602,6 +1672,8 @@ An eager grouping request over a snapshot and evaluated key columns.
   Last n rows of each group, retaining every original column.
 - `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame) -> DataFrame`
   Call a Mojo function on each group's rows: `def(DataFrame) raises -> DataFrame`, the results stacked in order of the groups' first rows.
+- `def agg(self, *expressions: Expr, *, batch_size: Int = Int(1024)) -> DataFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expression: Expr, *, batch_size: Int = Int(1024)) -> DataFrame`
 - `def agg(self, expressions: List[Expr], *, batch_size: Int = Int(1024)) -> DataFrame`
   One row per group: the keys, then the aggregations.
@@ -1673,6 +1745,8 @@ def grouping_id(names: List[String]) -> Expr
 
 A pending `group_by_rollup`, `group_by_cube` or `group_by_grouping_sets`; finish it with agg.
 
+- `def agg(self, *exprs: Expr) -> DataFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expr: Expr) -> DataFrame`
 - `def agg(self, exprs: List[Expr]) -> DataFrame`
   The rows of every grouping set, in set order: the keys (null in the sets that do not group by them), then the aggregations. Use `grouping` / `grouping_id` in `exprs` to tell subtotal rows from null key values. See LazyGroupingSets.agg.
@@ -1728,12 +1802,24 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def __init__(out self, *, var _context: QueryContext)`
 - `def __init__(out self, frame: DataFrame)`
 - `def __init__(out self, var nodes: List[PlanNode], var frames: List[DataFrame], var schemas: List[Optional[CsvSchema]])`
+- `def filter(self, *predicates: Expr) -> Self`
+  The rows every predicate keeps (they are combined with `&`).
 - `def filter(self, predicate: Expr) -> Self`
+- `def select(self, *exprs: Expr) -> Self`
+  `select_exprs` with the expressions as separate arguments.
+- `def select(self, *names: String) -> Self`
+  `select` with the column names as separate arguments.
 - `def select(self, expr: Expr) -> Self`
 - `def select(self, names: List[String]) -> Self`
 - `def select_exprs(self, exprs: List[Expr]) -> Self`
+- `def with_columns(self, *exprs: Expr) -> Self`
+  `with_columns` with the expressions as separate arguments.
 - `def with_columns(self, expr: Expr) -> Self`
 - `def with_columns(self, exprs: List[Expr]) -> Self`
+- `def group_by(self, *keys: Expr, *, maintain_order: Bool = False) -> LazyGroupBy`
+  `group_by` with computed keys as separate arguments.
+- `def group_by(self, *keys: String, *, maintain_order: Bool = False) -> LazyGroupBy`
+  `group_by` with the key columns as separate arguments.
 - `def group_by(self, key: String, *, maintain_order: Bool = False) -> LazyGroupBy`
 - `def group_by(self, keys: List[Expr], *, maintain_order: Bool = False) -> LazyGroupBy`
   Group by computed keys, as DataFrame.group_by(List[Expr]): each key is evaluated once and named by its output name, and the aggregations still read the input's columns. Keys that are columns under their own names group as names do.
@@ -1745,6 +1831,10 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Every subset of the keys as a grouping set, for 2^n sets. A repeated key in `keys` yields repeated sets. Finish with `agg`.
 - `def group_by_grouping_sets(self, sets: List[List[String]]) -> LazyGroupingSets`
   One grouping per listed set; an empty set produces the grand total. A set listed twice yields its rows twice. Finish with `agg`.
+- `def sort(self, by: Expr, *more_by: Expr, *, descending: Bool = False, nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, one direction.
+- `def sort(self, by: Expr, *more_by: Expr, *, descending: List[Bool], nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, with a direction per key.
 - `def sort(self, by: Expr, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by an expression, evaluated once before sorting.
 - `def sort(self, by: List[Expr], *, descending: List[Bool], nulls_last: List[Bool], maintain_order: Bool = False) -> Self`
@@ -1755,6 +1845,10 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Sort with a direction and null placement per key, as the eager DataFrame.sort takes them; equal keys in no particular order unless `maintain_order`.
 - `def sort(self, by: List[String], descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by `by`. Rows with equal keys have unspecified order unless `maintain_order` preserves their input order.
+- `def sort(self, by: String, *more_by: String, *, descending: Bool = False, nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, one direction.
+- `def sort(self, by: String, *more_by: String, *, descending: List[Bool], nulls_last: Bool = False, maintain_order: Bool = False) -> Self`
+  Sort by several keys given as separate arguments, with a direction per key.
 - `def sort(self, by: String, descending: Bool = False, nulls_last: Bool = False, *, maintain_order: Bool = False) -> Self`
   Sort by one column; see the List overload.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Self`
@@ -1769,6 +1863,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   `pivot` with the new columns given as `on` values, named as DataFrame.pivot names them.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False) -> Self`
+- `def drop(self, *names: String) -> Self`
+  `drop` with the names as separate arguments.
 - `def drop(self, columns: Expr) -> Self`
   Remove the columns a selector (or `col`) names, resolved against this plan's schema while the plan is built.
 - `def drop(self, names: List[String]) -> Self`
@@ -1830,6 +1926,8 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Every column moved n rows later (earlier when negative), the vacated rows null or `fill_value`; see DataFrame.shift.
 - `def with_row_index(self, name: String = "index", offset: Int64 = Int64(0)) -> Self`
   Prepend an Int64 row number starting at offset; see DataFrame.with_row_index. The numbers count the rows this plan produces here, so filters and slices above it stay above it.
+- `def explode(self, *columns: String) -> Self`
+  `explode` with the column names as separate arguments.
 - `def explode(self, column: String) -> Self`
 - `def explode(self, columns: List[String]) -> Self`
   One row per list element; see DataFrame.explode.
@@ -1944,6 +2042,8 @@ A pending lazy grouping; finish it with agg, len or a reduction of every other c
   `map_groups` whose results have the input's columns.
 - `def map_groups(self, function: def(DataFrame) raises thin -> DataFrame, schema: Schema) -> LazyFrame`
   Call a Mojo function on each group's rows: `def(DataFrame) raises -> DataFrame`, the results stacked in order of the groups' first rows.
+- `def agg(self, *exprs: Expr) -> LazyFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expr: Expr) -> LazyFrame`
 - `def agg(self, exprs: List[Expr]) -> LazyFrame`
   One row per group: the keys, then the aggregations; see GroupBy.agg.
@@ -1972,6 +2072,8 @@ A pending lazy grouping; finish it with agg, len or a reduction of every other c
 
 A pending `group_by_rollup`, `group_by_cube` or `group_by_grouping_sets`; finish it with agg.
 
+- `def agg(self, *exprs: Expr) -> LazyFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expr: Expr) -> LazyFrame`
 - `def agg(self, exprs: List[Expr]) -> LazyFrame`
   The rows of every grouping set, in set order: the keys (every key any set names, in order of first appearance), then the aggregations. A key a set does not group by is null in that set's rows, and `grouping` / `grouping_id` in `exprs` tell those subtotal nulls from null key values. Within a set the aggregations act as in `group_by(set).agg(exprs)`; the empty set gives one row, over the whole input, even when it has no rows. Row order is unspecified unless the result is sorted.
@@ -1980,6 +2082,8 @@ A pending `group_by_rollup`, `group_by_cube` or `group_by_grouping_sets`; finish
 
 A pending lazy `group_by_dynamic` or `rolling`; finish it with agg.
 
+- `def agg(self, *exprs: Expr, *, batch_size: Int = Int(1024)) -> LazyFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expr: Expr, *, batch_size: Int = Int(1024)) -> LazyFrame`
 - `def agg(self, exprs: List[Expr], *, batch_size: Int = Int(1024)) -> LazyFrame`
   One row per window: the `group_by` keys, the index column (the window's label) and the aggregations; see TimeGroupBy.agg.
@@ -2233,6 +2337,14 @@ def max(columns: List[String]) -> Expr
 Greatest input in each row, at the inputs' common type. Nulls and NaN are skipped; a row with no other value is null (NaN when only NaN).
 
 ```mojo
+def max_horizontal(*exprs: Expr) -> Expr
+```
+
+```mojo
+def max_horizontal(*names: String) -> Expr
+```
+
+```mojo
 def max_horizontal(exprs: List[Expr]) -> Expr
 ```
 
@@ -2251,6 +2363,14 @@ def mean(columns: List[String]) -> Expr
 ## `mean_horizontal`
 
 Mean of the inputs in each row: Float32 when their common type is Float32, otherwise Float64. With ignore_nulls the mean is over the row's non-null values, null when there are none; without it any null makes the row null.
+
+```mojo
+def mean_horizontal(*exprs: Expr, *, ignore_nulls: Bool = True) -> Expr
+```
+
+```mojo
+def mean_horizontal(*names: String, *, ignore_nulls: Bool = True) -> Expr
+```
 
 ```mojo
 def mean_horizontal(exprs: List[Expr], ignore_nulls: Bool = True) -> Expr
@@ -2299,6 +2419,14 @@ def min(columns: List[String]) -> Expr
 ## `min_horizontal`
 
 Least input in each row, at the inputs' common type. Nulls and NaN are skipped; a row with no other value is null (NaN when only NaN).
+
+```mojo
+def min_horizontal(*exprs: Expr) -> Expr
+```
+
+```mojo
+def min_horizontal(*names: String) -> Expr
+```
 
 ```mojo
 def min_horizontal(exprs: List[Expr]) -> Expr
@@ -2355,6 +2483,10 @@ def new_series(var name: String, var values: List[String], dtype: Optional[DataT
 ## `nth`
 
 The column at a position; negative positions count from the end.
+
+```mojo
+def nth(*indices: Int) -> Expr
+```
 
 ```mojo
 def nth(index: Int) -> Expr
@@ -3753,6 +3885,14 @@ def sum(columns: List[String]) -> Expr
 Sum of the inputs in each row, named after the first input.
 
 ```mojo
+def sum_horizontal(*exprs: Expr, *, ignore_nulls: Bool = True) -> Expr
+```
+
+```mojo
+def sum_horizontal(*names: String, *, ignore_nulls: Bool = True) -> Expr
+```
+
+```mojo
 def sum_horizontal(exprs: List[Expr], ignore_nulls: Bool = True) -> Expr
 ```
 
@@ -3762,6 +3902,8 @@ A when/then chain; add branches with `when` or finish with `otherwise`.
 
 It converts implicitly to an Expr whose unmatched rows are null.
 
+- `def when(self, *predicates: Expr) -> When`
+  `when` with several predicates, all of which must hold.
 - `def when(self, condition: Expr) -> When`
 - `def otherwise(self, value: Expr) -> Expr`
 - `def otherwise(self, value: String) -> Expr`
@@ -3788,6 +3930,8 @@ how much windows overlap; other aggregations gather each window's rows
 and run the grouped reducers. Empty rolling windows are
 retained; empty dynamic windows are omitted.
 
+- `def agg(self, *expressions: Expr, *, batch_size: Int = Int(1024)) -> DataFrame`
+  `agg` with the aggregations as separate arguments.
 - `def agg(self, expression: Expr, *, batch_size: Int = Int(1024)) -> DataFrame`
 - `def agg(self, expressions: List[Expr], *, batch_size: Int = Int(1024)) -> DataFrame`
   One row per window: the `group_by` keys, the index column (the window's label) and the aggregations.
@@ -3826,6 +3970,10 @@ A pending condition; call `then` to supply its value.
 ## `when`
 
 Start a conditional: when(p).then(a).when(q).then(b).otherwise(c).
+
+```mojo
+def when(*predicates: Expr) -> When
+```
 
 ```mojo
 def when(condition: Expr) -> When

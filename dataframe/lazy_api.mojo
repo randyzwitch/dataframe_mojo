@@ -92,6 +92,9 @@ from dataframe.execution_settings import (
 from dataframe.expr import (
     COL,
     Expr,
+    all_predicates,
+    variadic_exprs,
+    variadic_strings,
     group_sequence_rows,
     col,
     exclude,
@@ -487,8 +490,20 @@ struct LazyFrame(Copyable, Deinitable, Movable):
     def filter(self, predicate: Expr) -> Self:
         return self._push(_filter_node(exprs=[predicate.copy()]))
 
+    def filter(self, *predicates: Expr) raises -> Self:
+        """The rows every predicate keeps (they are combined with `&`)."""
+        return self.filter(all_predicates(variadic_exprs(predicates)))
+
     def select(self, expr: Expr) -> Self:
         return self.select_exprs([expr.copy()])
+
+    def select(self, *exprs: Expr) -> Self:
+        """`select_exprs` with the expressions as separate arguments."""
+        return self.select_exprs(variadic_exprs(exprs))
+
+    def select(self, *names: String) -> Self:
+        """`select` with the column names as separate arguments."""
+        return self.select(variadic_strings(names))
 
     def select(self, names: List[String]) -> Self:
         var exprs = List[Expr]()
@@ -501,6 +516,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def with_columns(self, expr: Expr) -> Self:
         return self.with_columns([expr.copy()])
+
+    def with_columns(self, *exprs: Expr) -> Self:
+        """`with_columns` with the expressions as separate arguments."""
+        return self.with_columns(variadic_exprs(exprs))
 
     def with_columns(self, exprs: List[Expr]) -> Self:
         return self._push(_with_columns_node(exprs=exprs))
@@ -520,6 +539,22 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         self, key: String, *, maintain_order: Bool = False
     ) -> LazyGroupBy:
         return LazyGroupBy(self.copy(), [key], maintain_order, List[Expr]())
+
+    def group_by(
+        self, *keys: String, maintain_order: Bool = False
+    ) -> LazyGroupBy:
+        """`group_by` with the key columns as separate arguments."""
+        return self.group_by(
+            variadic_strings(keys), maintain_order=maintain_order
+        )
+
+    def group_by(
+        self, *keys: Expr, maintain_order: Bool = False
+    ) -> LazyGroupBy:
+        """`group_by` with computed keys as separate arguments."""
+        return self.group_by(
+            variadic_exprs(keys), maintain_order=maintain_order
+        )
 
     def group_by(
         self, keys: List[Expr], *, maintain_order: Bool = False
@@ -568,6 +603,74 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         """One grouping per listed set; an empty set produces the grand
         total. A set listed twice yields its rows twice. Finish with `agg`."""
         return LazyGroupingSets(self.copy(), sets.copy())
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: String,
+        *more_by: String,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[String] = [by]
+        keys.extend(variadic_strings(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: Bool = False,
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, one direction."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys, descending, nulls_last, maintain_order=maintain_order
+        )
+
+    def sort(
+        self,
+        by: Expr,
+        *more_by: Expr,
+        descending: List[Bool],
+        nulls_last: Bool = False,
+        maintain_order: Bool = False,
+    ) raises -> Self:
+        """Sort by several keys given as separate arguments, with a
+        direction per key."""
+        var keys: List[Expr] = [by.copy()]
+        keys.extend(variadic_exprs(more_by))
+        return self.sort(
+            keys,
+            descending=descending,
+            nulls_last=List[Bool](length=len(keys), fill=nulls_last),
+            maintain_order=maintain_order,
+        )
 
     def sort(
         self,
@@ -818,6 +921,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def drop(self, names: List[String]) -> Self:
         return self._push(_drop_node(columns=names))
+
+    def drop(self, *names: String) -> Self:
+        """`drop` with the names as separate arguments."""
+        return self.drop(variadic_strings(names))
 
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names, resolved against
@@ -1122,6 +1229,10 @@ struct LazyFrame(Copyable, Deinitable, Movable):
 
     def explode(self, column: String) -> Self:
         return self.explode([column])
+
+    def explode(self, *columns: String) -> Self:
+        """`explode` with the column names as separate arguments."""
+        return self.explode(variadic_strings(columns))
 
     def unnest(self, column: String) -> Self:
         """Replace a struct column with its fields; see DataFrame.unnest."""
@@ -3906,6 +4017,10 @@ struct LazyGroupBy(Copyable):
     def agg(self, expr: Expr) -> LazyFrame:
         return self.agg([expr.copy()])
 
+    def agg(self, *exprs: Expr) -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs))
+
     def len(self, name: String = "len") -> LazyFrame:
         """Rows per group as Int64, rows with nulls included; see
         GroupBy.len."""
@@ -4034,6 +4149,10 @@ struct LazyGroupingSets(Copyable):
     def agg(self, expr: Expr) raises -> LazyFrame:
         return self.agg([expr.copy()])
 
+    def agg(self, *exprs: Expr) raises -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs))
+
 
 @fieldwise_init
 struct LazyTimeGroupBy(Copyable):
@@ -4051,6 +4170,10 @@ struct LazyTimeGroupBy(Copyable):
 
     def agg(self, expr: Expr, *, batch_size: Int = 1024) -> LazyFrame:
         return self.agg([expr.copy()], batch_size=batch_size)
+
+    def agg(self, *exprs: Expr, batch_size: Int = 1024) -> LazyFrame:
+        """`agg` with the aggregations as separate arguments."""
+        return self.agg(variadic_exprs(exprs), batch_size=batch_size)
 
 
 def scan_csv(
