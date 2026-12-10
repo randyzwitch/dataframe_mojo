@@ -365,7 +365,7 @@ def test_csv_inference_sampling_overrides_and_temporal_opt_in_follow_literal_typ
     var overrides = Dict[String, String]()
     overrides["b"] = "float32"
     overrides["e"] = "categorical"
-    overrides["unknown"] = "invalid-ignored"
+    overrides["unknown"] = "int8"
     var explicit = read_csv(path, schema_overrides=overrides)
     assert_true(explicit.column("e").dtype().is_categorical())
     assert_equal(explicit.column("b").dtype(), DataType.FLOAT32)

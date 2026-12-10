@@ -66,11 +66,7 @@ def _assert_collects(plan: LazyFrame, expected: DataFrame) raises:
                     ),
                     expected,
                 )
-    var schema = plan.collect_schema()
-    var fields = expected.schema()
-    assert_equal(len(schema), len(fields))
-    for k in range(len(fields)):
-        assert_equal(schema[k], fields[k].name + ": " + fields[k].dtype.name())
+    assert_equal(plan.collect_schema(), expected.schema())
 
 
 def _assert_ints(frame: DataFrame, name: String, values: List[Int64]) raises:

@@ -4,7 +4,8 @@ DataFrame.to_dicts."""
 from std.collections import Dict, Optional
 from .dtype import DataType
 from .storage.column import Column
-from .frame import DataFrame, Field, concat
+from .frame import DataFrame, concat
+from .schema import Schema
 from .frame_udf import _column
 from .promotion import common_type
 from .series import Series
@@ -142,29 +143,14 @@ def new_series(
     return Series.from_iterable(name^, values^, dtype)
 
 
-def _schema_dtype(
-    schema: Optional[List[Field]], name: String
-) raises -> Optional[DataType]:
-    if not schema:
-        return None
-    for field in schema.value():
-        if field.name == name:
-            return field.dtype
-    raise Error("column " + name + " is not in the schema")
-
-
-def _check_schema_names(
-    schema: Optional[List[Field]], names: List[String]
-) raises:
-    if not schema:
-        return
-    for field in schema.value():
-        if field.name not in names:
-            raise Error("schema column " + field.name + " is not in the data")
+def _check_schema_names(schema: Schema, names: List[String]) raises:
+    for name in schema:
+        if name not in names:
+            raise Error("schema column " + name + " is not in the data")
 
 
 def from_dict(
-    data: Dict[String, Series], schema: Optional[List[Field]] = None
+    data: Dict[String, Series], schema: Schema = Schema()
 ) raises -> DataFrame:
     """A frame from name-to-series pairs in insertion order, each series
     renamed to its key and cast to its `schema` dtype when a schema is
@@ -176,13 +162,11 @@ def from_dict(
     _check_schema_names(schema, names)
     var order = names.copy()
     if schema:
-        order = List[String]()
-        for field in schema.value():
-            order.append(field.name)
+        order = schema.names()
     var columns = List[Series](capacity=len(order))
     for name in order:
         var column = data[name].rename(name)
-        var dtype = _schema_dtype(schema, name)
+        var dtype = schema.get(name)
         if dtype and column.dtype() != dtype.value():
             column = column.cast(dtype.value())
         columns.append(column^)
@@ -190,7 +174,7 @@ def from_dict(
 
 
 def from_dicts(
-    data: List[Dict[String, AnyValue]], schema: Optional[List[Field]] = None
+    data: List[Dict[String, AnyValue]], schema: Schema = Schema()
 ) raises -> DataFrame:
     """A frame from rows of name-to-value pairs. The columns are every name
     seen, in order of first appearance (schema order when a schema is
@@ -199,8 +183,7 @@ def from_dicts(
     DataFrame.to_dicts."""
     var names = List[String]()
     if schema:
-        for field in schema.value():
-            names.append(field.name)
+        names = schema.names()
     for row in data:
         for item in row.items():
             if item.key not in names:
@@ -209,7 +192,7 @@ def from_dicts(
                 names.append(item.key)
     var columns = List[Series](capacity=len(names))
     for name in names:
-        var dtype = _schema_dtype(schema, name)
+        var dtype = schema.get(name)
         var values = List[AnyValue](capacity=len(data))
         for row in data:
             if name in row:

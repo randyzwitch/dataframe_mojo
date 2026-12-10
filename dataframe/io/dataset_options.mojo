@@ -1,6 +1,7 @@
 """Path-only dataset options and Hive metadata; never opens file contents."""
 from std.collections import Dict
 from dataframe.dtype import DataType
+from dataframe.schema import Schema
 from .file_sources import resolve_paths
 
 comptime HIVE_NULL = "__HIVE_DEFAULT_PARTITION__"
@@ -93,7 +94,7 @@ def hive_int64(value: String) raises -> Int64:
 
 struct DatasetOptions(Copyable):
     var hive_partitioning: Bool
-    var hive_schema: Dict[String, String]
+    var hive_schema: Schema
     var include_file_paths: String
     var missing_columns: String
     var extra_columns: String
@@ -104,7 +105,7 @@ struct DatasetOptions(Copyable):
         out self,
         *,
         hive_partitioning: Bool = False,
-        hive_schema: Dict[String, String] = Dict[String, String](),
+        hive_schema: Schema = Schema(),
         include_file_paths: String = "",
         missing_columns: String = "raise",
         extra_columns: String = "raise",
@@ -115,14 +116,9 @@ struct DatasetOptions(Copyable):
             raise Error("missing_columns must be 'raise' or 'insert'")
         if extra_columns != "raise" and extra_columns != "ignore":
             raise Error("extra_columns must be 'raise' or 'ignore'")
-        for field in hive_schema.items():
-            if field.key == "" or not DataType.is_known(field.value):
-                raise Error(
-                    "Invalid hive_schema field: "
-                    + field.key
-                    + ": "
-                    + field.value
-                )
+        for name in hive_schema:
+            if name == "":
+                raise Error("Invalid hive_schema field: empty name")
         self.hive_partitioning = hive_partitioning
         self.hive_schema = hive_schema.copy()
         self.include_file_paths = include_file_paths
@@ -202,7 +198,7 @@ struct DatasetSpec(Copyable):
             if not seen:
                 dtype = DataType.STRING
             if key in options.hive_schema:
-                dtype = DataType.parse(options.hive_schema[key])
+                dtype = options.hive_schema[key]
             self.hive_dtypes.append(dtype)
         for f in range(len(values)):
             var row = List[String]()
@@ -239,16 +235,16 @@ struct DatasetSpec(Copyable):
         result += _signature_part(String(self.options.union_by_name))
         result += _signature_part(String(self.options.glob))
         var overrides = List[String]()
-        for field in self.options.hive_schema.items():
-            overrides.append(field.key)
+        for name in self.options.hive_schema:
+            overrides.append(name)
         sort(overrides)
         result += _signature_part(String(len(overrides)))
         for key in overrides:
             result += _signature_part(key)
-            for field in self.options.hive_schema.items():
-                if field.key == key:
-                    result += _signature_part(field.value)
-                    break
+            try:
+                result += _signature_part(self.options.hive_schema[key].name())
+            except:
+                pass
         result += _signature_part(String(len(self.hive_names)))
         for k in range(len(self.hive_names)):
             result += _signature_part(self.hive_names[k])

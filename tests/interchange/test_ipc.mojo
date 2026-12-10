@@ -99,9 +99,9 @@ def test_ipc_schema_only_and_row_limit_do_not_read_later_corrupt_bodies() raises
         var path = fixture("late-corrupt" + (".stream" if stream else ".arrow"))
         var fields = read_ipc_schema(path, stream=stream)
         assert_equal(len(fields), 3)
-        assert_equal(fields[0].name, "x")
-        assert_equal(fields[0].dtype, DataType.INT64)
-        assert_equal(fields[1].dtype, DataType.STRING)
+        assert_equal(fields.names()[0], "x")
+        assert_equal(fields["x"], DataType.INT64)
+        assert_equal(fields["s"], DataType.STRING)
         var first = read_ipc_stream(path, n_rows=3) if stream else read_ipc(
             path, n_rows=3
         )
@@ -221,7 +221,7 @@ def test_ipc_nested_dictionary_changes_and_empty_dictionary_schemas_preserve_val
         var fields = read_ipc_schema(
             fixture(name), stream=name.endswith(".stream")
         )
-        assert_true(fields[1].dtype.is_categorical())
+        assert_true(fields.dtypes()[1].is_categorical())
         var empty = read_ipc(fixture(name), n_rows=0) if name.endswith(
             ".arrow"
         ) else read_ipc_stream(fixture(name), n_rows=0)
@@ -330,7 +330,7 @@ def test_ipc_writer_reads_back_zero_row_slices_past_the_first_row() raises:
         write_ipc(empty, path)
         var back = read_ipc(path)
         assert_true(back.equals(source.clear()))
-        assert_equal(read_ipc_schema(path)[1].name, "s")
+        assert_equal(read_ipc_schema(path).names()[1], "s")
 
 
 def test_ipc_invalid_inputs_and_writer_options_raise_and_keep_existing_output() raises:

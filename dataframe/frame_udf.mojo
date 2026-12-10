@@ -9,7 +9,8 @@ declared schema's (or, with none declared, its input's).
 """
 from std.memory import ArcPointer, Pointer
 from dataframe.dtype import DataType, NUMERIC_DTYPES
-from dataframe.frame import DataFrame, Field, concat
+from dataframe.frame import DataFrame, concat
+from dataframe.schema import Schema
 from dataframe.frame_iter import RowView
 from dataframe.series import Series
 from dataframe.storage.boolean import BoolColumn
@@ -34,14 +35,9 @@ def frame_address(function: FrameFunction) -> Int:
     return Pointer(to=held).unsafe_bitcast[Int]()[]
 
 
-def schema_type(schema: List[Field]) raises -> DataType:
+def schema_type(schema: Schema) raises -> DataType:
     """A declared output schema as the struct type a plan node keeps."""
-    var names = List[String](capacity=len(schema))
-    var dtypes = List[DataType](capacity=len(schema))
-    for field in schema:
-        names.append(field.name)
-        dtypes.append(field.dtype)
-    return DataType.struct(names, dtypes)
+    return DataType.struct(schema.names(), schema.dtypes())
 
 
 def schema_frame(schema: DataType) raises -> DataFrame:
@@ -57,7 +53,7 @@ def schema_frame(schema: DataType) raises -> DataFrame:
 def _describe(frame: DataFrame) -> String:
     var text = String("[")
     var first = True
-    for field in frame.schema():
+    for field in frame.schema().items():
         if not first:
             text += ", "
         text += field.name + ": " + field.dtype.name()

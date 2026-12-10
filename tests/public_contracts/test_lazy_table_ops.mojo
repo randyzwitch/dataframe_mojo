@@ -38,10 +38,7 @@ def assert_lazy(plan: LazyFrame, expected: DataFrame) raises:
     for actual in collected(plan):
         assert_frame(actual, expected)
     # The schema computed without rows is the result's.
-    var schema = List[String]()
-    for field in expected.schema():
-        schema.append(field.name + ": " + field.dtype.name())
-    assert_equal(plan.collect_schema(), schema)
+    assert_equal(plan.collect_schema(), expected.schema())
 
 
 def model_frames(n: Int, mode: Int) raises -> List[DataFrame]:

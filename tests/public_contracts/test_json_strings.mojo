@@ -5,6 +5,7 @@ from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Schema,
     Series,
     StructColumn,
     ListColumn,
@@ -119,7 +120,7 @@ def test_json_decode_nested_schema_layouts_nulls_missing_and_duplicate_fields() 
         assert_frame(frame.lazy().select(expr).collect(engine="cpu"), expected)
         assert_equal(
             frame.lazy().select(expr).collect_schema(),
-            [String("j: ") + dtype.name()],
+            Schema({"j": dtype}),
         )
 
 
@@ -323,11 +324,13 @@ def test_json_path_layouts_first_null_duplicate_order_and_invalid_rows() raises:
             assert_frame(source.clear().select_exprs(exprs), expected.clear())
             assert_equal(
                 source.lazy().select_exprs(exprs).collect_schema(),
-                [
-                    String("a: ") + DataType.STRING.name(),
-                    String("recursive: ") + DataType.STRING.name(),
-                    String("first: ") + DataType.STRING.name(),
-                ],
+                Schema(
+                    {
+                        "a": DataType.STRING,
+                        "recursive": DataType.STRING,
+                        "first": DataType.STRING,
+                    }
+                ),
             )
 
     # Scalar filter results retain the current selection; mixed expressions

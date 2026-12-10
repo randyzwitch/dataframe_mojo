@@ -5,7 +5,7 @@ from dataframe import DataType, col, read_csv
 def main() raises:
     var sales = read_csv(
         "examples/sales.csv",
-        schema=[("region", DataType.STRING), ("amount", DataType.FLOAT64)],
+        schema={"region": DataType.STRING, "amount": DataType.FLOAT64},
     )
     var result = (
         sales.filter(col("amount") > 0)

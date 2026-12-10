@@ -106,7 +106,7 @@ def test_dataset_options_and_hive_paths_reject_invalid_metadata() raises:
         _ = DatasetOptions(extra_columns="insert")
     var overrides = Dict[String, String]()
     overrides["key"] = "not-a-dtype"
-    with assert_raises(contains="hive_schema"):
+    with assert_raises(contains="not-a-dtype"):
         _ = DatasetOptions(hive_schema=overrides)
     var duplicate = _metadata_file("same=1/same=2/duplicate.parquet")
     with assert_raises(contains="duplicate Hive"):

@@ -53,7 +53,7 @@ def test_native_paths_and_projections_preserve_utf8_and_string_owners() raises:
             assert_equal(scan_ipc(path).select(names).collect().height(), 3)
         assert_equal(selected.columns(), names)
         assert_equal(selected.item(0, name).string(), "café")
-        assert_equal(read_ipc_schema(path, stream=stream)[1].name, name)
+        assert_equal(read_ipc_schema(path, stream=stream).names()[1], name)
     # Native borrowing must not consume or modify the caller's inputs.
     assert_equal(names[0], "x")
     assert_equal(names[1], name)
