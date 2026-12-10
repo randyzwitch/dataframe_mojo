@@ -13,6 +13,7 @@ from metal_calibration import (
     _typical,
     checked_profile,
     fit,
+    fit_warm_windows,
     install,
     invoke,
     publish,
@@ -310,6 +311,58 @@ class MetalCalibrationTests(unittest.TestCase):
         self.assertLess(evaluate(slow["accel"]), evaluate(slow["cpu"]))
         self.assertGreater(evaluate(fast["accel"]), evaluate(fast["cpu"]))
 
+
+
+
+class MetalWarmWindowTests(unittest.TestCase):
+    def captures(self):
+        template = MetalCalibrationTests().captures()[0]
+        records = []
+        for size, ratio in zip(
+            (4000, 8000, 16000, 32000, 64000, 128000),
+            (1.3, 1.1, 0.8, 0.7, 0.8, 1.2),
+        ):
+            for round_id in (0, 1):
+                cpu = 1000 + size
+                gpu = cpu * (ratio + round_id * 0.01)
+                record = copy.deepcopy(template)
+                record.update(
+                    rows=size,
+                    capture_round=round_id,
+                    cpu_ns=[cpu] * 3,
+                    cpu_materialized_ns=[0.95 * cpu] * 3,
+                    accel_ns=[gpu] * 3,
+                    first_accel_ns=gpu + 20000,
+                )
+                records.append(record)
+        return records
+
+    def test_fits_only_the_contiguous_winning_interval(self):
+        records = self.captures()
+        key = records[0]["key"]
+        profile = fit_warm_windows(records)
+        region = profile["regions"][key]
+        self.assertEqual((region["min_rows"], region["max_rows"]), (16000, 64000))
+        self.assertEqual(region["measured_rows"], [16000, 32000, 64000])
+        self.assertEqual(region["startup_ns"], 20000)
+        self.assertEqual(len(profile["capture_records"]), 6)
+        self.assertEqual(len(profile["warm_windows"][key]["all_observed_rows"]), 6)
+
+    def test_same_round_does_not_establish_repeatability(self):
+        records = self.captures()
+        for record in records:
+            record["capture_round"] = 0
+        with self.assertRaisesRegex(ValueError, "two fresh rounds"):
+            fit_warm_windows(records)
+
+    def test_one_losing_round_splits_an_interval(self):
+        records = self.captures()
+        record = next(
+            r for r in records if r["rows"] == 32000 and r["capture_round"] == 1
+        )
+        record["accel_ns"] = [1.1 * record["cpu_ns"][0]] * 3
+        with self.assertRaisesRegex(ValueError, "three consecutive scales"):
+            fit_warm_windows(records)
 
 
 class MetalColdCaptureTests(unittest.TestCase):

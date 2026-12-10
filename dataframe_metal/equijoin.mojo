@@ -6,12 +6,21 @@ from dataframe import DataFrame, LazyFrame, Series
 from dataframe.kernels.gather import take_parallel
 from dataframe.parallel import worker_count
 from dataframe.join_type import JOIN_INNER, JOIN_RIGHT
+from dataframe.planning.model import AGG
+from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
 from dataframe.joins.validate import check_side_unique, key_columns
 from .accelerator.faults import data_fault
 from .accelerator.gpu.equijoin import (
     encode_join_field,
     locate_join_ranges,
     emit_join_pairs,
+    JOIN_CODE_OUT_OF_DOMAIN,
+    JOIN_INVALID_RANGE,
+    JOIN_SCAN_BLOCK,
+    scan_join_counts,
+    scan_join_tiles,
+    carry_join_counts,
+    carry_join_tiles,
 )
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -28,37 +37,114 @@ from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
 from .ticket_sort import sort_tickets, ticket_capacity
 from .equijoin_cost import equijoin_layout_keys
+from .selection_group_plan import SelectionGroupPlan, plan_selection_group
+from .selection_group_reduce import (
+    execute_selection_group,
+    grouped_selection_column_supported,
+)
 
 
 comptime JOIN_PAIRS_PER_THREAD = 4
+
+
+def _scan_join_output(
+    ctx: MetalContext,
+    scope: Scope,
+    starts: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+    fault: DeviceBuffer[DType.uint32],
+    probes: Int,
+    build_rows: Int,
+    outer: Bool,
+) raises -> Int:
+    var sizes = List[Int]()
+    var rows = probes
+    var words = 0
+    while rows > 1 or not sizes:
+        rows = (rows + JOIN_SCAN_BLOCK - 1) // JOIN_SCAN_BLOCK
+        sizes.append(rows)
+        words += rows
+    var reserved = _NativeReservation(scope, checked_mul(words, 8))
+    var levels = List[DeviceBuffer[DType.uint64]]()
+    var status = List[UInt32](length=1, fill=UInt32.max)
+    var total = List[UInt64](length=1, fill=UInt64.max)
+    try:
+        for size in sizes:
+            levels.append(ctx.enqueue_create_buffer[DType.uint64](size))
+        ctx.enqueue_function[scan_join_counts](
+            starts,
+            counts,
+            levels[0],
+            UInt32(probes),
+            UInt32(build_rows),
+            UInt32(outer),
+            fault,
+            grid_dim=sizes[0],
+            block_dim=JOIN_SCAN_BLOCK,
+        )
+        scope.record_launches(1)
+        for level in range(len(levels) - 1):
+            ctx.enqueue_function[scan_join_tiles](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                grid_dim=sizes[level + 1],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        for step in range(len(levels) - 2):
+            var level = len(levels) - 3 - step
+            ctx.enqueue_function[carry_join_tiles](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                grid_dim=sizes[level + 1],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        if len(levels) > 1:
+            ctx.enqueue_function[carry_join_counts](
+                counts,
+                levels[0],
+                UInt32(probes),
+                grid_dim=sizes[0],
+                block_dim=JOIN_SCAN_BLOCK,
+            )
+            scope.record_launches(1)
+        ctx.enqueue_copy(status.unsafe_ptr(), fault)
+        ctx.enqueue_copy(total.unsafe_ptr(), levels[len(levels) - 1])
+        scope.synchronize()
+        scope.record_download(12)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (levels^, reserved^, status^, total^)
+        raise error^
+    _ = (levels^, reserved^)
+    if status[0] & JOIN_CODE_OUT_OF_DOMAIN:
+        raise data_fault("dictionary code exceeds equijoin key domain")
+    if status[0] & JOIN_INVALID_RANGE:
+        raise Error("Incomplete Metal equijoin range")
+    if total[0] >= UInt64(UInt32.max):
+        raise data_fault("equijoin output exceeds UInt32 ticket capacity")
+    if outer and total[0] < UInt64(probes):
+        raise Error("Incomplete outer equijoin tickets")
+    return Int(total[0])
 
 
 def _emit(
     ctx: MetalContext,
     scope: Scope,
     starts: DeviceBuffer[DType.uint32],
-    counts: DeviceBuffer[DType.uint32],
+    ends: DeviceBuffer[DType.uint32],
     sorted_build: DeviceBuffer[DType.uint32],
-    mut lengths: List[UInt32],
+    probes: Int,
     nbuild: Int,
+    total: Int,
     outer: Bool,
 ) raises -> Tuple[List[UInt32], List[UInt32]]:
-    # Prefix ends alone cannot distinguish an unmatched outer row from a
-    # single match. Preserve that distinction until both tickets are checked.
-    var unmatched = List[UInt8](
-        length=(len(lengths) + 7) // 8 if outer else 0, fill=0
-    )
-    var total = 0
-    for row in range(len(lengths)):
-        var count = Int(lengths[row])
-        if count > nbuild:
-            raise Error("Incomplete Metal equijoin range")
-        if outer and count == 0:
-            unmatched[row // 8] |= UInt8(1) << UInt8(row % 8)
-        total = checked_add(total, max(Int(outer), count))
-        if total >= Int(UInt32.max):
-            raise data_fault("equijoin output exceeds UInt32 ticket capacity")
-        lengths[row] = UInt32(total)
     if not total:
         return (List[UInt32](), List[UInt32]())
     var bytes = checked_mul(total, 8)
@@ -68,17 +154,15 @@ def _emit(
     var probe = List[UInt32](length=total, fill=UInt32.max)
     var build = List[UInt32](length=total, fill=UInt32.max)
     try:
-        ctx.enqueue_copy(counts, lengths.unsafe_ptr())
-        scope.record_upload(4 * len(lengths))
         ctx.enqueue_memset(a, UInt32.max)
         var workers = (
             total + JOIN_PAIRS_PER_THREAD - 1
         ) // JOIN_PAIRS_PER_THREAD
         ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
             starts,
-            counts,
+            ends,
             sorted_build,
-            UInt32(len(lengths)),
+            UInt32(probes),
             UInt32(total),
             a,
             b,
@@ -98,26 +182,24 @@ def _emit(
         _ = (a^, b^, reserved^, probe^, build^)
         raise error^
     _ = (a^, b^, reserved^)
-    var pos = 0
-    for row in range(len(lengths)):
-        var stop = Int(lengths[row])
-        var begin = pos
-        var previous = -1
-        var missing = outer and Bool(
-            unmatched[row // 8] & (UInt8(1) << UInt8(row % 8))
-        )
-        while pos < stop:
-            if probe[pos] != UInt32(row):
-                raise Error("Invalid preserved equijoin ticket")
-            var no_build = build[pos] == UInt32.max
-            if no_build != missing or (no_build and stop - begin != 1):
+    var last_row = -1
+    var last_build = -1
+    for pos in range(total):
+        var row = Int(probe[pos])
+        if row >= probes or row < last_row or (outer and row > last_row + 1):
+            raise Error("Invalid preserved equijoin ticket")
+        if row != last_row:
+            last_row = row
+            last_build = -1
+        var ticket = Int(build[pos])
+        if ticket == Int(UInt32.max):
+            if not outer or last_build != -1:
                 raise Error("Invalid null equijoin ticket")
-            if not no_build:
-                var ticket = Int(build[pos])
-                if ticket >= nbuild or ticket <= previous:
-                    raise Error("Invalid build equijoin ticket")
-                previous = ticket
-            pos += 1
+        elif ticket >= nbuild or ticket <= last_build:
+            raise Error("Invalid build equijoin ticket")
+        last_build = ticket
+    if outer and last_row != probes - 1:
+        raise Error("Incomplete outer equijoin tickets")
     return (probe^, build^)
 
 
@@ -167,8 +249,6 @@ def _pairs(
         var starts = ctx.enqueue_create_buffer[DType.uint32](p)
         var counts = ctx.enqueue_create_buffer[DType.uint32](p)
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
-        var status = List[UInt32](length=1, fill=UInt32.max)
-        var lengths = List[UInt32](length=p, fill=UInt32.max)
         timings.upload_ns += Int(perf_counter_ns()) - t
         t = Int(perf_counter_ns())
         var result: Tuple[List[UInt32], List[UInt32]]
@@ -216,13 +296,12 @@ def _pairs(
                 block_dim=256,
             )
             scope.record_launches(1)
-            ctx.enqueue_copy(status.unsafe_ptr(), fault)
-            ctx.enqueue_copy(lengths.unsafe_ptr(), counts)
-            scope.synchronize()
-            scope.record_download(4 * (p + 1))
-            if status[0]:
-                raise data_fault("dictionary code exceeds equijoin key domain")
-            result = _emit(ctx, scope, starts, counts, order, lengths, b, outer)
+            var total = _scan_join_output(
+                ctx, scope, starts, counts, fault, p, b, outer
+            )
+            result = _emit(
+                ctx, scope, starts, counts, order, p, b, total, outer
+            )
         except error:
             try:
                 scope.synchronize()
@@ -240,8 +319,6 @@ def _pairs(
                 starts^,
                 counts^,
                 fault^,
-                status^,
-                lengths^,
                 fixed^,
             )
             raise error^
@@ -257,8 +334,6 @@ def _pairs(
             starts^,
             counts^,
             fault^,
-            status^,
-            lengths^,
             fixed^,
         )
         timings.kernel_ns += Int(perf_counter_ns()) - t
@@ -309,6 +384,86 @@ def _gather(
     return result^
 
 
+def _join_rows(
+    region: LazyFrame,
+    plan: EquiJoinPlan,
+    left: DataFrame,
+    right: DataFrame,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+) raises -> Tuple[List[UInt32], List[UInt32]]:
+    var t = Int(perf_counter_ns())
+    if plan.validation:
+        # Retain the CPU's existing uniqueness rules and diagnostics. If
+        # both sides fail, adjudication determines the public error order.
+        try:
+            check_side_unique(
+                key_columns(right, plan.right_keys),
+                plan.right_keys,
+                plan.validation,
+                True,
+            )
+            check_side_unique(
+                key_columns(left, plan.left_keys),
+                plan.left_keys,
+                plan.validation,
+                False,
+            )
+        except error:
+            if String(error).startswith("join keys did not fulfill "):
+                raise data_fault(String(error))
+            raise error^
+    timings.upload_ns = Int(perf_counter_ns()) - t
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var outer = plan.how != JOIN_INNER
+    var flipped = plan.how == JOIN_RIGHT
+    var a = List[UInt32]()
+    var b = List[UInt32]()
+    if left.height() and right.height():
+        t = Int(perf_counter_ns())
+        _ = scope.context()
+        timings.context_ns = Int(perf_counter_ns()) - t
+        var pairs: Tuple[List[UInt32], List[UInt32]]
+        if flipped:
+            pairs = _pairs(
+                right,
+                left,
+                plan.right_keys,
+                plan.left_keys,
+                scope,
+                zero_copy,
+                True,
+                timings,
+            )
+        else:
+            pairs = _pairs(
+                left,
+                right,
+                plan.left_keys,
+                plan.right_keys,
+                scope,
+                zero_copy,
+                outer,
+                timings,
+            )
+        swap(a, pairs[0])
+        swap(b, pairs[1])
+        if flipped:
+            swap(a, b)
+    elif outer:
+        var n = right.height() if flipped else left.height()
+        for i in range(n):
+            a.append(UInt32.max if flipped else UInt32(i))
+            b.append(UInt32(i) if flipped else UInt32.max)
+    if scope.initialized():
+        scope.mark_success()
+    return (a^, b^)
+
+
 def execute_equijoin(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -322,80 +477,103 @@ def execute_equijoin(
         var left = row_scan_frame(region, plan.left_scan)
         var right = row_scan_frame(region, plan.right_scan)
         var timings = HandoffTimings()
+        var pairs = _join_rows(region, plan, left, right, zero_copy, timings)
+        ref a = pairs[0]
+        ref b = pairs[1]
         var t = Int(perf_counter_ns())
-        if plan.validation:
-            # Retain the CPU's existing uniqueness rules and diagnostics. If
-            # both sides fail, adjudication determines the public error order.
-            try:
-                check_side_unique(
-                    key_columns(right, plan.right_keys),
-                    plan.right_keys,
-                    plan.validation,
-                    True,
-                )
-                check_side_unique(
-                    key_columns(left, plan.left_keys),
-                    plan.left_keys,
-                    plan.validation,
-                    False,
-                )
-            except error:
-                if String(error).startswith("join keys did not fulfill "):
-                    raise data_fault(String(error))
-                raise error^
-        timings.upload_ns = Int(perf_counter_ns()) - t
-        var scope = Scope(
-            budget=region._plan.device_memory_limit(),
-            service=shared_service(),
-            observation=region._plan._device_observation,
-        )
-        var outer = plan.how != JOIN_INNER
-        var flipped = plan.how == JOIN_RIGHT
-        var a = List[UInt32]()
-        var b = List[UInt32]()
-        if left.height() and right.height():
-            t = Int(perf_counter_ns())
-            _ = scope.context()
-            timings.context_ns = Int(perf_counter_ns()) - t
-            var pairs: Tuple[List[UInt32], List[UInt32]]
-            if flipped:
-                pairs = _pairs(
-                    right,
-                    left,
-                    plan.right_keys,
-                    plan.left_keys,
-                    scope,
-                    zero_copy,
-                    True,
-                    timings,
-                )
-            else:
-                pairs = _pairs(
-                    left,
-                    right,
-                    plan.left_keys,
-                    plan.right_keys,
-                    scope,
-                    zero_copy,
-                    outer,
-                    timings,
-                )
-            swap(a, pairs[0])
-            swap(b, pairs[1])
-            if flipped:
-                swap(a, b)
-        elif outer:
-            var n = right.height() if flipped else left.height()
-            for i in range(n):
-                a.append(UInt32.max if flipped else UInt32(i))
-                b.append(UInt32(i) if flipped else UInt32.max)
-        t = Int(perf_counter_ns())
         var columns = _gather(left, plan.left_output, a)
         var extra = _gather(right, plan.right_output, b)
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=len(a))
         timings.finish_ns = Int(perf_counter_ns()) - t
-        if scope.initialized():
-            scope.mark_success()
         return (result^, timings^)
+
+
+@fieldwise_init
+struct EquijoinGroup(Movable):
+    var join: LazyFrame
+    var join_plan: EquiJoinPlan
+    var group: SelectionGroupPlan
+    var schema: DataFrame
+    var columns: List[Series]
+
+
+def plan_equijoin_group(region: LazyFrame) raises -> Optional[EquijoinGroup]:
+    ref nodes = region._plan._nodes
+    if len(nodes) != 4 or nodes[3].kind != AGG or nodes[3].left != 2:
+        return None
+    var join = region.copy()
+    _ = join._plan._nodes.pop()
+    var matched = plan_equijoin(join)
+    if not matched or matched.value().how != JOIN_INNER:
+        return None
+    var plan = matched.take()
+    var left = row_scan_frame(join, plan.left_scan)
+    var right = row_scan_frame(join, plan.right_scan)
+    var columns = List[Series]()
+    for name in plan.left_output:
+        columns.append(left.column(name))
+    for i in range(len(plan.right_output)):
+        columns.append(
+            right.column(plan.right_output[i]).rename(plan.right_names[i])
+        )
+    var empty = List[Series](capacity=len(columns))
+    for column in columns:
+        empty.append(column.slice(0, 0))
+    var schema = DataFrame(empty^)
+    var group = plan_selection_group(
+        region._plan.with_input(schema).push(nodes[3].copy())
+    )
+    if not group:
+        return None
+    var selected = group.take()
+    for key in selected.keys:
+        if not grouped_selection_column_supported(columns[key]):
+            return None
+    for field in selected.fields:
+        if not grouped_selection_column_supported(columns[field.column]):
+            return None
+    return EquijoinGroup(join^, plan^, selected^, schema^, columns^)
+
+
+def execute_equijoin_group(
+    region: LazyFrame,
+    var planned: EquijoinGroup,
+    zero_copy: Bool,
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    var left = row_scan_frame(planned.join, planned.join_plan.left_scan)
+    var right = row_scan_frame(planned.join, planned.join_plan.right_scan)
+    var timings = HandoffTimings()
+    var pairs = _join_rows(
+        region, planned.join_plan, left, right, zero_copy, timings
+    )
+    var rows = len(pairs[0])
+    if rows >= Int(Int32.max):
+        raise data_fault("Metal retained grouping has too many input rows")
+    # Match tickets already refer to the original input rows in join order.
+    # The grouped reducer reads those owners directly.
+    var batch = SelectionBatch()
+    batch.count = rows
+    batch.starts = List[Int](length=len(planned.columns), fill=0)
+    for c in range(len(planned.columns)):
+        batch.lists.append(Int(c >= len(planned.join_plan.left_output)))
+    swap(batch.columns, planned.columns)
+    var a = List[UInt32]()
+    var b = List[UInt32]()
+    swap(a, pairs[0])
+    swap(b, pairs[1])
+    batch.rows.append(a^)
+    batch.rows.append(b^)
+    var batches = SelectionBatches(planned.schema)
+    if rows:
+        batches.append(batch^)
+    batches.ready = True
+    var result = execute_selection_group(
+        planned.group,
+        batches,
+        region._plan._device_observation,
+        region._plan.device_memory_limit(),
+        zero_copy=zero_copy,
+    )
+    return (result^, timings^)

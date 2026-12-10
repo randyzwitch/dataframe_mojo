@@ -45,6 +45,8 @@ from .equijoin import (
     equijoin_key,
     equijoin_layout_keys,
     execute_equijoin,
+    plan_equijoin_group,
+    execute_equijoin_group,
 )
 from .semijoin import (
     plan_semijoin,
@@ -129,7 +131,7 @@ from .accelerator.gpu.typed_storage import (
 )
 
 
-def supports(region: LazyFrame) -> Bool:
+def supports(region: LazyFrame, *, allow_join_group: Bool = True) -> Bool:
     """Whether Metal runs `region`; never raises."""
     comptime if not METAL_TARGET:
         return False
@@ -140,6 +142,7 @@ def supports(region: LazyFrame) -> Bool:
             or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
+            or (allow_join_group and Bool(plan_equijoin_group(region)))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -161,8 +164,10 @@ def supports(region: LazyFrame) -> Bool:
                 residual._plan._nodes[
                     len(residual._plan._nodes) - 1
                 ].exprs = ballot.value().residual.copy()
-                return supports(residual)
-            return supports(logical.value().region)
+                return supports(residual, allow_join_group=allow_join_group)
+            return supports(
+                logical.value().region, allow_join_group=allow_join_group
+            )
         if plan_moments(region):
             return True
         var normalized = normalize_region(region)
@@ -835,6 +840,11 @@ def _impl_execute_timed(
             return execute_semijoin(region, zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
+        var joined_group = plan_equijoin_group(region)
+        if joined_group:
+            return execute_equijoin_group(
+                region, joined_group.take(), zero_copy
+            )
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):
