@@ -2263,8 +2263,7 @@ def _bind(
                     raise Error("Expression gather requires integer indices")
                 has_aggregate = has_aggregate or aggregated[node.right]
             elif (
-                node.op == EXPR_SEARCH_SORTED
-                or node.op == EXPR_EXTEND_CONSTANT
+                node.op == EXPR_SEARCH_SORTED or node.op == EXPR_EXTEND_CONSTANT
             ):
                 if node.right < 0 or node.right >= i:
                     raise Error("Invalid " + op_name(node.op) + " input")

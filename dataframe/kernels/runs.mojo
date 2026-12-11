@@ -99,9 +99,7 @@ def _beats[D: DType](maximum: Bool, a: Scalar[D], b: Scalar[D]) -> Bool:
         var a_nan = a != a
         var b_nan = b != b
         if a_nan or b_nan:
-            return (a_nan and not b_nan) if maximum else (
-                b_nan and not a_nan
-            )
+            return (a_nan and not b_nan) if maximum else (b_nan and not a_nan)
     return a > b if maximum else a < b
 
 

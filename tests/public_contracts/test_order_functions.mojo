@@ -42,9 +42,7 @@ def _expect(got: List[Int], expected: List[Int], label: String) raises:
         assert_equal(got[i], expected[i], label + " row " + String(i))
 
 
-def _modes(
-    frame: DataFrame, exprs: List[Expr]
-) raises -> List[DataFrame]:
+def _modes(frame: DataFrame, exprs: List[Expr]) raises -> List[DataFrame]:
     """The same select, eager and lazy, on plain and chunked input."""
     var out = List[DataFrame]()
     for source in [frame.copy(), chunk_layout(frame)]:
@@ -61,7 +59,18 @@ def _runs_frame() raises -> DataFrame:
                 "x",
                 Column[Float64](
                     [1.0, 0.0, nan, nan, 0.0, 0.0, 2.0, -0.0, 0.0, 3.0],
-                    [True, False, True, True, False, False, True, True, True, True],
+                    [
+                        True,
+                        False,
+                        True,
+                        True,
+                        False,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
                 ),
             ),
             Series("g", Column[Int64]([1, 1, 1, 2, 2, 2, 2, 1, 1, 1])),
@@ -148,7 +157,18 @@ def test_peaks() raises:
                 "p",
                 Column[Int64](
                     [1, 3, 2, 0, 5, 1, 4, 4, 2, 7],
-                    [True, True, True, False, True, True, True, True, True, True],
+                    [
+                        True,
+                        True,
+                        True,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
                 ),
             ),
             Series("g", Column[Int64]([1, 1, 1, 1, 1, 2, 2, 2, 2, 2])),
@@ -229,9 +249,11 @@ def test_search_sorted() raises:
         _expect(_uints(result.column("any")), [0, 1, 4, 5, 5, 1], "any")
     # A single value gives one row; a float searches an integer column in
     # their common type.
-    var one = frame.lazy().select_exprs(
-        [col("x").search_sorted(2, "right").alias("r")]
-    ).collect()
+    var one = (
+        frame.lazy()
+        .select_exprs([col("x").search_sorted(2, "right").alias("r")])
+        .collect()
+    )
     _expect(_uints(one.column("r")), [4], "scalar")
     var half = frame.select_exprs([col("x").search_sorted(1.5).alias("h")])
     _expect(_uints(half.column("h")), [1], "float")
@@ -304,9 +326,11 @@ def test_repeat_by_and_extend_constant() raises:
         _expect(_uints(r.get(3).list()), [4], "r3")
         _expect(_uints(result.column("two").get(3).list()), [4, 4], "two")
         _expect(_uints(result.column("named").get(0).list()), [1, 1], "named")
-    var exploded = frame.lazy().select_exprs(
-        [col("x").repeat_by(col("n")).explode().alias("e")]
-    ).collect()
+    var exploded = (
+        frame.lazy()
+        .select_exprs([col("x").repeat_by(col("n")).explode().alias("e")])
+        .collect()
+    )
     _expect(_uints(exploded.column("e")), [1, 1, -1, -1, -1, -1, 4], "explode")
     with assert_raises(contains="repeat_by needs a count"):
         _ = frame.select_exprs([col("x").repeat_by(-1)])
@@ -382,9 +406,11 @@ def test_shuffle_and_sample() raises:
     for i in range(200):
         assert_equal(by_key[i] % 3, i % 3)
     # sample
-    var picked = frame.lazy().select_exprs(
-        [col("v").sample(n=10, seed=3).alias("v")]
-    ).collect()
+    var picked = (
+        frame.lazy()
+        .select_exprs([col("v").sample(n=10, seed=3).alias("v")])
+        .collect()
+    )
     assert_equal(picked.height(), 10)
     var drawn = _uints(picked.column("v"))
     for i in range(1, 10):
@@ -416,9 +442,7 @@ def test_shuffle_and_sample() raises:
         _ = frame.select_exprs([col("v").sample(n=2, fraction=0.5)])
     # Series forms.
     var series = frame.column("v")
-    _expect(
-        _uints(series.shuffle(seed=7)), order, "series shuffle equals expr"
-    )
+    _expect(_uints(series.shuffle(seed=7)), order, "series shuffle equals expr")
 
 
 def test_empty_input() raises:

@@ -1919,9 +1919,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         inserted to keep this sorted series in order, one per value; see
         `Expr.search_sorted`."""
         if side != "any" and side != "left" and side != "right":
-            raise Error(
-                "search_sorted side must be 'any', 'left' or 'right'"
-            )
+            raise Error("search_sorted side must be 'any', 'left' or 'right'")
         var code = SIDE_RIGHT if side == "right" else (
             SIDE_LEFT if side == "left" else SIDE_ANY
         )
@@ -1935,9 +1933,7 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """`search_sorted` of a value (one row) or an expression over this
         series' name."""
         return self._apply(
-            col(self._name).search_sorted(
-                element, side, descending=descending
-            )
+            col(self._name).search_sorted(element, side, descending=descending)
         )
 
     def rle(self) raises -> Self:

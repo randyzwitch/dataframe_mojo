@@ -190,19 +190,18 @@ def _sample(node: Node, input: Series) raises -> Series:
     depend on the seed and the row count only, never on threads."""
     var n = len(input)
     var flags = node.min_count
-    var seed = Optional[Int](Int(node.text2)) if (
-        flags & SAMPLE_SEEDED
-    ) != 0 else Optional[Int]()
+    var seed = (
+        Optional[Int](Int(node.text2)) if (flags & SAMPLE_SEEDED)
+        != 0 else Optional[Int]()
+    )
     var count = n
     if (flags & SAMPLE_PERMUTATION) == 0:
         count = sample_size(
             n,
-            Optional[Int](Int(node.integer)) if node.integer >= 0 else Optional[
-                Int
-            ](),
-            Optional[Float64](node.floating) if (
-                flags & SAMPLE_FRACTION
-            ) != 0 else Optional[Float64](),
+            Optional[Int](Int(node.integer)) if node.integer
+            >= 0 else Optional[Int](),
+            Optional[Float64](node.floating) if (flags & SAMPLE_FRACTION)
+            != 0 else Optional[Float64](),
             (flags & SAMPLE_WITH_REPLACEMENT) != 0,
         )
     var rows = sample_indices(
@@ -261,7 +260,10 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
     if node.op == EXPR_EXTEND_CONSTANT:
         if len(other) != 1:
             raise Error("extend_constant needs a single value")
-        var value = other.cast(input.dtype()) if other.dtype() != input.dtype() else other.copy()
+        var value = (
+            other.cast(input.dtype()) if other.dtype()
+            != input.dtype() else other.copy()
+        )
         var tail = value._broadcast(Int(node.integer))
         if n == 0:
             return tail^

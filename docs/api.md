@@ -1386,6 +1386,30 @@ A flat, topologically ordered tree; composition never evaluates data.
   Largest k values, preferring non-null values and keeping ties stable.
 - `def bottom_k(self, k: Int = Int(5)) -> Self`
   Smallest k values, preferring non-null values and keeping ties stable.
+- `def search_sorted(self, element: Self, side: String = "any", *, descending: Bool = False) -> Self`
+  The UInt32 position at which each value of `element` would be inserted to keep this sorted expression in order: one row per value of `element` (one row for a single value).
+- `def search_sorted(self, element: String, side: String = "any", *, descending: Bool = False) -> Self`
+  `search_sorted` of one string value.
+- `def rle(self) -> Self`
+  Run-length encoding: one row per run of consecutive equal values, a struct of the run's length (`len`, UInt32) and its value (`value`). Consecutive nulls are one run, as are consecutive NaN; -0.0 equals 0.0. Restarted within each group or `over()` partition.
+- `def rle_id(self) -> Self`
+  A UInt32 run number per row: 0 for the first run of consecutive equal values, one more at each change of value (see `rle` for equality). `group_by(col("x").rle_id())` groups the streaks of `x`.
+- `def peak_max(self) -> Self`
+  Whether each value is a local maximum: greater than the value before it and the one after it. A value at either end compares with 0 in place of its missing neighbour, so a lone positive value is a peak. NaN is the largest value. A null value gives null, as does a null neighbour unless the other side already rules the peak out. Numeric or Bool input.
+- `def peak_min(self) -> Self`
+  Whether each value is a local minimum, less than both its neighbours; see `peak_max` for the ends, NaN and nulls.
+- `def repeat_by(self, by: Self) -> Self`
+  Each value repeated `by` times as a list (a null value gives a list of nulls). A null count gives a null list; a negative count raises. `repeat_by(n).explode()` expands weighted rows.
+- `def repeat_by(self, by: String) -> Self`
+  `repeat_by` with the counts in the column named `by`.
+- `def extend_constant(self, value: Self, n: Int) -> Self`
+  The values followed by `n` copies of `value`, a single value cast to this expression's type (`lit(None)`-like null literals add nulls). Within `group_by().agg()` each group is extended.
+- `def extend_constant(self, value: String, n: Int) -> Self`
+  `extend_constant` with a string value.
+- `def shuffle(self, seed: Optional[Int] = None) -> Self`
+  The values in random order. A seed gives the same order on every run, platform and thread count; without one the order comes from the clock. Each group or `over()` partition is shuffled on its own (partitions of one size share an order under a seed).
+- `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Self`
+  `n` random values, or `floor(fraction * count)` of them, or one when neither is given; within `group_by().agg()` or `over()` the count applies to each group. Without replacement no row repeats and asking for more rows than there are raises. The values keep their order unless `shuffle`. A seed makes it reproducible across runs, platforms and thread counts (see `shuffle`). Giving both `n` and `fraction` raises.
 - `def sort_by(self, by: List[Self], descending: Bool = False, nulls_last: Bool = False) -> Self`
 - `def sort_by(self, by: List[String], descending: Bool = False, nulls_last: Bool = False) -> Self`
 - `def sort_by(self, by: Self, descending: Bool = False, nulls_last: Bool = False) -> Self`
@@ -3128,6 +3152,28 @@ A named column of one supported dtype, plus expression-backed methods.
   The values where `predicate`, written against this series' name, is true.
 - `def filter(self, predicate: Self) -> Self`
   The values where the Boolean series `predicate` is true.
+- `def search_sorted(self, element: Expr, side: String = "any", *, descending: Bool = False) -> Self`
+  `search_sorted` of a value (one row) or an expression over this series' name.
+- `def search_sorted(self, element: Self, side: String = "any", *, descending: Bool = False) -> Self`
+  The UInt32 position at which each value of `element` would be inserted to keep this sorted series in order, one per value; see `Expr.search_sorted`.
+- `def rle(self) -> Self`
+  Run-length encoding; see `Expr.rle`.
+- `def rle_id(self) -> Self`
+  A run number per row; see `Expr.rle_id`.
+- `def peak_max(self) -> Self`
+  Whether each value is a local maximum; see `Expr.peak_max`.
+- `def peak_min(self) -> Self`
+  Whether each value is a local minimum; see `Expr.peak_min`.
+- `def repeat_by(self, by: Expr) -> Self`
+  Each value repeated `by` times as a list; see `Expr.repeat_by`.
+- `def repeat_by(self, by: Self) -> Self`
+  Each value repeated as a list, counts paired by position; see `Expr.repeat_by`.
+- `def extend_constant(self, value: Expr, n: Int) -> Self`
+  The values followed by `n` copies of `value`; see `Expr.extend_constant`.
+- `def extend_constant(self, value: String, n: Int) -> Self`
+  `extend_constant` with a string value.
+- `def shuffle(self, seed: Optional[Int] = None) -> Self`
+  The values in random order; see `Expr.shuffle`.
 - `def is_sorted(self, *, descending: Bool = False) -> Bool`
   Whether the values are in order; nulls count as smallest.
 - `def zip_with(self, mask: Self, other: Self) -> Self`
