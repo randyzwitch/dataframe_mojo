@@ -674,6 +674,31 @@ comptime NAN_MIN = 395
 comptime ENTROPY = 396
 # A quantile read from a t-digest sketch; the quantile in `floating`.
 comptime APPROX_QUANTILE = 397
+# Each value repeated `right` times, as a list.
+comptime REPEAT_BY = 46
+
+# Order-dependent sequences over a whole column or partition.
+# EXPR_SEARCH_SORTED: the UInt32 position each value of `right` takes in the
+# sorted input; integer: side (search_sorted.mojo SIDE_*, -1 invalid),
+# min_count 1: descending.
+comptime EXPR_SEARCH_SORTED = 399
+# One struct {len, value} per run of equal values.
+comptime EXPR_RLE = 400
+# The input followed by `integer` copies of the scalar `right`.
+comptime EXPR_EXTEND_CONSTANT = 401
+# Random rows: integer n (-1 when not given), floating the fraction, text2
+# the seed; min_count holds the SAMPLE_* flags.
+comptime EXPR_SAMPLE = 402
+comptime SAMPLE_WITH_REPLACEMENT = 1
+comptime SAMPLE_SHUFFLE = 2
+comptime SAMPLE_SEEDED = 4
+comptime SAMPLE_FRACTION = 8
+# Every row once, in random order (shuffle): the length is kept.
+comptime SAMPLE_PERMUTATION = 16
+# Same-length windows: a UInt32 run number per row, and local extremes.
+comptime RLE_ID = 403
+comptime PEAK_MAX = 404
+comptime PEAK_MIN = 405
 
 
 def is_value_reduction(op: Int) -> Bool:
@@ -910,6 +935,7 @@ def is_sequence(op: Int) -> Bool:
         or op == INT_RANGE
         or op == EXPR_EXPLODE
         or op == EXPR_HIST
+        or (op >= EXPR_SEARCH_SORTED and op <= EXPR_SAMPLE)
         or is_udf(op)
     )
 
@@ -931,8 +957,16 @@ def changes_length(expr: Expr) -> Bool:
             EXPR_BOTTOM_K_BY,
             EXPR_EXPLODE,
             EXPR_HIST,
+            EXPR_SEARCH_SORTED,
+            EXPR_RLE,
+            EXPR_EXTEND_CONSTANT,
         ]
         if node.op == OVER and (node.integer & OVER_EXPLODE) != 0:
+            changed = True
+        if (
+            node.op == EXPR_SAMPLE
+            and (node.min_count & SAMPLE_PERMUTATION) == 0
+        ):
             changed = True
         # A batch function may return any number of values.
         if (
@@ -975,6 +1009,7 @@ def is_window(op: Int) -> Bool:
         or op == EWM
         or op == EWM_BY
         or is_distinct_flag(op)
+        or (op >= RLE_ID and op <= PEAK_MIN)
         or is_sequence(op)
     )
 
@@ -2252,6 +2287,154 @@ struct Expr(Copyable):
     def bottom_k(self, k: Int = 5) -> Self:
         """Smallest k values, preferring non-null values and keeping ties stable."""
         return self._window(EXPR_BOTTOM_K, Int64(k))
+
+    def search_sorted(
+        self, element: Self, side: String = "any", *, descending: Bool = False
+    ) -> Self:
+        """The UInt32 position at which each value of `element` would be
+        inserted to keep this sorted expression in order: one row per
+        value of `element` (one row for a single value).
+
+        `side` "left" (or "any") gives the position before the values equal
+        to it, "right" the position after them. With `descending` the
+        expression is sorted from largest to smallest. It must be sorted,
+        any nulls together at one end, or the positions are unspecified;
+        NaN counts as the largest value. A null `element` value goes to the
+        start ("left") or end ("right") of the nulls, or 0 when there are
+        none. Both sides are compared in their common type; another `side`
+        raises when bound. Within `group_by().agg()` it searches each
+        group's values."""
+        var code = Int64(-1)
+        if side == "any":
+            code = 0
+        elif side == "left":
+            code = 1
+        elif side == "right":
+            code = 2
+        var result = self._binary(element, EXPR_SEARCH_SORTED)
+        result._nodes[len(result._nodes) - 1].integer = code
+        result._nodes[len(result._nodes) - 1].min_count = Int(descending)
+        return result^
+
+    def search_sorted(
+        self, element: String, side: String = "any", *, descending: Bool = False
+    ) -> Self:
+        """`search_sorted` of one string value."""
+        return self.search_sorted(lit(element), side, descending=descending)
+
+    def rle(self) -> Self:
+        """Run-length encoding: one row per run of consecutive equal
+        values, a struct of the run's length (`len`, UInt32) and its value
+        (`value`). Consecutive nulls are one run, as are consecutive NaN;
+        -0.0 equals 0.0. Restarted within each group or `over()`
+        partition."""
+        return self._window(EXPR_RLE)
+
+    def rle_id(self) -> Self:
+        """A UInt32 run number per row: 0 for the first run of
+        consecutive equal values, one more at each change of value (see
+        `rle` for equality). `group_by(col("x").rle_id())` groups the
+        streaks of `x`."""
+        return self._window(RLE_ID)
+
+    def peak_max(self) -> Self:
+        """Whether each value is a local maximum: greater than the value
+        before it and the one after it. A value at either end compares
+        with 0 in place of its missing neighbour, so a lone positive value
+        is a peak. NaN is the largest value. A null value gives null, as
+        does a null neighbour unless the other side already rules the peak
+        out. Numeric or Bool input."""
+        return self._window(PEAK_MAX)
+
+    def peak_min(self) -> Self:
+        """Whether each value is a local minimum, less than both its
+        neighbours; see `peak_max` for the ends, NaN and nulls."""
+        return self._window(PEAK_MIN)
+
+    def repeat_by(self, by: Self) -> Self:
+        """Each value repeated `by` times as a list (a null value gives a
+        list of nulls). A null count gives a null list; a negative count
+        raises. `repeat_by(n).explode()` expands weighted rows."""
+        return self._binary(by, REPEAT_BY)
+
+    def repeat_by(self, by: String) -> Self:
+        """`repeat_by` with the counts in the column named `by`."""
+        return self.repeat_by(col(by))
+
+    def extend_constant(self, value: Self, n: Int) -> Self:
+        """The values followed by `n` copies of `value`, a single value
+        cast to this expression's type (`lit(None)`-like null literals add
+        nulls). Within `group_by().agg()` each group is extended."""
+        var result = self._binary(value, EXPR_EXTEND_CONSTANT)
+        result._nodes[len(result._nodes) - 1].integer = Int64(n)
+        return result^
+
+    def extend_constant(self, value: String, n: Int) -> Self:
+        """`extend_constant` with a string value."""
+        return self.extend_constant(lit(value), n)
+
+    def shuffle(self, seed: Optional[Int] = None) -> Self:
+        """The values in random order. A seed gives the same order on
+        every run, platform and thread count; without one the order comes
+        from the clock. Each group or `over()` partition is shuffled on
+        its own (partitions of one size share an order under a seed)."""
+        return self._sample(-1, None, False, True, seed, SAMPLE_PERMUTATION)
+
+    def sample(
+        self,
+        n: Optional[Int] = None,
+        *,
+        fraction: Optional[Float64] = None,
+        with_replacement: Bool = False,
+        shuffle: Bool = False,
+        seed: Optional[Int] = None,
+    ) -> Self:
+        """`n` random values, or `floor(fraction * count)` of them, or one
+        when neither is given; within `group_by().agg()` or `over()` the
+        count applies to each group. Without replacement no row repeats
+        and asking for more rows than there are raises. The values keep
+        their order unless `shuffle`. A seed makes it reproducible across
+        runs, platforms and thread counts (see `shuffle`). Giving both `n`
+        and `fraction` raises."""
+        return self._sample(
+            n.value() if n else -1,
+            fraction,
+            with_replacement,
+            shuffle,
+            seed,
+            0,
+        )
+
+    def _sample(
+        self,
+        n: Int,
+        fraction: Optional[Float64],
+        with_replacement: Bool,
+        shuffle: Bool,
+        seed: Optional[Int],
+        extra: Int,
+    ) -> Self:
+        var flags = extra
+        if with_replacement:
+            flags |= SAMPLE_WITH_REPLACEMENT
+        if shuffle:
+            flags |= SAMPLE_SHUFFLE
+        if seed:
+            flags |= SAMPLE_SEEDED
+        if fraction:
+            flags |= SAMPLE_FRACTION
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                EXPR_SAMPLE,
+                len(nodes) - 1,
+                integer=Int64(n),
+                floating=fraction.value() if fraction else 0.0,
+                min_count=flags,
+                text2=String(seed.value()) if seed else String(),
+            )
+        )
+        return Self(nodes^, self._name)
 
     def _sequence_by(
         self, by: Self, op: Int, integer: Int64 = 0, descending: Bool = False

@@ -46,6 +46,8 @@ from .expr import (
     EXPR_ARG_SORT,
     EXPR_UNIQUE_COUNTS,
     EXPR_HIST,
+    EXPR_SEARCH_SORTED,
+    REPEAT_BY,
     SHIFT,
     _node,
     _set_node_children,
@@ -166,6 +168,7 @@ from dataframe.kernels.bitwise import bitwise_binary, bitwise_unary
 from .expr import is_bitwise, HASH, IS_CLOSE, _bits_float
 from dataframe.kernels.value_hash import hash_values
 from dataframe.kernels.closeness import is_close
+from dataframe.kernels.repeat import repeat_by
 from dataframe.text.kernels import string_op, concat_strings
 from dataframe.text.functions import text_function
 from dataframe.kernels.binary import integer_is_in
@@ -365,7 +368,13 @@ def _empty_output(
         if node.op == SHIFT or (
             is_sequence(node.op)
             and node.op
-            not in [INT_RANGE, EXPR_ARG_SORT, EXPR_UNIQUE_COUNTS, EXPR_HIST]
+            not in [
+                INT_RANGE,
+                EXPR_ARG_SORT,
+                EXPR_UNIQUE_COUNTS,
+                EXPR_HIST,
+                EXPR_SEARCH_SORTED,
+            ]
         ):
             return _empty_output(bound, columns, node.left)
     if node.op == IMPLODE:
@@ -807,6 +816,20 @@ def _eval[
         return decode(value) if value.dtype().is_categorical() else value^
     if node.op == HASH:
         return hash_values(left, UInt64(node.integer))
+    if node.op == REPEAT_BY:
+        var counts = _eval[width](
+            bound,
+            columns,
+            aggregates,
+            node.right,
+            offset,
+            length,
+            grouped,
+            mask,
+        )
+        return repeat_by(
+            left, counts, fit_mask(mask, max(len(left), len(counts)))
+        )
     if node.op == IS_CLOSE:
         var other = _eval[width](
             bound,
