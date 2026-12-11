@@ -43,7 +43,7 @@ def value_ids(input: Series) raises -> List[Int]:
     var encoded = encode_partitioned(
         keys, workers, nulls_equal=True
     ) if workers > 1 else encode_rows(keys, nulls_equal=True)
-    return encoded.ids^
+    return encoded.ids.copy()
 
 
 def run_starts(input: Series) raises -> List[Int]:

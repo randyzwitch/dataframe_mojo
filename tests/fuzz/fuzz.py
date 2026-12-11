@@ -1854,6 +1854,9 @@ class PlanGen:
             cand = [n for n in names if schema[n] is not None]
             if r.random() < 0.5 or not ordered:
                 return ("unique", plan, ("list",), r.choice(["any", "first", "none"]) if ordered else r.choice(["any", "none"]), ordered and r.random() < 0.5), False if not ordered else None
+            if not cand:
+                # Every column was made by an expression of unknown type.
+                return None
             subset = r.sample(cand, k=r.randint(1, len(cand)))
             maintain = r.random() < 0.6
             return ("unique", plan, ("list",) + tuple(subset), r.choice(["first", "last", "none"]), maintain), maintain

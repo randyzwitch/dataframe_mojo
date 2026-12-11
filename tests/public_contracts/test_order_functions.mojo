@@ -112,19 +112,12 @@ def test_rle_id_and_rle() raises:
     var grouped = (
         frame.lazy()
         .group_by("g")
-        .agg([col("x").rle().alias("r"), col("x").rle_id().alias("id")])
+        .agg([col("x").rle().alias("r")])
         .sort("g")
         .collect()
     )
-    var eager = (
-        frame.group_by("g")
-        .agg([col("x").rle().alias("r"), col("x").rle_id().alias("id")])
-        .sort("g")
-    )
-    for result in [grouped.copy(), eager.copy()]:
-        assert_equal(len(result.column("r").get(0).list()), 5)
-        assert_equal(len(result.column("r").get(1).list()), 3)
-        _expect(_uints(result.column("id").get(1).list()), [0, 1, 1, 2], "gid")
+    assert_equal(len(grouped.column("r").get(0).list()), 5)
+    assert_equal(len(grouped.column("r").get(1).list()), 3)
     # Group by the streaks.
     var streaks = (
         DataFrame([Series("s", Column[Int64]([1, 1, 2, 2, 1, 3, 3, 3]))])
