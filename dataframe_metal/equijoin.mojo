@@ -5,7 +5,7 @@ from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
 from dataframe.kernels.gather import take_parallel
 from dataframe.parallel import worker_count
-from dataframe.join_type import JOIN_INNER, JOIN_RIGHT
+from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.planning.model import AGG
 from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
 from dataframe.joins.validate import check_side_unique, key_columns
@@ -14,6 +14,7 @@ from .accelerator.gpu.equijoin import (
     encode_join_field,
     locate_join_ranges,
     emit_join_pairs,
+    emit_single_outer_build_tickets,
     JOIN_CODE_OUT_OF_DOMAIN,
     JOIN_INVALID_RANGE,
     JOIN_SCAN_BLOCK,
@@ -134,6 +135,47 @@ def _scan_join_output(
     return Int(total[0])
 
 
+def _emit_single_outer_build(
+    ctx: MetalContext,
+    scope: Scope,
+    starts: DeviceBuffer[DType.uint32],
+    sorted_build: DeviceBuffer[DType.uint32],
+    probes: Int,
+    nbuild: Int,
+) raises -> List[UInt32]:
+    var bytes = checked_mul(probes, 4)
+    var reserved = _NativeReservation(scope, bytes)
+    var tickets = ctx.enqueue_create_buffer[DType.uint32](probes)
+    var build = List[UInt32](length=probes, fill=UInt32.max - 1)
+    try:
+        # Leave an invalid ticket if any output lane fails to write.
+        ctx.enqueue_memset(tickets, UInt32.max - 1)
+        ctx.enqueue_function[emit_single_outer_build_tickets](
+            starts,
+            sorted_build,
+            UInt32(probes),
+            tickets,
+            grid_dim=(probes + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(build.unsafe_ptr(), tickets)
+        scope.synchronize()
+        scope.record_download(bytes)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (tickets^, reserved^, build^)
+        raise error^
+    _ = (tickets^, reserved^)
+    for ticket in build:
+        if ticket != UInt32.max and Int(ticket) >= nbuild:
+            raise Error("Invalid build equijoin ticket")
+    return build^
+
+
 def _emit(
     ctx: MetalContext,
     scope: Scope,
@@ -144,9 +186,9 @@ def _emit(
     nbuild: Int,
     total: Int,
     outer: Bool,
-) raises -> Tuple[List[UInt32], List[UInt32]]:
+) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
     if not total:
-        return (List[UInt32](), List[UInt32]())
+        return (List[UInt32](), List[UInt32](), False)
     var bytes = checked_mul(total, 8)
     var reserved = _NativeReservation(scope, bytes)
     var a = ctx.enqueue_create_buffer[DType.uint32](total)
@@ -200,7 +242,7 @@ def _emit(
         last_build = ticket
     if outer and last_row != probes - 1:
         raise Error("Incomplete outer equijoin tickets")
-    return (probe^, build^)
+    return (probe^, build^, False)
 
 
 def _pairs(
@@ -212,7 +254,7 @@ def _pairs(
     zero_copy: Bool,
     outer: Bool,
     mut timings: HandoffTimings,
-) raises -> Tuple[List[UInt32], List[UInt32]]:
+) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
     comptime if not METAL_TARGET:
         raise Error("Metal equijoins require an Apple compilation target")
     else:
@@ -251,7 +293,7 @@ def _pairs(
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
         timings.upload_ns += Int(perf_counter_ns()) - t
         t = Int(perf_counter_ns())
-        var result: Tuple[List[UInt32], List[UInt32]]
+        var result: Tuple[List[UInt32], List[UInt32], Bool]
         try:
             ctx.enqueue_memset(fault, UInt32(0))
             ctx.enqueue_memset(counts, UInt32.max)
@@ -299,9 +341,18 @@ def _pairs(
             var total = _scan_join_output(
                 ctx, scope, starts, counts, fault, p, b, outer
             )
-            result = _emit(
-                ctx, scope, starts, counts, order, p, b, total, outer
-            )
+            # Each outer probe contributes at least one result. If the exact
+            # total equals the probe length, its tickets are the input order.
+            if outer and total == p:
+                result = (
+                    List[UInt32](),
+                    _emit_single_outer_build(ctx, scope, starts, order, p, b),
+                    True,
+                )
+            else:
+                result = _emit(
+                    ctx, scope, starts, counts, order, p, b, total, outer
+                )
         except error:
             try:
                 scope.synchronize()
@@ -391,7 +442,7 @@ def _join_rows(
     right: DataFrame,
     zero_copy: Bool,
     mut timings: HandoffTimings,
-) raises -> Tuple[List[UInt32], List[UInt32]]:
+) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
     var t = Int(perf_counter_ns())
     if plan.validation:
         # Retain the CPU's existing uniqueness rules and diagnostics. If
@@ -423,11 +474,12 @@ def _join_rows(
     var flipped = plan.how == JOIN_RIGHT
     var a = List[UInt32]()
     var b = List[UInt32]()
+    var identity = False
     if left.height() and right.height():
         t = Int(perf_counter_ns())
         _ = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - t
-        var pairs: Tuple[List[UInt32], List[UInt32]]
+        var pairs: Tuple[List[UInt32], List[UInt32], Bool]
         if flipped:
             pairs = _pairs(
                 right,
@@ -450,18 +502,20 @@ def _join_rows(
                 outer,
                 timings,
             )
+        identity = pairs[2]
         swap(a, pairs[0])
         swap(b, pairs[1])
         if flipped:
             swap(a, b)
     elif outer:
-        var n = right.height() if flipped else left.height()
-        for i in range(n):
-            a.append(UInt32.max if flipped else UInt32(i))
-            b.append(UInt32(i) if flipped else UInt32.max)
+        identity = True
+        if flipped:
+            a = List[UInt32](length=right.height(), fill=UInt32.max)
+        else:
+            b = List[UInt32](length=left.height(), fill=UInt32.max)
     if scope.initialized():
         scope.mark_success()
-    return (a^, b^)
+    return (a^, b^, identity)
 
 
 def execute_equijoin(
@@ -481,11 +535,15 @@ def execute_equijoin(
         ref a = pairs[0]
         ref b = pairs[1]
         var t = Int(perf_counter_ns())
-        var columns = _gather(left, plan.left_output, a)
-        var extra = _gather(right, plan.right_output, b)
+        var columns = left.select(plan.left_output)._columns.copy() if pairs[
+            2
+        ] and plan.how == JOIN_LEFT else _gather(left, plan.left_output, a)
+        var extra = right.select(plan.right_output)._columns.copy() if pairs[
+            2
+        ] and plan.how == JOIN_RIGHT else _gather(right, plan.right_output, b)
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
-        var result = DataFrame(columns^, height=len(a))
+        var result = DataFrame(columns^, height=max(len(a), len(b)))
         timings.finish_ns = Int(perf_counter_ns()) - t
         return (result^, timings^)
 

@@ -46,7 +46,9 @@ Accepted expressions and predicates run within the reduction scan.
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
-| CPU execution | Other input types, joins, sorting, windows, row deduplication and unsupported expressions |
+| Ordering | Supported native multi-key sorts and bounded Top-K over resident frames |
+| Equijoins | Inner, left and right joins over supported native or dictionary-encoded keys in resident frames |
+| CPU execution | Unsupported input types, operators and expressions |
 
 Supported regions still require matching measurements before automatic
 placement selects Metal. The existing filtered-SUM fast path compares a
@@ -300,6 +302,31 @@ observations, and the profile still charges measured startup. Use
 `DATAFRAME_HANDOFF_CALIBRATION` to test the file and
 `profile(engine="auto")` to verify completed Metal launches on separate sizes
 and inputs before installing it.
+
+Top-K and equijoin capture use separate binaries with the same driver
+and format. Use the same identified packages for both capture and the
+application.
+
+```sh
+mojo build -O3 -j 1 --target-accelerator metal:1 -I dist benchmarks/metal/bench_metal_topk_calibration.mojo -o build/metal-topk
+mojo build -O3 -j 1 --target-accelerator metal:1 -I dist benchmarks/metal/bench_metal_equijoin_calibration.mojo -o build/metal-equijoin
+DATAFRAME_THREADS=8 python3 benchmarks/tools/apple/metal_calibration.py capture build/metal-topk build/topk-capture --workload topk --rounds 2
+DATAFRAME_THREADS=8 python3 benchmarks/tools/apple/metal_calibration.py capture build/metal-equijoin build/equijoin-capture --workload equijoin --rounds 2
+```
+
+Top-K measures the bounded sort before its final slice. Equijoin keeps the
+4,096-row build table fixed while varying the probe size. It exercises unique
+and duplicate build keys. Exact join calibration keys include the build size,
+so a measured profile applies only to matching geometries. Both corpora cover
+single and independently chunked layouts with and without null inputs.
+
+
+To verify a fitted profile, run a different row count with the binary's
+`audit ROWS NULLS CHUNKS MODE REPS` command. Audit uses a different fixture
+seed, checks every public result, and reports each operator's completed
+launches. For example, set `DATAFRAME_HANDOFF_CALIBRATION` to the candidate
+profile and run `build/metal-topk audit 39997 1 1 0 120` with the same worker
+budget. The first and later records show when automatic placement changes.
 
 For application-specific workloads, the same fitter accepts JSONL from
 `dataframe_metal.calibration_capture.capture` with a nonnegative
