@@ -15,6 +15,9 @@ from .accelerator.gpu.equijoin import (
     locate_join_ranges,
     emit_join_pairs,
     emit_single_outer_build_tickets,
+    insert_unique_join_keys,
+    probe_unique_join_keys,
+    emit_unique_inner_join_pairs,
     JOIN_CODE_OUT_OF_DOMAIN,
     JOIN_INVALID_RANGE,
     JOIN_SCAN_BLOCK,
@@ -135,6 +138,32 @@ def _scan_join_output(
     return Int(total[0])
 
 
+def _download_outer_build(
+    ctx: MetalContext,
+    scope: Scope,
+    tickets: DeviceBuffer[DType.uint32],
+    probes: Int,
+    nbuild: Int,
+) raises -> List[UInt32]:
+    var bytes = checked_mul(probes, 4)
+    var build = List[UInt32](length=probes, fill=UInt32.max - 1)
+    try:
+        ctx.enqueue_copy(build.unsafe_ptr(), tickets)
+        scope.synchronize()
+        scope.record_download(bytes)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = build^
+        raise error^
+    for ticket in build:
+        if ticket != UInt32.max and Int(ticket) >= nbuild:
+            raise Error("Invalid build equijoin ticket")
+    return build^
+
+
 def _emit_single_outer_build(
     ctx: MetalContext,
     scope: Scope,
@@ -143,10 +172,8 @@ def _emit_single_outer_build(
     probes: Int,
     nbuild: Int,
 ) raises -> List[UInt32]:
-    var bytes = checked_mul(probes, 4)
-    var reserved = _NativeReservation(scope, bytes)
+    var reserved = _NativeReservation(scope, checked_mul(probes, 4))
     var tickets = ctx.enqueue_create_buffer[DType.uint32](probes)
-    var build = List[UInt32](length=probes, fill=UInt32.max - 1)
     try:
         # Leave an invalid ticket if any output lane fails to write.
         ctx.enqueue_memset(tickets, UInt32.max - 1)
@@ -159,21 +186,14 @@ def _emit_single_outer_build(
             block_dim=256,
         )
         scope.record_launches(1)
-        ctx.enqueue_copy(build.unsafe_ptr(), tickets)
-        scope.synchronize()
-        scope.record_download(bytes)
+        return _download_outer_build(ctx, scope, tickets, probes, nbuild)
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (tickets^, reserved^, build^)
+        _ = (tickets^, reserved^)
         raise error^
-    _ = (tickets^, reserved^)
-    for ticket in build:
-        if ticket != UInt32.max and Int(ticket) >= nbuild:
-            raise Error("Invalid build equijoin ticket")
-    return build^
 
 
 def _emit(
@@ -181,7 +201,7 @@ def _emit(
     scope: Scope,
     starts: DeviceBuffer[DType.uint32],
     ends: DeviceBuffer[DType.uint32],
-    sorted_build: DeviceBuffer[DType.uint32],
+    sorted_build: Optional[DeviceBuffer[DType.uint32]],
     probes: Int,
     nbuild: Int,
     total: Int,
@@ -197,20 +217,31 @@ def _emit(
     var build = List[UInt32](length=total, fill=UInt32.max)
     try:
         ctx.enqueue_memset(a, UInt32.max)
-        var workers = (
-            total + JOIN_PAIRS_PER_THREAD - 1
-        ) // JOIN_PAIRS_PER_THREAD
-        ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
-            starts,
-            ends,
-            sorted_build,
-            UInt32(probes),
-            UInt32(total),
-            a,
-            b,
-            grid_dim=(workers + 255) // 256,
-            block_dim=256,
-        )
+        if sorted_build:
+            var workers = (
+                total + JOIN_PAIRS_PER_THREAD - 1
+            ) // JOIN_PAIRS_PER_THREAD
+            ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
+                starts,
+                ends,
+                sorted_build.value(),
+                UInt32(probes),
+                UInt32(total),
+                a,
+                b,
+                grid_dim=(workers + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[emit_unique_inner_join_pairs](
+                starts,
+                ends,
+                UInt32(probes),
+                a,
+                b,
+                grid_dim=(probes + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches(1)
         ctx.enqueue_copy(probe.unsafe_ptr(), a)
         ctx.enqueue_copy(build.unsafe_ptr(), b)
@@ -245,6 +276,137 @@ def _emit(
     return (probe^, build^, False)
 
 
+def _probe_unique_keys(
+    ctx: MetalContext,
+    scope: Scope,
+    probe: DeviceBuffer[DType.uint64],
+    build: DeviceBuffer[DType.uint64],
+    tickets: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+    probes: Int,
+    build_rows: Int,
+) raises -> Bool:
+    var slots = 1
+    while slots < 2 * build_rows:
+        slots *= 2
+    if slots > Int(UInt32.max):
+        return False
+    var bytes = checked_add(checked_mul(slots, 4), 4)
+    var live, _, limit = scope.info()
+    if limit >= 0 and bytes > limit - live:
+        return False
+    var reserved = _NativeReservation(scope, bytes)
+    var table = ctx.enqueue_create_buffer[DType.uint32](slots)
+    var fallback = ctx.enqueue_create_buffer[DType.uint32](1)
+    var status = List[UInt32](length=1, fill=UInt32.max)
+    try:
+        ctx.enqueue_memset(table, UInt32(0))
+        ctx.enqueue_memset(fallback, UInt32(0))
+        ctx.enqueue_memset(tickets, UInt32.max - 1)
+        ctx.enqueue_memset(counts, UInt32.max)
+        ctx.enqueue_function[insert_unique_join_keys](
+            build,
+            UInt32(build_rows),
+            table,
+            UInt32(slots - 1),
+            fallback,
+            grid_dim=(build_rows + 255) // 256,
+            block_dim=256,
+        )
+        ctx.enqueue_function[probe_unique_join_keys](
+            probe,
+            build,
+            table,
+            fallback,
+            UInt32(probes),
+            UInt32(build_rows),
+            UInt32(slots - 1),
+            tickets,
+            counts,
+            grid_dim=(probes + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(2)
+        ctx.enqueue_copy(status.unsafe_ptr(), fallback)
+        scope.synchronize()
+        scope.record_download(4)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (table^, fallback^, reserved^, status^)
+        raise error^
+    _ = (table^, fallback^, reserved^)
+    return not status[0]
+
+
+def _sort_pairs(
+    ctx: MetalContext,
+    scope: Scope,
+    probe: DeviceBuffer[DType.uint64],
+    build: DeviceBuffer[DType.uint64],
+    starts: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+    fault: DeviceBuffer[DType.uint32],
+    p: Int,
+    b: Int,
+    fields: Int,
+    outer: Bool,
+) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
+    var capacity = ticket_capacity(b, b)
+    var reserved = _NativeReservation(scope, checked_mul(capacity, 8))
+    var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
+    var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
+    try:
+        ctx.enqueue_memset(counts, UInt32.max)
+        var order = sort_tickets(
+            ctx, scope, build, b, 2 * fields, b, first, second
+        )
+        ctx.enqueue_function[locate_join_ranges](
+            probe,
+            build,
+            order,
+            UInt32(p),
+            UInt32(b),
+            UInt32(fields),
+            starts,
+            counts,
+            grid_dim=(p + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        var total = _scan_join_output(
+            ctx, scope, starts, counts, fault, p, b, outer
+        )
+        # Each outer probe contributes at least one result. If the exact
+        # total equals the probe length, its tickets are the input order.
+        if outer and total == p:
+            return (
+                List[UInt32](),
+                _emit_single_outer_build(ctx, scope, starts, order, p, b),
+                True,
+            )
+        return _emit(
+            ctx,
+            scope,
+            starts,
+            counts,
+            Optional(order.copy()),
+            p,
+            b,
+            total,
+            outer,
+        )
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (first^, second^, reserved^)
+        raise error^
+
+
 def _pairs(
     probe: DataFrame,
     build: DataFrame,
@@ -262,11 +424,11 @@ def _pairs(
         var b = build.height()
         var fields = len(probe_keys)
         var planes = checked_mul(2, fields)
-        var capacity = ticket_capacity(b, b)
-        var key_count = checked_mul(planes, checked_add(p, b))
-        var bytes = checked_add(
-            checked_mul(key_count, 8), checked_mul(checked_add(p, capacity), 8)
+        var use_hash = (
+            fields == 1 and build.column(build_keys[0]).dtype().is_integer()
         )
+        var key_count = checked_mul(planes, checked_add(p, b))
+        var bytes = checked_add(checked_mul(key_count, 8), checked_mul(p, 8))
         var fixed = _NativeReservation(scope, checked_add(bytes, 5))
         var ctx = scope.context()
         var t = Int(perf_counter_ns())
@@ -286,8 +448,6 @@ def _pairs(
         var lut = ctx.enqueue_create_buffer[DType.uint64](lut_words)
         var probe_codes = ctx.enqueue_create_buffer[DType.uint64](planes * p)
         var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
-        var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
-        var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
         var starts = ctx.enqueue_create_buffer[DType.uint32](p)
         var counts = ctx.enqueue_create_buffer[DType.uint32](p)
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
@@ -296,7 +456,6 @@ def _pairs(
         var result: Tuple[List[UInt32], List[UInt32], Bool]
         try:
             ctx.enqueue_memset(fault, UInt32(0))
-            ctx.enqueue_memset(counts, UInt32.max)
             if inputs.lut:
                 ctx.enqueue_copy(lut, inputs.lut.unsafe_ptr())
                 scope.record_upload(8 * len(inputs.lut))
@@ -322,36 +481,35 @@ def _pairs(
                     block_dim=256,
                 )
                 scope.record_launches(1)
-            var order = sort_tickets(
-                ctx, scope, build_codes, b, planes, b, first, second
-            )
-            ctx.enqueue_function[locate_join_ranges](
-                probe_codes,
-                build_codes,
-                order,
-                UInt32(p),
-                UInt32(b),
-                UInt32(fields),
-                starts,
-                counts,
-                grid_dim=(p + 255) // 256,
-                block_dim=256,
-            )
-            scope.record_launches(1)
-            var total = _scan_join_output(
-                ctx, scope, starts, counts, fault, p, b, outer
-            )
-            # Each outer probe contributes at least one result. If the exact
-            # total equals the probe length, its tickets are the input order.
-            if outer and total == p:
-                result = (
-                    List[UInt32](),
-                    _emit_single_outer_build(ctx, scope, starts, order, p, b),
-                    True,
-                )
+            if use_hash and _probe_unique_keys(
+                ctx, scope, probe_codes, build_codes, starts, counts, p, b
+            ):
+                if outer:
+                    result = (
+                        List[UInt32](),
+                        _download_outer_build(ctx, scope, starts, p, b),
+                        True,
+                    )
+                else:
+                    var total = _scan_join_output(
+                        ctx, scope, starts, counts, fault, p, b, False
+                    )
+                    result = _emit(
+                        ctx, scope, starts, counts, None, p, b, total, False
+                    )
             else:
-                result = _emit(
-                    ctx, scope, starts, counts, order, p, b, total, outer
+                result = _sort_pairs(
+                    ctx,
+                    scope,
+                    probe_codes,
+                    build_codes,
+                    starts,
+                    counts,
+                    fault,
+                    p,
+                    b,
+                    fields,
+                    outer,
                 )
         except error:
             try:
@@ -365,8 +523,6 @@ def _pairs(
                 lut_res^,
                 probe_codes^,
                 build_codes^,
-                first^,
-                second^,
                 starts^,
                 counts^,
                 fault^,
@@ -380,8 +536,6 @@ def _pairs(
             lut_res^,
             probe_codes^,
             build_codes^,
-            first^,
-            second^,
             starts^,
             counts^,
             fault^,
