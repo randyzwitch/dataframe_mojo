@@ -110,6 +110,7 @@ from dataframe.frame import (
     DataFrame,
     _describe_percentiles,
     _keys_not_null,
+    _pivot_on_label,
     concat,
 )
 from dataframe.aggregation.group_by import (
@@ -921,6 +922,56 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             values=values,
             aggregate_function=aggregate_function,
         )
+
+    def pivot(
+        self,
+        on: List[String],
+        on_columns: List[String],
+        *,
+        index: List[String],
+        values: List[String],
+        aggregate_function: String = "",
+        separator: String = "_",
+    ) raises -> Self:
+        """`pivot` of several `on` or `values` columns, named as
+        DataFrame.pivot names them: with several `on` columns,
+        `on_columns` are their labels (`{"x",1}`); with several `values`,
+        each value's columns are prefixed with its name and `separator`
+        (one named pivot per value, side by side)."""
+        if len(on) == 0 or len(values) == 0:
+            raise Error("pivot needs at least one on and one values column")
+        var plan = self.copy()
+        var key = on[0]
+        if len(on) > 1:
+            var schema = self._input_schema()
+            key = _unused_name("__pivot_on", schema.columns())
+            plan = self.with_columns(
+                _pivot_on_label(on, schema.select(on).dtypes()).alias(key)
+            )
+        if len(values) == 1:
+            return plan.pivot(
+                key,
+                on_columns,
+                index=index,
+                values=values[0],
+                aggregate_function=aggregate_function,
+            )
+        var parts = List[LazyFrame](capacity=len(values))
+        for value in values:
+            var renames = Dict[String, String]()
+            for label in on_columns:
+                renames[label] = value + separator + label
+            var part = plan.pivot(
+                key,
+                on_columns,
+                index=index,
+                values=value,
+                aggregate_function=aggregate_function,
+            ).rename(renames)
+            if len(parts) > 0:
+                part = part._push(_drop_node(columns=index))
+            parts.append(part^)
+        return concat(parts, how="horizontal")
 
     def _pivot_found(
         self,

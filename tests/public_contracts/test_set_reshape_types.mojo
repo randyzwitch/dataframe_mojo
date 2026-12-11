@@ -300,7 +300,6 @@ def test_pivot_first_last_missing_cells_and_counts_preserve_all_logical_value_ty
                         values="value",
                         aggregate_function=function,
                         sort_columns=sorted_columns,
-                        batch_size=1,
                     )
                     var names: List[String] = [
                         "index",
@@ -444,7 +443,6 @@ def nullable_pivot_count(kind: Int) raises:
         index=List[String](),
         values="value",
         aggregate_function="count",
-        batch_size=1,
     )
     assert_equal(actual.height(), 1)
     assert_equal(actual.columns(), List[String](["a", "b"]))
@@ -508,7 +506,6 @@ def test_pivot_nested_counts_use_parent_validity_and_lengths() raises:
                     index=List[String](),
                     values="value",
                     aggregate_function=function,
-                    batch_size=1,
                 )
                 if n == 0:
                     assert_equal(result.height(), 0)

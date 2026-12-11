@@ -21,6 +21,7 @@ from dataframe.kernels.segment_statistics import compute_table_statistics
 from .expr import (
     Expr,
     all_predicates,
+    concat_str,
     variadic_exprs,
     variadic_strings,
     MODE,
@@ -112,7 +113,7 @@ from dataframe.kernels.binary import validity
 from .selector_expansion import expand, expand_all, selected_names
 from dataframe.planning.expression_inputs import _references
 from .lazy import LazyFrame, _concat_plans
-from .lazy_api import LazyTimeGroupBy, _asof_right_renames
+from .lazy_api import LazyTimeGroupBy, _asof_right_renames, _unused_name
 from .display import render_frame, render_glimpse
 from dataframe.aggregation.keys import (
     _KEY_SEP,
@@ -3193,45 +3194,297 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def pivot(
         self,
+        on: List[String],
+        *,
+        index: List[String],
+        values: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        """Long to wide: one row per distinct index key (first-appearance
+        order), one column per distinct `on` value (first-appearance order
+        unless sort_columns) and `values` column.
+
+        Without aggregate_function, each (index, on) cell must hold at most
+        one row. Otherwise it is one of first, last, sum, mean, min, max,
+        count, len, or median. Missing cells are null. New column names are
+        the `on` values' text, with null rendered as "null"; several `on`
+        columns name a column `{a,b}`, strings quoted (`{"x",1}`). With
+        several `values`, each column is prefixed with its value name and
+        `separator` (`v_x`). `index` defaults to every column not in `on`
+        or `values`, and `values` to every column not in `on` or `index`;
+        at least one must be given.
+
+        Runs as the lazy plan's pivot does: a plan over the columns it
+        reads whose cells (index key and `on` value) are groups of the
+        parallel aggregate table, in order of first appearance, and whose
+        sink spreads them into one column per `on` value; once per
+        `values` column.
+        """
+        return self._pivot_resolved(
+            on,
+            Optional(index.copy()),
+            Optional(values.copy()),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: List[String],
+        *,
+        index: List[String],
+        values: String,
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            on,
+            Optional(index.copy()),
+            Optional(List[String](length=1, fill=values)),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: List[String],
+        *,
+        index: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            on,
+            Optional(index.copy()),
+            None,
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: List[String],
+        *,
+        values: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            on,
+            None,
+            Optional(values.copy()),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: List[String],
+        *,
+        values: String,
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            on,
+            None,
+            Optional(List[String](length=1, fill=values)),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: String,
+        *,
+        index: List[String],
+        values: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            [on],
+            Optional(index.copy()),
+            Optional(values.copy()),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
         on: String,
         *,
         index: List[String],
         values: String,
         aggregate_function: String = "",
         sort_columns: Bool = False,
-        batch_size: Int = 1024,
+        separator: String = "_",
     ) raises -> Self:
-        """Long to wide: one row per distinct index key, one column per
-        distinct `on` value (first-occurrence order unless sort_columns).
+        return self._pivot_resolved(
+            [on],
+            Optional(index.copy()),
+            Optional(List[String](length=1, fill=values)),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
 
-        Without aggregate_function, each (index, on) cell must hold at most
-        one row. Otherwise it is one of first, last, sum, mean, min, max,
-        count, len, or median. Missing cells are null. New column names are
-        the `on` values' text, with null rendered as "null".
+    def pivot(
+        self,
+        on: String,
+        *,
+        index: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            [on],
+            Optional(index.copy()),
+            None,
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
 
-        Runs as the lazy plan's pivot does: a plan over the columns it
-        reads whose cells (index key and `on` value) are groups of the
-        parallel aggregate table, in order of first appearance, and whose
-        sink spreads them into one column per `on` value. `batch_size` is
-        not used: the table reduces each morsel's rows as they come.
-        """
+    def pivot(
+        self,
+        on: String,
+        *,
+        values: List[String],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            [on],
+            None,
+            Optional(values.copy()),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def pivot(
+        self,
+        on: String,
+        *,
+        values: String,
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        return self._pivot_resolved(
+            [on],
+            None,
+            Optional(List[String](length=1, fill=values)),
+            aggregate_function=aggregate_function,
+            sort_columns=sort_columns,
+            separator=separator,
+        )
+
+    def _pivot_resolved(
+        self,
+        on: List[String],
+        index: Optional[List[String]],
+        values: Optional[List[String]],
+        aggregate_function: String = "",
+        sort_columns: Bool = False,
+        separator: String = "_",
+    ) raises -> Self:
+        """`pivot` with `index` or `values` None where the call left it
+        out."""
+        var names = _pivot_names(self.columns(), on, index, values)
+        var keys = names[0].copy()
+        var value_names = names[1].copy()
+        var frame = self.copy()
+        var key = on[0]
+        var labels = Optional[List[String]](None)
+        if len(on) > 1:
+            # One text key holding every `on` value; its labels in
+            # first-appearance order (or sorted by the `on` values).
+            for name in on:
+                _ = self._index(name)
+            key = _unused_name("__pivot_on", self.columns())
+            frame = self.with_columns(
+                _pivot_on_label(on, self.select(on).dtypes()).alias(key)
+            )
+            var found = frame.select(on + [key]).unique(
+                on, keep="first", maintain_order=True
+            )
+            if sort_columns:
+                found = found.sort(on, maintain_order=True)
+            var listed = List[String](capacity=found.height())
+            for row in range(found.height()):
+                listed.append(found.item(row, key).string())
+            labels = listed^
+        var result = Optional[DataFrame](None)
+        for value in value_names:
+            var part = frame._pivot_one(
+                key, keys, value, aggregate_function, sort_columns, labels
+            )
+            if len(value_names) == 1:
+                return part^
+            var added = List[Series]()
+            for column in part._columns:
+                var name = column.name()
+                if name in keys:
+                    continue
+                added.append(column.rename(value + separator + name))
+            if result:
+                result = result.value().hstack(added)
+            else:
+                result = part.select(keys).hstack(added)
+        return result.value().copy()
+
+    def _pivot_one(
+        self,
+        on: String,
+        index: List[String],
+        values: String,
+        aggregate_function: String,
+        sort_columns: Bool,
+        labels: Optional[List[String]],
+    ) raises -> Self:
+        """`pivot` of one `on` and one `values` column: with `labels`, the
+        new columns are those names in that order (the plan's named
+        pivot), else every `on` value found."""
         _ = self._pivot_checks(on, index, values, aggregate_function)
         var read = index.copy()
         read.append(on)
         if values != on:
             read.append(values)
-        return (
-            self.select(read)
-            .lazy()
-            ._pivot_found(
+        var plan = self.select(read).lazy()
+        if labels:
+            plan = plan.pivot(
+                on,
+                labels.value(),
+                index=index,
+                values=values,
+                aggregate_function=aggregate_function,
+            )
+        else:
+            plan = plan._pivot_found(
                 on,
                 index=index,
                 values=values,
                 aggregate_function=aggregate_function,
                 sort_columns=sort_columns,
             )
-            ._collect(optimize=False, streaming=True, batch_size=65536)
-        )
+        return plan._collect(optimize=False, streaming=True, batch_size=65536)
 
     def _pivot_checks(
         self,
@@ -4283,6 +4536,53 @@ def _struct_field(structs: StructColumn, f: Int) raises -> Series:
     for i in range(len(structs)):
         rows.append(i if structs._valid(i) else -1)
     return field.take_or_null(rows)
+
+
+def _pivot_names(
+    columns: List[String],
+    on: List[String],
+    index: Optional[List[String]],
+    values: Optional[List[String]],
+) raises -> Tuple[List[String], List[String]]:
+    """`pivot`'s index and values columns: as given, or, when one is left
+    out, every column the other arguments do not name."""
+    if not index and not values:
+        raise Error("pivot needs index, values, or both")
+    if len(on) == 0:
+        raise Error("pivot needs at least one on column")
+    var keys = List[String]()
+    var value_names = List[String]()
+    if index:
+        keys = index.value().copy()
+    if values:
+        value_names = values.value().copy()
+    if not index:
+        for name in columns:
+            if name not in on and name not in value_names:
+                keys.append(name)
+    if not values:
+        for name in columns:
+            if name not in on and name not in keys:
+                value_names.append(name)
+    if len(value_names) == 0:
+        raise Error("pivot has no values column")
+    return (keys^, value_names^)
+
+
+def _pivot_on_label(on: List[String], dtypes: List[DataType]) raises -> Expr:
+    """The column name `pivot` gives a cell of several `on` columns:
+    `{a,b}` of each value's text, strings quoted and nulls as null."""
+    var parts = List[Expr]()
+    parts.append(lit("{"))
+    for k in range(len(on)):
+        if k > 0:
+            parts.append(lit(","))
+        var text = col(on[k]).cast(DataType.STRING)
+        if dtypes[k] == DataType.STRING or dtypes[k].is_categorical():
+            text = concat_str([lit('"'), text.copy(), lit('"')])
+        parts.append(text.fill_null(lit("null")))
+    parts.append(lit("}"))
+    return concat_str(parts)
 
 
 def _pivot_aggregate(values: String, aggregate_function: String) raises -> Expr:
