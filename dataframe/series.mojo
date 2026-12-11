@@ -1451,6 +1451,15 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def fill_null(self, value: Expr) raises -> Self:
         return self._apply(col(self._name).fill_null(value))
 
+    def fill_null(
+        self, *, strategy: String, limit: Optional[Int] = None
+    ) raises -> Self:
+        """Fill nulls by strategy, as DataFrame.fill_null(strategy=...):
+        forward or backward (`limit` bounds each run of filled nulls), min,
+        max, mean, zero or one."""
+        var filled = self._frame().fill_null(strategy=strategy, limit=limit)
+        return filled._columns[0].copy()
+
     def abs(self) raises -> Self:
         return self._apply(col(self._name).abs())
 
@@ -2209,9 +2218,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """See `Expr.diff`."""
         return self._apply(col(self._name).diff(n))
 
-    def mode(self) raises -> Self:
-        """See `Expr.mode`."""
-        return self._apply(col(self._name).mode())
+    def mode(self, *, keep: String = "all") raises -> Self:
+        """See `Expr.mode`. keep="any" gives a series of one mode."""
+        return self._apply(col(self._name).mode(keep=keep))
 
     def has_nulls(self) raises -> Bool:
         """Whether any value is null."""

@@ -38,7 +38,7 @@ def test_concat_modes_preserve_complete_cells_and_zero_column_heights() raises:
                 assert_model(
                     concat(
                         [a.select(["s", "i"]), b.select(["f", "s", "b"])],
-                        "diagonal",
+                        how="diagonal",
                     ),
                     concatenated_model([part_a^, part_b^], "diagonal"),
                 )
@@ -51,7 +51,7 @@ def test_concat_modes_preserve_complete_cells_and_zero_column_heights() raises:
                 assert_model(
                     concat(
                         [a.select(["s", "i"]), horizontal.select(["b", "f"])],
-                        "horizontal",
+                        how="horizontal",
                     ),
                     expected_horizontal,
                 )
@@ -74,7 +74,7 @@ def test_concat_rejects_incompatible_schemas_before_producing_rows() raises:
     with assert_raises():
         _ = concat(List[DataFrame]())
     with assert_raises():
-        _ = concat([frame.copy()], "unknown")
+        _ = concat([frame.copy()], how="unknown")
     for source in [frame.copy(), frame.clear()]:
         for other in [
             source.select(["i"]),
@@ -85,11 +85,11 @@ def test_concat_rejects_incompatible_schemas_before_producing_rows() raises:
                 _ = concat([source.copy(), source.copy(), other.copy()])
         with assert_raises():
             _ = concat(
-                [source.copy(), source.cast({"i": "string"})], "diagonal"
+                [source.copy(), source.cast({"i": "string"})], how="diagonal"
             )
         # Numeric types that differ promote instead.
         var widened = concat(
-            [source.copy(), source.cast({"i": "float64"})], "diagonal"
+            [source.copy(), source.cast({"i": "float64"})], how="diagonal"
         )
         assert_true(widened.column("i").dtype() == DataType.FLOAT64)
         with assert_raises():
@@ -100,5 +100,5 @@ def test_concat_rejects_incompatible_schemas_before_producing_rows() raises:
                     source.select(["i"]),
                     DataFrame(List[Series](), height=source.height() + 1),
                 ],
-                "horizontal",
+                how="horizontal",
             )

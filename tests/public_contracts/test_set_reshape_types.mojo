@@ -393,7 +393,8 @@ def test_concat_extended_payloads_preserve_types_null_padding_names_and_row_orde
                         mode,
                     )
                 var horizontal = concat(
-                    [first.copy(), second.rename({"x": "right"})], "horizontal"
+                    [first.copy(), second.rename({"x": "right"})],
+                    how="horizontal",
                 )
                 var names: List[String] = ["x", "right"]
                 assert_equal(horizontal.columns(), names)
@@ -412,7 +413,7 @@ def test_concat_extended_payloads_preserve_types_null_padding_names_and_row_orde
                 var empty_schema = DataFrame(List[Series](), height=n)
                 var diagonal = concat(
                     [first.copy(), empty_schema.copy(), second.copy()],
-                    "diagonal",
+                    how="diagonal",
                 )
                 assert_equal(diagonal.height(), 3 * n)
                 assert_shape_dtype(diagonal.column("x"), kind)
@@ -582,7 +583,7 @@ def test_categorical_concat_empty_inputs_preserve_logical_type_during_dictionary
             ]
             var actual = DataFrame(List[Series]())
             try:
-                actual = concat(frames, how)
+                actual = concat(frames, how=how)
             except error:
                 var message = String(error)
                 if (
@@ -611,7 +612,7 @@ def test_diagonal_concat_missing_categorical_columns_preserve_dictionary_and_nul
             try:
                 actual = concat(
                     [source.copy(), DataFrame(List[Series](), height=n)],
-                    "diagonal",
+                    how="diagonal",
                 )
             except error:
                 if (

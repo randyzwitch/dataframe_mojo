@@ -87,7 +87,12 @@ from .categorical import (
 )
 from dataframe.sorting.sort import sort_rows
 from .value import AnyValue
-from .frame_iter import RowIterator, ColumnIterator, SliceIterator
+from .frame_iter import (
+    NamedRowIterator,
+    RowIterator,
+    ColumnIterator,
+    SliceIterator,
+)
 from .frame_udf import RowFunction, RowsFunction, map_rows as _map_rows
 from .frame_size import frame_size
 from dataframe.query_execution.asof_sink import asof_outputs
@@ -107,7 +112,7 @@ from dataframe.kernels.binary import validity
 from .selector_expansion import expand, expand_all, selected_names
 from dataframe.planning.expression_inputs import _references
 from .lazy import LazyFrame, _concat_plans
-from .lazy_api import LazyTimeGroupBy
+from .lazy_api import LazyTimeGroupBy, _asof_right_renames
 from .display import render_frame, render_glimpse
 from dataframe.aggregation.keys import (
     _KEY_SEP,
@@ -490,18 +495,44 @@ struct DataFrame(Copyable, Sized, Writable):
             values.append(column.get(index))
         return values^
 
-    def rows(self) raises -> List[List[AnyValue]]:
-        """Materialize every row; intended for small frames and tests."""
+    def rows[
+        named: Bool = False
+    ](self) raises -> List[List[AnyValue]] where not named:
+        """Materialize every row; intended for small frames and tests.
+        `rows[named=True]()` gives each row as a name-to-value dictionary
+        (a compile-time parameter, since it changes the result's type)."""
         var result = List[List[AnyValue]](capacity=self._height)
         for i in range(self._height):
             result.append(self.row(i))
         return result^
 
-    def to_dict(self) -> Dict[String, Series]:
-        """Map column names to owned Series sharing their immutable buffers."""
+    def rows[
+        named: Bool
+    ](self) raises -> List[Dict[String, AnyValue]] where named:
+        """Every row as a name-to-value dictionary, as `to_dicts`."""
+        return self.to_dicts()
+
+    def to_dict[
+        as_series: Bool = True
+    ](self) -> Dict[String, Series] where as_series:
+        """Map column names to owned Series sharing their immutable buffers.
+        `to_dict[as_series=False]()` maps them to lists of values instead
+        (a compile-time parameter, since it changes the result's type)."""
         var result = Dict[String, Series]()
         for column in self._columns:
             result[column.name()] = column.copy()
+        return result^
+
+    def to_dict[
+        as_series: Bool
+    ](self) raises -> Dict[String, List[AnyValue]] where not as_series:
+        """Map column names to their values as lists of tagged values."""
+        var result = Dict[String, List[AnyValue]]()
+        for column in self._columns:
+            var values = List[AnyValue](capacity=self._height)
+            for row in range(self._height):
+                values.append(column.get(row))
+            result[column.name()] = values^
         return result^
 
     def to_dicts(self) raises -> List[Dict[String, AnyValue]]:
@@ -514,14 +545,20 @@ struct DataFrame(Copyable, Sized, Writable):
             result.append(values^)
         return result^
 
-    def iter_rows(self) -> RowIterator:
+    def iter_rows[named: Bool = False](self) -> RowIterator where not named:
         """Iterate owned row views, converting cells only when accessed.
 
         row[index] and row[name] return AnyValue and may raise a conversion
         error. row.to_list() materializes just that row. Views retain the
         source buffers, including after this frame or iterator is released.
+        `iter_rows[named=True]()` yields name-to-value dictionaries instead.
         """
         return RowIterator(self)
+
+    def iter_rows[named: Bool](self) raises -> NamedRowIterator where named:
+        """Iterate rows as name-to-value dictionaries, converted up front
+        (so a cell that cannot convert raises here)."""
+        return NamedRowIterator(self)
 
     def iter_columns(self) -> ColumnIterator:
         """Yield one owned Series at a time, sharing immutable buffers."""
@@ -663,11 +700,11 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def vstack(self, other: Self) raises -> Self:
         """Append other's rows; schemas must match exactly."""
-        return concat([self.copy(), other.copy()], "vertical")
+        return concat([self.copy(), other.copy()], how="vertical")
 
     def hstack(self, other: Self) raises -> Self:
         """Append other's columns; heights must match, names stay unique."""
-        return concat([self.copy(), other.copy()], "horizontal")
+        return concat([self.copy(), other.copy()], how="horizontal")
 
     def hstack(self, columns: List[Series]) raises -> Self:
         return self.hstack(Self(columns.copy(), height=self._height))
@@ -683,22 +720,24 @@ struct DataFrame(Copyable, Sized, Writable):
             columns.append(Series.full_null(column.name(), column.dtype(), n))
         return Self(columns^, height=n)
 
-    def drop(self, name: String) raises -> Self:
-        return self.drop([name])
+    def drop(self, name: String, *, strict: Bool = True) raises -> Self:
+        return self.drop([name], strict=strict)
 
-    def drop(self, *names: String) raises -> Self:
+    def drop(self, *names: String, strict: Bool = True) raises -> Self:
         """`drop` with the names as separate arguments."""
-        return self.drop(variadic_strings(names))
+        return self.drop(variadic_strings(names), strict=strict)
 
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names."""
         return self.drop(selected_names(columns, self._columns))
 
-    def drop(self, names: List[String]) raises -> Self:
-        """Remove columns; every name must exist and appear once."""
+    def drop(self, names: List[String], *, strict: Bool = True) raises -> Self:
+        """Remove columns; every name must appear once, and exist unless
+        strict=False, which ignores names this frame lacks."""
         var dropped = Dict[String, Bool]()
         for name in names:
-            _ = self._index(name)
+            if strict:
+                _ = self._index(name)
             if name in dropped:
                 raise Error("Column listed twice in drop: " + name)
             dropped[name] = True
@@ -856,6 +895,25 @@ struct DataFrame(Copyable, Sized, Writable):
             if column.name() == name:
                 raise Error("Row index name collides with column: " + name)
         return self._row_order(self.lazy().with_row_index(name, offset))
+
+    def with_row_index(
+        self,
+        name: String = "index",
+        offset: Int64 = 0,
+        *,
+        order_by: List[String],
+    ) raises -> Self:
+        """Prepend each row's Int64 position in `order_by` order (ascending,
+        nulls first, ties in input order), plus offset; rows stay where
+        they are."""
+        return self._row_order(
+            self.lazy().with_row_index(name, offset, order_by=order_by)
+        )
+
+    def with_row_index(
+        self, name: String = "index", offset: Int64 = 0, *, order_by: String
+    ) raises -> Self:
+        return self.with_row_index(name, offset, order_by=[order_by])
 
     def select(self, *names: String) raises -> Self:
         """`select` with the column names as separate arguments."""
@@ -1345,17 +1403,43 @@ struct DataFrame(Copyable, Sized, Writable):
                 next_fixed += 1
         return Self(columns^, height=count)
 
-    def explode(self, column: String) raises -> Self:
-        return self.explode([column])
+    def explode(
+        self,
+        column: String,
+        *,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
+        return self.explode(
+            [column], empty_as_null=empty_as_null, keep_nulls=keep_nulls
+        )
 
-    def explode(self, *columns: String) raises -> Self:
+    def explode(
+        self,
+        *columns: String,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
         """`explode` with the column names as separate arguments."""
-        return self.explode(variadic_strings(columns))
+        return self.explode(
+            variadic_strings(columns),
+            empty_as_null=empty_as_null,
+            keep_nulls=keep_nulls,
+        )
 
-    def explode(self, columns: List[String]) raises -> Self:
+    def explode(
+        self,
+        columns: List[String],
+        *,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
         """One output row per list element; other columns repeat. An empty
-        or null list gives one row holding null. Several columns explode
-        together and must have the same element count in every row.
+        list gives one row holding null, or no row with
+        empty_as_null=False; a null list gives one null row, or no row with
+        keep_nulls=False. Several columns explode together and must have
+        the same element count in every row; the first column decides
+        whether a row with an empty or null list is kept.
 
         Runs as the lazy plan's explode does: a plan of one explode over
         this frame, executed through the same pipelines as
@@ -1364,7 +1448,9 @@ struct DataFrame(Copyable, Sized, Writable):
         _ = self._explode_positions(columns)
         return (
             self.lazy()
-            .explode(columns)
+            .explode(
+                columns, empty_as_null=empty_as_null, keep_nulls=keep_nulls
+            )
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
 
@@ -1895,6 +1981,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -1915,6 +2003,8 @@ struct DataFrame(Copyable, Sized, Writable):
         Duration (for temporal keys), and None means no limit. Numeric
         overloads accept plain integers/floats; AnyValue also retains an
         explicitly typed unsigned tolerance. `by` is a list of column names.
+        `by_left` and `by_right` pair group columns named differently on
+        each side (instead of `by`); the result keeps the left ones.
         """
         var left_key = left_on
         var right_key = right_on
@@ -1925,6 +2015,20 @@ struct DataFrame(Copyable, Sized, Writable):
             right_key = on
         if left_key == "" or right_key == "":
             raise Error("join_asof requires on or both left_on and right_on")
+        if len(by_left) > 0 or len(by_right) > 0:
+            var renames = _asof_right_renames(
+                other.columns(), by, by_left, by_right, suffix
+            )
+            return self.join_asof(
+                other.rename(renames),
+                left_on=left_key,
+                right_on=right_key,
+                by=by_left,
+                strategy=strategy,
+                tolerance=tolerance,
+                suffix=suffix,
+                allow_exact_matches=allow_exact_matches,
+            )
         # The request's errors, before any plan is made.
         _ = asof_outputs(
             self,
@@ -1961,6 +2065,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -1972,6 +2078,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=by,
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=Optional(AnyValue(Int64(tolerance))),
             suffix=suffix,
@@ -1986,6 +2094,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -1997,6 +2107,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=by,
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=Optional(AnyValue(tolerance)),
             suffix=suffix,
@@ -2011,6 +2123,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -2022,6 +2136,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -2036,6 +2152,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -2047,6 +2165,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -2061,6 +2181,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -2072,6 +2194,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -2086,6 +2210,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -2097,6 +2223,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -2111,6 +2239,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -2122,6 +2252,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -2136,6 +2268,8 @@ struct DataFrame(Copyable, Sized, Writable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -2147,6 +2281,8 @@ struct DataFrame(Copyable, Sized, Writable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -3387,7 +3523,7 @@ struct DataFrame(Copyable, Sized, Writable):
             var parts = List[Self](capacity=len(inputs))
             for column in inputs:
                 parts.append(Self([column.rename("value")]))
-            stacked = concat(parts, "vertical")._columns[0].rechunk()
+            stacked = concat(parts, how="vertical")._columns[0].rechunk()
         var transposed = transpose_columns(inputs, stacked, names)
         if not include_header:
             return Self(transposed^, height=frame.width())
@@ -3477,21 +3613,44 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         keep: String = "any",
         maintain_order: Bool = False,
+        order_by: List[String] = List[String](),
     ) raises -> Self:
         """Drop duplicate rows compared on subset (default: every column).
 
         keep: any or first (first occurrence), last, or none (drop every
         duplicated row). Nulls equal nulls; NaN equals NaN; -0.0 equals 0.0.
         Output order is unspecified unless maintain_order=True, which keeps
-        surviving rows in input order.
+        surviving rows in input order. With `order_by`, first and last
+        are the first and last rows in that order (ascending, nulls first,
+        ties in input order).
 
         Runs as the lazy plan's unique does: a grouping on the subset
         through the parallel aggregate table.
         """
         return (
             self.lazy()
-            .unique(subset, keep=keep, maintain_order=maintain_order)
+            .unique(
+                subset,
+                keep=keep,
+                maintain_order=maintain_order,
+                order_by=order_by,
+            )
             ._collect(optimize=False, streaming=True, batch_size=65536)
+        )
+
+    def unique(
+        self,
+        subset: List[String] = List[String](),
+        *,
+        keep: String = "any",
+        maintain_order: Bool = False,
+        order_by: String,
+    ) raises -> Self:
+        return self.unique(
+            subset,
+            keep=keep,
+            maintain_order=maintain_order,
+            order_by=[order_by],
         )
 
     def _first_rows(self) raises -> Self:
@@ -3964,42 +4123,67 @@ struct DataFrame(Copyable, Sized, Writable):
         )
 
     def group_by(
-        self, key: String, *, maintain_order: Bool = False
+        self,
+        key: String,
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) raises -> GroupBy:
-        return self.group_by([key], maintain_order=maintain_order)
+        return self.group_by(
+            [key], maintain_order=maintain_order, drop_null_keys=drop_null_keys
+        )
 
     def group_by(
-        self, *keys: String, maintain_order: Bool = False
+        self,
+        *keys: String,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) raises -> GroupBy:
         """`group_by` with the key columns as separate arguments."""
         return self.group_by(
-            variadic_strings(keys), maintain_order=maintain_order
+            variadic_strings(keys),
+            maintain_order=maintain_order,
+            drop_null_keys=drop_null_keys,
         )
 
     def group_by(
         self,
         *keys: Expr,
         maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
         batch_size: Int = 1024,
     ) raises -> GroupBy:
         """`group_by` with computed keys as separate arguments."""
         return self.group_by(
             variadic_exprs(keys),
             maintain_order=maintain_order,
+            drop_null_keys=drop_null_keys,
             batch_size=batch_size,
         )
 
     def group_by(
-        self, keys: List[String], *, maintain_order: Bool = False
+        self,
+        keys: List[String],
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) raises -> GroupBy:
         """Group by one or more columns of any dtype.
 
         Group output order is unspecified unless maintain_order=True, which
         guarantees first-occurrence order. Without it, order may differ between runs and thread counts; sort
-        the result when the order matters. Null keys form their own groups.
+        the result when the order matters. Null keys form their own groups,
+        unless drop_null_keys=True, which drops every row with a null key
+        first.
         """
         if len(keys) == 0:
             raise Error("group_by requires at least one key")
+        if drop_null_keys:
+            for key in keys:
+                _ = self._index(key)
+            return self.drop_nulls(keys).group_by(
+                keys, maintain_order=maintain_order
+            )
         var seen = Dict[String, Bool]()
         var columns = List[Series](capacity=len(keys))
         for key in keys:
@@ -4055,12 +4239,18 @@ struct DataFrame(Copyable, Sized, Writable):
         keys: List[Expr],
         *,
         maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
         batch_size: Int = 1024,
     ) raises -> GroupBy:
         """Group by computed keys; each key is evaluated once and named by
-        its output name. Aggregations still see the original columns."""
+        its output name. Aggregations still see the original columns.
+        drop_null_keys=True drops every row where a key is null first."""
         if len(keys) == 0:
             raise Error("group_by requires at least one key")
+        if drop_null_keys:
+            return self.filter(_keys_not_null(keys)).group_by(
+                keys, maintain_order=maintain_order, batch_size=batch_size
+            )
         var bound = _bind_all(keys, self._columns)
         var columns = List[Series](capacity=len(keys))
         for expression in bound:
@@ -4073,6 +4263,15 @@ struct DataFrame(Copyable, Sized, Writable):
                 result = result._broadcast(self._height)
             columns.append(result^)
         return GroupBy(self.copy(), _group_keys(columns), maintain_order)
+
+
+def _keys_not_null(keys: List[Expr]) -> Expr:
+    """True where no group key is null: the rows `group_by` keeps with
+    drop_null_keys=True."""
+    var keep = keys[0].is_not_null()
+    for k in range(1, len(keys)):
+        keep = keep & keys[k].is_not_null()
+    return keep^
 
 
 def _struct_field(structs: StructColumn, f: Int) raises -> Series:
@@ -4243,7 +4442,7 @@ def _concat_exact(frames: List[DataFrame]) raises -> DataFrame:
 
 
 def concat(
-    frames: List[DataFrame], how: String = "vertical"
+    items: List[DataFrame], *, how: String = "vertical"
 ) raises -> DataFrame:
     """Combine frames: 'vertical', 'diagonal', or 'horizontal'.
 
@@ -4259,8 +4458,8 @@ def concat(
     the union of them.
     """
     if how == "vertical_relaxed" or how == "diagonal_relaxed":
-        return concat(frames, String(how[byte = 0 : how.find("_")]))
-    var shared = _shared_dictionaries(frames, how)
+        return concat(items, how=String(how[byte = 0 : how.find("_")]))
+    var shared = _shared_dictionaries(items, how)
     if len(shared) == 0:
         raise Error("concat requires at least one dataframe")
     if how == "vertical":
@@ -4368,7 +4567,7 @@ def concat(
                     columns.append(missing^)
 
             aligned.append(DataFrame(columns^, height=frame.height()))
-        return concat(aligned, "vertical")
+        return concat(aligned, how="vertical")
     if how == "horizontal":
         var height = shared[0].height()
         var seen = Dict[String, Bool]()
@@ -4400,7 +4599,7 @@ def concat(
 
 
 def concat(
-    frames: List[LazyFrame], how: String = "vertical"
+    items: List[LazyFrame], *, how: String = "vertical"
 ) raises -> LazyFrame:
     """Combine lazy plans into one plan, with the eager concat's results
     and errors for 'vertical', 'diagonal' and 'horizontal'.
@@ -4411,7 +4610,7 @@ def concat(
     input, and a horizontal one is its own operator. The inputs' names and
     types are resolved here, as collect_schema resolves them.
     """
-    return _concat_plans(frames, how)
+    return _concat_plans(items, how)
 
 
 def _keeps_every_row(mask: BoolColumn) -> Bool:

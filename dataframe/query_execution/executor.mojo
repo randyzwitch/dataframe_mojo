@@ -484,7 +484,7 @@ def _impl_plan_execute_node(
         if node.kind == INSERT_COLUMN:
             return left.insert_column(node.insert_position(), right._columns[0])
         if node.kind == HCONCAT:
-            return concat([left^, right^], "horizontal")
+            return concat([left^, right^], how="horizontal")
         return _gathered(left, right, node.gather_null_on_oob())
     if (
         node.kind == JOIN

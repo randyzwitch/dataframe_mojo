@@ -104,10 +104,12 @@ from dataframe.expr import (
     null,
 )
 from dataframe.frame_udf import FrameFunction, frame_address, schema_type
+from dataframe.row_expressions import int_range, len as row_len
 from dataframe.schema import Schema
 from dataframe.frame import (
     DataFrame,
     _describe_percentiles,
+    _keys_not_null,
     concat,
 )
 from dataframe.aggregation.group_by import (
@@ -525,51 +527,90 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         return self._push(_with_columns_node(exprs=exprs))
 
     def group_by(
-        self, keys: List[String], *, maintain_order: Bool = False
+        self,
+        keys: List[String],
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) -> LazyGroupBy:
         """Group by one or more columns, as DataFrame.group_by: the group
         output order is unspecified (it may differ between runs and thread
         counts) unless maintain_order=True, which guarantees
-        first-occurrence order."""
+        first-occurrence order. drop_null_keys=True filters out rows with
+        a null key first."""
+        if drop_null_keys and len(keys) > 0:
+            var exprs = List[Expr](capacity=len(keys))
+            for key in keys:
+                exprs.append(col(key))
+            return LazyGroupBy(
+                self.filter(_keys_not_null(exprs)),
+                keys.copy(),
+                maintain_order,
+                List[Expr](),
+            )
         return LazyGroupBy(
             self.copy(), keys.copy(), maintain_order, List[Expr]()
         )
 
     def group_by(
-        self, key: String, *, maintain_order: Bool = False
+        self,
+        key: String,
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) -> LazyGroupBy:
-        return LazyGroupBy(self.copy(), [key], maintain_order, List[Expr]())
+        return self.group_by(
+            [key], maintain_order=maintain_order, drop_null_keys=drop_null_keys
+        )
 
     def group_by(
-        self, *keys: String, maintain_order: Bool = False
+        self,
+        *keys: String,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) -> LazyGroupBy:
         """`group_by` with the key columns as separate arguments."""
         return self.group_by(
-            variadic_strings(keys), maintain_order=maintain_order
+            variadic_strings(keys),
+            maintain_order=maintain_order,
+            drop_null_keys=drop_null_keys,
         )
 
     def group_by(
-        self, *keys: Expr, maintain_order: Bool = False
+        self,
+        *keys: Expr,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) -> LazyGroupBy:
         """`group_by` with computed keys as separate arguments."""
         return self.group_by(
-            variadic_exprs(keys), maintain_order=maintain_order
+            variadic_exprs(keys),
+            maintain_order=maintain_order,
+            drop_null_keys=drop_null_keys,
         )
 
     def group_by(
-        self, keys: List[Expr], *, maintain_order: Bool = False
+        self,
+        keys: List[Expr],
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
     ) -> LazyGroupBy:
         """Group by computed keys, as DataFrame.group_by(List[Expr]): each
         key is evaluated once and named by its output name, and the
         aggregations still read the input's columns. Keys that are columns
-        under their own names group as names do."""
+        under their own names group as names do. drop_null_keys=True
+        filters out rows where a key is null first."""
         var names = List[String](capacity=len(keys))
         var computed = False
         for key in keys:
             names.append(key._name)
             computed = computed or not _bare_column(key)
+        var input = self.copy()
+        if drop_null_keys and len(keys) > 0:
+            input = self.filter(_keys_not_null(keys))
         return LazyGroupBy(
-            self.copy(),
+            input^,
             names^,
             maintain_order,
             keys.copy() if computed else List[Expr](),
@@ -795,7 +836,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 nulls_last=nulls_last,
                 maintain_order=maintain_order,
             )
-            .drop(names)
+            ._push(_drop_node(columns=names))
         )
 
     def gather_every(self, n: Int, offset: Int = 0) raises -> Self:
@@ -912,19 +953,77 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         *,
         keep: String = "any",
         maintain_order: Bool = False,
-    ) -> Self:
-        return self._push(
-            _unique_node(
-                subset=subset, keep=keep, maintain_order=maintain_order
+        order_by: List[String] = List[String](),
+    ) raises -> Self:
+        """Drop duplicate rows, as DataFrame.unique. With `order_by`, keep
+        'first' and 'last' mean first and last in that order (nulls first,
+        ties in input order) instead of input order. maintain_order=True
+        still returns the surviving rows in input order."""
+        if len(order_by) == 0:
+            return self._push(
+                _unique_node(
+                    subset=subset, keep=keep, maintain_order=maintain_order
+                )
             )
+        if not maintain_order:
+            return self.sort(order_by, maintain_order=True)._push(
+                _unique_node(subset=subset, keep=keep)
+            )
+        # Number the rows, deduplicate in `order_by` order, then put the
+        # survivors back in input order.
+        var columns = self._input_schema().columns()
+        var token = _unused_name("__unique_order", columns)
+        var keys = subset.copy() if len(subset) > 0 else columns^
+        return (
+            self.with_row_index(token)
+            .sort(order_by, maintain_order=True)
+            ._push(_unique_node(subset=keys, keep=keep))
+            .sort([token])
+            ._push(_drop_node(columns=[token]))
         )
 
-    def drop(self, names: List[String]) -> Self:
-        return self._push(_drop_node(columns=names))
+    def unique(
+        self,
+        subset: List[String] = List[String](),
+        *,
+        keep: String = "any",
+        maintain_order: Bool = False,
+        order_by: String,
+    ) raises -> Self:
+        return self.unique(
+            subset,
+            keep=keep,
+            maintain_order=maintain_order,
+            order_by=[order_by],
+        )
 
-    def drop(self, *names: String) -> Self:
+    def drop(self, names: List[String], *, strict: Bool = True) raises -> Self:
+        """Remove columns, as DataFrame.drop: a name the input lacks
+        raises, or with strict=False is ignored. The input's names are
+        resolved here, as collect_schema resolves them, without reading
+        rows."""
+        var schema: DataFrame
+        try:
+            schema = self._input_schema()
+        except e:
+            # A plan whose schema only resolves once optimized (a join on
+            # keys a later cast makes alike) reports its own errors at
+            # collect; drop then names what it was given.
+            if not strict:
+                raise e^
+            return self._push(_drop_node(columns=names))
+        var present = schema.columns()
+        var kept = List[String]()
+        for name in names:
+            if name in present:
+                kept.append(name)
+            elif strict:
+                _ = schema._index(name)
+        return self._push(_drop_node(columns=kept))
+
+    def drop(self, *names: String, strict: Bool = True) raises -> Self:
         """`drop` with the names as separate arguments."""
-        return self.drop(variadic_strings(names))
+        return self.drop(variadic_strings(names), strict=strict)
 
     def drop(self, columns: Expr) raises -> Self:
         """Remove the columns a selector (or `col`) names, resolved against
@@ -1223,16 +1322,87 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         produces here, so filters and slices above it stay above it."""
         return self._push(_row_index_node(name=name, start=Int(offset)))
 
-    def explode(self, columns: List[String]) -> Self:
-        """One row per list element; see DataFrame.explode."""
-        return self._push(_explode_node(columns=columns))
+    def with_row_index(
+        self,
+        name: String = "index",
+        offset: Int64 = 0,
+        *,
+        order_by: List[String],
+    ) raises -> Self:
+        """Prepend each row's Int64 position in `order_by` order (ascending,
+        nulls first, ties in input order), plus offset, keeping the rows
+        where they are: `int_range(len()).over(order_by=...)` before every
+        column."""
+        if len(order_by) == 0:
+            return self.with_row_index(name, offset)
+        var columns = self._input_schema().columns()
+        if name in columns:
+            raise Error("Row index name collides with column: " + name)
+        var position = int_range(row_len()).over(order_by=order_by)
+        if offset != 0:
+            position = position + lit(offset)
+        var exprs = List[Expr](capacity=len(columns) + 1)
+        exprs.append(position.alias(name))
+        for column in columns:
+            exprs.append(col(column))
+        return self.select_exprs(exprs)
 
-    def explode(self, column: String) -> Self:
-        return self.explode([column])
+    def with_row_index(
+        self, name: String = "index", offset: Int64 = 0, *, order_by: String
+    ) raises -> Self:
+        return self.with_row_index(name, offset, order_by=[order_by])
 
-    def explode(self, *columns: String) -> Self:
+    def explode(
+        self,
+        columns: List[String],
+        *,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
+        """One row per list element; see DataFrame.explode. Without
+        empty_as_null or keep_nulls, a filter on the first column drops
+        the rows whose empty or null list gives no row, before the
+        explode."""
+        if (empty_as_null and keep_nulls) or len(columns) == 0:
+            return self._push(_explode_node(columns=columns))
+        var first = col(columns[0])
+        var keep: Expr
+        if not keep_nulls:
+            keep = first.is_not_null()
+        else:
+            keep = first.is_null()
+        if not empty_as_null:
+            var dtype = self._input_schema().column(columns[0]).dtype()
+            var count = first.arr().len() if dtype.is_array() else (
+                first.list().len()
+            )
+            var nonempty = count > lit(0)
+            keep = (keep | nonempty) if keep_nulls else nonempty^
+        return self.filter(keep)._push(_explode_node(columns=columns))
+
+    def explode(
+        self,
+        column: String,
+        *,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
+        return self.explode(
+            [column], empty_as_null=empty_as_null, keep_nulls=keep_nulls
+        )
+
+    def explode(
+        self,
+        *columns: String,
+        empty_as_null: Bool = True,
+        keep_nulls: Bool = True,
+    ) raises -> Self:
         """`explode` with the column names as separate arguments."""
-        return self.explode(variadic_strings(columns))
+        return self.explode(
+            variadic_strings(columns),
+            empty_as_null=empty_as_null,
+            keep_nulls=keep_nulls,
+        )
 
     def unnest(self, column: String) -> Self:
         """Replace a struct column with its fields; see DataFrame.unnest."""
@@ -1603,6 +1773,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -1622,6 +1794,20 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             rhs = on
         if lhs == "" or rhs == "":
             raise Error("join_asof requires on or both left_on and right_on")
+        if len(by_left) > 0 or len(by_right) > 0:
+            var renames = _asof_right_renames(
+                other._input_schema().columns(), by, by_left, by_right, suffix
+            )
+            return self.join_asof(
+                other.rename(renames),
+                left_on=lhs,
+                right_on=rhs,
+                by=by_left,
+                strategy=strategy,
+                tolerance=tolerance,
+                suffix=suffix,
+                allow_exact_matches=allow_exact_matches,
+            )
         var result = self.join(
             other, left_on=[lhs], right_on=[rhs], suffix=suffix
         )
@@ -1637,6 +1823,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -1648,6 +1836,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=by,
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=Optional(AnyValue(Int64(tolerance))),
             suffix=suffix,
@@ -1662,6 +1852,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: List[String] = List[String](),
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -1673,6 +1865,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=by,
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=Optional(AnyValue(tolerance)),
             suffix=suffix,
@@ -1687,6 +1881,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -1698,6 +1894,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1712,6 +1910,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -1723,6 +1923,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1737,6 +1939,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: String,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -1748,6 +1952,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=[by],
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1762,6 +1968,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Optional[AnyValue] = None,
         suffix: String = "_right",
@@ -1773,6 +1981,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1787,6 +1997,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Int,
         suffix: String = "_right",
@@ -1798,6 +2010,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1812,6 +2026,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         left_on: String = "",
         right_on: String = "",
         by: NoneType,
+        by_left: List[String] = List[String](),
+        by_right: List[String] = List[String](),
         strategy: String = "backward",
         tolerance: Float64,
         suffix: String = "_right",
@@ -1823,6 +2039,8 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             left_on=left_on,
             right_on=right_on,
             by=List[String](),
+            by_left=by_left,
+            by_right=by_right,
             strategy=strategy,
             tolerance=tolerance,
             suffix=suffix,
@@ -1969,7 +2187,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         var hidden = left_keys.copy()
         if code != JOIN_SEMI and code != JOIN_ANTI:
             hidden.extend(right_keys.copy())
-        return joined.drop(hidden)
+        return joined._push(_drop_node(columns=hidden))
 
     def join(
         self,
@@ -3056,6 +3274,40 @@ def _group_edge_name(mut names: List[String], stem: String) -> String:
     while name in names:
         name += "_"
     names.append(name.copy())
+    return name^
+
+
+def _asof_right_renames(
+    right_columns: List[String],
+    by: List[String],
+    by_left: List[String],
+    by_right: List[String],
+    suffix: String,
+) raises -> Dict[String, String]:
+    """The renames that let `join_asof(by_left=, by_right=)` run as a join
+    on `by=by_left`: each right group column takes its left name, and a
+    right column that already has one of those names (and is not itself a
+    group column) takes `suffix`, as it would beside the left's column."""
+    if len(by) > 0:
+        raise Error("join_asof: use by or by_left/by_right, not both")
+    if len(by_left) != len(by_right):
+        raise Error("join_asof: by_left and by_right need the same length")
+    var renames = Dict[String, String]()
+    for name in right_columns:
+        if name in by_left and name not in by_right:
+            renames[name] = name + suffix
+    for k in range(len(by_left)):
+        if by_right[k] != by_left[k]:
+            renames[by_right[k]] = by_left[k]
+    return renames^
+
+
+def _unused_name(stem: String, names: List[String]) -> String:
+    """`stem`, lengthened with underscores until no name in `names` has it:
+    a column a rewrite adds and drops again."""
+    var name = stem.copy()
+    while name in names:
+        name += "_"
     return name^
 
 
@@ -4440,7 +4692,7 @@ def scan_parquet(
 
 
 def _concat_plans(frames: List[LazyFrame], how: String) raises -> LazyFrame:
-    """The plan `concat(frames, how)` builds (see frame.concat)."""
+    """The plan `concat(frames, how=how)` builds (see frame.concat)."""
     if len(frames) == 0:
         raise Error("concat requires at least one dataframe")
     if how == "vertical_relaxed" or how == "diagonal_relaxed":
