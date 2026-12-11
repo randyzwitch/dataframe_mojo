@@ -463,7 +463,7 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
             )
             assert_true(actual.equals(expected))
             assert_equal(
-                obs[].download_bytes.load(), Int64(12 + 8 * actual.height())
+                obs[].download_bytes.load(), Int64(16 + 8 * actual.height())
             )
 
 
@@ -478,7 +478,7 @@ def test_metal_equijoin_device_prefix_empty_and_overflow_totals() raises:
     var obs = ArcPointer(DeviceObservation())
     empty._plan._device_observation = obs
     assert_equal(execute_equijoin(empty)[0].height(), 0)
-    assert_equal(obs[].download_bytes.load(), Int64(12))
+    assert_equal(obs[].download_bytes.load(), Int64(16))
     assert_true(obs[].completed_launches.load() > 0)
 
     var overflow = left.lazy().join(left.lazy(), on=["k"], how="inner")
@@ -540,7 +540,50 @@ def test_metal_outer_join_reuses_preserved_rows_with_one_result_each() raises:
             )
             assert_equal(
                 obs[].download_bytes.load(),
-                Int64(0 if empty else 12 + 4 * preserved.height()),
+                Int64(0 if empty else 4 + 4 * preserved.height()),
             )
             if not empty:
                 assert_true(obs[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_unique_integer_join_compacts_sparse_probe_rows() raises:
+    _ = require_metal()
+    var high = UInt64.max - 3
+    var keys = List[UInt64](length=514, fill=17)
+    var valid = List[Bool](length=514, fill=True)
+    var rows = List[Int32](capacity=len(keys))
+    for row in range(len(keys)):
+        rows.append(Int32(row))
+    keys[1] = high
+    keys[255] = 0
+    keys[259] = high
+    valid[259] = False
+    keys[512] = high
+    var left = DataFrame(
+        [
+            _cut[DType.uint64]("k", keys, valid, 273),
+            Series("l", Column[Int32](rows^)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.uint64](
+                "k", [0, high, 17, 17], [True, True, False, False], 1
+            ),
+            Series("r", Column[Int32]([41, 42, 43, 44])),
+        ]
+    )
+    var query = left.lazy().join(right.lazy(), on=["k"], how="inner")
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var expected = DataFrame(
+        [
+            Series("l", Column[Int32]([1, 255, 512])),
+            Series("r", Column[Int32]([42, 41, 42])),
+        ]
+    )
+    var actual = execute_equijoin(query)[0].select(["l", "r"])
+    assert_true(actual.equals(expected))
+    assert_equal(obs[].download_bytes.load(), Int64(16 + 8 * 3))
+    assert_true(obs[].completed_launches.load() > 0)

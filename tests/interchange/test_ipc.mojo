@@ -216,6 +216,39 @@ def test_ipc_dictionary_deltas_and_replacements_keep_chunk_codes_aligned() raise
             assert_true(read_ipc_stream(root + ".stream").equals(frame))
 
 
+def test_ipc_ordered_dictionaries_carry_enums() raises:
+    # PyArrow wrote `size` as an ordered dictionary and `label` as an
+    # unordered one (#1742).
+    var frame = read_ipc(fixture("ordered-dictionary.arrow"))
+    var sizes: List[String] = ["low", "medium", "high"]
+    assert_true(frame.column("size").dtype().is_enum())
+    assert_equal(frame.column("size").dtype().categories(), sizes)
+    assert_true(frame.column("label").dtype().is_categorical())
+    assert_true(not frame.column("label").dtype().is_enum())
+    # A schema alone holds no dictionary values, so it can name the
+    # categories only when the writer listed them in the field metadata,
+    # as this library does; PyArrow does not.
+    var schema = read_ipc_schema(fixture("ordered-dictionary.arrow"))
+    assert_true(schema["size"].is_categorical())
+    var expected: List[String] = ["high", "low", "", "medium"]
+    for row in range(4):
+        assert_equal(frame.item(row, "size").is_null(), row == 2)
+        if row != 2:
+            assert_equal(frame.item(row, "size").string(), expected[row])
+    # An enum written here reads back as the same enum; the oracle checks
+    # PyArrow sees an ordered dictionary.
+    var root = getenv("COVERAGE_TEST_TMP") + "/ipc-written-enum"
+    write_ipc(frame, root + ".arrow")
+    write_ipc_stream(frame, root + ".stream")
+    assert_true(
+        read_ipc_schema(root + ".arrow")["size"] == frame.column("size").dtype()
+    )
+    for back in [read_ipc(root + ".arrow"), read_ipc_stream(root + ".stream")]:
+        assert_true(back.column("size").dtype() == frame.column("size").dtype())
+        assert_true(not back.column("label").dtype().is_enum())
+        assert_true(back.equals(frame))
+
+
 def test_ipc_nested_dictionary_changes_and_empty_dictionary_schemas_preserve_values() raises:
     for name in ["dictionary-delta.arrow", "dictionary-replacement.stream"]:
         var fields = read_ipc_schema(

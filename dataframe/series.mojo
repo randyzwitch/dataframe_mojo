@@ -1156,6 +1156,12 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             return AnyValue.binary(self.slice(index, 1))
         return AnyValue(String(self._data[StringColumn]._get(index)))
 
+    def _codes_as_uint32(self) raises -> Self:
+        """A categorical's codes as a UInt32 column."""
+        if self._data.isa[Column[UInt32]]():
+            return self.copy()
+        return self.with_dtype(self._dtype.code_type()).cast(DataType.UINT32)
+
     def equals(
         self, other: Self, *, null_equal: Bool = True, check_names: Bool = False
     ) -> Bool:
@@ -1203,9 +1209,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             and other._dtype.has_dictionary()
         ):
             # A categorical value is its label: two codes that index the
-            # same label are equal, as they are when grouped.
-            ref a = self._data[Column[UInt32]]
-            ref b = other._data[Column[UInt32]]
+            # same label are equal, as they are when grouped. An enum's
+            # codes may be stored narrower than UInt32.
+            var left_codes: Series
+            var right_codes: Series
+            try:
+                left_codes = self._codes_as_uint32()
+                right_codes = other._codes_as_uint32()
+            except:
+                return False
+            ref a = left_codes._data[Column[UInt32]]
+            ref b = right_codes._data[Column[UInt32]]
             var left_labels = self._dtype.dictionary()
             var right_labels = other._dtype.dictionary()
             var shared = left_labels.ptr() == right_labels.ptr()
