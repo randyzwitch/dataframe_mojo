@@ -1789,6 +1789,20 @@ def _fill_empty_array(mut array: ArrowArray, schema: ArrowSchema):
     array.private_data = _leak(state^)
 
 
+def from_arrow(
+    mut array: ArrowArray, mut schema: ArrowSchema, *, copy: Bool = True
+) raises -> DataFrame:
+    """Another name for `import_arrow`."""
+    return import_arrow(array, schema, copy=copy)
+
+
+def from_arrow(
+    array_address: Int, schema_address: Int, *, copy: Bool = True
+) raises -> DataFrame:
+    """Another name for `import_arrow` on structs at raw addresses."""
+    return import_arrow(array_address, schema_address, copy=copy)
+
+
 def import_arrow_schema(mut schema: ArrowSchema) raises -> Schema:
     """The Schema an exported struct ArrowSchema (format `+s`) describes,
     read with the same type mapping as import_arrow. The struct is

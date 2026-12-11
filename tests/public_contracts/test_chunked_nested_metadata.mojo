@@ -128,11 +128,11 @@ def test_struct_projection_preserves_field_schema_and_parent_mask() raises:
             assert_true(actual.chunks()[0]._shares_buffers_with(first))
         var frame = DataFrame([source^])
         var result = frame.select_exprs(
-            [col("record").field("day").alias("day")]
+            [col("record").struct().field("day").alias("day")]
         )
         _check_days(result.column("day"), nullable)
         var baseline = DataFrame([_record(nullable).slice(1, 6)]).select_exprs(
-            [col("record").field("day").alias("day")]
+            [col("record").struct().field("day").alias("day")]
         )
         assert_true(result.equals(baseline))
 
@@ -272,7 +272,7 @@ def test_struct_projection_unifies_different_chunk_dictionaries_and_masks() rais
         assert_equal(unused._chunked.value()[].cache[].state.load(), 0)
     var frame = DataFrame([source^])
     var public = frame.select_exprs(
-        [col("record").field("label").alias("label")], batch_size=6
+        [col("record").struct().field("label").alias("label")], batch_size=6
     )
     var results: List[Series] = [actual^, public.column("label")]
     var expected: List[String] = ["blue", "", "", "green", "", "red"]

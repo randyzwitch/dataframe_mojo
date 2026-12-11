@@ -24,6 +24,7 @@ from dataframe.storage.nested import ListColumn, StructColumn, _fields_at
 from dataframe.storage.string import StringCodes, StringColumn
 from dataframe.storage.string_view import StringViewStorage
 from .value import AnyValue
+from .io.arrow import ArrowArray, ArrowSchema
 from .display import render_series
 from .parallel import (
     Job,
@@ -41,6 +42,7 @@ from .series_namespaces import (
     SeriesArr,
     SeriesBin,
     SeriesCat,
+    SeriesStruct,
     SeriesDt,
     SeriesList,
     SeriesStr,
@@ -1700,6 +1702,47 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             col(self._name).is_between(lower_bound, upper_bound, closed)
         )
 
+    def is_close(
+        self,
+        other: Self,
+        *,
+        abs_tol: Float64 = 0.0,
+        rel_tol: Float64 = 1e-09,
+        nans_equal: Bool = False,
+    ) raises -> Self:
+        """See `Expr.is_close`; rows pair by position."""
+        if len(self) != len(other):
+            raise Error(
+                "Series lengths differ: "
+                + String(len(self))
+                + " and "
+                + String(len(other))
+            )
+        var frame = DataFrame([self.copy(), other.rename("__right")])
+        var e = col(self._name).is_close(
+            col("__right"),
+            abs_tol=abs_tol,
+            rel_tol=rel_tol,
+            nans_equal=nans_equal,
+        )
+        return frame._select_exprs([e.alias(self._name)]).column(self._name)
+
+    def is_close(
+        self,
+        other: Expr,
+        *,
+        abs_tol: Float64 = 0.0,
+        rel_tol: Float64 = 1e-09,
+        nans_equal: Bool = False,
+    ) raises -> Self:
+        """See `Expr.is_close`; `other` is a number or an expression over
+        this series' name."""
+        return self._apply(
+            col(self._name).is_close(
+                other, abs_tol=abs_tol, rel_tol=rel_tol, nans_equal=nans_equal
+            )
+        )
+
     def fill_nan(self, value: Expr) raises -> Self:
         """Replace NaN with `value`."""
         return self._apply(col(self._name).fill_nan(value))
@@ -1934,13 +1977,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """Categorical operations."""
         return SeriesCat(self.copy())
 
-    def field(self, name: String) raises -> Self:
-        """One field of a struct series, named after the field."""
-        return (
-            self._frame()
-            ._select_exprs([col(self._name).field(name)])
-            .column(name)
-        )
+    def struct(self) -> SeriesStruct:
+        """Struct operations: `series.struct().field("a")`."""
+        return SeriesStruct(self.copy())
 
     def sqrt(self) raises -> Self:
         """See `Expr.sqrt`."""
@@ -2700,6 +2739,28 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def implode(self) raises -> Self:
         """See `Expr.implode`."""
         return self._apply(col(self._name).implode())
+
+    @staticmethod
+    def from_arrow(
+        name: String,
+        mut array: ArrowArray,
+        mut schema: ArrowSchema,
+        *,
+        copy: Bool = True,
+    ) raises -> Self:
+        """An exported Arrow array as a series named `name`; see
+        `import_arrow_series`. Both structs are released, even on errors."""
+        from .io.arrow import import_arrow_series
+
+        return import_arrow_series(array, schema, copy=copy).rename(name)
+
+    def to_arrow(self, mut array: ArrowArray, mut schema: ArrowSchema) raises:
+        """Export as an Arrow C Data Interface array; see
+        `export_arrow_series`. The consumer owns both structs afterwards and
+        must call each `release` once."""
+        from .io.arrow import export_arrow_series
+
+        export_arrow_series(self, array, schema)
 
     def to_list(self) raises -> List[AnyValue]:
         var values = List[AnyValue](capacity=len(self))

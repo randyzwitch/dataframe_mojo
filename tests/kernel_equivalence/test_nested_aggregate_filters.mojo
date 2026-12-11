@@ -155,7 +155,7 @@ def test_predicates_over_nested_values() raises:
     var workers = ScopedEnvironment("DATAFRAME_THREADS", "8")
     var source = frame()
     var long = col("xs").list().len() > lit(Int64(1))
-    var field = col("rec").field("a") >= lit(Int64(3))
+    var field = col("rec").struct().field("a") >= lit(Int64(3))
     check_case(
         source,
         reductions(col("rec").filter(long.copy()), "r"),

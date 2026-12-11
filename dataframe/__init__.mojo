@@ -11,6 +11,7 @@ from .series_namespaces import (
     SeriesDt,
     SeriesList,
     SeriesStr,
+    SeriesStruct,
 )
 from .frame import DataFrame, GroupBy, GroupingSets, TimeGroupBy, concat
 from .schema import Field, Schema
@@ -41,6 +42,7 @@ from .expr import (
     StrNamespace,
     BinNamespace,
     CatNamespace,
+    StructNamespace,
     DtNamespace,
     NameNamespace,
     ListNamespace,
@@ -92,6 +94,10 @@ from .expr import (
 from .row_expressions import len, int_range
 from .column_shorthands import sum, mean, min, max, median
 from .constructors import new_series, from_dict, from_dicts
+from .column_helpers import (
+    generate_temporary_column_name,
+    is_ordered_categorical,
+)
 from .storage.memory_limit import (
     memory_limit,
     memory_usage,
@@ -102,6 +108,7 @@ from .io.arrow import (
     ArrowSchema,
     export_arrow,
     export_arrow_series,
+    from_arrow,
     import_arrow,
     import_arrow_series,
 )

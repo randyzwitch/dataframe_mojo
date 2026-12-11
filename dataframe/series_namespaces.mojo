@@ -178,6 +178,12 @@ struct SeriesStr(Copyable):
             col(self._series.name()).str().to_date(format)
         )
 
+    def to_time(self, format: String = "") raises -> Series:
+        """See `Expr.str().to_time`."""
+        return self._series.apply(
+            col(self._series.name()).str().to_time(format)
+        )
+
     def to_datetime(
         self,
         format: String = "",
@@ -889,6 +895,21 @@ struct SeriesCat(Copyable):
         """See `Expr.cat().slice`."""
         return self._series.apply(
             col(self._series.name()).cat().slice(offset, length)
+        )
+
+
+@fieldwise_init
+struct SeriesStruct(Copyable):
+    """Struct operations: the `Expr.struct()` methods over this series."""
+
+    var _series: Series
+
+    def field(self, name: String) raises -> Series:
+        """See `Expr.struct().field`; the result is named after the field."""
+        return (
+            self._series._frame()
+            ._select_exprs([col(self._series.name()).struct().field(name)])
+            .column(name)
         )
 
 

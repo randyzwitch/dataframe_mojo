@@ -228,7 +228,11 @@ def test_identity_column_metadata_full_worker_and_nested_boundaries() raises:
         ]
     )
     var field = nested.select(
-        col("record").field("value").cast(DataType.INT64).alias("field")
+        col("record")
+        .struct()
+        .field("value")
+        .cast(DataType.INT64)
+        .alias("field")
     )
     _owner(field.column("field"), child)
     for name in ["record", "list"]:

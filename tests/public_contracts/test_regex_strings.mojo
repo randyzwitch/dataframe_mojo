@@ -332,6 +332,7 @@ def test_regex_capture_struct_and_escaping_preserve_layouts_nulls_and_schema() r
             col("s")
             .str()
             .extract_groups(pattern)
+            .struct()
             .field("head")
             .str()
             .len_chars()

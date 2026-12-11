@@ -875,7 +875,9 @@ def test_json_reads_an_array_schema() raises:
         _assert_ints(frame.column("a").get(0).list(), [1, 2, 3])
         assert_true(frame.item(1, "a").is_null())
         _assert_ints(frame.column("a").get(2).list(), [4, NA, 6])
-        var v = frame.select_exprs([col("s").field("v").alias("v")]).column("v")
+        var v = frame.select_exprs(
+            [col("s").struct().field("v").alias("v")]
+        ).column("v")
         assert_true(v.dtype() == vector)
         assert_equal(v.get(0).list().get(0).numeric[DType.float64](), 1.5)
         assert_true(v.get(0).list().get(1).is_null())
@@ -1015,7 +1017,9 @@ def test_array_and_list_equality() raises:
     # Structs compare field by field.
     var left = frame.pack_struct("s", ["a", "n"])
     var structs = left.with_columns(
-        as_struct([col("s").field("a"), col("s").field("n")]).alias("t")
+        as_struct(
+            [col("s").struct().field("a"), col("s").struct().field("n")]
+        ).alias("t")
     ).select_exprs([(col("s") == col("t")).alias("eq")])
     _assert_ints(structs.column("eq").cast(DataType.INT64), [1, 1, 1, 1])
 
