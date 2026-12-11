@@ -32,6 +32,21 @@ def dictionary_batches(delta=False):
     ], names=["x", "category"]) for i in range(2)]
 
 
+def ordered_dictionary_batch():
+    # Categories in a declared order that is not label order.
+    return pa.record_batch([
+        pa.DictionaryArray.from_arrays(
+            pa.array([2, 0, None, 1], type=pa.int8()),
+            pa.array(["low", "medium", "high"], type=pa.string()),
+            ordered=True,
+        ),
+        pa.DictionaryArray.from_arrays(
+            pa.array([0, 1, 1, None], type=pa.int8()),
+            pa.array(["b", "a"], type=pa.string()),
+        ),
+    ], names=["size", "label"])
+
+
 def corrupt_later_batch(path, stream, target=2):
     data = bytearray(path.read_bytes())
     with pa.BufferReader(data) as source:
@@ -85,6 +100,8 @@ def generate():
         records = pa.StructArray.from_arrays([values.slice(0, 2)], names=["category"], mask=pa.array([False, i == 0]))
         nested.append(pa.record_batch([lists, records], names=["items", "record"]))
     write(FIXTURES / "nested-dictionary.stream", nested, nested[0].schema, True)
+    ordered = ordered_dictionary_batch()
+    write(FIXTURES / "ordered-dictionary.arrow", [ordered], ordered.schema)
     views = pa.record_batch([
         pa.array(["long external string", None, "é"], type=pa.string_view()),
         pa.array([b"\xff\x00", None, b""], type=pa.binary_view()),
@@ -130,6 +147,14 @@ def check_written(directory):
             actual = opening(source).read_all()
             assert pa.types.is_dictionary(actual.schema.field("category").type)
             assert actual.to_pydict() == {"x":list(range(6)), "category":["red", "blue", None, "red", "green", "blue"]}
+        with pa.memory_map(str(root / f"ipc-written-enum.{kind}")) as source:
+            actual = opening(source).read_all()
+            size = actual.schema.field("size").type
+            label = actual.schema.field("label").type
+            assert pa.types.is_dictionary(size) and size.ordered, size
+            assert pa.types.is_dictionary(label) and not label.ordered, label
+            assert actual.column("size").combine_chunks().dictionary.to_pylist() == ["low", "medium", "high"]
+            assert actual.to_pydict() == {"size":["high", "low", None, "medium"], "label":["b", "a", "a", None]}
         with pa.memory_map(str(root / f"ipc-written-nested-dictionary.{kind}")) as source:
             actual = opening(source).read_all()
             assert actual.to_pydict() == {"items":[["red"], ["blue", None], ["red"], ["green", "blue"]],
