@@ -17,7 +17,9 @@ from tests.support.coverage_compare import assert_frame
 def _ints() raises -> Series:
     return Series(
         "i",
-        Column[Int64]([12, -1, 5, 0, 7, 255], [True, True, True, False, True, True]),
+        Column[Int64](
+            [12, -1, 5, 0, 7, 255], [True, True, True, False, True, True]
+        ),
     )
 
 
@@ -59,7 +61,9 @@ def test_series_bit_operations_match_expressions() raises:
         _ = s & Series("j", Column[Int64]([1, 2]))
     # Mixing Bool and integers raises.
     with assert_raises():
-        _ = s & Series("b", Column[Bool]([True, False, True, True, False, True]))
+        _ = s & Series(
+            "b", Column[Bool]([True, False, True, True, False, True])
+        )
 
 
 def test_series_bitwise_reductions() raises:
