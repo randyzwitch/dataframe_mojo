@@ -51,6 +51,12 @@ from .series_namespaces import (
 from .frame import DataFrame
 from .trace import trace_path
 from dataframe.kernels.comparison_sort import KeyOrder, comparison_arg_sort
+from dataframe.kernels.search_sorted import (
+    SIDE_ANY,
+    SIDE_LEFT,
+    SIDE_RIGHT,
+    search_sorted as search_sorted_values,
+)
 
 # Storage holds Column[Scalar[D]] for each D in NUMERIC_DTYPES, BoolColumn
 # (bit-packed values),
@@ -1320,6 +1326,8 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             e = left & right
         elif op == "|":
             e = left | right
+        elif op == "repeat_by":
+            e = left.repeat_by(right)
         else:
             e = left ^ right
         return frame._select_exprs([e.alias(self._name)]).column(self._name)
@@ -1821,6 +1829,72 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         """The values where `predicate`, written against this series' name,
         is true."""
         return self._frame().filter(predicate).column(self._name)
+
+    def search_sorted(
+        self, element: Self, side: String = "any", *, descending: Bool = False
+    ) raises -> Self:
+        """The UInt32 position at which each value of `element` would be
+        inserted to keep this sorted series in order, one per value; see
+        `Expr.search_sorted`."""
+        if side != "any" and side != "left" and side != "right":
+            raise Error(
+                "search_sorted side must be 'any', 'left' or 'right'"
+            )
+        var code = SIDE_RIGHT if side == "right" else (
+            SIDE_LEFT if side == "left" else SIDE_ANY
+        )
+        return search_sorted_values(self, element, code, descending).rename(
+            self._name
+        )
+
+    def search_sorted(
+        self, element: Expr, side: String = "any", *, descending: Bool = False
+    ) raises -> Self:
+        """`search_sorted` of a value (one row) or an expression over this
+        series' name."""
+        return self._apply(
+            col(self._name).search_sorted(
+                element, side, descending=descending
+            )
+        )
+
+    def rle(self) raises -> Self:
+        """Run-length encoding; see `Expr.rle`."""
+        return self._apply(col(self._name).rle())
+
+    def rle_id(self) raises -> Self:
+        """A run number per row; see `Expr.rle_id`."""
+        return self._apply(col(self._name).rle_id())
+
+    def peak_max(self) raises -> Self:
+        """Whether each value is a local maximum; see `Expr.peak_max`."""
+        return self._apply(col(self._name).peak_max())
+
+    def peak_min(self) raises -> Self:
+        """Whether each value is a local minimum; see `Expr.peak_min`."""
+        return self._apply(col(self._name).peak_min())
+
+    def repeat_by(self, by: Self) raises -> Self:
+        """Each value repeated as a list, counts paired by position; see
+        `Expr.repeat_by`."""
+        return self._pair(by, "repeat_by")
+
+    def repeat_by(self, by: Expr) raises -> Self:
+        """Each value repeated `by` times as a list; see `Expr.repeat_by`."""
+        return self._apply(col(self._name).repeat_by(by))
+
+    def extend_constant(self, value: Expr, n: Int) raises -> Self:
+        """The values followed by `n` copies of `value`; see
+        `Expr.extend_constant`."""
+        return self._apply(col(self._name).extend_constant(value, n))
+
+    def extend_constant(self, value: String, n: Int) raises -> Self:
+        """`extend_constant` with a string value."""
+        return self._apply(col(self._name).extend_constant(value, n))
+
+    def shuffle(self, seed: Optional[Int] = None) raises -> Self:
+        """The values in random order; see `Expr.shuffle`."""
+        return self._apply(col(self._name).shuffle(seed))
 
     def is_sorted(self, *, descending: Bool = False) raises -> Bool:
         """Whether the values are in order; nulls count as smallest."""

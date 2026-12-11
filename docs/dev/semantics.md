@@ -110,7 +110,10 @@ keep their original order unless `shuffle=True`, which also randomizes the
 order. The generator is
 SplitMix64 with unbiased bounded draws, so a seed gives the same rows on every
 platform and release. Without a
-seed it is seeded from the clock. `row(i)` returns a `List[AnyValue]` in schema order;
+seed it is seeded from the clock. `Expr.sample` and `Expr.shuffle` draw the
+same way for each column, group or `over()` partition, so a seed gives the
+same rows whatever the thread count; Polars uses another generator, so the
+rows differ from the ones Polars picks for the same seed. `row(i)` returns a `List[AnyValue]` in schema order;
 `AnyValue` carries a dtype tag and validity, and its typed accessors raise on a
 dtype mismatch or null. `item()` requires exactly one cell; `item(row, column)`
 reads one cell. `rows()` materializes every row and is meant for small frames.
@@ -302,6 +305,9 @@ descending (every NaN is one value); nulls remain first or
 last according to the option. `-0.0` and `0.0` are equal keys. Strings use
 Mojo's byte-lexicographic comparison, without locale collation. Boolean false
 sorts before true in ascending order.
+
+`search_sorted` reads a numeric column and its search values in their common
+type, where Polars requires one dtype; other types must match.
 
 Each key column is converted once into dense integer ranks that already encode
 direction, NaN, and null placement; a bottom-up mergesort then compares rank

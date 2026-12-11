@@ -7,6 +7,14 @@ from dataframe.text.parse import parse_float64, parse_integer
 from .expr import (
     HASH,
     IS_CLOSE,
+    REPEAT_BY,
+    EXPR_SEARCH_SORTED,
+    EXPR_RLE,
+    EXPR_EXTEND_CONSTANT,
+    EXPR_SAMPLE,
+    RLE_ID,
+    PEAK_MAX,
+    PEAK_MIN,
     NAN_MAX,
     NAN_MIN,
     ENTROPY,
@@ -509,6 +517,22 @@ def op_name(op: Int) -> String:
         return list_op_name(op)
     if op == EXPR_HIST:
         return "hist"
+    if op == REPEAT_BY:
+        return "repeat_by"
+    if op == EXPR_SEARCH_SORTED:
+        return "search_sorted"
+    if op == EXPR_RLE:
+        return "rle"
+    if op == EXPR_EXTEND_CONSTANT:
+        return "extend_constant"
+    if op == EXPR_SAMPLE:
+        return "sample"
+    if op == RLE_ID:
+        return "rle_id"
+    if op == PEAK_MAX:
+        return "peak_max"
+    if op == PEAK_MIN:
+        return "peak_min"
     if op == IS_DUPLICATED:
         return "is_duplicated"
     if op == ROLLING_SKEW:
@@ -2135,6 +2159,8 @@ def _bind(
             or node.op == HORIZONTAL
             or node.op == LIST_COUNT_MATCHES
             or node.op == LIST_HAS
+            or node.op == EXPR_SEARCH_SORTED
+            or node.op == EXPR_EXTEND_CONSTANT
         ):
             _default(nodes, types, node.left)
             _default(nodes, types, node.right)
@@ -2236,6 +2262,57 @@ def _bind(
                 if not types[node.right].is_integer():
                     raise Error("Expression gather requires integer indices")
                 has_aggregate = has_aggregate or aggregated[node.right]
+            elif (
+                node.op == EXPR_SEARCH_SORTED
+                or node.op == EXPR_EXTEND_CONSTANT
+            ):
+                if node.right < 0 or node.right >= i:
+                    raise Error("Invalid " + op_name(node.op) + " input")
+                # A bare number takes the column's type when it fits.
+                if _adoptable(nodes, types, node.right, dtype):
+                    _adopt(nodes, types, node.right, dtype)
+                _default(nodes, types, node.right)
+                has_aggregate = has_aggregate or aggregated[node.right]
+                if node.op == EXPR_SEARCH_SORTED:
+                    if node.integer < 0:
+                        raise Error(
+                            "search_sorted side must be 'any', 'left' or"
+                            " 'right'"
+                        )
+                    var other = types[node.right]
+                    if dtype.is_nested() or other.is_nested():
+                        raise Error(
+                            "search_sorted does not support list or struct"
+                            " values, found " + dtype.name()
+                        )
+                    if dtype != other and not (
+                        dtype.is_numeric() and other.is_numeric()
+                    ):
+                        raise Error(
+                            "search_sorted needs comparable types, found "
+                            + dtype.name()
+                            + " and "
+                            + other.name()
+                        )
+                    dtype = DataType.UINT32
+                else:
+                    if node.integer < 0:
+                        raise Error("extend_constant n must be nonnegative")
+                    if shapes[node.right] == ROWS:
+                        raise Error(
+                            "extend_constant needs a single value, not a"
+                            " column"
+                        )
+            elif node.op == EXPR_RLE:
+                if dtype.is_list_like():
+                    raise Error("rle does not support list values")
+                if dtype.is_struct():
+                    for field in dtype.field_dtypes():
+                        if field.is_nested():
+                            raise Error("rle requires scalar struct fields")
+                dtype = DataType.struct(
+                    [String("len"), "value"], [DataType.UINT32, dtype]
+                )
             elif node.op == EXPR_HIST:
                 if not _numeric(dtype):
                     raise Error(
@@ -2425,8 +2502,10 @@ def _bind(
             if shapes[node.left] != ROWS and not is_drop(node.op):
                 raise Error("Window operations require a row-valued input")
             var input = types[node.left]
-            if is_distinct_flag(node.op) or (
-                node.op == RANK and input.is_struct()
+            if (
+                is_distinct_flag(node.op)
+                or node.op == RLE_ID
+                or (node.op == RANK and input.is_struct())
             ):
                 # Compare struct fields in sequence to obtain a lexicographic
                 # multi-column rank.
@@ -2464,6 +2543,16 @@ def _bind(
                 )
             dtype = input
             if is_distinct_flag(node.op):
+                dtype = DataType.BOOL
+            if node.op == RLE_ID:
+                dtype = DataType.UINT32
+            if node.op == PEAK_MAX or node.op == PEAK_MIN:
+                if not (_numeric(input) or input == DataType.BOOL):
+                    raise Error(
+                        op_name(node.op)
+                        + " requires a numeric expression, found "
+                        + input.name()
+                    )
                 dtype = DataType.BOOL
             if node.op == INTERPOLATE_BY:
                 if node.right < 0 or node.right >= i:
@@ -3316,6 +3405,27 @@ def _bind(
             dtype = DataType.FLOAT32 if y == DataType.FLOAT32 else (
                 DataType.FLOAT64
             )
+            has_aggregate = aggregated[node.left] or aggregated[node.right]
+            if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
+                shape = ROWS
+            elif has_aggregate:
+                shape = AGGREGATE
+        elif node.op == REPEAT_BY:
+            if (
+                node.left < 0
+                or node.right < 0
+                or node.left >= i
+                or node.right >= i
+            ):
+                raise Error("Invalid repeat_by inputs")
+            _default(nodes, types, node.left)
+            _default(nodes, types, node.right)
+            if not types[node.right].is_integer():
+                raise Error(
+                    "repeat_by needs integer counts, found "
+                    + types[node.right].name()
+                )
+            dtype = DataType.list(types[node.left])
             has_aggregate = aggregated[node.left] or aggregated[node.right]
             if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                 shape = ROWS

@@ -2,6 +2,15 @@
 from dataframe.expr import (
     EXPR_EXPLODE,
     EXPR_HIST,
+    EXPR_SEARCH_SORTED,
+    EXPR_RLE,
+    EXPR_EXTEND_CONSTANT,
+    EXPR_SAMPLE,
+    SAMPLE_WITH_REPLACEMENT,
+    SAMPLE_SHUFFLE,
+    SAMPLE_SEEDED,
+    SAMPLE_FRACTION,
+    SAMPLE_PERMUTATION,
     Node,
     EXPR_FILTER,
     EXPR_SLICE,
@@ -37,6 +46,10 @@ from dataframe.dtype import DataType
 from dataframe.kernels.gather import take_rows
 from dataframe.kernels.list_transforms import explode
 from dataframe.kernels.histogram import histogram
+from dataframe.kernels.runs import rle
+from dataframe.kernels.sampling import sample_indices, sample_size
+from dataframe.kernels.search_sorted import search_sorted
+from std.collections import Optional
 from dataframe.text.parse import parse_float64
 from dataframe.series import Series, sort_indices
 from dataframe.categorical import sort_ranks as categorical_sort_ranks
@@ -172,6 +185,36 @@ def call_function(node: Node, input: Series) raises -> Series:
     ).rename(named.name())
 
 
+def _sample(node: Node, input: Series) raises -> Series:
+    """A sample or shuffle of one column or partition. The rows drawn
+    depend on the seed and the row count only, never on threads."""
+    var n = len(input)
+    var flags = node.min_count
+    var seed = Optional[Int](Int(node.text2)) if (
+        flags & SAMPLE_SEEDED
+    ) != 0 else Optional[Int]()
+    var count = n
+    if (flags & SAMPLE_PERMUTATION) == 0:
+        count = sample_size(
+            n,
+            Optional[Int](Int(node.integer)) if node.integer >= 0 else Optional[
+                Int
+            ](),
+            Optional[Float64](node.floating) if (
+                flags & SAMPLE_FRACTION
+            ) != 0 else Optional[Float64](),
+            (flags & SAMPLE_WITH_REPLACEMENT) != 0,
+        )
+    var rows = sample_indices(
+        n,
+        count,
+        (flags & SAMPLE_WITH_REPLACEMENT) != 0,
+        (flags & (SAMPLE_SHUFFLE | SAMPLE_PERMUTATION)) != 0,
+        seed,
+    )
+    return take_rows(input, rows^)
+
+
 def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
     """Keep source metadata and nulls while selecting at this sequence boundary."""
     var n = len(input)
@@ -209,6 +252,22 @@ def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
         )
     if node.op == EXPR_UNIQUE:
         return input.unique(maintain_order=node.integer != 0)
+    if node.op == EXPR_SEARCH_SORTED:
+        return search_sorted(
+            input, other, Int(node.integer), node.min_count != 0
+        )
+    if node.op == EXPR_RLE:
+        return rle(input)
+    if node.op == EXPR_EXTEND_CONSTANT:
+        if len(other) != 1:
+            raise Error("extend_constant needs a single value")
+        var value = other.cast(input.dtype()) if other.dtype() != input.dtype() else other.copy()
+        var tail = value._broadcast(Int(node.integer))
+        if n == 0:
+            return tail^
+        return input.append(tail)
+    if node.op == EXPR_SAMPLE:
+        return _sample(node, input)
     if node.op == EXPR_HIST:
         var edges = List[Float64]()
         if node.text.byte_length() > 0:
