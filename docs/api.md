@@ -1421,6 +1421,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Whether any value is null, as one Bool; false for empty input.
 - `def map_batches(self, function: def(Series) raises thin -> Series, return_dtype: Optional[DataType] = None, *, is_elementwise: Bool = False, returns_scalar: Bool = False) -> Self`
   Call a Mojo function on the whole column: `def(Series) raises -> Series`, such as a domain-specific parser or a call into another library.
+- `def rolling_map(self, function: def(Series) raises thin -> AnyValue, window_size: Int, weights: List[Float64] = List(), *, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  Call a Mojo function on each row's window: `def(Series) raises -> AnyValue`, for a statistic the `rolling_*` methods lack.
 - `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
   Call a Mojo function on each value: `def(In) raises -> Out`.
 - `def cast(self, dtype: DataType, strict: Bool = True) -> Self`
@@ -1537,6 +1539,14 @@ A flat, topologically ordered tree; composition never evaluates data.
   Linearly interpolate interior nulls using `by` as the x axis.
 - `def cut(self, breaks: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False) -> Self`
   Bin numeric values at explicit sorted edges, including open-ended outer bins.
+- `def bin_intervals(self, intervals: List[Float64], *, labels: Bool, right_closed: Bool = False) -> Self`
+  `bin_intervals` with `labels=False`: each value's zero-based bin number as UInt32. `labels=True` raises when bound.
+- `def bin_intervals(self, intervals: List[Float64], *, labels: List[String], right_closed: Bool = False) -> Self`
+  Assign each number to a bin, as an Enum of `labels`.
+- `def hist(self, *, bin_count: Int = Int(10), include_breakpoint: Bool = False) -> Self`
+  `hist` over `bin_count` equal-width bins from the smallest value to the largest (a unit-wide range around a single value, [0, 1] with no values); NaN is skipped.
+- `def hist(self, bins: List[Float64], *, include_breakpoint: Bool = False) -> Self`
+  Count the values in each bin, keeping empty bins: one UInt32 `count` row per bin, or a struct of `breakpoint` (the bin's upper edge, Float64) and `count` with `include_breakpoint`.
 - `def qcut(self, quantiles: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False, allow_duplicates: Bool = False) -> Self`
   Bin numeric values at linear quantiles of the non-null column. Duplicate edges raise unless `allow_duplicates` is true.
 - `def over(self, *, order_by: List[String], descending: Bool = False, nulls_last: Bool = False, mapping_strategy: String = "group_to_rows") -> Self`
@@ -3282,6 +3292,8 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.rolling_min`.
 - `def rolling_max(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
   See `Expr.rolling_max`.
+- `def rolling_map(self, function: def(Self) raises thin -> AnyValue, window_size: Int, weights: List[Float64] = List(), *, min_samples: Int = Int(-1), center: Bool = False) -> Self`
+  See `Expr.rolling_map`.
 - `def rolling_median(self, window_size: Int, min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
   See `Expr.rolling_median`.
 - `def rolling_quantile(self, quantile: Float64, interpolation: String = "nearest", window_size: Int = Int(2), min_samples: Int = Int(-1), *, center: Bool = False, weights: List[Float64] = List()) -> Self`
@@ -3306,6 +3318,14 @@ A named column of one supported dtype, plus expression-backed methods.
   See `Expr.interpolate`.
 - `def cut(self, breaks: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False) -> Self`
   See `Expr.cut`.
+- `def bin_intervals(self, intervals: List[Float64], *, labels: Bool, right_closed: Bool = False) -> Self`
+  See `Expr.bin_intervals`: UInt32 bin numbers with `labels=False`.
+- `def bin_intervals(self, intervals: List[Float64], *, labels: List[String], right_closed: Bool = False) -> Self`
+  See `Expr.bin_intervals`.
+- `def hist(self, *, bin_count: Int = Int(10), include_breakpoint: Bool = True) -> DataFrame`
+  `hist` over `bin_count` equal-width bins; see `Expr.hist`.
+- `def hist(self, bins: List[Float64], *, include_breakpoint: Bool = True) -> DataFrame`
+  Counts per bin as a frame, empty bins included: a `breakpoint` column (each bin's upper edge) and a UInt32 `count` column, or `count` alone without `include_breakpoint`. Bins as in `Expr.hist`.
 - `def qcut(self, quantiles: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False, allow_duplicates: Bool = False) -> Self`
   See `Expr.qcut`.
 - `def implode(self) -> Self`

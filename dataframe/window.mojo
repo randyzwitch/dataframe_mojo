@@ -70,6 +70,8 @@ from .expr import (
     CUT,
     QCUT,
     SEP,
+    BINS_ENUM,
+    BINS_INDEX,
 )
 from dataframe.kernels.binary import checked_add, validity
 from dataframe.checked import wide_add
@@ -1110,7 +1112,59 @@ def _bin_label(edges: List[Float64], bin: Int, left_closed: Bool) -> String:
     return "(" + lower + ", " + upper + "]"
 
 
+def _bin_numbers(input: Series, node: Node) raises -> Series:
+    """bin_intervals: each value's bin number, or its label.
+    A value lands past every breakpoint it reaches (at or above for
+    left-closed bins, above for right-closed ones); NaN goes in the last
+    bin."""
+    var floats = _as_float(input)
+    ref values = floats._data[Column[Float64]]
+    var valid = validity(input)
+    var edges = List[Float64]()
+    if node.text.byte_length() > 0:
+        for part in node.text.split(SEP):
+            edges.append(parse_float64(String(part)))
+    var left_closed = (node.integer & 1) != 0
+    var n = len(values)
+    var codes = List[UInt32](length=n, fill=0)
+    var any_null = False
+    for row in range(n):
+        if not valid[row]:
+            any_null = True
+            continue
+        var value = values._get(row)
+        if isnan(value):
+            codes[row] = UInt32(len(edges))
+            continue
+        # The number of breakpoints the value reaches.
+        var lo = 0
+        var hi = len(edges)
+        while lo < hi:
+            var mid = (lo + hi) // 2
+            if value >= edges[mid] if left_closed else value > edges[mid]:
+                lo = mid + 1
+            else:
+                hi = mid
+        codes[row] = UInt32(lo)
+    if (node.integer & BINS_ENUM) != 0:
+        # Labels as text; the method casts them to its enum.
+        var labels = (
+            split_names(node.text2) if node.text2.byte_length()
+            > 0 else List[String]()
+        )
+        var texts = List[String](capacity=n)
+        for row in range(n):
+            texts.append(labels[Int(codes[row])] if valid[row] else String())
+        return Series("", StringColumn(texts, valid))
+    return Series(
+        "",
+        Column[UInt32](codes^, valid) if any_null else Column[UInt32](codes^),
+    )
+
+
 def _bins(input: Series, groups: List[List[Int]], node: Node) raises -> Series:
+    if (node.integer & BINS_INDEX) != 0:
+        return _bin_numbers(input, node)
     var floats = _as_float(input)
     ref values = floats._data[Column[Float64]]
     var valid = validity(input)

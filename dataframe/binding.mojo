@@ -2,7 +2,8 @@
 from std.memory import ArcPointer
 from regex_mojo import Regex
 from dataframe.text.regex_adapter import compile_pattern, is_literal_pattern
-from dataframe.text.parse import parse_integer
+from std.math import isinf, isnan
+from dataframe.text.parse import parse_float64, parse_integer
 from .expr import (
     HASH,
     IS_CLOSE,
@@ -297,6 +298,10 @@ from .expr import (
     LIST_PRODUCT,
     VECTOR_FOLD,
     EXPR_EXPLODE,
+    EXPR_HIST,
+    BINS_INDEX,
+    BINS_INVALID_LABELS,
+    BINS_ENUM,
     LIST_EVAL_AGG,
     LIST_MAX,
     LIST_MIN,
@@ -502,6 +507,8 @@ def _check_element_input(node: Node, input: DataType) raises:
 def op_name(op: Int) -> String:
     if is_list_transform(op) or (op >= LIST_LEN and op <= LIST_MEAN):
         return list_op_name(op)
+    if op == EXPR_HIST:
+        return "hist"
     if op == IS_DUPLICATED:
         return "is_duplicated"
     if op == ROLLING_SKEW:
@@ -2229,6 +2236,19 @@ def _bind(
                 if not types[node.right].is_integer():
                     raise Error("Expression gather requires integer indices")
                 has_aggregate = has_aggregate or aggregated[node.right]
+            elif node.op == EXPR_HIST:
+                if not _numeric(dtype):
+                    raise Error(
+                        "hist requires a numeric expression, found "
+                        + dtype.name()
+                    )
+                if (node.min_count & 1) != 0:
+                    dtype = DataType.struct(
+                        [String("breakpoint"), "count"],
+                        [DataType.FLOAT64, DataType.UINT32],
+                    )
+                else:
+                    dtype = DataType.UINT32
             elif node.op == EXPR_EXPLODE:
                 if not dtype.is_list_like():
                     raise Error(
@@ -2243,7 +2263,10 @@ def _bind(
                     dtype = node.dtypes[0].value()
                 elif node.op == MAP_BATCHES:
                     dtype = batch_result_dtype(
-                        node.integer, node.text, types[node.left]
+                        node.integer,
+                        node.text,
+                        types[node.left],
+                        node.min_count,
                     )
                 else:
                     raise Error(op_name(node.op) + " needs a return_dtype")
@@ -2482,7 +2505,47 @@ def _bind(
                     and len(split_names(node.text2)) != edge_count + 1
                 ):
                     raise Error("labels must have one more value than breaks")
-                if (node.integer & 2) != 0:
+                if (node.integer & BINS_INDEX) != 0:
+                    if (node.integer & BINS_INVALID_LABELS) != 0:
+                        raise Error(
+                            "bin_intervals labels must be a list of strings or"
+                            " False"
+                        )
+                    var previous = Float64(0)
+                    var k = 0
+                    for part in node.text.split(SEP):
+                        if node.text.byte_length() == 0:
+                            break
+                        var edge = parse_float64(String(part))
+                        if isnan(edge) or isinf(edge):
+                            raise Error(
+                                "bin_intervals intervals must not contain NaN"
+                                " or infinity"
+                            )
+                        if k > 0 and not edge > previous:
+                            raise Error(
+                                "bin_intervals intervals must be strictly"
+                                " increasing"
+                            )
+                        previous = edge
+                        k += 1
+                    if (node.integer & BINS_ENUM) != 0:
+                        var labels = (
+                            split_names(node.text2) if node.text2.byte_length()
+                            > 0 else List[String]()
+                        )
+                        if len(labels) != edge_count + 1:
+                            raise Error(
+                                "bin_intervals expects "
+                                + String(edge_count + 1)
+                                + " labels (one more than intervals), got "
+                                + String(len(labels))
+                            )
+                        # The method casts the labels to its enum.
+                        dtype = DataType.STRING
+                    else:
+                        dtype = DataType.UINT32
+                elif (node.integer & 2) != 0:
                     dtype = DataType.struct(
                         [String("breakpoint"), "category"],
                         [DataType.FLOAT64, DataType.STRING],

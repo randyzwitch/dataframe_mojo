@@ -7,11 +7,16 @@ from .value import AnyValue
 from regex_mojo import Matcher, Template, cached_pattern, escape
 from .udf import (
     BATCH_ELEMENTWISE,
+    BATCH_ROLLING,
+    BATCH_ROLLING_WEIGHTED,
     BATCH_SCALAR,
     BatchFunction,
+    RollingFunction,
     ELEMENTS_SEES_NULLS,
     ELEMENTS_SKIP_NULLS,
     batch_address,
+    rolling_address,
+    rolling_window_text,
     element_address,
     element_dtype,
     element_loop_address,
@@ -492,6 +497,14 @@ comptime DROP_NULLS = 285
 comptime DROP_NANS = 286
 comptime _SCALAR_SOURCE = 287
 
+# CUT flags (integer) beyond left_closed (1), include_breaks (2) and
+# allow_duplicates (4): bin numbers as UInt32 with NaN in the last bin
+# (bin_intervals); labels=True was given; the bins as an Enum of the labels
+# in text2.
+comptime BINS_INDEX: Int64 = 8
+comptime BINS_INVALID_LABELS: Int64 = 16
+comptime BINS_ENUM: Int64 = 32
+
 # Per-expression row selection, materialized at sequence boundaries.
 comptime EXPR_FILTER = 288
 comptime EXPR_SLICE = 289
@@ -514,6 +527,10 @@ comptime INT_RANGE = 305
 # One row per list element (a sequence); integer bit 0: an empty list gives
 # one null row, bit 1: a null list gives one null row.
 comptime EXPR_EXPLODE = 306
+# Counts per bin (a sequence, one row per bin). text: SEP-joined edges;
+# integer: bin_count; min_count bit 0: a struct with the breakpoint, bit 1:
+# the edges were given instead of a bin_count.
+comptime EXPR_HIST = 398
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
@@ -892,6 +909,7 @@ def is_sequence(op: Int) -> Bool:
         or (op >= EXPR_FILTER and op <= EXPR_REVERSE)
         or op == INT_RANGE
         or op == EXPR_EXPLODE
+        or op == EXPR_HIST
         or is_udf(op)
     )
 
@@ -912,11 +930,15 @@ def changes_length(expr: Expr) -> Bool:
             EXPR_TOP_K_BY,
             EXPR_BOTTOM_K_BY,
             EXPR_EXPLODE,
+            EXPR_HIST,
         ]
         if node.op == OVER and (node.integer & OVER_EXPLODE) != 0:
             changed = True
         # A batch function may return any number of values.
-        if node.op == MAP_BATCHES and (node.min_count & BATCH_ELEMENTWISE) == 0:
+        if (
+            node.op == MAP_BATCHES
+            and (node.min_count & (BATCH_ELEMENTWISE | BATCH_ROLLING)) == 0
+        ):
             changed = True
         if not is_reduction(node.op) and node.op != OVER:
             for child in node_children(node):
@@ -2454,6 +2476,51 @@ struct Expr(Copyable):
             return result.get(0)
         return result^
 
+    def rolling_map(
+        self,
+        function: RollingFunction,
+        window_size: Int,
+        weights: List[Float64] = List[Float64](),
+        *,
+        min_samples: Int = -1,
+        center: Bool = False,
+    ) -> Self:
+        """Call a Mojo function on each row's window: `def(Series) raises
+        -> AnyValue`, for a statistic the `rolling_*` methods lack.
+
+        The window is the `window_size` rows ending at the row, or
+        centered on it with `center` (the extra row of an even window
+        before it), cut short at the ends, and nulls included. A window
+        with fewer valid values than `min_samples` (default
+        `window_size`) is null and the function is not called. `weights`,
+        one per window row, multiply the values first, as Float64. The
+        result takes the input's type (Float64 with weights), and each
+        returned value is cast to it.
+
+        It calls the function once per row, so it is much slower than the
+        built-in `rolling_sum`, `rolling_mean`, `rolling_quantile` and the
+        rest; use those where they fit. In `group_by().agg()` it gives a
+        list per group, and with `over()` it runs per partition.
+        """
+        var flags = BATCH_ROLLING | (
+            BATCH_ROLLING_WEIGHTED if len(weights) > 0 else 0
+        )
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                MAP_BATCHES,
+                len(nodes) - 1,
+                text=self._name,
+                integer=rolling_address(function),
+                min_count=flags,
+                text2=rolling_window_text(
+                    window_size, min_samples, center, weights
+                ),
+                dtypes=[Optional[DataType]()],
+            )
+        )
+        return Self(nodes^, self._name)
+
     def map_elements[
         In: Copyable & Deinitable, Out: Copyable & Deinitable
     ](
@@ -3421,6 +3488,95 @@ struct Expr(Copyable):
             CUT, breaks, labels, left_closed, include_breaks, False
         )
 
+    def bin_intervals(
+        self,
+        intervals: List[Float64],
+        *,
+        labels: List[String],
+        right_closed: Bool = False,
+    ) raises -> Self:
+        """Assign each number to a bin, as an Enum of `labels`.
+
+        `intervals` are strictly increasing, finite breakpoints, and
+        there is one more bin than breakpoints (`[]` for a single bin).
+        Bins are left-closed, `[a, b)`, or right-closed, `(a, b]`, with
+        `right_closed`; the outer bins are open-ended. `labels` names the
+        bins, one unique label each, and is the Enum's category order.
+        Nulls stay null; NaN goes in the last bin. Values are compared as
+        Float64, so integers beyond 2**53 in magnitude may land next to
+        their bin. Repeated labels raise.
+        """
+        var enum = DataType.enum(labels)
+        return self._bins(
+            CUT,
+            intervals,
+            labels,
+            not right_closed,
+            False,
+            False,
+            BINS_INDEX | BINS_ENUM,
+        ).cast(enum)
+
+    def bin_intervals(
+        self,
+        intervals: List[Float64],
+        *,
+        labels: Bool,
+        right_closed: Bool = False,
+    ) -> Self:
+        """`bin_intervals` with `labels=False`: each value's zero-based bin
+        number as UInt32. `labels=True` raises when bound."""
+        return self._bins(
+            CUT,
+            intervals,
+            List[String](),
+            not right_closed,
+            False,
+            False,
+            BINS_INDEX | (BINS_INVALID_LABELS if labels else 0),
+        )
+
+    def hist(
+        self, bins: List[Float64], *, include_breakpoint: Bool = False
+    ) -> Self:
+        """Count the values in each bin, keeping empty bins: one UInt32
+        `count` row per bin, or a struct of `breakpoint` (the bin's upper
+        edge, Float64) and `count` with `include_breakpoint`.
+
+        `bins` are edges, which must increase; the first bin is closed at
+        both ends and the others at the right only, `(a, b]`, and fewer
+        than two edges give no rows. Nulls, NaN and values outside the
+        edges are not counted. In `group_by().agg()` it gives a list per
+        group.
+        """
+        var edges = String()
+        for i in range(len(bins)):
+            if i > 0:
+                edges += SEP
+            edges += String(bins[i])
+        return self._hist(edges, -1, 2 | Int(include_breakpoint))
+
+    def hist(
+        self, *, bin_count: Int = 10, include_breakpoint: Bool = False
+    ) -> Self:
+        """`hist` over `bin_count` equal-width bins from the smallest value
+        to the largest (a unit-wide range around a single value, [0, 1]
+        with no values); NaN is skipped."""
+        return self._hist("", Int64(bin_count), Int(include_breakpoint))
+
+    def _hist(self, edges: String, bin_count: Int64, flags: Int) -> Self:
+        var nodes = self._nodes.copy()
+        nodes.append(
+            _node(
+                EXPR_HIST,
+                len(nodes) - 1,
+                text=edges,
+                integer=bin_count,
+                min_count=flags,
+            )
+        )
+        return Self(nodes^, self._name)
+
     def qcut(
         self,
         quantiles: List[Float64],
@@ -3447,6 +3603,7 @@ struct Expr(Copyable):
         left_closed: Bool,
         include_breaks: Bool,
         allow_duplicates: Bool,
+        flags: Int64 = 0,
     ) -> Self:
         var encoded = String()
         for i in range(len(values)):
@@ -3464,6 +3621,7 @@ struct Expr(Copyable):
                     Int64(left_closed)
                     + 2 * Int64(include_breaks)
                     + 4 * Int64(allow_duplicates)
+                    + flags
                 ),
             )
         )
