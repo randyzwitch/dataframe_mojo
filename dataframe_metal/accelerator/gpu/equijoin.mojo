@@ -2,8 +2,10 @@
 
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.primitives import block
+from std.atomic import Atomic
 from std.memory import Pointer, bitcast
 from .group_tuple_hash import _key_valid, _tuple_value
+from .group_hash import _key_hash
 from .group_state import atomic_or
 from .multi_reduce import Bytes
 from .lexicographic_sort import compare_codes
@@ -48,6 +50,89 @@ def encode_join_field(
     var at = 2 * Int(field) * Int(stride) + Int(base) + local
     codes[unsafe_offset=at] = UInt64(not valid)
     codes[unsafe_offset=at + Int(stride)] = word
+
+
+# Abandon the optional hash path if a collision chain is too long.
+comptime JOIN_HASH_WALK = 128
+
+
+def insert_unique_join_keys(
+    keys: ReadWords,
+    rows: UInt32,
+    slots: WriteRows,
+    mask: UInt32,
+    fallback: WriteRows,
+):
+    var row = global_idx.x
+    if row >= Int(rows) or keys[unsafe_offset=row]:
+        return
+    var key = keys[unsafe_offset=Int(rows) + row]
+    var slot = _key_hash(bitcast[DType.int64](key)) & mask
+    var remaining = min(Int(mask) + 1, JOIN_HASH_WALK)
+    while remaining:
+        var address = slots.unsafe_offset(Int(slot))
+        var owner = Atomic[UInt32].load(address)
+        if not owner:
+            if Atomic[UInt32].compare_exchange[weak=True](
+                address, owner, UInt32(row) + 1
+            ):
+                return
+            if not owner:
+                # A spurious weak CAS failure still leaves this slot free.
+                continue
+        if keys[unsafe_offset=Int(rows) + Int(owner) - 1] == key:
+            atomic_or(fallback, UInt32(1))
+            return
+        slot = (slot + 1) & mask
+        remaining -= 1
+    atomic_or(fallback, UInt32(1))
+
+
+def probe_unique_join_keys(
+    probe: ReadWords,
+    build: ReadWords,
+    slots: ReadRows,
+    fallback: ReadRows,
+    probes: UInt32,
+    build_rows: UInt32,
+    mask: UInt32,
+    tickets: WriteRows,
+    counts: WriteRows,
+):
+    var row = global_idx.x
+    if row >= Int(probes) or fallback[unsafe_offset=0]:
+        return
+    tickets[unsafe_offset=row] = UInt32.max
+    counts[unsafe_offset=row] = 0
+    if probe[unsafe_offset=row]:
+        return
+    var key = probe[unsafe_offset=Int(probes) + row]
+    var slot = _key_hash(bitcast[DType.int64](key)) & mask
+    for _ in range(min(Int(mask) + 1, JOIN_HASH_WALK)):
+        var owner = slots[unsafe_offset=Int(slot)]
+        if not owner:
+            return
+        if build[unsafe_offset=Int(build_rows) + Int(owner) - 1] == key:
+            tickets[unsafe_offset=row] = owner - 1
+            counts[unsafe_offset=row] = 1
+            return
+        slot = (slot + 1) & mask
+
+
+def emit_unique_inner_join_pairs(
+    tickets: ReadRows,
+    ends: ReadRows,
+    probes: UInt32,
+    probe_tickets: WriteRows,
+    build_tickets: WriteRows,
+):
+    var row = global_idx.x
+    if row < Int(probes):
+        var ticket = tickets[unsafe_offset=row]
+        if ticket != UInt32.max:
+            var output = Int(ends[unsafe_offset=row]) - 1
+            probe_tickets[unsafe_offset=output] = UInt32(row)
+            build_tickets[unsafe_offset=output] = ticket
 
 
 def locate_join_ranges(
