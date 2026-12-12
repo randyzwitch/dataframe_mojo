@@ -197,15 +197,12 @@ def test_pivot_several_values_of_several_types_in_one_pass() raises:
     )
     assert_frame(wide, expected)
     # One plan node groups the cells and reduces every values column.
-    var plan = (
-        frame.lazy()
-        .pivot(
-            ["on"],
-            ["x", "y", "null"],
-            index=["i"],
-            values=["v", "f", "s"],
-            aggregate_function="max",
-        )
+    var plan = frame.lazy().pivot(
+        ["on"],
+        ["x", "y", "null"],
+        index=["i"],
+        values=["v", "f", "s"],
+        aggregate_function="max",
     )
     assert_frame(plan.collect(), expected)
     var text = plan.explain()
@@ -256,9 +253,7 @@ def test_pivot_several_values_named_up_front() raises:
     # A prefixed name may not collide with an index column.
     var named = frame.rename({"i": "v_x"})
     with assert_raises(contains="collides"):
-        _ = named.lazy().pivot(
-            ["on"], ["x"], index=["v_x"], values=["v", "f"]
-        )
+        _ = named.lazy().pivot(["on"], ["x"], index=["v_x"], values=["v", "f"])
 
 
 def test_pivot_sort_columns_puts_null_first() raises:
@@ -272,6 +267,10 @@ def test_pivot_sort_columns_puts_null_first() raises:
         ]
     )
     var wide = frame.pivot(
-        "p", index=["i"], values="v", aggregate_function="sum", sort_columns=True
+        "p",
+        index=["i"],
+        values="v",
+        aggregate_function="sum",
+        sort_columns=True,
     )
     assert_equal(wide.columns(), ["i", "null", "-1", "2"])

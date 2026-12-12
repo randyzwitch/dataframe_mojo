@@ -1932,7 +1932,7 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def head(self, n: Int = Int(5)) -> Self`
 - `def limit(self, n: Int = Int(5)) -> Self`
 - `def pivot(self, on: List[String], on_columns: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", separator: String = "_") -> Self`
-  `pivot` of several `on` or `values` columns, named as DataFrame.pivot names them: with several `on` columns, `on_columns` are their labels (`{"x",1}`); with several `values`, each value's columns are prefixed with its name and `separator` (one named pivot per value, side by side).
+  `pivot` of several `on` or `values` columns, named as DataFrame.pivot names them: with several `on` columns, `on_columns` are their labels (`{"x",1}`); with several `values`, each value's block of columns is prefixed with its name and `separator` (`v_x`, `v_y`, `w_x`, `w_y`). One plan node groups the cells once and reduces every values column in that pass.
 - `def pivot(self, on: String, on_columns: List[String], *, index: List[String], values: String, aggregate_function: String = "") -> Self`
   Long to wide, as DataFrame.pivot, with the new columns named up front so the plan's schema is known before it runs: one column per entry of `on_columns`, in that order, holding the cells whose `on` value reads as that name ("null" for a null). A name no row has gives a column of nulls; rows whose `on` value is not listed still give their index key a row. Filters above it on index columns alone move below it.
 - `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
