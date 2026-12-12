@@ -216,6 +216,13 @@ out sorted by the key, where Polars gives an unspecified order.
 among the matches of one row (Polars' `"left_right"`). Updating a list, array
 or struct column raises for now (#1780).
 
+`DataFrame.corr` uses, for each pair of columns, the rows where neither is
+null (as pandas does); Polars' `DataFrame.corr` goes through NumPy, where any
+null makes the column's correlations NaN. A NaN in the used rows still gives
+NaN. It also takes `method` ("pearson" or "spearman"). `DataFrame.hash_rows`
+is `as_struct(every column).hash(seed)`: its values differ from Polars' and
+are stable within one release only.
+
 `Series.append` returns a new series and requires matching dtypes; the result
 keeps the left name. `Series.full_null(name, dtype, length)` builds an all-null
 column. Validity bitmaps are appended bytewise, with a shifted merge when the

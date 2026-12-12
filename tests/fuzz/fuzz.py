@@ -982,6 +982,26 @@ BIT_COUNTS = (
 )
 
 
+def pandas_corr(df, method):
+    """The correlation matrix from pandas, pair by pair over the rows where
+    neither column is null. pandas also drops NaN; here a NaN in those rows
+    gives NaN (as Polars' `corr` expression does), so such pairs are NaN."""
+    names = df.columns
+    out = {n: [] for n in names}
+    for a in names:
+        for b in names:
+            pair = df.select(pl.col(a).cast(pl.Float64).alias("a"),
+                             pl.col(b).cast(pl.Float64).alias("b")).drop_nulls()
+            if pair.select(pl.col("a").is_nan().any() | pl.col("b").is_nan().any()).item():
+                value = float("nan")
+            elif pair.height < 2:
+                value = float("nan")
+            else:
+                value = float(pair.to_pandas().corr(method=method).iloc[0, 1])
+            out[b].append(value)
+    return pl.DataFrame(out, schema={n: pl.Float64 for n in names})
+
+
 def to_pl_plan(p, srcs):
     """Translate a plan tree into a Polars LazyFrame. srcs are the input
     frames as Polars read them."""
@@ -1041,6 +1061,13 @@ def to_pl_plan(p, srcs):
     if op == "extend":
         # (extend P Q): DataFrame.extend here, a vertical concat there.
         return pl.concat([lf, to_pl_plan(p[2], srcs)])
+    if op == "hash_rows":
+        # (hash_rows P (list COLUMNS) SEED): distinct hashes, as hash_distinct.
+        hashes = lf.select(list(p[2][1:])).collect().hash_rows(seed=p[3])
+        return pl.DataFrame({"n": [hashes.n_unique()]}).lazy()
+    if op == "corr":
+        # (corr P (list COLUMNS) METHOD) against pandas.
+        return pandas_corr(lf.select(list(p[2][1:])).collect(), p[3]).lazy()
     if op == "join_where":
         # (join_where P Q (list PREDICATES)); right names that collide
         # carry "_right", as the joined columns are named.
@@ -1655,10 +1682,19 @@ def noisy_floats(plan, schema):
                 seen[name] = any(noisy_expr(e) for e in found or ())
         return seen[name]
 
+    # A correlation matrix is every float column made by a reduction.
+    matrix = any(node[0] == "corr" for node in plan_nodes(plan))
     return frozenset(
         n for n, s in schema.items() if s is not None and is_float(s)
-        and noisy_col(n)
+        and (matrix or noisy_col(n))
     )
+
+
+def plan_nodes(p):
+    """Every plan node of the tree under p, p included."""
+    yield p
+    for k in plan_children(p):
+        yield from plan_nodes(p[k])
 
 
 def plan_schema(plan, srcs):
@@ -1690,9 +1726,9 @@ class PlanGen:
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
                  "transpose", "upsample", "map_frame", "series_route",
-                 "merge_sorted", "update", "extend"]
+                 "merge_sorted", "update", "extend", "hash_rows", "corr"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3, 2, 3, 1]
+                   2, 1, 2, 2, 3, 2, 3, 1, 1, 1]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1894,6 +1930,19 @@ class PlanGen:
             return ("extend", plan, other), ordered
         if kind == "merge_sorted":
             return self.merge_sorted_step(plan, schema, ordered, g)
+        if kind == "hash_rows":
+            # Not floats: Polars hashes -0.0 and 0.0 (and NaNs) apart.
+            cs = g.cols(lambda s: s in INTS + ["string", "bool", "date", "datetime"])
+            if not cs:
+                return None
+            keep = r.sample(cs, k=r.randint(1, min(3, len(cs))))
+            return ("hash_rows", plan, ("list",) + tuple(keep), r.choice([0, 1, 42])), True
+        if kind == "corr":
+            cs = g.cols(lambda s: s in INTS + FLOATS)
+            if not cs:
+                return None
+            keep = r.sample(cs, k=r.randint(1, min(4, len(cs))))
+            return ("corr", plan, ("list",) + tuple(keep), r.choice(["pearson", "spearman"])), True
         if kind == "update":
             return self.update_step(plan, schema, ordered, g)
         if kind == "drop_nulls":

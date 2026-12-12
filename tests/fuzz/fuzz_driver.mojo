@@ -26,6 +26,7 @@ from std.sys import argv
 from std.collections import Optional
 
 from dataframe import (
+    Column,
     CsvField,
     CsvSchema,
     DataFrame,
@@ -998,6 +999,14 @@ def series_route(t: Tree, alias: Int, df: DataFrame) raises -> Series:
     return out.rename(t.text(t.kid(alias, 2)))
 
 
+def distinct_row_hashes(df: DataFrame, seed: Int) raises -> DataFrame:
+    """One row, `n`: how many distinct values `hash_rows(seed)` gives. Hashes
+    differ from Polars' by design; equal rows must hash equal and distinct
+    ones apart."""
+    var n = df.hash_rows(seed).n_unique()
+    return DataFrame([Series("n", Column[Int64]([Int64(n)]))])
+
+
 def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
     var op = t.head(i)
     if op == "src":
@@ -1069,6 +1078,16 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
         var out = df.copy()
         out.extend(right)
         return out^
+    if op == "hash_rows":
+        # (hash_rows P (list COLUMNS) SEED): the number of distinct hashes.
+        return distinct_row_hashes(
+            df.select(t.strings(t.kid(i, 2))), t.int(t.kid(i, 3))
+        )
+    if op == "corr":
+        # (corr P (list COLUMNS) METHOD)
+        return df.select(t.strings(t.kid(i, 2))).corr(
+            method=t.text(t.kid(i, 3))
+        )
     if op == "join_where":
         # (join_where P Q (list PREDICATES))
         var right = run_eager(t, t.kid(i, 2), inputs)
@@ -1209,6 +1228,12 @@ def run_lazy(
             t.text(t.kid(i, 4)),
             include_nulls=t.flag(t.kid(i, 5)),
         )
+    if op == "hash_rows" or op == "corr":
+        # DataFrame-only: the collected input, as eager.
+        var df = lf.select(t.strings(t.kid(i, 2))).collect()
+        if op == "corr":
+            return df.corr(method=t.text(t.kid(i, 3))).lazy()
+        return distinct_row_hashes(df, t.int(t.kid(i, 3))).lazy()
     if op == "extend":
         # DataFrame-only: the collected inputs, extended.
         var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)

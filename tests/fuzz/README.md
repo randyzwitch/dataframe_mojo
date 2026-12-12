@@ -22,7 +22,7 @@ locally as described under Running. Run it by hand with
   group_by + agg, joins (inner, left, right, full, semi, anti, cross; one to
   three keys, including string and categorical keys), sort, unique,
   head/tail/slice, explode, unnest, concat, merge_sorted, update,
-  extend and a few others.
+  extend, hash_rows, corr and a few others.
 - `fuzz_driver.mojo` is one Mojo program that reads a case and runs the
   plan four ways: `eager` (DataFrame calls), `lazy` (scans + collect),
   `lazy_noopt` (collect with optimize=False) and `lazy_mem` (read eagerly,
@@ -112,6 +112,11 @@ the oracle is adjusted, or the error is allowed:
   Polars `maintain_order=True` and `maintain_order="left_right"`. The
   `update` step writes no list, array or struct column (#1780). `extend` is
   checked against a vertical concat.
+- `hash_rows(seed)` is checked like `hash`, through the number of distinct
+  row hashes, on integer, string, bool and temporal columns. `corr` is
+  checked against pandas, pair by pair over the rows where neither column is
+  null; a NaN among them gives NaN here (pandas drops it), so the oracle
+  gives NaN there too. Its output columns count as noisy floats.
 - Hashes differ from Polars' by design, so `hash(seed)` is checked through
   `hash(seed).n_unique()`: equal values must hash equal and distinct ones
   apart.
