@@ -50,6 +50,7 @@ from dataframe import (
     when,
     write_ipc,
     Series,
+    AnyValue,
 )
 
 # User functions the fuzzer calls through map_batches and map_elements
@@ -72,6 +73,11 @@ def _udf_cum_batch(values: Series) raises -> Series:
 
 def _udf_sum_batch(values: Series) raises -> Series:
     return values.apply(col(values.name()).cast(DataType.FLOAT64).sum())
+
+
+def _udf_window_max(window: Series) raises -> AnyValue:
+    """The rolling_map function: the window's largest value."""
+    return window.max()
 
 
 def _udf_frame(frame: DataFrame) raises -> DataFrame:
@@ -674,6 +680,24 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
             window_size=w,
             min_samples=ms,
             ddof=t.int(t.kid(i, 6)),
+        )
+    if op == "rolling_map":
+        # (rolling_map EXPR WINDOW MIN_SAMPLES CENTER (list W))
+        return ea(t, i, 1).rolling_map(
+            _udf_window_max,
+            t.int(t.kid(i, 2)),
+            t.floats(t.kid(i, 5)),
+            min_samples=t.int(t.kid(i, 3)),
+            center=t.flag(t.kid(i, 4)),
+        )
+    if op == "hist":
+        # (hist EXPR (list EDGES) BIN_COUNT BREAKPOINT)
+        var edges = t.floats(t.kid(i, 2))
+        var breakpoint = t.flag(t.kid(i, 4))
+        if len(edges) > 0:
+            return ea(t, i, 1).hist(edges, include_breakpoint=breakpoint)
+        return ea(t, i, 1).hist(
+            bin_count=t.int(t.kid(i, 3)), include_breakpoint=breakpoint
         )
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)

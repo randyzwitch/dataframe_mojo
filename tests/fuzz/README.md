@@ -135,6 +135,17 @@ the oracle is adjusted, or the error is allowed:
 - Polars types a `map_batches` result over zero rows as Null whatever its
   `return_dtype`; the declared type is kept here. An expected Null dtype is
   allowed when the result has no rows.
+- Over zero rows, Polars' `rolling_rank` and `rolling_rank_by` return the
+  values' type rather than the UInt32 (Float64 for `average`) its schema
+  declares; with rows they follow the schema. For a result with no rows,
+  a type matching Polars' declared schema (`collect_schema()`) is
+  accepted (#1701).
+- `hist(bin_count=...)` over an infinite value differs from Polars (#1791),
+  so float inputs to it are clipped to finite values. NaN is skipped when
+  finding the range, so all-NaN input gives the bins of no values ([0, 1])
+  where Polars gives NaN edges; NaN is filled with 0 first.
+- `rolling_map` is fuzzed with one function, the window's largest value,
+  which both engines compute exactly.
 - Float columns made by a reduction, window or interpolation (`sum`,
   `mean`, `median`, `std`, `var`, `quantile`, `cum_sum`, `rolling_*`,
   `ewm*`, `interpolate*`, list sums and the like; `noisy_floats`) are not

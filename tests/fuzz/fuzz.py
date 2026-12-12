@@ -812,6 +812,22 @@ def to_pl_expr(e, types):
                                    min_samples=ms)
         return pl.rolling_cov(E(2), E(3), window_size=e[4], min_samples=ms,
                               ddof=e[6])
+    if op == "rolling_map":
+        # (rolling_map EXPR WINDOW MIN_SAMPLES CENTER (list W)): the
+        # function is each window's largest value, which both engines
+        # compute exactly.
+        ms = None if e[3] < 0 else e[3]
+        ws = list(e[5][1:]) or None
+        return E(1).rolling_map(
+            lambda s: s.max(), e[2], ws, min_samples=ms, center=e[4]
+        )
+    if op == "hist":
+        # (hist EXPR (list EDGES) BIN_COUNT BREAKPOINT): edges when given,
+        # else bin_count equal-width bins.
+        edges = list(e[2][1:])
+        if edges:
+            return E(1).hist(edges, include_breakpoint=e[4])
+        return E(1).hist(bin_count=e[3], include_breakpoint=e[4])
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
         ms = None if e[4] < 0 else e[4]
@@ -934,6 +950,11 @@ def expr_type(e, types):
         return "string"
     if op == "rolling_pair":
         return "float64"
+    if op == "rolling_map":
+        # Weighted values are Float64; otherwise the input's type.
+        return "float64" if len(e[5]) > 1 else expr_type(e[1], types)
+    if op == "hist":
+        return "uint32"
     if op in ("rolling_rank", "rolling_rank_by"):
         method = e[3] if op == "rolling_rank" else e[4]
         return "float64" if method == "average" else "uint32"
@@ -1670,9 +1691,9 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample", "map_frame", "series_route"]
+                 "transpose", "upsample", "map_frame", "series_route", "hist"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3]
+                   2, 1, 2, 2, 3, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1735,6 +1756,36 @@ class PlanGen:
             if extra is not None and r.random() < 0.5:
                 es.append(extra)
             return ("select", plan, ("list",) + tuple(es)), ordered
+        if kind == "hist":
+            # Counts of one numeric column per bin, one row per bin in bin
+            # order: over given edges, or over equal-width bins.
+            # Not columns whose last bits depend on the order of operations
+            # (noisy_floats): a value near an edge would move between bins.
+            cs = [c for c in g.cols(lambda s: s in ("int32", "int64", "float32", "float64"))
+                  if c not in self.noisy]
+            if not cs:
+                return None
+            name = r.choice(cs)
+            c = ("col", name)
+            edges = sorted({
+                r.choice([-100.0, -10.0, -1.5, 0.0, 1.0, 2.5, 10.0, 50.0, 1e3])
+                for _ in range(r.randint(2, 6))
+            })
+            if r.random() < 0.5 and len(edges) >= 2:
+                e = ("hist", c, ("list",) + tuple(edges), 0)
+            else:
+                if is_float(schema[name]):
+                    # Equal-width bins over an infinite range are not
+                    # defined (#1791); keep the values finite. All-NaN
+                    # input has no range here (bins over [0, 1]) where
+                    # Polars gives NaN edges, so NaN becomes 0.
+                    c = ("clip", ("fill_nan", c, 0.0), -1e6, 1e6)
+                e = ("hist", c, ("list",), r.choice([1, 2, 3, 5, 10]))
+            if r.random() < 0.3:
+                e = ("field", e + (True,), "breakpoint")
+            else:
+                e = e + (False,)
+            return ("select", plan, ("list", ("alias", e, g.name("h")))), True
         if kind == "agg_select":
             es = [g.agg(allow_order=ordered) for _ in range(r.randint(1, 3))]
             es = [e for e in es if e is not None]
@@ -2068,6 +2119,8 @@ class PlanGen:
                         [n for n in nums if schema[n] in ("int64", "float64")]))
                     e = ("rolling_pair", r.choice(["corr", "cov"]), c, other,
                          w, ms, r.choice([0, 1, 2]))
+                elif plain and r.random() < 0.08:
+                    e = ("rolling_map", c, w, ms, center, weights)
                 elif r.random() < 0.1:
                     # Ties broken at random differ from Polars' generator.
                     e = ("rolling_rank", c, w, r.choice(
@@ -2563,10 +2616,12 @@ def values_equal(a, b, rtol=RTOL):
     return a == b
 
 
-def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
+def compare(expected, got, ordered, sort_keys=None, noisy_keys=False,
+            declared=None):
     """None when equal, else a short description of the first difference.
     `noisy_keys`: the final sort is on a column from noisy_floats, whose
-    last bits can reorder rows; compare as a multiset."""
+    last bits can reorder rows; compare as a multiset. `declared`: Polars'
+    schema for the plan, which decides the type of a result with no rows."""
     if expected.columns != got.columns:
         return f"columns differ: expected {expected.columns}, got {got.columns}"
     # Arrow has no 128-bit integer: our Int128 results arrive as
@@ -2584,6 +2639,17 @@ def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
         # Polars types a map_batches result over zero rows as Null whatever
         # its return_dtype; the declared type is kept here.
         if expected.schema[name] == pl.Null and expected.height == 0:
+            continue
+        # Over zero rows some Polars kernels return their input's type
+        # instead of the one its schema declares (rolling_rank and
+        # rolling_rank_by give the values' type, not UInt32 or Float64);
+        # the declared type is the rule.
+        if (
+            expected.height == 0
+            and declared is not None
+            and name in declared
+            and dtype_class(declared[name]) == cg
+        ):
             continue
         if ce != cg and {ce, cg} != {"float", "decimal"}:
             return f"dtype of {name!r}: expected {expected.schema[name]}, got {got.schema[name]}"
@@ -2622,6 +2688,16 @@ def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
                     f"expected {a!r}, got {b!r}\n  expected row {er!r}\n  got row      {gr!r}"
                 )
     return None
+
+
+def declared_schema(case, srcs, expected):
+    """Polars' schema for an empty result's plan, or None."""
+    if expected.height != 0:
+        return None
+    try:
+        return to_pl_plan(case["plan"], srcs).collect_schema()
+    except Exception:
+        return None
 
 
 def noisy_sort(plan, expected):
@@ -2680,6 +2756,7 @@ def evaluate(case, work, threads_list=(1, 8)):
                     case["ordered"],
                     final_sort_keys(case["plan"]),
                     noisy_sort(case["plan"], expected),
+                    declared_schema(case, srcs, expected),
                 )
                 if diff:
                     failures.append(("mismatch", mode, threads, diff))
@@ -2964,6 +3041,7 @@ def uses_order(node):
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
                        "rolling_agg", "rolling_quantile", "rolling_median",
                        "rolling_moment", "rolling_rank", "rolling_pair",
+                       "rolling_map",
                        "rolling_window", "ewm"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))
