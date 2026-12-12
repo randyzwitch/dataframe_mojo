@@ -431,7 +431,9 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
         var left = DataFrame(
             [
                 Series("k", Column[Int32](key.copy(), valid)),
-                Series("l", Column[Int32](tickets^)),
+                _cut[DType.int32](
+                    "l", tickets, List[Bool](length=rows, fill=True), rows // 2
+                ),
             ]
         )
         for how in ["inner", "left"]:
