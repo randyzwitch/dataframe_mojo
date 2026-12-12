@@ -190,3 +190,101 @@ def test_sequence_validation_rejects_bad_predicates_indices_and_mixed_heights() 
         _ = source.select(col("x").head(-1))
     with assert_raises(contains="nonnegative"):
         _ = source.select(col("x").slice(0, -2))
+
+
+def _pairs(values: List[Int64], valid: List[Bool]) raises -> ListColumn:
+    """Three lists of two values each."""
+    return ListColumn(
+        [Int64(0), 2, 4, 6],
+        Series("item", Column[Int64](values.copy(), valid.copy())),
+    )
+
+
+def test_unreduced_expressions_collect_a_list_per_group() raises:
+    # A bare column, a window (cum_sum, shift) and row-wise arithmetic still
+    # have a value per row, so each group's row holds their list; beside
+    # them, reductions stay one value per group.
+    var frame = sequence_frame().select(col("g"), col("x"))
+    var expressions: List[Expr] = [
+        col("x"),
+        col("x").cum_sum().alias("cum"),
+        col("x").shift(1).alias("shifted"),
+        (col("x") * 2).alias("doubled"),
+        col("x").sum().alias("sum"),
+        col("x").cum_sum().last().alias("last_cum"),
+    ]
+    var halves: List[Bool] = [True, True, False, True, False, True]
+    var expected = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 2])),
+            Series("x", _pairs([Int64(1), 3, 0, 4, 0, 6], halves)),
+            Series("cum", _pairs([Int64(1), 4, 0, 4, 0, 6], halves)),
+            Series(
+                "shifted",
+                _pairs(
+                    [Int64(0), 1, 0, 0, 0, 0],
+                    [False, True, False, False, False, False],
+                ),
+            ),
+            Series("doubled", _pairs([Int64(2), 6, 0, 8, 0, 12], halves)),
+            Series("sum", Column[Int64]([4, 4, 6])),
+            Series("last_cum", Column[Int64]([4, 4, 6])),
+        ]
+    )
+    for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(expressions), expected
+        )
+        assert_frame(source.group_by("g").agg(expressions).sort("g"), expected)
+        for optimize in [False, True]:
+            assert_frame(
+                source.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(expressions)
+                .collect(engine="cpu", optimize=optimize, batch_size=1),
+                expected,
+            )
+            assert_frame(
+                source.lazy()
+                .group_by("g")
+                .agg(expressions)
+                .sort("g")
+                .collect(engine="cpu", optimize=optimize),
+                expected,
+            )
+        # No rows: no groups, the same list and value types.
+        var none = source.filter(col("g") > 9)
+        assert_frame(none.group_by("g").agg(expressions), expected.head(0))
+        assert_frame(
+            none.lazy().group_by("g").agg(expressions).collect(),
+            expected.head(0),
+        )
+    # String keys, the bare column's values in row order (#1745).
+    var lettered = DataFrame(
+        [
+            Series("a", Column[Int64]([3, 1, 2, 1])),
+            Series("k", Column[String](["x", "y", "x", "y"])),
+        ]
+    )
+    var listed = DataFrame(
+        [
+            Series("k", Column[String](["x", "y"])),
+            Series(
+                "a",
+                ListColumn(
+                    [Int64(0), 2, 4],
+                    Series("item", Column[Int64]([3, 2, 1, 1])),
+                ),
+            ),
+        ]
+    )
+    assert_frame(
+        lettered.group_by("k", maintain_order=True).agg(col("a")), listed
+    )
+    assert_frame(
+        lettered.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(col("a"))
+        .collect(),
+        listed,
+    )

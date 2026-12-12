@@ -19,9 +19,11 @@ locally as described under Running. Run it by hand with
   the file scans run too.
 - A plan is a random chain of filter, select, with_columns (arithmetic,
   string, temporal, list and struct expressions, `when`, `over` windows),
-  group_by + agg, joins (inner, left, right, full, semi, anti, cross; one to
-  three keys, including string and categorical keys), sort, unique,
-  head/tail/slice, explode, unnest, concat and a few others.
+  group_by + agg (reductions, and on ordered input a bare column or a
+  window such as `cum_sum` or `shift`, which collect a list per group),
+  joins (inner, left, right, full, semi, anti, cross; one to three keys,
+  including string and categorical keys), sort, unique, head/tail/slice,
+  explode, unnest, concat and a few others.
 - `fuzz_driver.mojo` is one Mojo program that reads a case and runs the
   plan four ways: `eager` (DataFrame calls), `lazy` (scans + collect),
   `lazy_noopt` (collect with optimize=False) and `lazy_mem` (read eagerly,
@@ -121,6 +123,11 @@ the oracle is adjusted, or the error is allowed:
   input (a lone NaN included). Polars' normalized entropy of all-negative
   values is also finite where a negative value gives NaN here, hence the
   absolute values.
+- Seeded `shuffle` and `sample` draw from another generator than Polars',
+  so the `runs` step checks properties: `shuffle(seed).sort()` against the
+  column sorted, and a sample's row count. `search_sorted` runs on a column
+  sorted in the plan (`sort().search_sorted(...)`), with an element column
+  of the same type, as Polars requires.
 - `list().sample` draws differ from Polars' for the same seed, so it is
   checked through what does not depend on the draw: a full sample
   (`fraction=1.0`, shuffled or not) sorted, and the lengths of a
@@ -185,7 +192,8 @@ pixi run -e oracle python3 tests/fuzz/fuzz.py replay build/fuzz/failures/seed123
 
 Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
-`interpolate,time_window`) to make those steps 20 times as likely. The expression family
+`interpolate,time_window`; `runs` for rle_id, peaks, repeat_by,
+search_sorted, shuffle and sample) to make those steps 20 times as likely. The expression family
 `bits` (integer bit operations and reductions) and `values` (`nan_max`,
 `nan_min`, `entropy`, `hash`, `is_close`) and `struct` (struct columns and
 the struct namespace) can be named the same way.
