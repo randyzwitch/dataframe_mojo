@@ -1551,7 +1551,18 @@ class Gen:
             e = ("len",)
         else:
             e = (f, base)
-        if r.random() < 0.08:
+        if allow_order and r.random() < 0.08:
+            # An unreduced expression: a list of each group's values, in
+            # row order, so only on ordered input.
+            if t in ("int32", "int64", "float64") and r.random() < 0.6:
+                fn = r.choice(["cum_sum", "cum_max", "shift", "diff"])
+                if fn in ("shift", "diff"):
+                    e = (fn, base, r.choice([1, -1, 2]))
+                else:
+                    e = (fn, base, r.random() < 0.3)
+            else:
+                e = ("col", c)
+        elif r.random() < 0.08:
             e = ("len",)
         elif r.random() < UDF_RATE and is_numeric(t) and t != "decimal[10,2]":
             # A user function returning one value per group.
@@ -2930,6 +2941,15 @@ def is_scalar_agg(e):
                     "approx_quantile_within")
 
 
+def is_list_agg(e):
+    """Whether a group_by aggregation is unreduced, giving a list per group."""
+    if isinstance(e, tuple) and e and e[0] == "alias":
+        e = e[1]
+    return isinstance(e, tuple) and bool(e) and e[0] in (
+        "col", "cum_sum", "cum_max", "shift", "diff"
+    )
+
+
 def order_safe(case):
     """A shrunk plan must not use order-dependent steps on unordered input."""
     return check_order(case["plan"], case)
@@ -2954,6 +2974,10 @@ def check_order(p, case):
         return plan_ordered(p[1], case)
     if op in ("group_by", "with_columns", "select", "filter", "rolling", "dynamic"):
         if uses_order(p) and not plan_ordered(p[1], case):
+            return False
+    if op == "group_by" and not plan_ordered(p[1], case):
+        # An unreduced aggregation lists each group's values in row order.
+        if any(is_list_agg(e) for e in p[4][1:]):
             return False
     return True
 

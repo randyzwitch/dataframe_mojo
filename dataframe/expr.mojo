@@ -948,14 +948,34 @@ def changes_length(expr: Expr) -> Bool:
 
 
 def group_sequence_rows(expr: Expr) -> Bool:
-    """Whether an unreduced sequence should collect into a list per group."""
+    """Whether `expr` gives rows rather than one value per group, so that a
+    grouped aggregation collects it into a list per group.
+
+    A group's output row holds one value per expression. A reduction turns
+    the group's rows into one value, and a literal has no rows to begin
+    with; anything else still has a value per row (a bare column, a
+    running sum, a shift, a mapped column, rows minus their mean), and the
+    only one value it can give is the list of them. So, from the leaves up:
+    a column read has rows; a sequence step (filter, slice, int_range, ...)
+    and a window (`over`) make rows of their own whatever their inputs are;
+    a reduction has none; every other node has rows when any input does."""
     var rows = List[Bool]()
     for node in expr._nodes:
-        var sequence = is_sequence(node.op) and not is_reduction(node.op)
-        if not is_reduction(node.op) and node.op != OVER:
+        var has_rows: Bool
+        if is_reduction(node.op):
+            has_rows = False
+        elif (
+            node.op == COL
+            or node.op == SELECTOR
+            or node.op == OVER
+            or is_sequence(node.op)
+        ):
+            has_rows = True
+        else:
+            has_rows = False
             for child in node_children(node):
-                sequence = sequence or rows[child]
-        rows.append(sequence)
+                has_rows = has_rows or rows[child]
+        rows.append(has_rows)
     return len(rows) > 0 and rows[len(rows) - 1]
 
 
