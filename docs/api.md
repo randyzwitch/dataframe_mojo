@@ -739,17 +739,23 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Unpivot the columns a selector (or `col`) names; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column).
-- `def pivot(self, on: List[String], *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
   Long to wide: one row per distinct index key (first-appearance order), one column per distinct `on` value (first-appearance order unless sort_columns) and `values` column.
-- `def pivot(self, on: List[String], *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: List[String], *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: List[String], *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: String, *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: String, *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: String, *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
-- `def pivot(self, on: String, *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def crosstab(self, index: String, columns: String, *, values: String = "", aggfunc: String = "", margins: Bool = False, margins_name: String = "All", dropna: Bool = True, normalize: String = "") -> Self`
+  A table of how often each pair of `index` and `columns` values occurs, as pandas `crosstab`: one row per `index` value and one column per `columns` value (named by its text), both sorted, nulls last. The first column is `index`; a pair no row has counts 0.
+- `def unstack(self, *, step: Int, how: String = "vertical", columns: List[String] = List(), fill_values: Expr) -> Self`
+  `unstack` filling every column with one value.
+- `def unstack(self, *, step: Int, how: String = "vertical", columns: List[String] = List(), fill_values: List[Expr] = List()) -> Self`
+  Long to wide by position, with no key lookup: each column is cut into pieces of `step` rows (`how="vertical"`: piece `k` is rows `k*step` on) or dealt into `step` columns (`"horizontal"`: column `k` is rows `k`, `k+step`, ...), named `{name}_{k}` with `k` zero-padded to the digits of the column count. `columns` limits it to those columns (all when empty). The last piece is filled to full length with nulls, or with `fill_values`, one per column, cast to the column's type. A frame with no rows gives no columns.
 - `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`
   `to_dummies` of every column.
 - `def to_dummies(self, column: String, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> Self`

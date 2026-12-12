@@ -184,6 +184,32 @@ columns' names up front (`on_columns`) and gives the same cells. A missing
 cell is null for every aggregation function; within existing cells, `count`
 skips null values and `len` counts rows.
 
+`pivot(..., margins=True, margins_name="All")` (pandas `pivot_table` names)
+adds a total column after each values column's block (`All`, or
+`{value}{separator}All` with several values) and a last total row. Totals
+reduce the source rows with the same aggregate, so they need an
+`aggregate_function` and an index. pandas makes the index an object index to
+hold the total row's name; here the first index column is cast to String
+for it and the other index columns are null in that row. Rows and columns keep
+first-appearance order (pandas sorts them).
+
+`crosstab(index, columns, values="", aggfunc="", margins=False,
+margins_name="All", dropna=True, normalize="")` follows pandas: rows and
+columns sorted by value with nulls last, counts fill missing pairs with 0
+(Int64), `values` with `aggfunc` leave them null, `dropna` drops rows with a
+null key (and, with `values`, rows and columns whose cells are all null), and
+`normalize` divides as pandas does, including its totals. NaN in `values` is a
+value here, as everywhere in this library; pandas treats it as missing. It is
+a DataFrame method taking column names, the first output column is `index`,
+new columns are named by the values' text as in `pivot`, and `normalize` is a
+String only ("", "all", "index", "columns"), not pandas' booleans or axis
+numbers. DataFrame only, as in pandas.
+
+`unstack(step=, how="vertical", columns=[], fill_values=)` follows Polars,
+DataFrame only as there: names are `{name}_{k}` with `k` zero-padded to the
+digits of the column count, and fill values are cast to each column's type.
+A frame with no rows gives a frame with no columns (Polars raises).
+
 ## Concatenation
 
 `concat(frames, how="vertical")` raises on an empty list because no schema is

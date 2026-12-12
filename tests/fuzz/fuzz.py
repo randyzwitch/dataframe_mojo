@@ -1009,6 +1009,77 @@ def pl_pivot(df, p):
     return wide
 
 
+def pd_crosstab(df, p):
+    """(crosstab P INDEX COLUMNS VALUES AGGFUNC MARGINS DROPNA NORMALIZE)
+    by pandas.crosstab. Each key goes to pandas as the rank of its value
+    (nulls last), so pandas sorts as we do whatever the type, and comes
+    back as the value (the index) or its text (the new column names)."""
+    import pandas as pd
+    index, columns, values, aggfunc, margins, dropna, normalize = p[2:9]
+    codes = {}
+    for k in (index, columns):
+        u = df.select(pl.col(k).unique().sort(nulls_last=True))[k]
+        codes[k] = u
+    def coded(k):
+        u = codes[k]
+        m = {v: i for i, v in enumerate(u.to_list()) if v is not None}
+        return pd.array([m.get(v) if v is not None else None for v in df[k].to_list()],
+                        dtype="Int64")
+    kept = df.drop_nulls([index, columns]) if dropna else df
+    if margins and kept.height == 0:
+        # pandas leaves out the totals of nothing; not compared.
+        raise ValueError("crosstab margins of no rows")
+    kw = dict(margins=margins, margins_name="All", dropna=dropna,
+              normalize=normalize or False)
+    whole = False
+    if values:
+        v = df[values]
+        whole = v.dtype.is_integer() and aggfunc in ("sum", "min", "max")
+        if v.dtype.is_integer() and (
+                v.drop_nulls().cast(pl.Float64).abs() > 2.0**53).any():
+            # pandas reduces them as floats; not compared.
+            raise ValueError("crosstab values beyond Float64 precision")
+        if v.dtype.is_float() and v.is_nan().any():
+            # NaN is a value here and missing in pandas; not compared.
+            raise ValueError("crosstab values hold NaN")
+        kw["values"] = pd.Series(v.cast(pl.Float64).to_list(), dtype="float64")
+        kw["aggfunc"] = "size" if aggfunc == "len" else aggfunc
+    t = pd.crosstab(pd.Series(coded(index)), pd.Series(coded(columns)), **kw)
+    def missing(x):
+        return x is None or x is pd.NA or (isinstance(x, float) and x != x)
+
+    def name(c):
+        if missing(c):
+            return "null"
+        if c == "All":
+            return "All"
+        v = codes[columns][int(c)]
+        return "null" if v is None else str(pl.Series([v]).cast(pl.String)[0])
+    out = {}
+    keys = []
+    for r in t.index:
+        if missing(r):
+            keys.append(None)
+        elif r == "All":
+            keys.append("All")
+        else:
+            keys.append(codes[index][int(r)])
+    if margins:
+        keys = [k if k == "All" or k is None
+                else str(pl.Series([k]).cast(pl.String)[0]) for k in keys]
+        out[index] = pl.Series(index, keys, dtype=pl.String)
+    else:
+        out[index] = pl.Series(index, keys, dtype=df.schema[index])
+    for c in t.columns:
+        cells = [None if x != x else x for x in t[c].astype("float64").to_list()]
+        out[name(c)] = pl.Series(name(c), cells, dtype=pl.Float64)
+        if not normalize and (not values or whole or aggfunc in ("count", "len")):
+            # Counts are Int64 here, and a sum, min or max of integers
+            # stays an integer (pandas makes it float to hold NaN).
+            out[name(c)] = out[name(c)].cast(pl.Int64)
+    return pl.DataFrame(out)
+
+
 def to_pl_plan(p, srcs):
     """Translate a plan tree into a Polars LazyFrame. srcs are the input
     frames as Polars read them."""
@@ -1103,6 +1174,17 @@ def to_pl_plan(p, srcs):
         return lf.collect().transpose(include_header=p[2]).lazy()
     if op == "pivot":
         return pl_pivot(lf.collect(), p).lazy()
+    if op == "unstack":
+        # (unstack P STEP HOW (list COLUMNS) FILL); FILL "none" or an int.
+        df = lf.collect()
+        if df.height == 0:
+            # Polars fails on no rows; no columns here.
+            return pl.DataFrame().lazy()
+        fill = None if p[5] == "none" else p[5]
+        return df.unstack(step=p[2], how=p[3], columns=list(p[4][1:]) or None,
+                          fill_values=fill).lazy()
+    if op == "crosstab":
+        return pd_crosstab(lf.collect(), p).lazy()
     if op == "upsample":
         return lf.collect().upsample(
             p[2], every=p[3], group_by=list(p[4][1:]) or None,
@@ -1699,9 +1781,10 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample", "map_frame", "series_route", "pivot"]
+                 "transpose", "upsample", "map_frame", "series_route", "pivot",
+                 "unstack", "crosstab"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3, 2]
+                   2, 1, 2, 2, 3, 2, 1, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1927,7 +2010,62 @@ class PlanGen:
             return self.upsample_step(plan, schema, ordered)
         if kind == "pivot":
             return self.pivot_step(plan, schema, ordered)
+        if kind == "unstack":
+            return self.unstack_step(plan, schema, ordered)
+        if kind == "crosstab":
+            return self.crosstab_step(plan, schema, ordered)
         return None
+
+    def unstack_step(self, plan, schema, ordered):
+        """unstack of the first rows of one to three columns: rows become
+        columns by position, so the row order must be defined, and the
+        head keeps the column count small."""
+        r = self.rng
+        if not ordered:
+            return None
+        g = Gen(r, schema, ordered, self.noisy)
+        cols = g.cols(lambda s: is_int(s) or s in ("float64", "string", "bool", "date"))
+        if not cols:
+            return None
+        cols = r.sample(cols, k=min(len(cols), r.choice([1, 2, 3])))
+        fill = "none"
+        if all(is_int(schema[c]) for c in cols) and r.random() < 0.5:
+            fill = r.choice([0, 1, 7])
+        plan = ("head", plan, r.choice([1, 5, 12, 30]))
+        return ("unstack", plan, r.choice([1, 2, 3, 4, 7]),
+                r.choice(["vertical", "horizontal"]),
+                ("list",) + tuple(cols), fill), True
+
+    def crosstab_step(self, plan, schema, ordered):
+        """crosstab of two key columns with few values (booleans, strings,
+        or integers reduced modulo 3), counting rows or reducing a number
+        column, with or without totals and normalized shares."""
+        r = self.rng
+        g = Gen(r, schema, ordered, self.noisy)
+        keys = g.cols(lambda s: s in ("bool", "string") or is_int(s))
+        if len(keys) < 2:
+            return None
+        a, b = r.sample(keys, k=2)
+        reduced = []
+        names = []
+        for c in (a, b):
+            if is_int(schema[c]):
+                name = g.name("x")
+                reduced.append(("alias", ("mod", ("col", c), 3), name))
+                names.append(name)
+            else:
+                names.append(c)
+        if reduced:
+            plan = ("with_columns", plan, ("list",) + tuple(reduced))
+        values, aggfunc = "", ""
+        nums = [k for k in g.cols(lambda s: is_int(s) or s == "float64")
+                if k not in (a, b) and k not in self.noisy]
+        if nums and r.random() < 0.4:
+            values = r.choice(nums)
+            aggfunc = r.choice(["sum", "mean", "min", "max", "count", "len", "median"])
+        normalize = r.choice(["", "", "all", "index", "columns"])
+        return ("crosstab", plan, names[0], names[1], values, aggfunc,
+                r.random() < 0.4, r.random() < 0.7, normalize), True
 
     def pivot_step(self, plan, schema, ordered):
         """pivot of an `on` column with few values (booleans, or integers
@@ -2506,7 +2644,10 @@ def run_driver(case_file, out_dir, threads, timeout=120):
                 try:
                     with pa.memory_map(str(arrow)) as src:
                         table = ipc.open_file(src).read_all()
-                    results[m] = ("ok", pl.from_arrow(table, rechunk=True))
+                    got = pl.from_arrow(table, rechunk=True)
+                    # from_arrow renames an empty column name.
+                    got.columns = table.column_names
+                    results[m] = ("ok", got)
                 except Exception as exc:
                     results[m] = ("error", f"unreadable output: {exc}")
                 done.append(m)

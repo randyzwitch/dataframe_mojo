@@ -33,6 +33,8 @@ from .expr import (
     col,
     lit,
     null,
+    any_horizontal,
+    sum_horizontal,
     when,
     COL,
     SELECTOR,
@@ -3219,6 +3221,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         """Long to wide: one row per distinct index key (first-appearance
         order), one column per distinct `on` value (first-appearance order
@@ -3234,6 +3238,15 @@ struct DataFrame(Copyable, Sized, Writable):
         or `values`, and `values` to every column not in `on` or `index`;
         at least one must be given.
 
+        `margins=True` adds totals, as pandas `pivot_table` does: a column
+        named `margins_name` after each values column's block, reducing
+        every row of an index key, and a last row whose first index column
+        reads `margins_name` (cast to String) and whose other index columns
+        are null, reducing every row of an `on` value, and in the total
+        column every row. Totals reduce the source rows with the same
+        aggregate function (a mean of means would be wrong), so they need
+        one, and an index.
+
         Runs as the lazy plan's pivot does: a plan over the columns it
         reads whose cells (index key and `on` value) are groups of the
         parallel aggregate table, in order of first appearance, every
@@ -3247,6 +3260,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3258,6 +3273,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             on,
@@ -3266,6 +3283,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3276,6 +3295,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             on,
@@ -3284,6 +3305,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3294,6 +3317,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             on,
@@ -3302,6 +3327,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3312,6 +3339,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             on,
@@ -3320,6 +3349,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3331,6 +3362,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             [on],
@@ -3339,6 +3372,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3350,6 +3385,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             [on],
@@ -3358,6 +3395,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3368,6 +3407,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             [on],
@@ -3376,6 +3417,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3386,6 +3429,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             [on],
@@ -3394,6 +3439,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def pivot(
@@ -3404,6 +3451,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         return self._pivot_resolved(
             [on],
@@ -3412,6 +3461,8 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             sort_columns=sort_columns,
             separator=separator,
+            margins=margins,
+            margins_name=margins_name,
         )
 
     def _pivot_resolved(
@@ -3422,6 +3473,8 @@ struct DataFrame(Copyable, Sized, Writable):
         aggregate_function: String = "",
         sort_columns: Bool = False,
         separator: String = "_",
+        margins: Bool = False,
+        margins_name: String = "All",
     ) raises -> Self:
         """`pivot` with `index` or `values` None where the call left it
         out."""
@@ -3449,7 +3502,7 @@ struct DataFrame(Copyable, Sized, Writable):
             for row in range(found.height()):
                 listed.append(found.item(row, key).string())
             labels = listed^
-        return frame._pivot_one(
+        var wide = frame._pivot_one(
             key,
             keys,
             value_names,
@@ -3457,6 +3510,87 @@ struct DataFrame(Copyable, Sized, Writable):
             sort_columns,
             labels,
             separator,
+        )
+        if not margins:
+            return wide^
+        return frame._pivot_margins(
+            wide,
+            key,
+            keys,
+            value_names,
+            aggregate_function,
+            separator,
+            margins_name,
+        )
+
+    def _pivot_margins(
+        self,
+        wide: Self,
+        on: String,
+        index: List[String],
+        values: List[String],
+        aggregate_function: String,
+        separator: String,
+        margins_name: String,
+    ) raises -> Self:
+        """`wide`, this frame's pivot, with its totals (`pivot(margins=)`):
+        each values column's total column reduces every row of an index
+        key, and the total row every row of an `on` value, from this
+        frame's rows. Both groupings keep first appearance, the order of
+        `wide`'s rows and columns, so the parts line up by position."""
+        if aggregate_function.byte_length() == 0:
+            raise Error("pivot margins need an aggregate_function")
+        if len(index) == 0:
+            raise Error("pivot margins need at least one index column")
+        var per_block = (wide.width() - len(index)) // len(values)
+        var names = wide.columns()
+        # The total column of each values column, in `wide`'s row order.
+        var totals = List[Expr](capacity=len(values))
+        var total_names = List[String](capacity=len(values))
+        for value in values:
+            var name = margins_name
+            if len(values) > 1:
+                name = value + separator + margins_name
+            if name in names:
+                raise Error("pivot column name collides: " + name)
+            total_names.append(name)
+            totals.append(_pivot_aggregate(value, aggregate_function))
+        var by_key = self.group_by(index, maintain_order=True).agg(totals)
+        var grand = self.select_exprs(totals)
+        # The total row's cells: every row of each `on` value.
+        var by_on = self.pivot(
+            on,
+            index=List[String](),
+            values=values,
+            aggregate_function=aggregate_function,
+            separator=separator,
+        )
+        var body = List[Series]()
+        var last = List[Series]()
+        for k in range(len(index)):
+            var key = wide.column(index[k])
+            if k == 0:
+                if key.dtype() != DataType.STRING:
+                    key = key.cast(DataType.STRING)
+                last.append(Series(key.name(), Column[String]([margins_name])))
+            else:
+                last.append(Series.full_null(key.name(), key.dtype(), 1))
+            body.append(key^)
+        for v in range(len(values)):
+            for c in range(per_block):
+                var name = names[len(index) + v * per_block + c]
+                body.append(wide.column(name))
+                if by_on.height() == 1 and name in by_on.columns():
+                    last.append(by_on.column(name))
+                else:
+                    last.append(
+                        Series.full_null(name, wide.column(name).dtype(), 1)
+                    )
+            var reduced = by_key.column(values[v]).rename(total_names[v])
+            body.append(reduced.head(wide.height()))
+            last.append(grand.column(values[v]).rename(total_names[v]))
+        return concat(
+            [Self(body^, height=wide.height()), Self(last^, height=1)]
         )
 
     def _pivot_one(
@@ -3638,6 +3772,267 @@ struct DataFrame(Copyable, Sized, Writable):
                         raise Error("pivot column name collides: " + name)
                     names[name] = True
                 output.append(aggregated[v].take_or_null(picks[k]).rename(name))
+        return Self(output^, height=n_rows)
+
+    def crosstab(
+        self,
+        index: String,
+        columns: String,
+        *,
+        values: String = "",
+        aggfunc: String = "",
+        margins: Bool = False,
+        margins_name: String = "All",
+        dropna: Bool = True,
+        normalize: String = "",
+    ) raises -> Self:
+        """A table of how often each pair of `index` and `columns` values
+        occurs, as pandas `crosstab`: one row per `index` value and one
+        column per `columns` value (named by its text), both sorted,
+        nulls last. The first column is `index`; a pair no row has counts
+        0.
+
+        With `values` and `aggfunc` (both or neither: first, last, sum,
+        mean, min, max, count, len or median), each cell reduces the
+        pair's `values` instead, and a pair no row has is null.
+        `dropna=True` leaves out rows whose `index` or `columns` value is
+        null and, with `values`, rows and columns whose cells are all
+        null. `margins` adds totals as `pivot(margins=True)` does.
+        `normalize` divides the cells by their total: "all" by the sum of
+        every cell, "index" by their row's sum, "columns" by their
+        column's sum ("" leaves them). With margins it also divides the
+        total column by its sum ("all", "columns") and the total row by its
+        sum ("all", "index"), and drops the totals the division makes all
+        ones: the total column for "index", the total row for "columns".
+        Cells that divide 0 by 0 read 0.
+        """
+        if (values.byte_length() == 0) != (aggfunc.byte_length() == 0):
+            raise Error("crosstab needs values and aggfunc together")
+        if normalize not in ["", "all", "index", "columns"]:
+            raise Error(
+                'crosstab normalize must be "", "all", "index" or "columns"'
+            )
+        if index == columns:
+            raise Error("crosstab index and columns must be different columns")
+        var read: List[String] = [index, columns]
+        if values.byte_length() > 0 and values not in read:
+            read.append(values)
+        var frame = self.select(read)
+        if dropna:
+            frame = frame.drop_nulls([index, columns])
+        var value = values
+        var function = aggfunc
+        if values.byte_length() == 0:
+            # Counting rows: any column will do, as `len` counts nulls too.
+            value = _unused_name("__crosstab_rows", read)
+            frame = frame.with_columns(lit(0).alias(value))
+            function = "len"
+        # Sorted by `index`, the rows' first appearance is sorted order.
+        frame = frame.sort([index], nulls_last=True, maintain_order=True)
+        var wide = frame.pivot(
+            columns,
+            index=[index],
+            values=value,
+            aggregate_function=function,
+            sort_columns=True,
+        )
+        var labels = List[String](wide.columns()[1:])
+        if frame.column(columns).null_count() > 0:
+            # Sorted with nulls first; a crosstab puts them last.
+            var moved = List[String](labels[1:])
+            moved.append(labels[0])
+            labels = moved^
+            var order: List[String] = [index]
+            order.extend(labels.copy())
+            wide = wide.select(order)
+        if margins:
+            wide = frame._pivot_margins(
+                wide, columns, [index], [value], function, "_", margins_name
+            )
+        if values.byte_length() > 0 and dropna and len(labels) > 0:
+            # As pandas: a row or column whose cells are all missing (no
+            # pair, or a reduction that is null) is left out. Its rows
+            # add nothing to the totals of a reduction that skips nulls,
+            # the only kind that gives such a cell.
+            var core_rows = wide.height() - 1 if margins else wide.height()
+            var at = _unused_name("__crosstab_row", wide.columns())
+            var present = List[Expr](capacity=len(labels))
+            for name in labels:
+                present.append(col(name).is_not_null())
+            wide = (
+                wide.with_row_index(at)
+                .filter(any_horizontal(present) | (col(at) >= lit(core_rows)))
+                .drop([at])
+            )
+            core_rows = wide.height() - 1 if margins else wide.height()
+            var kept = List[String]()
+            var filled = List[String]()
+            for name in wide.columns():
+                if name in labels:
+                    var cells = wide.column(name).slice(0, core_rows)
+                    if cells.null_count() == core_rows:
+                        continue
+                    filled.append(name)
+                kept.append(name)
+            labels = filled^
+            wide = wide.select(kept)
+        if values.byte_length() == 0:
+            var counts = List[Expr]()
+            for name in List[String](wide.columns()[1:]):
+                counts.append(
+                    col(name).fill_null(lit(0)).cast(DataType.INT64).alias(name)
+                )
+            wide = wide.with_columns(counts)
+        if normalize.byte_length() == 0 or len(labels) == 0:
+            return wide^
+        return wide._crosstab_normalized(
+            labels, normalize, margins, margins_name
+        )
+
+    def _crosstab_normalized(
+        self,
+        labels: List[String],
+        normalize: String,
+        margins: Bool,
+        margins_name: String,
+    ) raises -> Self:
+        """`crosstab`'s cells (`labels`, and its totals with `margins`)
+        divided as its `normalize` says. The sums every cell divides by
+        are computed once, as a scalar or a column, rather than inside
+        each cell's expression."""
+        var core_rows = self._height - 1 if margins else self._height
+        var keep: List[String] = [self.columns()[0]]
+        keep.extend(labels.copy())
+        var cells = List[Expr](capacity=len(labels))
+        for name in labels:
+            cells.append(col(name).cast(DataType.FLOAT64))
+        # Each row's sum, as a column of its own.
+        var row_sum = _unused_name("__crosstab_row_sum", self.columns())
+        var core = self.slice(0, core_rows).with_columns(
+            [sum_horizontal(cells, ignore_nulls=True).alias(row_sum)]
+        )
+        var every = Float64(0)
+        if normalize == "all":
+            var sums = List[Expr](capacity=len(cells))
+            for cell in cells:
+                sums.append(cell.copy().sum())
+            var total = core.select_exprs(
+                [sum_horizontal(sums, ignore_nulls=True)]
+            ).item()
+            every = 0.0 if total.is_null() else total.float64()
+        var divided = List[Expr](capacity=len(labels) + 1)
+        for k in range(len(labels)):
+            var cell = cells[k].copy()
+            if normalize == "all":
+                cell = cell / lit(every)
+            elif normalize == "columns":
+                cell = cell / cell.copy().sum()
+            else:
+                cell = cell / col(row_sum)
+            divided.append(_zero_if_missing(cell).alias(labels[k]))
+        if margins and normalize != "index":
+            var total = col(margins_name).cast(DataType.FLOAT64)
+            divided.append(
+                _zero_if_missing(total / total.copy().sum()).alias(margins_name)
+            )
+            keep.append(margins_name)
+        core = core.with_columns(divided).select(keep)
+        if not margins or normalize == "columns":
+            return core^
+        # The total row: each column's total over the sum of them, and in
+        # the total column 1.
+        var last = self.slice(core_rows, 1).with_columns(
+            [sum_horizontal(cells, ignore_nulls=True).alias(row_sum)]
+        )
+        var shares = List[Expr](capacity=len(labels) + 1)
+        for k in range(len(labels)):
+            shares.append(
+                _zero_if_missing(cells[k].copy() / col(row_sum)).alias(
+                    labels[k]
+                )
+            )
+        if normalize == "all":
+            shares.append(lit(1.0).alias(margins_name))
+        last = last.with_columns(shares).select(keep)
+        return concat([core^, last^])
+
+    def unstack(
+        self,
+        *,
+        step: Int,
+        how: String = "vertical",
+        columns: List[String] = List[String](),
+        fill_values: List[Expr] = List[Expr](),
+    ) raises -> Self:
+        """Long to wide by position, with no key lookup: each column is cut
+        into pieces of `step` rows (`how="vertical"`: piece `k` is rows
+        `k*step` on) or dealt into `step` columns (`"horizontal"`: column
+        `k` is rows `k`, `k+step`, ...), named `{name}_{k}` with `k`
+        zero-padded to the digits of the column count. `columns` limits
+        it to those columns (all when empty). The last piece is filled to
+        full length with nulls, or with `fill_values`, one per column, cast
+        to the column's type. A frame with no rows gives no columns.
+        """
+        var frame = self.select(columns) if len(columns) > 0 else self.copy()
+        return frame._unstacked(step, how, fill_values)
+
+    def unstack(
+        self,
+        *,
+        step: Int,
+        how: String = "vertical",
+        columns: List[String] = List[String](),
+        fill_values: Expr,
+    ) raises -> Self:
+        """`unstack` filling every column with one value."""
+        var frame = self.select(columns) if len(columns) > 0 else self.copy()
+        return frame._unstacked(
+            step, how, List[Expr](length=frame.width(), fill=fill_values)
+        )
+
+    def _unstacked(
+        self, step: Int, how: String, fill_values: List[Expr]
+    ) raises -> Self:
+        """`unstack` of every column of this frame."""
+        if step <= 0:
+            raise Error("unstack step must be positive")
+        if how != "vertical" and how != "horizontal":
+            raise Error('unstack how must be "vertical" or "horizontal"')
+        var n_rows = step
+        var n_cols = (self._height + step - 1) // step
+        if how == "horizontal":
+            n_cols = step
+            n_rows = (self._height + step - 1) // step
+        if self._height == 0:
+            return Self(List[Series]())
+        var fill = n_rows * n_cols - self._height
+        if fill > 0 and len(fill_values) > 0:
+            if len(fill_values) != self.width():
+                raise Error("unstack needs one fill value per column")
+        var digits = String(n_cols).byte_length()
+        var output = List[Series](capacity=self.width() * n_cols)
+        for c in range(self.width()):
+            var column = self._columns[c].copy()
+            if fill > 0:
+                var tail = Series.full_null(column.name(), column.dtype(), fill)
+                if len(fill_values) > 0:
+                    tail = tail.fill_null(fill_values[c].copy()).cast(
+                        column.dtype()
+                    )
+                column = column.append(tail)
+            for k in range(n_cols):
+                var piece: Series
+                if how == "vertical":
+                    piece = column.slice(k * n_rows, n_rows)
+                else:
+                    var rows = List[Int](capacity=n_rows)
+                    for r in range(n_rows):
+                        rows.append(r * n_cols + k)
+                    piece = column.take(rows)
+                var number = String(k)
+                while number.byte_length() < digits:
+                    number = "0" + number
+                output.append(piece.rename(column.name() + "_" + number))
         return Self(output^, height=n_rows)
 
     def to_dummies(
@@ -4618,6 +5013,12 @@ def _pivot_names(
     if len(value_names) == 0:
         raise Error("pivot has no values column")
     return (keys^, value_names^)
+
+
+def _zero_if_missing(share: Expr) -> Expr:
+    """`share`, a quotient, with 0 where it is null or NaN (0 divided by
+    0), as `crosstab`'s normalized cells read."""
+    return share.fill_nan(lit(0.0)).fill_null(lit(0.0))
 
 
 def _pivot_on_label(on: List[String], dtypes: List[DataType]) raises -> Expr:

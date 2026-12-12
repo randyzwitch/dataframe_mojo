@@ -998,6 +998,34 @@ def series_route(t: Tree, alias: Int, df: DataFrame) raises -> Series:
     return out.rename(t.text(t.kid(alias, 2)))
 
 
+def unstack_or_crosstab(t: Tree, i: Int, df: DataFrame) raises -> DataFrame:
+    """(unstack P STEP HOW (list COLUMNS) FILL), FILL "none" or an int;
+    (crosstab P INDEX COLUMNS VALUES AGGFUNC MARGINS DROPNA NORMALIZE)."""
+    if t.head(i) == "unstack":
+        var fill = t.text(t.kid(i, 5))
+        if fill == "none":
+            return df.unstack(
+                step=t.int(t.kid(i, 2)),
+                how=t.text(t.kid(i, 3)),
+                columns=t.strings(t.kid(i, 4)),
+            )
+        return df.unstack(
+            step=t.int(t.kid(i, 2)),
+            how=t.text(t.kid(i, 3)),
+            columns=t.strings(t.kid(i, 4)),
+            fill_values=lit(t.int(t.kid(i, 5))),
+        )
+    return df.crosstab(
+        t.text(t.kid(i, 2)),
+        t.text(t.kid(i, 3)),
+        values=t.text(t.kid(i, 4)),
+        aggfunc=t.text(t.kid(i, 5)),
+        margins=t.flag(t.kid(i, 6)),
+        dropna=t.flag(t.kid(i, 7)),
+        normalize=t.text(t.kid(i, 8)),
+    )
+
+
 def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
     var op = t.head(i)
     if op == "src":
@@ -1108,6 +1136,8 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
             group_by=t.strings(t.kid(i, 4)),
             maintain_order=t.flag(t.kid(i, 5)),
         )
+    if op == "unstack" or op == "crosstab":
+        return unstack_or_crosstab(t, i, df)
     if op == "pivot":
         # (pivot P ON (list INDEX) (list VALUES) AGG SORT_COLUMNS)
         return df.pivot(
@@ -1198,6 +1228,9 @@ def run_lazy(
             nulls_last=t.flags(t.kid(i, 4)),
             maintain_order=t.flag(t.kid(i, 5)),
         )
+    if op == "unstack" or op == "crosstab":
+        # Eager only, as pandas and Polars have them.
+        return unstack_or_crosstab(t, i, lf.collect()).lazy()
     if op == "pivot":
         # The plan node needs its columns named up front: the `on` values
         # the input holds, found by a query of their own, in the order the
