@@ -273,14 +273,13 @@ def test_schema_round_trips_through_arrow() raises:
     assert_equal(Int(exported.n_children), len(schema))
     var back = Schema.from_arrow(exported)
     assert_equal(exported.release, 0)
-    # An enum crosses Arrow as a plain dictionary and reads back as a
-    # categorical with its labels (#1742); every other type round-trips.
-    assert_true(back["e"].is_categorical())
-    assert_false(back["e"].is_enum())
+    # An enum crosses Arrow as an ordered dictionary and a categorical as
+    # an unordered one, so every type round-trips (#1742).
+    assert_true(back["e"].is_enum())
+    assert_false(back["c"].is_enum())
     assert_equal(back.names(), schema.names())
     for name in schema:
-        if name != "e":
-            assert_equal(back[name], schema[name])
+        assert_equal(back[name], schema[name])
     var empty = Schema().to_arrow()
     assert_equal(len(Schema.from_arrow(empty)), 0)
     # A frame's exported schema reads back as the frame's schema.
