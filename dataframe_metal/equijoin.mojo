@@ -3,8 +3,8 @@
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
-from dataframe.kernels.gather import take_parallel
-from dataframe.parallel import worker_count
+from dataframe.kernels.gather import take_parallel, take_sorted_chunked
+from dataframe.parallel import configured_workers, worker_count
 from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.planning.model import AGG
 from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
@@ -546,11 +546,29 @@ def _pairs(
 
 
 def _gather(
-    source: DataFrame, names: List[String], rows: List[UInt32]
+    source: DataFrame,
+    names: List[String],
+    rows: List[UInt32],
+    *,
+    probe_order: Bool = False,
 ) raises -> List[Series]:
     if not names:
         return List[Series]()
     var frame = source.select(names)
+    if probe_order and rows:
+        for column in frame._columns:
+            if column.is_chunked():
+                # The pair emission validates probe order and bounds. Repeated
+                # probe rows are legal when several build rows match.
+                var indices = List[Int](capacity=len(rows))
+                for row in rows:
+                    indices.append(Int(row))
+                return take_sorted_chunked(
+                    frame._columns,
+                    indices^,
+                    configured_workers(),
+                    allow_repeats=True,
+                )
     if UInt32.max not in rows:
         return gather_row_tickets(frame, rows, ordered=False)._columns.copy()
     var workers = worker_count(len(rows))
@@ -691,10 +709,14 @@ def execute_equijoin(
         var t = Int(perf_counter_ns())
         var columns = left.select(plan.left_output)._columns.copy() if pairs[
             2
-        ] and plan.how == JOIN_LEFT else _gather(left, plan.left_output, a)
+        ] and plan.how == JOIN_LEFT else _gather(
+            left, plan.left_output, a, probe_order=plan.how != JOIN_RIGHT
+        )
         var extra = right.select(plan.right_output)._columns.copy() if pairs[
             2
-        ] and plan.how == JOIN_RIGHT else _gather(right, plan.right_output, b)
+        ] and plan.how == JOIN_RIGHT else _gather(
+            right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
+        )
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=max(len(a), len(b)))
