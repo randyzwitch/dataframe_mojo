@@ -106,7 +106,11 @@ def plan_handoff_region(
     var kind = self._nodes[index].kind
     if not _handoff_kind(kind):
         return None
-    if kind == AGG and not streaming and self._handoff == HANDOFF_FORCED:
+    if (
+        kind in [SELECT, AGG]
+        and not streaming
+        and self._handoff == HANDOFF_FORCED
+    ):
         var joined = _resident_join_aggregate(self, index)
         if joined:
             var region = joined.take()
@@ -116,7 +120,8 @@ def plan_handoff_region(
                 index,
                 region^,
                 rows,
-                "handoff join aggregation",
+                "handoff join aggregation" if kind
+                == AGG else "handoff join filter reduction",
                 streaming,
                 batch_size,
             )
@@ -272,6 +277,13 @@ def _resident_join_aggregate(
 ) raises -> Optional[QueryContext]:
     """Offer a resident join and its terminal aggregate without gathering rows."""
     var join = self._nodes[index].left
+    var filters = List[Int]()
+    if self._nodes[index].kind == SELECT:
+        var input = plan_handoff_input(self, index)
+        join = input[0]
+        filters = input[1].copy()
+        if not filters:
+            return None
     if join < 0 or self._nodes[join].kind != JOIN:
         return None
     ref node = self._nodes[join]
@@ -279,6 +291,9 @@ def _resident_join_aggregate(
         ref ready = self._prefetched.value()[]
         if join in ready or node.left in ready or node.right in ready:
             return None
+        for filter_node in filters:
+            if filter_node in ready:
+                return None
     var inputs = List[DataFrame](capacity=2)
     for at in [node.left, node.right]:
         if at < 0:
@@ -298,7 +313,10 @@ def _resident_join_aggregate(
         )
     var offered = plan_handoff_plan(
         self, join, List[Int](), inputs[0], Optional(inputs[1].copy())
-    ).push(self._nodes[index].copy())
+    )
+    for f in reversed(range(len(filters))):
+        offered = offered.push(self._nodes[filters[f]].copy())
+    offered = offered.push(self._nodes[index].copy())
     if not _context_supports(offered):
         return None
     # Read the original scan nodes once so their execution is reported.
