@@ -462,9 +462,7 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
                 ]
             )
             assert_true(actual.equals(expected))
-            assert_equal(
-                obs[].download_bytes.load(), Int64(16 + 8 * actual.height())
-            )
+            assert_equal(obs[].download_bytes.load(), Int64(16))
 
 
 # requires: metal
@@ -540,7 +538,7 @@ def test_metal_outer_join_reuses_preserved_rows_with_one_result_each() raises:
             )
             assert_equal(
                 obs[].download_bytes.load(),
-                Int64(0 if empty else 4 + 4 * preserved.height()),
+                Int64(0 if empty else 4),
             )
             if not empty:
                 assert_true(obs[].completed_launches.load() > 0)
@@ -585,5 +583,10 @@ def test_metal_unique_integer_join_compacts_sparse_probe_rows() raises:
     )
     var actual = execute_equijoin(query)[0].select(["l", "r"])
     assert_true(actual.equals(expected))
-    assert_equal(obs[].download_bytes.load(), Int64(16 + 8 * 3))
+    assert_equal(obs[].download_bytes.load(), Int64(16))
+    var copying = ArcPointer(DeviceObservation())
+    query._plan._device_observation = copying
+    var copied = execute_equijoin(query, False)[0].select(["l", "r"])
+    assert_true(copied.equals(expected))
+    assert_equal(copying[].download_bytes.load(), Int64(16 + 8 * 3))
     assert_true(obs[].completed_launches.load() > 0)
