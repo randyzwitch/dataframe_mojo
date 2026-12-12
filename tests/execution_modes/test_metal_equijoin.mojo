@@ -587,3 +587,102 @@ def test_metal_unique_integer_join_compacts_sparse_probe_rows() raises:
     assert_true(actual.equals(expected))
     assert_equal(obs[].download_bytes.load(), Int64(16 + 8 * 3))
     assert_true(obs[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [1, 99, 2, 2, 3, 1], [True, True, True, True, False, True]
+                ),
+            ),
+            Series(
+                "v",
+                Column[Int32](
+                    [8, 10, 14, 0, 30, -3],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1, 3])),
+            Series("rank", Column[Int32]([9, 6, 2], [True, True, False])),
+        ]
+    )
+    var cases = [
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter((col("rank") >= 6) & (col("rank") <= 10))
+        .select(col("v").sum(min_count=1).alias("total")),
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter((col("v") >= -3) & (col("v") < 10))
+        .select(col("rank").sum(min_count=1).alias("total")),
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter(col("rank") < 0)
+        .select(col("v").sum(min_count=1).alias("total")),
+    ]
+    for i in range(len(cases)):
+        var obs = ArcPointer(DeviceObservation())
+        cases[i]._plan._device_observation = obs
+        var expected = DataFrame(
+            [
+                Series(
+                    "total",
+                    Column[Int32](
+                        [19 if i == 0 else (12 if i == 1 else 0)], [i != 2]
+                    ),
+                )
+            ]
+        )
+        assert_true(execute_timed(cases[i])[0].equals(expected))
+        assert_equal(obs[].download_bytes.load(), Int64(24))
+        assert_true(obs[].completed_launches.load() > 0)
+        var profile = cases[i].profile(
+            accelerator=runtime, streaming=False, optimize=False
+        )
+        assert_true(profile[0].equals(expected))
+        var last = profile[1].height() - 1
+        assert_equal(
+            profile[1].item(last, "algorithm").string(),
+            "handoff join filter reduction",
+        )
+        assert_equal(profile[1].item(last, "download_bytes").int64(), Int64(24))
+    var dup = right.vstack(right).rechunk()
+    var fallback = (
+        left.lazy()
+        .join(dup.lazy(), on=["k"], how="inner")
+        .filter(col("rank") >= 6)
+        .select(col("v").sum().alias("total"))
+    )
+    assert_true(
+        execute_timed(fallback)[0].equals(fallback.collect(engine="cpu"))
+    )
+
+    # The two resident payloads can exceed a budget that still fits a
+    # materialized join with no matches and a reduction over its empty output.
+    var unmatched = DataFrame(
+        [
+            Series("k", Column[Int32](List[Int32](length=8192, fill=-1))),
+            Series("v", Column[Int32](List[Int32](length=8192, fill=3))),
+        ]
+    )
+    var bounded = (
+        unmatched.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter(col("rank") >= 6)
+        .select(col("v").sum(min_count=1).alias("total"))
+    )
+    var expected = bounded.collect(engine="cpu")
+    bounded._plan._device_memory_limit = 240 * 1024
+    assert_true(execute_timed(bounded, False)[0].equals(expected))

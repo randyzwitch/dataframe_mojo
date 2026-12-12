@@ -17,6 +17,7 @@ from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
 
 from dataframe.devices import CPUExecutorChoice
+from dataframe.execution_settings import is_device_memory_budget_error
 from std.memory import ArcPointer
 from dataframe.storage.column import Column
 from dataframe.dtype import DataType
@@ -47,6 +48,11 @@ from .equijoin import (
     execute_equijoin,
     plan_equijoin_group,
     execute_equijoin_group,
+)
+from .join_filter_sum import (
+    execute_join_filter_sum,
+    join_filter_tail,
+    plan_join_filter_sum,
 )
 from .semijoin import (
     plan_semijoin,
@@ -131,7 +137,12 @@ from .accelerator.gpu.typed_storage import (
 )
 
 
-def supports(region: LazyFrame, *, allow_join_group: Bool = True) -> Bool:
+def supports(
+    region: LazyFrame,
+    *,
+    allow_join_group: Bool = True,
+    allow_join_filter_sum: Bool = True,
+) -> Bool:
     """Whether Metal runs `region`; never raises."""
     comptime if not METAL_TARGET:
         return False
@@ -143,6 +154,7 @@ def supports(region: LazyFrame, *, allow_join_group: Bool = True) -> Bool:
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
+            or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -164,9 +176,15 @@ def supports(region: LazyFrame, *, allow_join_group: Bool = True) -> Bool:
                 residual._plan._nodes[
                     len(residual._plan._nodes) - 1
                 ].exprs = ballot.value().residual.copy()
-                return supports(residual, allow_join_group=allow_join_group)
+                return supports(
+                    residual,
+                    allow_join_group=allow_join_group,
+                    allow_join_filter_sum=allow_join_filter_sum,
+                )
             return supports(
-                logical.value().region, allow_join_group=allow_join_group
+                logical.value().region,
+                allow_join_group=allow_join_group,
+                allow_join_filter_sum=allow_join_filter_sum,
             )
         if plan_moments(region):
             return True
@@ -840,6 +858,28 @@ def _impl_execute_timed(
             return execute_semijoin(region, zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
+        var joined_sum = plan_join_filter_sum(region)
+        if joined_sum:
+            var plan = joined_sum.take()
+            var reduced: Optional[Tuple[DataFrame, HandoffTimings]]
+            try:
+                reduced = execute_join_filter_sum(region, plan, zero_copy)
+            except error:
+                if not is_device_memory_budget_error(error):
+                    raise error^
+                # A sparse join can materialize fewer rows than the extra
+                # native inputs the resident reduction needs to hold.
+                reduced = None
+            if reduced:
+                return reduced.take()
+            var joined = execute_equijoin(plan.join, zero_copy)
+            var tail = join_filter_tail(region, joined[0])
+            var result = _impl_execute_timed(tail, zero_copy)
+            result[1].context_ns += joined[1].context_ns
+            result[1].upload_ns += joined[1].upload_ns
+            result[1].kernel_ns += joined[1].kernel_ns
+            result[1].finish_ns += joined[1].finish_ns
+            return result^
         var joined_group = plan_equijoin_group(region)
         if joined_group:
             return execute_equijoin_group(
