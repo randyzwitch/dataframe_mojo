@@ -12,6 +12,7 @@ each code point past ASCII). `contains_any` and `replace_many` match every
 pattern in one pass with an Aho-Corasick automaton over byte classes.
 """
 from std.collections.string import atol
+from dataframe.decimal import parse_decimal
 from dataframe.storage.buffer import _Buffer
 from dataframe.text.byte_encoding import (
     encode_bytes,
@@ -37,6 +38,7 @@ from dataframe.expr import (
     STR_NORMALIZE,
     STR_JSON_DECODE,
     STR_JSON_PATH,
+    STR_TO_DECIMAL,
 )
 from dataframe.dtype import DataType
 from dataframe.storage.nested import StructColumn
@@ -127,6 +129,8 @@ def text_function(
         return _decode(column, node.text == "hex", node.integer == 1)
     if op == STR_TO_INTEGER:
         return _to_integer(column, node.min_count, node.integer == 1)
+    if op == STR_TO_DECIMAL:
+        return _to_decimal(column, node.min_count)
     if op == STR_TITLECASE:
         return _titlecase(column)
     raise Error("Unsupported string operation")
@@ -771,6 +775,82 @@ def _to_integer(column: StringColumn, base: Int, strict: Bool) raises -> Series:
             + "' (consider strict=False)"
         )
     return Series("", Column[Int64](values=values^, bits=bits^))
+
+
+def _is_decimal_text(row: _Row) -> Bool:
+    """Whether a row is an optional sign, digits with at most one point
+    (at least one digit in all), and an optional exponent of an optional
+    sign and digits."""
+    var size = len(row)
+    var data = row.unsafe_ptr()
+    var at = 0
+    if size > 0 and (data[] == 43 or data[] == 45):
+        at = 1
+    var digits = 0
+    var point = False
+    while at < size:
+        var byte = data[unsafe_offset=at]
+        if byte >= 48 and byte <= 57:
+            digits += 1
+        elif byte == 46 and not point:
+            point = True
+        else:
+            break
+        at += 1
+    if digits == 0:
+        return False
+    if at == size:
+        return True
+    if data[unsafe_offset=at] != 101 and data[unsafe_offset=at] != 69:
+        return False
+    at += 1
+    if at < size and (
+        data[unsafe_offset=at] == 43 or data[unsafe_offset=at] == 45
+    ):
+        at += 1
+    if at == size:
+        return False
+    while at < size:
+        var byte = data[unsafe_offset=at]
+        if byte < 48 or byte > 57:
+            return False
+        at += 1
+    return True
+
+
+def _to_decimal(column: StringColumn, scale: Int) raises -> Series:
+    """Parse each row as Decimal(38, scale). Text that is not a number is
+    null, since dirty text is the usual input; a number too large for 38
+    digits raises rather than becoming null, because a well-formed value
+    silently lost would look like missing data."""
+    var dtype = DataType.decimal(38, scale)
+    var n = len(column)
+    var rows = _Bytes(column)
+    var nulls = column.null_count() > 0
+    var values = List[Int128](length=n, fill=0)
+    var bits = _copy_validity(column._bits[], column._offset, n)
+    for i in range(n):
+        if nulls and not column._valid(i):
+            continue
+        var row = rows.get(i)
+        if not _is_decimal_text(row):
+            _clear_bit(bits, i, n)
+            continue
+        var text = StringSpan(unsafe_from_utf8=row)
+        try:
+            values[i] = parse_decimal(text, dtype)
+        except e:
+            raise Error(
+                "str.to_decimal: value '"
+                + String(text)
+                + "' does not fit "
+                + dtype.name()
+                + ": "
+                + String(e)
+            )
+    return Series("", Column[Int128](values=values^, bits=bits^)).with_dtype(
+        dtype
+    )
 
 
 # Case ---------------------------------------------------------------------

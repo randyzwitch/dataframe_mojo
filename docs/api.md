@@ -1640,6 +1640,14 @@ One schema entry: a column (or struct field) name and its dtype.
 - `def __eq__(self, other: Self) -> Bool`
 - `def write_to(self, mut writer: T)`
 
+## `field`
+
+Inside `struct().with_fields(...)`: the field `name` of the struct being changed. Anywhere else binding raises.
+
+```mojo
+def field(name: String) -> Expr
+```
+
 ## `first`
 
 The first column in the schema.
@@ -2314,6 +2322,10 @@ Expressions on list columns. A null list gives a null result.
   The elements at the given positions of each list (negative counts from the end). A position outside a list raises, or gives a null element with null_on_oob.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Expr`
   Every nth element of each list, starting at position offset.
+- `def item(self, *, allow_empty: Bool = False) -> Expr`
+  The one element of each list. A list with more elements raises, as does an empty one unless `allow_empty` (then null).
+- `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Expr`
+  A random sample of each list: `n` elements, or `fraction` of the list's length (rounded down), or one when neither is given. Elements keep their order unless `shuffle`. Without replacement a list shorter than the sample raises. With a seed the result repeats; each row draws from its own stream.
 - `def drop_nulls(self) -> Expr`
   Each list without its null elements.
 - `def shift(self, n: Int = Int(1)) -> Expr`
@@ -3640,6 +3652,10 @@ List operations: the `Expr.list()` methods over this series.
   See `Expr.list().len`.
 - `def get(self, index: Int) -> Series`
   See `Expr.list().get`.
+- `def item(self, *, allow_empty: Bool = False) -> Series`
+  See `Expr.list().item`.
+- `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Series`
+  See `Expr.list().sample`.
 - `def first(self) -> Series`
   See `Expr.list().first`.
 - `def last(self) -> Series`
@@ -3829,6 +3845,8 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().normalize`.
 - `def to_integer(self, base: Int = Int(10), strict: Bool = True) -> Series`
   See `Expr.str().to_integer`.
+- `def to_decimal(self, *, scale: Int) -> Series`
+  See `Expr.str().to_decimal`.
 - `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Series`
   See `Expr.str().join`.
 
@@ -3838,6 +3856,14 @@ Struct operations: the `Expr.struct()` methods over this series.
 
 - `def field(self, name: String) -> Series`
   See `Expr.struct().field`; the result is named after the field.
+- `def rename_fields(self, names: List[String]) -> Series`
+  See `Expr.struct().rename_fields`.
+- `def with_fields(self, fields: List[Expr]) -> Series`
+  See `Expr.struct().with_fields`; other expressions in `fields` can read only this series.
+- `def unnest(self) -> DataFrame`
+  Every field as a column of a frame, null where the struct is.
+- `def json_encode(self) -> Series`
+  See `Expr.struct().json_encode`.
 
 ## `set_memory_limit`
 
@@ -4012,6 +4038,8 @@ is searched as a substring.
   Unicode 17 NFC, NFD, NFKC or NFKD normalization. Nulls propagate; already-normalized chunks retain their existing storage.
 - `def to_integer(self, base: Int = Int(10), strict: Bool = True) -> Expr`
   Parse an optionally signed integer in base 2 to 36 as Int64. Unparseable or overflowing text raises when strict, or is null otherwise.
+- `def to_decimal(self, *, scale: Int) -> Expr`
+  Parse as Decimal(38, scale): an optional sign, digits with an optional point, and an optional exponent ("1.5e3"). Digits past `scale` round half to even. Text that is not such a number is null; a number that does not fit 38 digits raises, naming the value.
 - `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Expr`
   Aggregate: every value joined into one string (per group inside agg). Nulls are skipped, or with ignore_nulls=False make the result null; no values give "".
 
@@ -4043,6 +4071,16 @@ Struct expressions.
 
 - `def field(self, name: String) -> Expr`
   One field of a struct column, named after the field and null where the struct is null.
+- `def field(self, names: List[String]) -> Expr`
+  Several fields, one output each, named after the fields and in the struct's order whatever the order of `names` (as `unnest` for just these).
+- `def unnest(self) -> Expr`
+  Every field as its own output, named after the field; null where the struct is null. Like a selector, it expands when the input's schema is known, so it can be followed by more operations (`unnest() * 2`) and by `name()` operations.
+- `def rename_fields(self, names: List[String]) -> Expr`
+  The struct with its fields renamed in order; `names` must name every field.
+- `def with_fields(self, fields: List[Expr]) -> Expr`
+  The struct with fields added, or replaced where one of the same name exists. Inside `fields`, `field("a")` is this struct's field `a`; other expressions read the frame as usual. Each new field takes its expression's output name; two new fields may not share one. A null struct row stays null.
+- `def json_encode(self) -> Expr`
+  Each struct row as JSON text, in the NDJSON writer's forms: a null struct is the text `null`, nested lists and structs keep their nulls, non-finite floats are null, and temporal and decimal values are strings.
 
 ## `sum`
 

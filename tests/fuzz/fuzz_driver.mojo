@@ -36,6 +36,7 @@ from dataframe import (
     concat,
     concat_list,
     element,
+    field,
     len as row_len,
     lit,
     null,
@@ -884,6 +885,40 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return concat_list([ea(t, i, 1), ea(t, i, 2)])
     if op == "field":
         return ea(t, i, 1).struct().field(t.text(t.kid(i, 2)))
+    if op == "struct.fields":
+        return ea(t, i, 1).struct().field(t.strings(t.kid(i, 2)))
+    if op == "struct.unnest":
+        return ea(t, i, 1).struct().unnest()
+    if op == "struct.rename_fields":
+        return ea(t, i, 1).struct().rename_fields(t.strings(t.kid(i, 2)))
+    if op == "struct.with_fields":
+        return (
+            ea(t, i, 1)
+            .struct()
+            .with_fields([(field("x") * 2).alias("x"), field("y").alias("z")])
+        )
+    if op == "struct.json_encode":
+        return ea(t, i, 1).struct().json_encode()
+    if op == "str.to_decimal":
+        return ea(t, i, 1).str().to_decimal(scale=t.int(t.kid(i, 2)))
+    if op == "list.item1":
+        return ea(t, i, 1).list().head(1).list().item(allow_empty=True)
+    if op == "list.sample_all":
+        return (
+            ea(t, i, 1)
+            .list()
+            .sample(fraction=1.0, shuffle=t.flag(t.kid(i, 2)), seed=0)
+            .list()
+            .sort()
+        )
+    if op == "list.sample_len":
+        return (
+            ea(t, i, 1)
+            .list()
+            .sample(fraction=t.nodes[t.kid(i, 2)].fval, seed=3)
+            .list()
+            .len()
+        )
     raise Error("fuzz driver: unknown expression " + op)
 
 

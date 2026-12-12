@@ -121,6 +121,14 @@ the oracle is adjusted, or the error is allowed:
   input (a lone NaN included). Polars' normalized entropy of all-negative
   values is also finite where a negative value gives NaN here, hence the
   absolute values.
+- `list().sample` draws differ from Polars' for the same seed, so it is
+  checked through what does not depend on the draw: a full sample
+  (`fraction=1.0`, shuffled or not) sorted, and the lengths of a
+  `fraction` sample. `list().item` is checked on each list's `head(1)`
+  with `allow_empty=True`, since a longer list raises in both engines.
+- `str().to_decimal` raises here for a number past 38 digits, where Polars
+  gives null; the generator parses strings and integers cast to text,
+  which stay far below that.
 - A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
   in one pass as E[x²] − E[x]², which cancels when the values are large and
   close together (near 5e4 with a spread under 1 it is off in the 7th
@@ -179,7 +187,8 @@ Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
 `interpolate,time_window`) to make those steps 20 times as likely. The expression family
 `bits` (integer bit operations and reductions) and `values` (`nan_max`,
-`nan_min`, `entropy`, `hash`, `is_close`) can be named the same way.
+`nan_min`, `entropy`, `hash`, `is_close`) and `struct` (struct columns and
+the struct namespace) can be named the same way.
 Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most

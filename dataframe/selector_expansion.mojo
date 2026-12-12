@@ -23,11 +23,14 @@ from .expr import (
     SELECT_EXCLUDE,
     SELECT_SET,
     SELECTOR,
+    STRUCT_FIELD,
+    STRUCT_UNNEST,
     apply_name_ops,
     Expr,
     _node,
 )
 from .series import Series
+from .binding import bind
 from regex_mojo import Regex, Matcher
 
 
@@ -519,13 +522,61 @@ def expand(expression: Expr, columns: List[Series]) raises -> List[Expr]:
     var horizontal = False
     for node in expression._nodes:
         horizontal = horizontal or node.op == HORIZONTAL
-    var expanded = _expanded(
+    var selected = _expanded(
         _expand_inputs(expression, columns), columns
     ) if horizontal else _expanded(expression, columns)
+    var expanded = List[Expr]()
+    for e in selected:
+        expanded.extend(_unnested(e, columns))
     for k in range(len(expanded)):
         if orders_values(expanded[k]):
             expanded[k] = order_enums(expanded[k], columns)
     return expanded^
+
+
+def _unnested(expression: Expr, columns: List[Series]) raises -> List[Expr]:
+    """Replace a struct unnest with each field it names, one expression per
+    field, named after the field (after the unnest's name operations)
+    unless the expression has a name of its own."""
+    var at = -1
+    for i in range(len(expression._nodes)):
+        if expression._nodes[i].op == STRUCT_UNNEST:
+            if at >= 0:
+                raise Error(
+                    "An expression may contain at most one struct().unnest()"
+                )
+            at = i
+    var result = List[Expr]()
+    if at < 0:
+        result.append(expression.copy())
+        return result^
+    ref node = expression._nodes[at]
+    var input = bind(subtree(expression, node.left), columns)
+    var dtype = input.dtypes[len(input.dtypes) - 1]
+    if not dtype.is_struct():
+        raise Error(
+            "struct().unnest() requires a struct expression, found "
+            + dtype.name()
+        )
+    var names = dtype.field_names()
+    if node.text2.byte_length() > 0:
+        # The named fields, in the struct's order.
+        var wanted = split_names(node.text2)
+        for name in wanted:
+            _ = dtype.field_index(name)
+        var kept = List[String]()
+        for name in names:
+            if name in wanted:
+                kept.append(name)
+        names = kept^
+    for name in names:
+        var nodes = expression._nodes.copy()
+        nodes[at] = _node(STRUCT_FIELD, node.left, text=name)
+        var output = expression._name
+        if output.byte_length() == 0:
+            output = apply_name_ops(node.text, name)
+        result.append(Expr(nodes^, output))
+    return result^
 
 
 def _expanded(expression: Expr, columns: List[Series]) raises -> List[Expr]:

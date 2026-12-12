@@ -63,7 +63,7 @@ from dataframe.expr import (
     OR,
     OVER,
     QUANTILE,
-    SELECTOR,
+    is_expanding,
     STD,
     SUM,
     UNTYPED,
@@ -197,7 +197,7 @@ def _reads_input(exprs: List[Expr]) -> Bool:
     literals alone yields one row whatever its input holds."""
     for e in exprs:
         for node in e._nodes:
-            if node.op == SELECTOR:
+            if is_expanding(node.op):
                 return False
             if node.op == COL:
                 return True
@@ -245,7 +245,7 @@ def _schema_of(node: PlanNode, input: DataFrame) -> Optional[DataFrame]:
             if len(node.exprs) != 1:
                 return None
             for item in node.exprs[0]._nodes:
-                if item.op == SELECTOR:
+                if is_expanding(item.op):
                     return None
             var bound = bind(node.exprs[0], input._columns)
             if bound.dtypes[len(bound.dtypes) - 1] != DataType.BOOL:
@@ -486,7 +486,7 @@ def _stream_rows(node: PlanNode) -> Bool:
         var has_column = False
         for expression in node.exprs:
             for item in expression._nodes:
-                if item.op == SELECTOR:
+                if is_expanding(item.op):
                     return False
                 has_column |= item.op == COL
         return has_column

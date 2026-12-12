@@ -35,7 +35,7 @@ from .expr import (
     null,
     when,
     COL,
-    SELECTOR,
+    is_expanding,
     LIT_INT,
     LIT_FLOAT,
     LIT_BOOL,
@@ -4962,7 +4962,7 @@ def _keeps_every_row(mask: BoolColumn) -> Bool:
 def _is_untyped(value: Expr) -> Bool:
     """Whether an expression is built only from untyped numeric literals."""
     for node in value._nodes:
-        if node.op == COL or node.op == SELECTOR:
+        if node.op == COL or is_expanding(node.op):
             return False
         if (
             node.op == LIT_INT or node.op == LIT_FLOAT

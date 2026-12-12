@@ -1,6 +1,6 @@
 """Resolve the selectors of a plan's select and with_columns nodes to the
 columns they name, so `explain` shows those columns."""
-from dataframe.expr import SELECTOR
+from dataframe.expr import is_expanding
 from dataframe.optimizer.aggregate_functions import plan_silence_functions
 from dataframe.planning.context import QueryContext
 from dataframe.planning.model import SELECT, WITH_COLUMNS
@@ -18,7 +18,7 @@ def plan_expand_selectors(mut self: QueryContext):
         if node.kind == SELECT or node.kind == WITH_COLUMNS:
             for e in node.exprs:
                 for part in e._nodes:
-                    selecting = selecting or part.op == SELECTOR
+                    selecting = selecting or is_expanding(part.op)
     if not selecting:
         return
     var typed = self.copy()

@@ -303,6 +303,8 @@ def gen_table(rng, n, prefix, shared_keys):
     for i in range(rng.randint(1, 5)):
         pool = SCALAR_TYPES if rng.random() < 0.85 else NESTED_TYPES
         spec = rng.choice(pool)
+        if "struct" in FOCUS and rng.random() < 0.3:
+            spec = "struct"
         name = f"{prefix}{i}_{spec.split('[')[0]}"
         cols[name] = gen_values(rng, spec, n, card)
         specs[name] = spec
@@ -883,6 +885,29 @@ def to_pl_expr(e, types):
         return pl.concat_list([E(1), E(2)])
     if op == "field":
         return E(1).struct.field(e[2])
+    if op == "struct.fields":
+        return E(1).struct.field(list(e[2][1:]))
+    if op == "struct.unnest":
+        return E(1).struct.unnest()
+    if op == "struct.rename_fields":
+        return E(1).struct.rename_fields(list(e[2][1:]))
+    if op == "struct.with_fields":
+        # (struct.with_fields EXPR): double x in place, copy y to a new z.
+        return E(1).struct.with_fields(
+            (pl.field("x") * 2).alias("x"), pl.field("y").alias("z")
+        )
+    if op == "struct.json_encode":
+        return E(1).struct.json_encode()
+    if op == "str.to_decimal":
+        return E(1).str.to_decimal(scale=e[2])
+    if op == "list.item1":
+        # The one element of each list's head(1): null for an empty list.
+        return E(1).list.head(1).list.item(allow_empty=True)
+    if op == "list.sample_all":
+        # A full sample, sorted, is the sorted list whatever was drawn.
+        return E(1).list.sample(fraction=1.0, shuffle=e[2], seed=0).list.sort()
+    if op == "list.sample_len":
+        return E(1).list.sample(fraction=e[2], seed=3).list.len()
     raise ValueError("unknown expression " + op)
 
 
@@ -1380,6 +1405,17 @@ class Gen:
         else:
             cs = list(self.schema)
             x = (("col", r.choice(cs)), None) if cs else None
+        if k == 8 and r.random() < 0.15:
+            # Parsing text as a decimal: strings, or integers as text.
+            texts = self.cols(lambda s: s == "string")
+            ints = self.cols(lambda s: s in ("int32", "int64"))
+            source = None
+            if ints and (not texts or r.random() < 0.6):
+                source = ("cast", ("col", r.choice(ints)), "string", True)
+            elif texts:
+                source = ("col", r.choice(texts))
+            if source is not None:
+                x = (("str.to_decimal", source, r.choice([0, 2, 5])), None)
         if x is None:
             return None
         return ("alias", x[0], self.name())
@@ -1389,6 +1425,9 @@ class Gen:
         cs = self.cols(lambda s: s in ("date", "datetime", "list[int64]", "list[string]", "array[int64,3]", "struct"))
         if not cs:
             return None
+        structs = [c for c in cs if self.schema[c] == "struct"]
+        if structs and "struct" in FOCUS:
+            cs = structs
         c = r.choice(cs)
         t = self.schema[c]
         e = ("col", c)
@@ -1405,6 +1444,16 @@ class Gen:
         if t == "array[int64,3]":
             return self.arr_expr(e)
         if t == "struct":
+            k = r.randrange(5)
+            if k == 1:
+                names = ("list", "p", "q")
+                return ("field", ("struct.rename_fields", e, names),
+                        r.choice(["p", "q"])), None
+            if k == 2:
+                return ("field", ("struct.with_fields", e),
+                        r.choice(["x", "y", "z"])), None
+            if k == 3:
+                return ("struct.json_encode", e), "string"
             return ("field", e, r.choice(["x", "y"])), None
         return None
 
@@ -1473,8 +1522,14 @@ class Gen:
         e = ("col", c)
         for _ in range(r.randint(1, 2)):
             e = self.list_transform(e, t)
+        if r.random() < 0.1:
+            e = ("list.sample_all", e, r.random() < 0.5)
         if r.random() < 0.4:
             k = r.randrange(4)
+            if k == 3 and r.random() < 0.4:
+                if r.random() < 0.5:
+                    return ("list.item1", e), None
+                return ("list.sample_len", e, r.choice([0.0, 0.5, 1.0])), "int"
             if k == 0:
                 return (r.choice(["list.len", "list.n_unique", "list.first"]), e), "int"
             if t == "list[int64]" and k == 1:
@@ -1855,7 +1910,14 @@ class PlanGen:
             cs = g.cols(lambda s: s == "struct")
             if not cs or "x" in schema or "y" in schema:
                 return None
-            return ("unnest", plan, r.choice(cs)), ordered
+            c = ("col", r.choice(cs))
+            if r.random() < (0.8 if "struct" in FOCUS else 0.3):
+                # The expression form: the fields as new columns.
+                e = ("struct.unnest", c)
+                if r.random() < 0.3:
+                    e = ("struct.fields", c, ("list", "y", "x"))
+                return ("with_columns", plan, ("list", e)), ordered
+            return ("unnest", plan, c[1]), ordered
         if kind == "concat":
             # The same source again, filtered differently, so schemas match.
             other = plan

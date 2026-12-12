@@ -17,7 +17,7 @@ from dataframe.expr import (
     COL,
     Expr,
     Node,
-    SELECTOR,
+    is_expanding,
     col,
     is_udf,
     node_children,
@@ -165,7 +165,7 @@ def _computes_rows(call: Expr) -> Bool:
     var reads = False
     for i in range(len(call._nodes)):
         ref node = call._nodes[i]
-        if node.op == SELECTOR:
+        if is_expanding(node.op):
             return False
         reads = reads or node.op == COL
         if not _elementwise_function(node) and not _row_local(

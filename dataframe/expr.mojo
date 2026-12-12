@@ -458,6 +458,9 @@ comptime STR_SPLIT_FIELDS = 240
 comptime STR_NORMALIZE = 243
 comptime STR_JSON_DECODE = 244
 comptime STR_JSON_PATH = 245
+# Decimal(38, min_count): text that is not a number is null; a number that
+# needs more than 38 digits raises.
+comptime STR_TO_DECIMAL = 246
 
 # Additional temporal operations (#794). Multi-input operations consume a
 # STRUCT_PACK so ordinary expression traversal handles every dependency.
@@ -531,6 +534,30 @@ comptime EXPR_EXPLODE = 306
 # integer: bin_count; min_count bit 0: a struct with the breakpoint, bit 1:
 # the edges were given instead of a bin_count.
 comptime EXPR_HIST = 398
+
+# The struct namespace beyond field access. STRUCT_RENAME: text the new
+# field names (SEP-joined).
+comptime STRUCT_RENAME = 399
+# Reads a STRUCT_PACK whose first field is the struct and the others its new
+# fields; text holds their names (SEP-joined). A new field replaces one of
+# the same name; the struct's nulls are kept.
+comptime STRUCT_WITH_FIELDS = 400
+# Each struct row as JSON text.
+comptime STRUCT_JSON_ENCODE = 401
+# One output per struct field (text2: SEP-joined field names, empty for all
+# of them). Like a selector it expands once the input schema is known, and
+# its text holds the output name operations.
+comptime STRUCT_UNNEST = 402
+# `field(name)`: a field of the struct `with_fields` is applied to. Building
+# `with_fields` replaces it with STRUCT_FIELD on that struct.
+comptime STRUCT_SELF_FIELD = 403
+# The one element of each list; integer 1 makes an empty list null rather
+# than an error.
+comptime LIST_ITEM = 404
+# A random sample of each list. integer: n (-1 when not given); floating:
+# fraction (-1 when not given); min_count bit 0 with_replacement, bit 1
+# shuffle; text: the seed ("" for none).
+comptime LIST_SAMPLE = 405
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
@@ -873,6 +900,7 @@ def is_text_function(op: Int) -> Bool:
         or op == STR_NORMALIZE
         or op == STR_JSON_DECODE
         or op == STR_JSON_PATH
+        or op == STR_TO_DECIMAL
     )
 
 
@@ -992,7 +1020,18 @@ def is_nested_op(op: Int) -> Bool:
         or op == ARR_FROM_LIST
         or op == LIST_PRODUCT
         or op == VECTOR_FOLD
+        or op == STRUCT_RENAME
+        or op == STRUCT_WITH_FIELDS
+        or op == STRUCT_JSON_ENCODE
+        or op == LIST_ITEM
+        or op == LIST_SAMPLE
     )
+
+
+def is_expanding(op: Int) -> Bool:
+    """Whether op stands for outputs that are known only once the input
+    schema is: a selector (columns) or a struct unnest (fields)."""
+    return op == SELECTOR or op == STRUCT_UNNEST
 
 
 def is_list_transform(op: Int) -> Bool:
@@ -5076,7 +5115,7 @@ struct NameNamespace(Copyable):
         if self._expr._name.byte_length() > 0:
             return -1
         for i in range(len(self._expr._nodes)):
-            if self._expr._nodes[i].op == SELECTOR:
+            if is_expanding(self._expr._nodes[i].op):
                 return i
         return -1
 
@@ -5210,6 +5249,76 @@ struct StructNamespace(Copyable):
         var nodes = self._expr._nodes.copy()
         nodes.append(_node(STRUCT_FIELD, len(nodes) - 1, text=name))
         return Expr(nodes^, name)
+
+    def field(self, names: List[String]) -> Expr:
+        """Several fields, one output each, named after the fields and in
+        the struct's order whatever the order of `names` (as `unnest` for
+        just these)."""
+        return self._unnest(join_names(names))
+
+    def unnest(self) -> Expr:
+        """Every field as its own output, named after the field; null where
+        the struct is null. Like a selector, it expands when the input's
+        schema is known, so it can be followed by more operations
+        (`unnest() * 2`) and by `name()` operations."""
+        return self._unnest("")
+
+    def _unnest(self, names: String) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        nodes.append(_node(STRUCT_UNNEST, len(nodes) - 1, text2=names))
+        return Expr(nodes^, "")
+
+    def rename_fields(self, names: List[String]) -> Expr:
+        """The struct with its fields renamed in order; `names` must name
+        every field."""
+        var nodes = self._expr._nodes.copy()
+        nodes.append(
+            _node(STRUCT_RENAME, len(nodes) - 1, text=join_names(names))
+        )
+        return Expr(nodes^, self._expr._name)
+
+    def with_fields(self, fields: List[Expr]) -> Expr:
+        """The struct with fields added, or replaced where one of the same
+        name exists. Inside `fields`, `field("a")` is this struct's field
+        `a`; other expressions read the frame as usual. Each new field
+        takes its expression's output name; two new fields may not share
+        one. A null struct row stays null."""
+        if len(fields) == 0:
+            return self._expr.copy()
+        var nodes = List[Node]()
+        _append_shifted(nodes, self._expr._nodes, 0)
+        var own = len(nodes) - 1
+        var roots = String(own)
+        var names = List[String]()
+        for k in range(len(fields)):
+            var offset = len(nodes)
+            _append_shifted(nodes, fields[k]._nodes, offset)
+            for i in range(offset, len(nodes)):
+                if nodes[i].op == STRUCT_SELF_FIELD:
+                    nodes[i] = _node(STRUCT_FIELD, own, text=nodes[i].text)
+            roots += SEP + String(len(nodes) - 1)
+            names.append(fields[k]._name)
+        # The pack's own field names are positions, so new fields that
+        # share a name reach the check in binding rather than the pack's.
+        var positions = List[String]()
+        for k in range(len(fields) + 1):
+            positions.append(String(k))
+        nodes.append(
+            _node(STRUCT_PACK, own, text=join_names(positions), text2=roots)
+        )
+        nodes.append(
+            _node(STRUCT_WITH_FIELDS, len(nodes) - 1, text=join_names(names))
+        )
+        return Expr(nodes^, self._expr._name)
+
+    def json_encode(self) -> Expr:
+        """Each struct row as JSON text, in the NDJSON writer's forms: a
+        null struct is the text `null`, nested lists and structs keep their
+        nulls, non-finite floats are null, and temporal and decimal values
+        are strings."""
+        var nodes = self._expr._nodes.copy()
+        nodes.append(_node(STRUCT_JSON_ENCODE, len(nodes) - 1))
+        return Expr(nodes^, self._expr._name)
 
 
 @fieldwise_init
@@ -5544,6 +5653,13 @@ struct StrNamespace(Copyable):
         otherwise."""
         return self._op(STR_TO_INTEGER, "", Int64(strict), min_count=base)
 
+    def to_decimal(self, *, scale: Int) -> Expr:
+        """Parse as Decimal(38, scale): an optional sign, digits with an
+        optional point, and an optional exponent ("1.5e3"). Digits past
+        `scale` round half to even. Text that is not such a number is null;
+        a number that does not fit 38 digits raises, naming the value."""
+        return self._op(STR_TO_DECIMAL, min_count=scale)
+
     def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Expr:
         """Aggregate: every value joined into one string (per group inside
         agg). Nulls are skipped, or with ignore_nulls=False make the result
@@ -5846,6 +5962,34 @@ struct ListNamespace(Copyable):
     def gather_every(self, n: Int, offset: Int = 0) -> Expr:
         """Every nth element of each list, starting at position offset."""
         return self._op(LIST_GATHER_EVERY, integer=Int64(n), min_count=offset)
+
+    def item(self, *, allow_empty: Bool = False) -> Expr:
+        """The one element of each list. A list with more elements raises,
+        as does an empty one unless `allow_empty` (then null)."""
+        return self._op(LIST_ITEM, integer=Int64(allow_empty))
+
+    def sample(
+        self,
+        n: Optional[Int] = None,
+        *,
+        fraction: Optional[Float64] = None,
+        with_replacement: Bool = False,
+        shuffle: Bool = False,
+        seed: Optional[Int] = None,
+    ) -> Expr:
+        """A random sample of each list: `n` elements, or `fraction` of the
+        list's length (rounded down), or one when neither is given. Elements
+        keep their order unless `shuffle`. Without replacement a list
+        shorter than the sample raises. With a seed the result repeats;
+        each row draws from its own stream."""
+        var flags = Int(with_replacement) | (Int(shuffle) << 1)
+        return self._op(
+            LIST_SAMPLE,
+            String(seed.value()) if seed else "",
+            Int64(n.value()) if n else -1,
+            fraction.value() if fraction else -1.0,
+            flags,
+        )
 
     def drop_nulls(self) -> Expr:
         """Each list without its null elements."""
@@ -6581,6 +6725,12 @@ struct DtNamespace(Copyable):
         """The same instants shown in `time_zone`; naive input is read as
         UTC."""
         return self._op(DT_CONVERT_TZ, time_zone)
+
+
+def field(name: String) -> Expr:
+    """Inside `struct().with_fields(...)`: the field `name` of the struct
+    being changed. Anywhere else binding raises."""
+    return Expr([_node(STRUCT_SELF_FIELD, text=name)], name)
 
 
 def as_struct(fields: List[Expr], name: String = "") raises -> Expr:

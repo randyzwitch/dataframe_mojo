@@ -17,7 +17,7 @@ from dataframe.expr import (
     MAX,
     Node,
     OVER,
-    SELECTOR,
+    is_expanding,
     col,
     node_children,
     lit,
@@ -1647,7 +1647,7 @@ def plan_transfer_key_filter(
     var copy = predicate.copy()
     for k in range(len(copy._nodes)):
         ref item = copy._nodes[k]
-        if item.op == SELECTOR:
+        if is_expanding(item.op):
             return None
         if item.op != COL:
             continue
@@ -1716,7 +1716,7 @@ def plan_push_slices(mut self: QueryContext) raises:
                 for expression in below.exprs:
                     for item in expression._nodes:
                         has_column |= item.op == COL
-                        has_selector |= item.op == SELECTOR
+                        has_selector |= is_expanding(item.op)
                 preserves_rows &= has_column and not has_selector
             if (
                 below.kind == SELECT or below.kind == WITH_COLUMNS
