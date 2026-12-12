@@ -284,6 +284,11 @@ still compare codes.
 Categorical expressions operate on decoded String values, so expression
 reductions such as first/last and min/max return String. A bare column selection
 and direct table row operations retain categorical metadata.
+`rolling_rank` and `rolling_rank_by` give UInt32 ranks (Float64 for
+`method="average"`) whatever the row count. Polars declares the same types,
+but its eager result over zero rows takes the values' type.
+`hist(bin_count=n)` skips NaN when it finds the range, so a column of only
+NaN gets the bins of no values (over [0, 1]); Polars gives NaN edges.
 
 ## Sorting
 
