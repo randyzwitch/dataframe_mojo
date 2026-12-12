@@ -314,3 +314,35 @@ def test_unstack_vertical_and_horizontal() raises:
     assert_equal(frame.head(0).unstack(step=2).width(), 0)
     with assert_raises(contains="positive"):
         _ = frame.unstack(step=0)
+
+
+def test_crosstab_values_leave_out_rows_and_columns_with_no_value() raises:
+    var t = True
+    var n = False
+    var frame = DataFrame(
+        [
+            _strings("a", ["x", "y", "x", "z", "y"]),
+            _ints("b", [1, 2, 1, 1, 3]),
+            _nullable_floats("v", [1, 0, 3, 0, 0], [t, n, t, n, n]),
+        ]
+    )
+    # pandas.crosstab(df.a, df.b, values=df.v, aggfunc="mean",
+    # margins=True): only x and 1 have a value.
+    var expected = DataFrame(
+        [
+            _strings("a", ["x", "All"]),
+            _floats("1", [2, 2]),
+            _floats("All", [2, 2]),
+        ]
+    )
+    assert_frame(
+        frame.crosstab("a", "b", values="v", aggfunc="mean", margins=True),
+        expected,
+    )
+    # dropna=False keeps them.
+    assert_equal(
+        frame.crosstab(
+            "a", "b", values="v", aggfunc="mean", dropna=False
+        ).columns(),
+        ["a", "1", "2", "3"],
+    )

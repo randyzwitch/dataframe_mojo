@@ -33,6 +33,7 @@ from .expr import (
     col,
     lit,
     null,
+    any_horizontal,
     sum_horizontal,
     when,
     COL,
@@ -3555,7 +3556,7 @@ struct DataFrame(Copyable, Sized, Writable):
             total_names.append(name)
             totals.append(_pivot_aggregate(value, aggregate_function))
         var by_key = self.group_by(index, maintain_order=True).agg(totals)
-        var grand = self.select(totals)
+        var grand = self.select_exprs(totals)
         # The total row's cells: every row of each `on` value.
         var by_on = self.pivot(
             on,
@@ -3795,6 +3796,7 @@ struct DataFrame(Copyable, Sized, Writable):
         mean, min, max, count, len or median), each cell reduces the
         pair's `values` instead, and a pair no row has is null.
         `dropna=True` leaves out rows whose `index` or `columns` value is
+        null and, with `values`, rows and columns whose cells are all
         null. `margins` adds totals as `pivot(margins=True)` does.
         `normalize` divides the cells by their total: "all" by the sum of
         every cell, "index" by their row's sum, "columns" by their
@@ -3812,7 +3814,7 @@ struct DataFrame(Copyable, Sized, Writable):
             )
         if index == columns:
             raise Error("crosstab index and columns must be different columns")
-        var read = [index, columns]
+        var read: List[String] = [index, columns]
         if values.byte_length() > 0 and values not in read:
             read.append(values)
         var frame = self.select(read)
@@ -3840,13 +3842,40 @@ struct DataFrame(Copyable, Sized, Writable):
             var moved = List[String](labels[1:])
             moved.append(labels[0])
             labels = moved^
-            var order = [index]
+            var order: List[String] = [index]
             order.extend(labels.copy())
             wide = wide.select(order)
         if margins:
             wide = frame._pivot_margins(
                 wide, columns, [index], [value], function, "_", margins_name
             )
+        if values.byte_length() > 0 and dropna and len(labels) > 0:
+            # As pandas: a row or column whose cells are all missing (no
+            # pair, or a reduction that is null) is left out. Its rows
+            # add nothing to the totals of a reduction that skips nulls,
+            # the only kind that gives such a cell.
+            var core_rows = wide.height() - 1 if margins else wide.height()
+            var at = _unused_name("__crosstab_row", wide.columns())
+            var present = List[Expr](capacity=len(labels))
+            for name in labels:
+                present.append(col(name).is_not_null())
+            wide = (
+                wide.with_row_index(at)
+                .filter(any_horizontal(present) | (col(at) >= lit(core_rows)))
+                .drop([at])
+            )
+            core_rows = wide.height() - 1 if margins else wide.height()
+            var kept = List[String]()
+            var filled = List[String]()
+            for name in wide.columns():
+                if name in labels:
+                    var cells = wide.column(name).slice(0, core_rows)
+                    if cells.null_count() == core_rows:
+                        continue
+                    filled.append(name)
+                kept.append(name)
+            labels = filled^
+            wide = wide.select(kept)
         if values.byte_length() == 0:
             var counts = List[Expr]()
             for name in List[String](wide.columns()[1:]):
@@ -3854,7 +3883,7 @@ struct DataFrame(Copyable, Sized, Writable):
                     col(name).fill_null(lit(0)).cast(DataType.INT64).alias(name)
                 )
             wide = wide.with_columns(counts)
-        if normalize.byte_length() == 0:
+        if normalize.byte_length() == 0 or len(labels) == 0:
             return wide^
         return wide._crosstab_normalized(
             labels, normalize, margins, margins_name
@@ -3868,46 +3897,57 @@ struct DataFrame(Copyable, Sized, Writable):
         margins_name: String,
     ) raises -> Self:
         """`crosstab`'s cells (`labels`, and its totals with `margins`)
-        divided as its `normalize` says."""
+        divided as its `normalize` says. The sums every cell divides by
+        are computed once, as a scalar or a column, rather than inside
+        each cell's expression."""
         var core_rows = self._height - 1 if margins else self._height
-        var core = self.slice(0, core_rows)
+        var keep: List[String] = [self.columns()[0]]
+        keep.extend(labels.copy())
         var cells = List[Expr](capacity=len(labels))
         for name in labels:
             cells.append(col(name).cast(DataType.FLOAT64))
+        # Each row's sum, as a column of its own.
+        var row_sum = _unused_name("__crosstab_row_sum", self.columns())
+        var core = self.slice(0, core_rows).with_columns(
+            [sum_horizontal(cells, ignore_nulls=True).alias(row_sum)]
+        )
+        var every = Float64(0)
+        if normalize == "all":
+            var sums = List[Expr](capacity=len(cells))
+            for cell in cells:
+                sums.append(cell.copy().sum())
+            var total = core.select_exprs(
+                [sum_horizontal(sums, ignore_nulls=True)]
+            ).item()
+            every = 0.0 if total.is_null() else total.float64()
         var divided = List[Expr](capacity=len(labels) + 1)
-        var sums = List[Expr](capacity=len(cells))
-        for cell in cells:
-            sums.append(cell.copy().sum())
-        var every = sum_horizontal(sums, ignore_nulls=True)
-        var by_row = sum_horizontal(cells, ignore_nulls=True)
         for k in range(len(labels)):
             var cell = cells[k].copy()
             if normalize == "all":
-                cell = cell / every.copy()
+                cell = cell / lit(every)
             elif normalize == "columns":
                 cell = cell / cell.copy().sum()
             else:
-                cell = cell / by_row.copy()
+                cell = cell / col(row_sum)
             divided.append(_zero_if_missing(cell).alias(labels[k]))
-        var total = col(margins_name).cast(DataType.FLOAT64)
         if margins and normalize != "index":
+            var total = col(margins_name).cast(DataType.FLOAT64)
             divided.append(
                 _zero_if_missing(total / total.copy().sum()).alias(margins_name)
             )
-        var keep = [self.columns()[0]]
-        keep.extend(labels.copy())
-        if margins and normalize != "index":
             keep.append(margins_name)
         core = core.with_columns(divided).select(keep)
         if not margins or normalize == "columns":
             return core^
         # The total row: each column's total over the sum of them, and in
         # the total column 1.
-        var last = self.slice(core_rows, 1)
+        var last = self.slice(core_rows, 1).with_columns(
+            [sum_horizontal(cells, ignore_nulls=True).alias(row_sum)]
+        )
         var shares = List[Expr](capacity=len(labels) + 1)
         for k in range(len(labels)):
             shares.append(
-                _zero_if_missing(cells[k].copy() / by_row.copy()).alias(
+                _zero_if_missing(cells[k].copy() / col(row_sum)).alias(
                     labels[k]
                 )
             )

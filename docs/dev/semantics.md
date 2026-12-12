@@ -197,7 +197,9 @@ first-appearance order (pandas sorts them).
 margins_name="All", dropna=True, normalize="")` follows pandas: rows and
 columns sorted by value with nulls last, counts fill missing pairs with 0
 (Int64), `values` with `aggfunc` leave them null, `dropna` drops rows with a
-null key, and `normalize` divides as pandas does, including its totals. It is
+null key (and, with `values`, rows and columns whose cells are all null), and
+`normalize` divides as pandas does, including its totals. NaN in `values` is a
+value here, as everywhere in this library; pandas treats it as missing. It is
 a DataFrame method taking column names, the first output column is `index`,
 new columns are named by the values' text as in `pivot`, and `normalize` is a
 String only ("", "all", "index", "columns"), not pandas' booleans or axis

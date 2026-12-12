@@ -1031,8 +1031,18 @@ def pd_crosstab(df, p):
         raise ValueError("crosstab margins of no rows")
     kw = dict(margins=margins, margins_name="All", dropna=dropna,
               normalize=normalize or False)
+    whole = False
     if values:
-        kw["values"] = pd.Series(df[values].to_list(), dtype="float64")
+        v = df[values]
+        whole = v.dtype.is_integer() and aggfunc in ("sum", "min", "max")
+        if v.dtype.is_integer() and (
+                v.drop_nulls().cast(pl.Float64).abs() > 2.0**53).any():
+            # pandas reduces them as floats; not compared.
+            raise ValueError("crosstab values beyond Float64 precision")
+        if v.dtype.is_float() and v.is_nan().any():
+            # NaN is a value here and missing in pandas; not compared.
+            raise ValueError("crosstab values hold NaN")
+        kw["values"] = pd.Series(v.cast(pl.Float64).to_list(), dtype="float64")
         kw["aggfunc"] = "size" if aggfunc == "len" else aggfunc
     t = pd.crosstab(pd.Series(coded(index)), pd.Series(coded(columns)), **kw)
     def missing(x):
@@ -1061,9 +1071,11 @@ def pd_crosstab(df, p):
     else:
         out[index] = pl.Series(index, keys, dtype=df.schema[index])
     for c in t.columns:
-        col = t[c].astype("float64")
-        out[name(c)] = pl.Series(name(c), col.to_list(), nan_to_null=True)
-        if not values and not normalize:
+        cells = [None if x != x else x for x in t[c].astype("float64").to_list()]
+        out[name(c)] = pl.Series(name(c), cells, dtype=pl.Float64)
+        if not normalize and (not values or whole or aggfunc in ("count", "len")):
+            # Counts are Int64 here, and a sum, min or max of integers
+            # stays an integer (pandas makes it float to hold NaN).
             out[name(c)] = out[name(c)].cast(pl.Int64)
     return pl.DataFrame(out)
 
@@ -2632,7 +2644,10 @@ def run_driver(case_file, out_dir, threads, timeout=120):
                 try:
                     with pa.memory_map(str(arrow)) as src:
                         table = ipc.open_file(src).read_all()
-                    results[m] = ("ok", pl.from_arrow(table, rechunk=True))
+                    got = pl.from_arrow(table, rechunk=True)
+                    # from_arrow renames an empty column name.
+                    got.columns = table.column_names
+                    results[m] = ("ok", got)
                 except Exception as exc:
                     results[m] = ("error", f"unreadable output: {exc}")
                 done.append(m)
