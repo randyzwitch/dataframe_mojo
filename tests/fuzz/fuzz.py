@@ -651,6 +651,26 @@ def to_pl_expr(e, types):
         return E(1).is_close(
             E(2), abs_tol=e[3], rel_tol=e[4], nans_equal=e[5]
         )
+    if op == "rle_id":
+        return E(1).rle_id()
+    if op in ("peak_max", "peak_min"):
+        return getattr(E(1), op)()
+    if op == "repeat_by":
+        # Counts masked to 0..3 (an AND with 3 is never negative).
+        return E(1).repeat_by(E(2) & 3)
+    if op == "search_sorted":
+        # (search_sorted SOURCE ELEMENT SIDE DESCENDING): the source is
+        # sorted first, nulls first, in the searched direction.
+        return E(1).sort(descending=e[4]).search_sorted(
+            E(2), side=e[3], descending=e[4]
+        )
+    if op == "shuffle_sorted":
+        # Seeded shuffles differ between engines; sorted, they are equal.
+        return E(1).shuffle(seed=e[2]).sort()
+    if op == "sample_len":
+        return E(1).sample(
+            fraction=e[2], with_replacement=e[3], seed=e[4]
+        ).len()
     if op == "shl":
         # Polars has no shift; the generator shifts values small enough
         # that no bit leaves the type, where a shift is a product.
@@ -1551,7 +1571,18 @@ class Gen:
             e = ("len",)
         else:
             e = (f, base)
-        if r.random() < 0.08:
+        if allow_order and r.random() < 0.08:
+            # An unreduced expression: a list of each group's values, in
+            # row order, so only on ordered input.
+            if t in ("int32", "int64", "float64") and r.random() < 0.6:
+                fn = r.choice(["cum_sum", "cum_max", "shift", "diff"])
+                if fn in ("shift", "diff"):
+                    e = (fn, base, r.choice([1, -1, 2]))
+                else:
+                    e = (fn, base, r.random() < 0.3)
+            else:
+                e = ("col", c)
+        elif r.random() < 0.08:
             e = ("len",)
         elif r.random() < UDF_RATE and is_numeric(t) and t != "decimal[10,2]":
             # A user function returning one value per group.
@@ -1670,9 +1701,9 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample", "map_frame", "series_route"]
+                 "transpose", "upsample", "map_frame", "series_route", "runs"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3]
+                   2, 1, 2, 2, 3, 3]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1834,6 +1865,9 @@ class PlanGen:
             cand = [n for n in names if schema[n] is not None]
             if r.random() < 0.5 or not ordered:
                 return ("unique", plan, ("list",), r.choice(["any", "first", "none"]) if ordered else r.choice(["any", "none"]), ordered and r.random() < 0.5), False if not ordered else None
+            if not cand:
+                # Every column was made by an expression of unknown type.
+                return None
             subset = r.sample(cand, k=r.randint(1, len(cand)))
             maintain = r.random() < 0.6
             return ("unique", plan, ("list",) + tuple(subset), r.choice(["first", "last", "none"]), maintain), maintain
@@ -1886,6 +1920,8 @@ class PlanGen:
             return ("drop", plan, ("list",) + tuple(r.sample(names, k=1))), ordered
         if kind == "interpolate":
             return self.interpolate_step(plan, schema, ordered)
+        if kind == "runs":
+            return self.runs_step(plan, schema, ordered)
         if kind == "time_window":
             return self.time_window_step(plan, schema, ordered)
         if kind == "rolling_expr":
@@ -2119,6 +2155,53 @@ class PlanGen:
                 else:
                     e = ("rolling_agg_by", c, axis, fn, period, closed, ms)
             es.append(("alias", e, g.name("r")))
+        return ("with_columns", plan, ("list",) + tuple(es)), ordered
+
+    def runs_step(self, plan, schema, ordered):
+        """with_columns of rle_id, peak_max/peak_min and repeat_by, of
+        search_sorted over a sorted copy of a column, and of seeded shuffle
+        and sample checked by properties: a shuffle sorted equals the
+        column sorted, and a sample has floor(fraction * height) rows.
+        Steps that read row order need an ordered plan."""
+        r = self.rng
+        g = Gen(r, schema, ordered, self.noisy)
+        scalars = g.cols(
+            lambda s: s in INTS or s in ("float32", "float64", "string", "bool")
+        )
+        if not scalars:
+            return None
+        ints = g.cols(lambda s: s in INTS)
+        es = []
+        for _ in range(r.randint(1, 3)):
+            c = r.choice(scalars)
+            x = ("col", c)
+            spec = schema[c]
+            k = r.randint(0, 5)
+            if k == 0 and ordered:
+                e = ("rle_id", x)
+            elif k == 1 and ordered and spec != "string":
+                e = (r.choice(["peak_max", "peak_min"]), x)
+            elif k == 2 and ints and spec != "bool":
+                e = ("repeat_by", x, ("col", r.choice(ints)))
+            elif k == 3:
+                same = [d for d in scalars if schema[d] == spec]
+                e = ("search_sorted", x, ("col", r.choice(same)),
+                     r.choice(["left", "right"]), r.random() < 0.3)
+            elif k == 4 and ordered:
+                e = ("shuffle_sorted", x, r.randint(0, 99))
+            elif k == 5:
+                e = ("sample_len", x, r.choice([0.0, 0.3, 1.0]),
+                     r.random() < 0.3, r.randint(0, 99))
+            else:
+                continue
+            if e[0] in ("rle_id", "peak_max", "peak_min") and r.random() < 0.3:
+                keys = g.keys()
+                if keys:
+                    e = ("over", e, ("list", r.choice(keys)), ("list",),
+                         False, False)
+            es.append(("alias", e, g.name("q")))
+        if not es:
+            return None
         return ("with_columns", plan, ("list",) + tuple(es)), ordered
 
     def interpolate_step(self, plan, schema, ordered):
@@ -2441,7 +2524,7 @@ def run_driver(case_file, out_dir, threads, timeout=120):
                 try:
                     with pa.memory_map(str(arrow)) as src:
                         table = ipc.open_file(src).read_all()
-                    results[m] = ("ok", pl.from_arrow(table, rechunk=True))
+                    results[m] = ("ok", pl.from_arrow(wide_decimals(table), rechunk=True))
                 except Exception as exc:
                     results[m] = ("error", f"unreadable output: {exc}")
                 done.append(m)
@@ -2561,6 +2644,32 @@ def values_equal(a, b, rtol=RTOL):
     if isinstance(a, bool) != isinstance(b, bool):
         return False
     return a == b
+
+
+def _wide_decimal_type(t):
+    """`t` with every 32- or 64-bit decimal, nested ones included, as a
+    128-bit decimal of the same precision and scale."""
+    if pa.types.is_decimal(t) and t.byte_width < 16:
+        return pa.decimal128(t.precision, t.scale)
+    if pa.types.is_large_list(t):
+        return pa.large_list(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)))
+    if pa.types.is_list(t):
+        return pa.list_(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)), t.list_size)
+    if pa.types.is_struct(t):
+        return pa.struct([pa.field(f.name, _wide_decimal_type(f.type)) for f in t])
+    return t
+
+
+def wide_decimals(table):
+    """The driver's result with narrow decimals widened: Polars 2.0 reads a
+    decimal64 inside a list from Arrow as garbage (5.95 comes back as
+    46116860184273879045.95), while the 128-bit form reads correctly."""
+    schema = pa.schema(
+        [pa.field(f.name, _wide_decimal_type(f.type)) for f in table.schema]
+    )
+    return table if schema == table.schema else table.cast(schema)
 
 
 def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
@@ -2930,6 +3039,15 @@ def is_scalar_agg(e):
                     "approx_quantile_within")
 
 
+def is_list_agg(e):
+    """Whether a group_by aggregation is unreduced, giving a list per group."""
+    if isinstance(e, tuple) and e and e[0] == "alias":
+        e = e[1]
+    return isinstance(e, tuple) and bool(e) and e[0] in (
+        "col", "cum_sum", "cum_max", "shift", "diff"
+    )
+
+
 def order_safe(case):
     """A shrunk plan must not use order-dependent steps on unordered input."""
     return check_order(case["plan"], case)
@@ -2955,6 +3073,10 @@ def check_order(p, case):
     if op in ("group_by", "with_columns", "select", "filter", "rolling", "dynamic"):
         if uses_order(p) and not plan_ordered(p[1], case):
             return False
+    if op == "group_by" and not plan_ordered(p[1], case):
+        # An unreduced aggregation lists each group's values in row order.
+        if any(is_list_agg(e) for e in p[4][1:]):
+            return False
     return True
 
 
@@ -2962,6 +3084,7 @@ def uses_order(node):
     if isinstance(node, tuple) and node:
         if node[0] in ("first", "last", "arg_min", "arg_max", "cum_sum", "cum_max",
                        "cum_min", "cum_count", "shift", "diff", "interpolate",
+                       "rle_id", "peak_max", "peak_min", "shuffle_sorted",
                        "rolling_agg", "rolling_quantile", "rolling_median",
                        "rolling_moment", "rolling_rank", "rolling_pair",
                        "rolling_window", "ewm"):
