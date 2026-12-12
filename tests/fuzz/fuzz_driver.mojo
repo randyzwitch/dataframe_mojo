@@ -620,6 +620,36 @@ def build_expr(t: Tree, i: Int) raises -> Expr:
         return ea(t, i, 1).arr().get(t.int(t.kid(i, 2)), null_on_oob=True)
     if op == "arr.contains":
         return ea(t, i, 1).arr().contains(lit(Int64(t.int(t.kid(i, 2)))))
+    if op == "rle_id":
+        return ea(t, i, 1).rle_id()
+    if op == "peak_max":
+        return ea(t, i, 1).peak_max()
+    if op == "peak_min":
+        return ea(t, i, 1).peak_min()
+    if op == "repeat_by":
+        return ea(t, i, 1).repeat_by(ea(t, i, 2) & 3)
+    if op == "search_sorted":
+        # (search_sorted SOURCE ELEMENT SIDE DESCENDING); see fuzz.py.
+        var descending = t.flag(t.kid(i, 4))
+        return (
+            ea(t, i, 1)
+            .sort(descending=descending)
+            .search_sorted(
+                ea(t, i, 2), t.text(t.kid(i, 3)), descending=descending
+            )
+        )
+    if op == "shuffle_sorted":
+        return ea(t, i, 1).shuffle(seed=t.int(t.kid(i, 2))).sort()
+    if op == "sample_len":
+        return (
+            ea(t, i, 1)
+            .sample(
+                fraction=t.nodes[t.kid(i, 2)].fval,
+                with_replacement=t.flag(t.kid(i, 3)),
+                seed=t.int(t.kid(i, 4)),
+            )
+            .len()
+        )
     if op == "interpolate":
         return ea(t, i, 1).interpolate(t.text(t.kid(i, 2)))
     if op == "interpolate_by":
