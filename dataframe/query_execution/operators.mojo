@@ -128,7 +128,7 @@ def _run_grouping_sets(node: PlanNode, input: DataFrame) raises -> DataFrame:
 def _pivoted(input: DataFrame, node: PlanNode) raises -> DataFrame:
     """A PIVOT node's result: DataFrame.pivot's, its columns chosen and
     ordered by the node's names, a name the input has no cell for filled
-    with nulls of the aggregate's type."""
+    with nulls of its values column's reduced type."""
     var index = List[String](node.pivot_columns()[: node.pivot_index_count()])
     var values = node.pivot_values()
     var wide = input._pivot_rows(
@@ -137,27 +137,30 @@ def _pivoted(input: DataFrame, node: PlanNode) raises -> DataFrame:
         values,
         node.text,
         node.pivot_sorts_columns(),
+        node.pivot_separator(),
     )
     if node.pivot_found():
         return wide^
-    var bound = bind(
-        order_enums(_pivot_aggregate(values, node.text), input._columns),
-        input._columns,
-    )
-    var dtype = bound.dtypes[len(bound.dtypes) - 1]
     var present = Dict[String, Bool]()
     for name in wide.columns():
         present[name] = True
-    var columns = List[Series](
-        capacity=len(index) + len(node.pivot_output_columns())
-    )
+    var labels = node.pivot_output_columns().copy()
+    var names = node.pivot_names(labels)
+    var columns = List[Series](capacity=len(index) + len(names))
     for name in index:
         columns.append(wide.column(name))
-    for name in node.pivot_output_columns():
-        if name in present:
-            columns.append(wide.column(name))
-        else:
-            columns.append(Series.full_null(name, dtype, wide.height()))
+    for v in range(len(values)):
+        var bound = bind(
+            order_enums(_pivot_aggregate(values[v], node.text), input._columns),
+            input._columns,
+        )
+        var dtype = bound.dtypes[len(bound.dtypes) - 1]
+        for k in range(len(labels)):
+            var name = names[v * len(labels) + k]
+            if name in present:
+                columns.append(wide.column(name))
+            else:
+                columns.append(Series.full_null(name, dtype, wide.height()))
     return DataFrame(columns^, height=wide.height())
 
 

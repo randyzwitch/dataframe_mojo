@@ -21,7 +21,7 @@ locally as described under Running. Run it by hand with
   string, temporal, list and struct expressions, `when`, `over` windows),
   group_by + agg, joins (inner, left, right, full, semi, anti, cross; one to
   three keys, including string and categorical keys), sort, unique,
-  head/tail/slice, explode, unnest, concat and a few others.
+  head/tail/slice, explode, unnest, concat, pivot and a few others.
 - `fuzz_driver.mojo` is one Mojo program that reads a case and runs the
   plan four ways: `eager` (DataFrame calls), `lazy` (scans + collect),
   `lazy_noopt` (collect with optimize=False) and `lazy_mem` (read eagerly,
@@ -61,6 +61,9 @@ the oracle is adjusted, or the error is allowed:
 - `explode` gives one null row for an empty list; the oracle passes
   `empty_as_null=True`.
 - `round` is half away from zero; the oracle asks Polars for that mode.
+- A `pivot` cell no row has is null for every aggregate; Polars fills
+  `len` and `sum` with 0, so the oracle nulls the cells a row count shows
+  empty. Polars calls `count` `pl.element().count()`.
 - Integer overflow raises here and wraps in Polars; such errors are allowed.
 - A join's `validate` check always runs here; Polars' lazy engine skips it
   when an input turns out empty. A validation error is allowed when Polars

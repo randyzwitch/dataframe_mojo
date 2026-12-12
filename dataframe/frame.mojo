@@ -3236,9 +3236,9 @@ struct DataFrame(Copyable, Sized, Writable):
 
         Runs as the lazy plan's pivot does: a plan over the columns it
         reads whose cells (index key and `on` value) are groups of the
-        parallel aggregate table, in order of first appearance, and whose
-        sink spreads them into one column per `on` value; once per
-        `values` column.
+        parallel aggregate table, in order of first appearance, every
+        `values` column reduced in the same pass, and whose sink spreads
+        them into one column per `values` column and `on` value.
         """
         return self._pivot_resolved(
             on,
@@ -3449,50 +3449,44 @@ struct DataFrame(Copyable, Sized, Writable):
             for row in range(found.height()):
                 listed.append(found.item(row, key).string())
             labels = listed^
-        var result = Optional[DataFrame](None)
-        for value in value_names:
-            var part = frame._pivot_one(
-                key, keys, value, aggregate_function, sort_columns, labels
-            )
-            if len(value_names) == 1:
-                return part^
-            var added = List[Series]()
-            for column in part._columns:
-                var name = column.name()
-                if name in keys:
-                    continue
-                added.append(column.rename(value + separator + name))
-            if result:
-                result = result.value().hstack(added)
-            else:
-                result = part.select(keys).hstack(added)
-        return result.value().copy()
+        return frame._pivot_one(
+            key,
+            keys,
+            value_names,
+            aggregate_function,
+            sort_columns,
+            labels,
+            separator,
+        )
 
     def _pivot_one(
         self,
         on: String,
         index: List[String],
-        values: String,
+        values: List[String],
         aggregate_function: String,
         sort_columns: Bool,
         labels: Optional[List[String]],
+        separator: String,
     ) raises -> Self:
-        """`pivot` of one `on` and one `values` column: with `labels`, the
-        new columns are those names in that order (the plan's named
-        pivot), else every `on` value found."""
+        """`pivot` of one `on` column and every `values` column in one
+        pass: with `labels`, the new columns are those names in that order
+        (the plan's named pivot), else every `on` value found."""
         _ = self._pivot_checks(on, index, values, aggregate_function)
         var read = index.copy()
         read.append(on)
-        if values != on:
-            read.append(values)
+        for value in values:
+            if value != on:
+                read.append(value)
         var plan = self.select(read).lazy()
         if labels:
             plan = plan.pivot(
-                on,
+                [on],
                 labels.value(),
                 index=index,
                 values=values,
                 aggregate_function=aggregate_function,
+                separator=separator,
             )
         else:
             plan = plan._pivot_found(
@@ -3501,6 +3495,7 @@ struct DataFrame(Copyable, Sized, Writable):
                 values=values,
                 aggregate_function=aggregate_function,
                 sort_columns=sort_columns,
+                separator=separator,
             )
         return plan._collect(optimize=False, streaming=True, batch_size=65536)
 
@@ -3508,40 +3503,53 @@ struct DataFrame(Copyable, Sized, Writable):
         self,
         on: String,
         index: List[String],
-        values: String,
+        values: List[String],
         aggregate_function: String,
-    ) raises -> Expr:
-        """The reduction `pivot` applies to each cell, its arguments
-        checked."""
-        var agg = _pivot_aggregate(values, aggregate_function)
+    ) raises -> List[Expr]:
+        """The reduction `pivot` applies to each cell, one per values
+        column, its arguments checked."""
         var seen = Dict[String, Bool]()
         for name in index:
             _ = self._index(name)
             if name in seen:
                 raise Error("Column listed twice in index: " + name)
             seen[name] = True
-        if on in seen or values in seen:
+        if on in seen:
             raise Error("pivot on/values columns cannot also be index columns")
         _ = self._index(on)
-        _ = self._index(values)
-        # Extrema of an enum follow its declared categories.
-        agg = order_enums(agg, self._columns)
-        _ = bind(agg, self._columns)
-        return agg^
+        var listed = Dict[String, Bool]()
+        var aggs = List[Expr](capacity=len(values))
+        for value in values:
+            if value in seen:
+                raise Error(
+                    "pivot on/values columns cannot also be index columns"
+                )
+            if value in listed:
+                raise Error("Column listed twice in values: " + value)
+            listed[value] = True
+            _ = self._index(value)
+            # Extrema of an enum follow its declared categories.
+            var agg = order_enums(
+                _pivot_aggregate(value, aggregate_function), self._columns
+            )
+            _ = bind(agg, self._columns)
+            aggs.append(agg^)
+        return aggs^
 
     def _pivot_rows(
         self,
         on: String,
         index: List[String],
-        values: String,
+        values: List[String],
         aggregate_function: String,
         sort_columns: Bool,
+        separator: String = "_",
     ) raises -> Self:
         """`pivot` on the calling thread, with no plan: for a node the
-        plan's executor runs over its executed input."""
-        var agg = self._pivot_checks(on, index, values, aggregate_function)
+        plan's executor runs over its executed input. The cells are found
+        once and every values column is reduced over them."""
+        var aggs = self._pivot_checks(on, index, values, aggregate_function)
         var on_column = self._columns[self._index(on)].copy()
-        var bound = bind(agg, self._columns)
         # Row keys, column keys, and (row, column) cells.
         var row_ids = List[Int](length=self._height, fill=0)
         var row_reps = List[Int]()
@@ -3571,15 +3579,19 @@ struct DataFrame(Copyable, Sized, Writable):
                         "pivot found several rows for one cell; pass an"
                         " aggregate_function"
                     )
-        var aggregated = evaluate(
-            bound,
-            self._columns,
-            self._height,
-            batch_size=1024,
-            grouped=True,
-            groups=cells.ids,
-            group_count=cells.count(),
-        )
+        var aggregated = List[Series](capacity=len(aggs))
+        for agg in aggs:
+            aggregated.append(
+                evaluate(
+                    bind(agg, self._columns),
+                    self._columns,
+                    self._height,
+                    batch_size=1024,
+                    grouped=True,
+                    groups=cells.ids,
+                    group_count=cells.count(),
+                )
+            )
         var n_rows = len(row_reps)
         var n_cols = column_keys.count()
         var matrix = List[Int](length=n_rows * n_cols, fill=-1)
@@ -3590,21 +3602,42 @@ struct DataFrame(Copyable, Sized, Writable):
         for k in range(n_cols):
             order.append(k)
         if sort_columns:
-            order = on_column.take(column_keys.representatives).arg_sort()
+            # Sorted as `sort` orders values: nulls first.
+            order = on_column.take(column_keys.representatives).arg_sort(
+                nulls_last=False
+            )
         var output = List[Series]()
         var names = Dict[String, Bool]()
         for name in index:
             output.append(self._columns[self._index(name)].take(row_reps))
             names[name] = True
+        # Each `on` label, checked against the labels before it and, when
+        # the labels are the output names, the index.
+        var labels = List[String](capacity=n_cols)
+        var label_names = Dict[String, Bool]()
+        if len(values) == 1:
+            label_names = names.copy()
         for k in order:
             var label = String(on_column.get(column_keys.representatives[k]))
-            if label in names:
+            if label in label_names:
                 raise Error("pivot column name collides: " + label)
-            names[label] = True
-            var picks = List[Int](capacity=n_rows)
+            label_names[label] = True
+            labels.append(label)
+        var picks = List[List[Int]](capacity=n_cols)
+        for k in order:
+            var cell_of = List[Int](capacity=n_rows)
             for r in range(n_rows):
-                picks.append(matrix[r * n_cols + k])
-            output.append(aggregated.take_or_null(picks).rename(label))
+                cell_of.append(matrix[r * n_cols + k])
+            picks.append(cell_of^)
+        for v in range(len(values)):
+            for k in range(len(labels)):
+                var name = labels[k]
+                if len(values) > 1:
+                    name = values[v] + separator + labels[k]
+                    if name in names:
+                        raise Error("pivot column name collides: " + name)
+                    names[name] = True
+                output.append(aggregated[v].take_or_null(picks[k]).rename(name))
         return Self(output^, height=n_rows)
 
     def to_dummies(

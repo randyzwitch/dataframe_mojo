@@ -171,11 +171,13 @@ column holds the source column names as strings.
 `pivot(on, index=[...], values=..., aggregate_function="", sort_columns=False)`
 turns rows into columns: one row per distinct index key (first-occurrence
 order) and one column per distinct `on` value (first-occurrence order, or sort
-order with `sort_columns=True`). Without `aggregate_function`, a cell with
+order with `sort_columns=True`, nulls first). Without `aggregate_function`, a cell with
 several rows raises; otherwise use `first`, `last`, `sum`, `mean`, `min`,
 `max`, `count`, `len`, or `median`, computed with the ordinary grouped
 reductions. Missing cells are null. New column names are the `on` values' text
-(`null` for a null key) and must not collide with index names. An empty index
+(`null` for a null key) and must not collide with index names; with several
+`values` columns, each gets a block of columns named `{value}{separator}{label}`
+in `values` order, and those names must not collide. An empty index
 list yields a single row. `pivot` followed by `unpivot` on the same names
 restores the original rows up to order. The lazy `pivot` takes the new
 columns' names up front (`on_columns`) and gives the same cells. A missing
