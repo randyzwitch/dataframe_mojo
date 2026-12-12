@@ -285,7 +285,7 @@ def test_row_and_reshape_builders_keep_distinct_integer_and_name_meanings() rais
         ),
     )
     var pivot = _pivot_node(
-        ["k", "j"], "metric", "reading", ["x", "y"], "sum", 1
+        ["k", "j"], "metric", ["reading"], ["x", "y"], "sum", 1
     )
     _same_payload(
         pivot,
@@ -293,6 +293,7 @@ def test_row_and_reshape_builders_keep_distinct_integer_and_name_meanings() rais
             PIVOT,
             1,
             names=["k", "j", "metric", "reading"],
+            names2=["_"],
             offset=2,
             right_keys=["x", "y"],
             text="sum",
@@ -300,7 +301,7 @@ def test_row_and_reshape_builders_keep_distinct_integer_and_name_meanings() rais
     )
     assert_equal(pivot.pivot_index_count(), 2)
     assert_equal(pivot.pivot_on(), "metric")
-    assert_equal(pivot.pivot_values(), "reading")
+    assert_equal(pivot.pivot_values(), ["reading"])
     _same_payload(
         _fill_null_strategy_node("forward", 2, ["v"], 1),
         _plan_node(

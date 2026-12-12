@@ -1713,10 +1713,10 @@ def _reshapes_whole(plan: QueryContext, index: Int) -> Bool:
 def _pivot_cells_plan(plan: QueryContext, index: Int) raises -> QueryContext:
     """`plan` with the pivot at `index` reading its cells: a grouping of
     its input by index key and `on` value, in order of first appearance,
-    that reduces each cell's values under the values column's name, and
-    with no aggregate function counts each cell's rows as well. The
-    grouping streams into the parallel aggregate table, and the pivot's
-    sink spreads its rows out (`ReshapeSink`)."""
+    that reduces every values column of each cell in the same pass, each
+    under its own name, and with no aggregate function counts each cell's
+    rows as well. The grouping streams into the parallel aggregate table,
+    and the pivot's sink spreads its rows out (`ReshapeSink`)."""
     var cells = plan.copy()
     # Its nodes differ from the plan's: no schema is remembered for them.
     cells._schema_memo = None
@@ -1725,11 +1725,12 @@ def _pivot_cells_plan(plan: QueryContext, index: Int) raises -> QueryContext:
     keys.append(node.pivot_on())
     var values = node.pivot_values()
     var exprs = List[Expr]()
-    exprs.append(_pivot_aggregate(values, node.text).alias(values))
+    for value in values:
+        exprs.append(_pivot_aggregate(value, node.text).alias(value))
     var counted = String("")
     if node.text.byte_length() == 0:
         counted = pivot_cell_rows_name(node)
-        exprs.append(col(values).len().alias(counted))
+        exprs.append(col(values[0]).len().alias(counted))
     cells._nodes.append(
         _aggregate_node(keys, exprs, maintain_order=True, left=node.left)
     )

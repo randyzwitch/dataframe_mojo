@@ -111,7 +111,6 @@ from dataframe.frame import (
     _describe_percentiles,
     _keys_not_null,
     _pivot_on_label,
-    concat,
 )
 from dataframe.aggregation.group_by import (
     _reduce_column,
@@ -884,21 +883,12 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         ("null" for a null). A name no row has gives a column of nulls;
         rows whose `on` value is not listed still give their index key a
         row. Filters above it on index columns alone move below it."""
-        var seen = Dict[String, Bool]()
-        for name in index:
-            seen[name] = True
-        for name in on_columns:
-            if name in seen:
-                raise Error("pivot column name collides: " + name)
-            seen[name] = True
-        return self._push(
-            _pivot_node(
-                index=index,
-                on=on,
-                values=values,
-                output_columns=on_columns,
-                aggregate_function=aggregate_function,
-            )
+        return self.pivot(
+            [on],
+            on_columns,
+            index=index,
+            values=[values],
+            aggregate_function=aggregate_function,
         )
 
     def pivot(
@@ -936,8 +926,9 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         """`pivot` of several `on` or `values` columns, named as
         DataFrame.pivot names them: with several `on` columns,
         `on_columns` are their labels (`{"x",1}`); with several `values`,
-        each value's columns are prefixed with its name and `separator`
-        (one named pivot per value, side by side)."""
+        each value's block of columns is prefixed with its name and
+        `separator` (`v_x`, `v_y`, `w_x`, `w_y`). One plan node groups the
+        cells once and reduces every values column in that pass."""
         if len(on) == 0 or len(values) == 0:
             raise Error("pivot needs at least one on and one values column")
         var plan = self.copy()
@@ -948,39 +939,32 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             plan = self.with_columns(
                 _pivot_on_label(on, schema.select(on).dtypes()).alias(key)
             )
-        if len(values) == 1:
-            return plan.pivot(
-                key,
-                on_columns,
-                index=index,
-                values=values[0],
-                aggregate_function=aggregate_function,
-            )
-        var parts = List[LazyFrame](capacity=len(values))
-        for value in values:
-            var renames = Dict[String, String]()
-            for label in on_columns:
-                renames[label] = value + separator + label
-            var part = plan.pivot(
-                key,
-                on_columns,
-                index=index,
-                values=value,
-                aggregate_function=aggregate_function,
-            ).rename(renames)
-            if len(parts) > 0:
-                part = part._push(_drop_node(columns=index))
-            parts.append(part^)
-        return concat(parts, how="horizontal")
+        var node = _pivot_node(
+            index=index,
+            on=key,
+            values=values,
+            output_columns=on_columns,
+            aggregate_function=aggregate_function,
+            separator=separator,
+        )
+        var seen = Dict[String, Bool]()
+        for name in index:
+            seen[name] = True
+        for name in node.pivot_names(on_columns):
+            if name in seen:
+                raise Error("pivot column name collides: " + name)
+            seen[name] = True
+        return plan._push(node^)
 
     def _pivot_found(
         self,
         on: String,
         *,
         index: List[String],
-        values: String,
+        values: List[String],
         aggregate_function: String,
         sort_columns: Bool,
+        separator: String,
     ) -> Self:
         """`pivot` with a column for every `on` value the rows hold, in
         first-appearance order (or sorted by value with `sort_columns`), as
@@ -995,6 +979,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 aggregate_function=aggregate_function,
                 found=True,
                 sort_columns=sort_columns,
+                separator=separator,
             )
         )
 

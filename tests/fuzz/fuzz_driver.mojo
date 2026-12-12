@@ -1108,6 +1108,15 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
             group_by=t.strings(t.kid(i, 4)),
             maintain_order=t.flag(t.kid(i, 5)),
         )
+    if op == "pivot":
+        # (pivot P ON (list INDEX) (list VALUES) AGG SORT_COLUMNS)
+        return df.pivot(
+            [t.text(t.kid(i, 2))],
+            index=t.strings(t.kid(i, 3)),
+            values=t.strings(t.kid(i, 4)),
+            aggregate_function=t.text(t.kid(i, 5)),
+            sort_columns=t.flag(t.kid(i, 6)),
+        )
     if op == "rolling":
         # (rolling P INDEX PERIOD OFFSET CLOSED (list KEYS) (list AGGS))
         return df.rolling(
@@ -1188,6 +1197,26 @@ def run_lazy(
             descending=t.flags(t.kid(i, 3)),
             nulls_last=t.flags(t.kid(i, 4)),
             maintain_order=t.flag(t.kid(i, 5)),
+        )
+    if op == "pivot":
+        # The plan node needs its columns named up front: the `on` values
+        # the input holds, found by a query of their own, in the order the
+        # eager pivot gives them.
+        var on = t.text(t.kid(i, 2))
+        var found = (
+            lf.select([on]).unique(maintain_order=True).collect().column(on)
+        )
+        if t.flag(t.kid(i, 6)):
+            found = found.take(found.arg_sort(nulls_last=False))
+        var labels = List[String](capacity=len(found))
+        for k in range(len(found)):
+            labels.append(String(found.get(k)))
+        return lf.pivot(
+            [on],
+            labels,
+            index=t.strings(t.kid(i, 3)),
+            values=t.strings(t.kid(i, 4)),
+            aggregate_function=t.text(t.kid(i, 5)),
         )
     if op == "unique":
         return lf.unique(
