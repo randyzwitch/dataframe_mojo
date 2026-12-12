@@ -29,6 +29,7 @@ producer after the last dependent view. Layout conversions still allocate.
 Pointers in the C structs are held as `Int` addresses: C pointer fields are
 nullable and Mojo `Pointer`s are not.
 """
+from std.collections import Dict
 from std.memory import (
     Allocation,
     ArcPointer,
@@ -51,6 +52,7 @@ from dataframe.geo.geometry import from_wkb
 from dataframe.storage.field_metadata import (
     _append_metadata,
     _has_extension_name,
+    _has_key,
 )
 from dataframe.geo.metadata import apply_geoparquet_metadata
 from ..dtype import CategoricalDictionary, DataType, NUMERIC_DTYPES, is_wide
@@ -127,7 +129,13 @@ comptime _ArrayRelease = def(Pointer[ArrowArray, MutAnyOrigin]) thin abi(
     "C"
 ) -> None
 
+# Field metadata listing an enum's categories, so a schema without data
+# still names them. Each category is written as its byte length, ";" and
+# its text, the encoding Polars uses under the same key.
+comptime ENUM_VALUES_KEY = "_PL_ENUM_VALUES2"
+
 # ArrowSchema.flags
+comptime ARROW_FLAG_DICTIONARY_ORDERED: Int64 = 1
 comptime ARROW_FLAG_NULLABLE: Int64 = 2
 
 
@@ -383,6 +391,36 @@ def _numeric_format(dtype: DType) -> String:
     return ""
 
 
+def _enum_values_text(categories: List[String]) -> String:
+    var text = String()
+    for category in categories:
+        text += String(category.byte_length()) + ";" + category
+    return text^
+
+
+def _enum_values(text: String) raises -> List[String]:
+    """The categories `_enum_values_text` wrote."""
+    var categories = List[String]()
+    var bytes = text.as_bytes()
+    var at = 0
+    while at < len(bytes):
+        var length = 0
+        var digits = 0
+        while at < len(bytes) and bytes[at] != UInt8(ord(";")):
+            var digit = Int(bytes[at]) - ord("0")
+            if digit < 0 or digit > 9:
+                raise Error("Invalid enum categories in Arrow metadata")
+            length = length * 10 + digit
+            digits += 1
+            at += 1
+        if digits == 0 or at >= len(bytes) or at + 1 + length > len(bytes):
+            raise Error("Invalid enum categories in Arrow metadata")
+        at += 1
+        categories.append(String(StringSpan(from_utf8=bytes[at : at + length])))
+        at += length
+    return categories^
+
+
 def _dictionary_values(dtype: DataType) raises -> Series:
     """A categorical's dictionary as a String series (Arrow's dictionary
     values array)."""
@@ -474,12 +512,25 @@ def _fill_schema(mut schema: ArrowSchema, series: Series) raises:
                     ["geoarrow.wkb", dtype.geometry_metadata()],
                 ),
             )
+    if dtype.is_enum():
+        var listed = _metadata_pack(
+            [String(ENUM_VALUES_KEY)],
+            [_enum_values_text(dtype.categories())],
+        )
+        if len(state.metadata) == 0:
+            state.metadata = listed^
+        elif not _has_key(state.metadata, ENUM_VALUES_KEY):
+            _append_metadata(state.metadata, listed)
     schema.format = Int(state.format.unsafe_ptr())
     schema.name = Int(state.name.unsafe_ptr())
     schema.metadata = Int(state.metadata.unsafe_ptr()) if len(
         state.metadata
     ) else 0
     schema.flags = ARROW_FLAG_NULLABLE
+    if dtype.is_enum():
+        # An enum's categories are fixed and ordered as declared, which is
+        # what an ordered dictionary says; a categorical's are not.
+        schema.flags |= ARROW_FLAG_DICTIONARY_ORDERED
     schema.n_children = Int64(len(state.children))
     schema.children = (
         Int(state.children.unsafe_ptr()) if len(state.children) > 0 else 0
@@ -898,6 +949,42 @@ comptime _INDEX_DTYPES: List[DType] = [
 
 
 def _import_dictionary(
+    array: ArrowArray,
+    schema: ArrowSchema,
+    name: String,
+    owner: Optional[ArcPointer[_ForeignOwner]] = None,
+) raises -> Series:
+    """A dictionary-encoded array as a categorical, or as an enum when the
+    dictionary is ordered: its values, in order, are then the enum's
+    categories. Categories listed in the field's metadata (a schema with no
+    data has no dictionary values) make an enum of those. An ordered
+    dictionary that holds no values, a null or a repeated value cannot be
+    an enum's categories and stays a categorical."""
+    var result = _import_categorical(array, schema, name, owner)
+    var listed = _metadata_value(schema, ENUM_VALUES_KEY)
+    if listed != "":
+        return result.cast(DataType.enum(_enum_values(listed)))
+    if (schema.flags & ARROW_FLAG_DICTIONARY_ORDERED) == 0:
+        return result^
+    var values = _import_child(
+        _at[ArrowArray](array.dictionary)[],
+        _at[ArrowSchema](schema.dictionary)[],
+        owner,
+    )
+    if len(values) == 0 or values.null_count() > 0:
+        return result^
+    var labels = List[String](capacity=len(values))
+    var seen = Dict[String, Bool]()
+    for i in range(len(values)):
+        var label = values.get(i).string()
+        if label in seen:
+            return result^
+        seen[label] = True
+        labels.append(label^)
+    return result.cast(DataType.enum(labels))
+
+
+def _import_categorical(
     array: ArrowArray,
     schema: ArrowSchema,
     name: String,
