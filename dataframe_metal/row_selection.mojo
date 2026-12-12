@@ -15,6 +15,12 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 def gather_row_tickets(
     frame: DataFrame, tickets: List[UInt32], ordered: Bool
 ) raises -> DataFrame:
+    return gather_row_tickets(frame, Span(tickets), ordered)
+
+
+def gather_row_tickets(
+    frame: DataFrame, tickets: Span[UInt32, _], ordered: Bool
+) raises -> DataFrame:
     """Gather in ticket order. Source-ordered tickets must be strictly increasing."""
     if not tickets:
         return frame.clear()
