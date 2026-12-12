@@ -7,7 +7,7 @@ value so far, and is NaN only before the first number (#816). A
 rolling_min or rolling_max window holding a NaN is NaN.
 """
 from dataframe.storage.boolean import BoolColumn
-from dataframe.kernels.canonical_labels import canonical_labels
+from dataframe.kernels.runs import distinct_keys, peaks, rle_ids
 from dataframe.kernels.hashing import encode_rows
 from dataframe.kernels.partition import encode_partitioned
 from .parallel import worker_count
@@ -22,6 +22,9 @@ from .expr import (
     CUM_COUNT,
     CUM_PROD,
     IS_DUPLICATED,
+    RLE_ID,
+    PEAK_MAX,
+    PEAK_MIN,
     IS_UNIQUE,
     IS_FIRST_DISTINCT,
     IS_LAST_DISTINCT,
@@ -209,21 +212,7 @@ def _narrow_sum(result: Series, target: DataType) raises -> Series:
 
 
 def _distinct_flags(op: Int, input: Series, ids: List[Int]) raises -> Series:
-    var keys = List[Series]()
-    if input.dtype().is_struct():
-        var structs = input.struct_column()
-        var picks = List[Int]()
-        if input.null_count() > 0:
-            for row in range(len(input)):
-                picks.append(row if structs._valid(row) else -1)
-        for k in range(structs.field_count()):
-            var field = structs.field(k)
-            if len(picks) > 0:
-                field = field.take_or_null(picks)
-            keys.append(canonical_labels(field))
-        keys.append(Series("", BoolColumn(structs.validity())))
-    else:
-        keys.append(canonical_labels(input))
+    var keys = distinct_keys(input)
     if len(ids) > 0:
         var partitions = List[Int64](capacity=len(ids))
         for id in ids:
@@ -262,6 +251,10 @@ def window_op(node: Node, input: Series, ids: List[Int]) raises -> Series:
     var op_code = node.op
     if is_distinct_flag(op_code):
         return _distinct_flags(op_code, input, ids)
+    if op_code == RLE_ID:
+        return rle_ids(input, partitions(len(input), ids))
+    if op_code == PEAK_MAX or op_code == PEAK_MIN:
+        return peaks(input, partitions(len(input), ids), op_code == PEAK_MAX)
     if is_fixed_rolling(op_code):
         var options = rolling_options(node)
         if len(options.weights) > 0:

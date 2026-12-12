@@ -1,5 +1,7 @@
 """Materialized integer, floating-point and coded-string equality joins on Metal."""
 
+from std.ffi import external_call
+from std.memory import Pointer
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
@@ -33,6 +35,7 @@ from .accelerator.gpu.query_scope import (
     shared_service,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .equijoin_inputs import JoinInputs
@@ -138,17 +141,122 @@ def _scan_join_output(
     return Int(total[0])
 
 
-def _download_outer_build(
+struct _JoinTickets(Movable):
+    # Mapped pages stay alive through CPU gathering after their device view ends.
+    var pages: Optional[SharedPages]
+    var copied: List[UInt32]
+    var length: Int
+
+    def __init__(out self, var copied: List[UInt32] = List[UInt32]()):
+        self.pages = None
+        self.length = len(copied)
+        self.copied = copied^
+
+    def __init__(out self, var pages: SharedPages, length: Int):
+        self.pages = pages^
+        self.copied = List[UInt32]()
+        self.length = length
+
+    def span(self) -> Span[UInt32, origin_of(self)]:
+        if self.pages:
+            return Span(
+                unsafe_ptr=Pointer[UInt32, origin_of(self)](
+                    unsafe_from_address=self.pages.value().address
+                ).unsafe_mut_cast[False](),
+                length=self.length,
+            )
+        return Span(
+            unsafe_ptr=Pointer[UInt32, origin_of(self)](
+                unsafe_from_address=Int(self.copied.unsafe_ptr())
+            ).unsafe_mut_cast[False](),
+            length=self.length,
+        )
+
+    def take_copied(mut self) raises -> List[UInt32]:
+        if self.pages:
+            raise Error("Metal retained grouping requires copied join indices")
+        var host = List[UInt32]()
+        swap(host, self.copied)
+        return host^
+
+
+struct _JoinTicketBuffer(Movable):
+    var pages: Optional[SharedPages]
+    var copied: List[UInt32]
+    var _device: Optional[DeviceBuffer[DType.uint32]]
+    var reservation: _NativeReservation
+    var length: Int
+
+    def __init__(
+        out self, ctx: MetalContext, scope: Scope, rows: Int, shared: Bool
+    ) raises:
+        var bytes = checked_mul(rows, 4)
+        # Under a device budget preserve the exact compact allocation, as the
+        # mapped buffer would also have to charge its rounded page capacity.
+        var map = shared and scope.info()[2] < 0
+        var page = Int(external_call["getpagesize", Int32]()) if map else 4
+        var rounded = checked_add(bytes, page - 1) // page * page
+        var reserved = _NativeReservation(scope, rounded)
+        if map:
+            var pages = SharedPages(rounded, page)
+            self._device = ctx.wrap_host_memory[DType.uint32](
+                Pointer[UInt32, MutAnyOrigin](
+                    unsafe_from_address=pages.address
+                ),
+                rounded // 4,
+            )
+            self.pages = pages^
+        else:
+            self._device = ctx.enqueue_create_buffer[DType.uint32](rows)
+            self.pages = None
+        self.copied = List[UInt32]()
+        self.reservation = reserved^
+        self.length = rows
+
+    def __deinit__(deinit self):
+        _ = self._device^
+        _ = self.pages^
+        _ = self.reservation^
+
+    def device(self) -> DeviceBuffer[DType.uint32]:
+        return self._device.value().copy()
+
+    def initialize(
+        self, ctx: MetalContext, value: UInt32, *, copied: Bool = True
+    ) raises:
+        if self.pages:
+            var pointer = Pointer[UInt32, MutAnyOrigin](
+                unsafe_from_address=self.pages.value().address
+            )
+            for row in range(self.length):
+                pointer[unsafe_offset=row] = value
+        elif copied:
+            ctx.enqueue_memset(self._device.value(), value)
+
+    def enqueue_read(mut self, ctx: MetalContext) raises -> Int:
+        if self.pages:
+            return 0
+        self.copied = List[UInt32](length=self.length, fill=UInt32.max - 1)
+        ctx.enqueue_copy(self.copied.unsafe_ptr(), self._device.value())
+        return checked_mul(self.length, 4)
+
+    def take_rows(mut self) -> _JoinTickets:
+        self._device = None
+        if self.pages:
+            return _JoinTickets(self.pages.take(), self.length)
+        var host = List[UInt32]()
+        swap(host, self.copied)
+        return _JoinTickets(host^)
+
+
+def _read_outer_build(
     ctx: MetalContext,
     scope: Scope,
-    tickets: DeviceBuffer[DType.uint32],
-    probes: Int,
+    mut output: _JoinTicketBuffer,
     nbuild: Int,
-) raises -> List[UInt32]:
-    var bytes = checked_mul(probes, 4)
-    var build = List[UInt32](length=probes, fill=UInt32.max - 1)
+) raises -> _JoinTickets:
     try:
-        ctx.enqueue_copy(build.unsafe_ptr(), tickets)
+        var bytes = output.enqueue_read(ctx)
         scope.synchronize()
         scope.record_download(bytes)
     except error:
@@ -156,12 +264,12 @@ def _download_outer_build(
             scope.synchronize()
         except:
             pass
-        _ = build^
         raise error^
-    for ticket in build:
+    var tickets = output.take_rows()
+    for ticket in tickets.span():
         if ticket != UInt32.max and Int(ticket) >= nbuild:
             raise Error("Invalid build equijoin ticket")
-    return build^
+    return tickets^
 
 
 def _emit_single_outer_build(
@@ -171,29 +279,29 @@ def _emit_single_outer_build(
     sorted_build: DeviceBuffer[DType.uint32],
     probes: Int,
     nbuild: Int,
-) raises -> List[UInt32]:
-    var reserved = _NativeReservation(scope, checked_mul(probes, 4))
-    var tickets = ctx.enqueue_create_buffer[DType.uint32](probes)
+    shared_output: Bool,
+) raises -> _JoinTickets:
+    var tickets = _JoinTicketBuffer(ctx, scope, probes, shared_output)
     try:
         # Leave an invalid ticket if any output lane fails to write.
-        ctx.enqueue_memset(tickets, UInt32.max - 1)
+        tickets.initialize(ctx, UInt32.max - 1)
         ctx.enqueue_function[emit_single_outer_build_tickets](
             starts,
             sorted_build,
             UInt32(probes),
-            tickets,
+            tickets.device(),
             grid_dim=(probes + 255) // 256,
             block_dim=256,
         )
         scope.record_launches(1)
-        return _download_outer_build(ctx, scope, tickets, probes, nbuild)
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (tickets^, reserved^)
+        _ = tickets^
         raise error^
+    return _read_outer_build(ctx, scope, tickets, nbuild)
 
 
 def _emit(
@@ -206,17 +314,16 @@ def _emit(
     nbuild: Int,
     total: Int,
     outer: Bool,
-) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
+    shared_output: Bool,
+) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     if not total:
-        return (List[UInt32](), List[UInt32](), False)
-    var bytes = checked_mul(total, 8)
-    var reserved = _NativeReservation(scope, bytes)
-    var a = ctx.enqueue_create_buffer[DType.uint32](total)
-    var b = ctx.enqueue_create_buffer[DType.uint32](total)
-    var probe = List[UInt32](length=total, fill=UInt32.max)
-    var build = List[UInt32](length=total, fill=UInt32.max)
+        return (_JoinTickets(), _JoinTickets(), False)
+    var a = _JoinTicketBuffer(ctx, scope, total, shared_output)
+    var b = _JoinTicketBuffer(ctx, scope, total, shared_output)
     try:
-        ctx.enqueue_memset(a, UInt32.max)
+        a.initialize(ctx, UInt32.max)
+        # UInt32.max is a valid unmatched build ticket, not an unwritten one.
+        b.initialize(ctx, UInt32.max - 1, copied=False)
         if sorted_build:
             var workers = (
                 total + JOIN_PAIRS_PER_THREAD - 1
@@ -227,8 +334,8 @@ def _emit(
                 sorted_build.value(),
                 UInt32(probes),
                 UInt32(total),
-                a,
-                b,
+                a.device(),
+                b.device(),
                 grid_dim=(workers + 255) // 256,
                 block_dim=256,
             )
@@ -237,14 +344,13 @@ def _emit(
                 starts,
                 ends,
                 UInt32(probes),
-                a,
-                b,
+                a.device(),
+                b.device(),
                 grid_dim=(probes + 255) // 256,
                 block_dim=256,
             )
         scope.record_launches(1)
-        ctx.enqueue_copy(probe.unsafe_ptr(), a)
-        ctx.enqueue_copy(build.unsafe_ptr(), b)
+        var bytes = a.enqueue_read(ctx) + b.enqueue_read(ctx)
         scope.synchronize()
         scope.record_download(bytes)
     except error:
@@ -252,19 +358,22 @@ def _emit(
             scope.synchronize()
         except:
             pass
-        _ = (a^, b^, reserved^, probe^, build^)
+        _ = (a^, b^)
         raise error^
-    _ = (a^, b^, reserved^)
+    var probe = a.take_rows()
+    var build = b.take_rows()
+    var probe_rows = probe.span()
+    var build_rows = build.span()
     var last_row = -1
     var last_build = -1
     for pos in range(total):
-        var row = Int(probe[pos])
+        var row = Int(probe_rows[pos])
         if row >= probes or row < last_row or (outer and row > last_row + 1):
             raise Error("Invalid preserved equijoin ticket")
         if row != last_row:
             last_row = row
             last_build = -1
-        var ticket = Int(build[pos])
+        var ticket = Int(build_rows[pos])
         if ticket == Int(UInt32.max):
             if not outer or last_build != -1:
                 raise Error("Invalid null equijoin ticket")
@@ -353,7 +462,8 @@ def _sort_pairs(
     b: Int,
     fields: Int,
     outer: Bool,
-) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
+    shared_output: Bool,
+) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var capacity = ticket_capacity(b, b)
     var reserved = _NativeReservation(scope, checked_mul(capacity, 8))
     var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
@@ -383,8 +493,10 @@ def _sort_pairs(
         # total equals the probe length, its tickets are the input order.
         if outer and total == p:
             return (
-                List[UInt32](),
-                _emit_single_outer_build(ctx, scope, starts, order, p, b),
+                _JoinTickets(),
+                _emit_single_outer_build(
+                    ctx, scope, starts, order, p, b, shared_output
+                ),
                 True,
             )
         return _emit(
@@ -397,6 +509,7 @@ def _sort_pairs(
             b,
             total,
             outer,
+            shared_output,
         )
     except error:
         try:
@@ -415,8 +528,9 @@ def _pairs(
     scope: Scope,
     zero_copy: Bool,
     outer: Bool,
+    shared_output: Bool,
     mut timings: HandoffTimings,
-) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
+) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     comptime if not METAL_TARGET:
         raise Error("Metal equijoins require an Apple compilation target")
     else:
@@ -428,7 +542,7 @@ def _pairs(
             fields == 1 and build.column(build_keys[0]).dtype().is_integer()
         )
         var key_count = checked_mul(planes, checked_add(p, b))
-        var bytes = checked_add(checked_mul(key_count, 8), checked_mul(p, 8))
+        var bytes = checked_add(checked_mul(key_count, 8), checked_mul(p, 4))
         var fixed = _NativeReservation(scope, checked_add(bytes, 5))
         var ctx = scope.context()
         var t = Int(perf_counter_ns())
@@ -448,12 +562,14 @@ def _pairs(
         var lut = ctx.enqueue_create_buffer[DType.uint64](lut_words)
         var probe_codes = ctx.enqueue_create_buffer[DType.uint64](planes * p)
         var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
-        var starts = ctx.enqueue_create_buffer[DType.uint32](p)
+        var starts = _JoinTicketBuffer(
+            ctx, scope, p, shared_output and use_hash and outer
+        )
         var counts = ctx.enqueue_create_buffer[DType.uint32](p)
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
         timings.upload_ns += Int(perf_counter_ns()) - t
         t = Int(perf_counter_ns())
-        var result: Tuple[List[UInt32], List[UInt32], Bool]
+        var result: Tuple[_JoinTickets, _JoinTickets, Bool]
         try:
             ctx.enqueue_memset(fault, UInt32(0))
             if inputs.lut:
@@ -482,20 +598,37 @@ def _pairs(
                 )
                 scope.record_launches(1)
             if use_hash and _probe_unique_keys(
-                ctx, scope, probe_codes, build_codes, starts, counts, p, b
+                ctx,
+                scope,
+                probe_codes,
+                build_codes,
+                starts.device(),
+                counts,
+                p,
+                b,
             ):
                 if outer:
+                    var completed = _read_outer_build(ctx, scope, starts, b)
                     result = (
-                        List[UInt32](),
-                        _download_outer_build(ctx, scope, starts, p, b),
+                        _JoinTickets(),
+                        completed^,
                         True,
                     )
                 else:
                     var total = _scan_join_output(
-                        ctx, scope, starts, counts, fault, p, b, False
+                        ctx, scope, starts.device(), counts, fault, p, b, False
                     )
                     result = _emit(
-                        ctx, scope, starts, counts, None, p, b, total, False
+                        ctx,
+                        scope,
+                        starts.device(),
+                        counts,
+                        None,
+                        p,
+                        b,
+                        total,
+                        False,
+                        shared_output,
                     )
             else:
                 result = _sort_pairs(
@@ -503,13 +636,14 @@ def _pairs(
                     scope,
                     probe_codes,
                     build_codes,
-                    starts,
+                    starts.device(),
                     counts,
                     fault,
                     p,
                     b,
                     fields,
                     outer,
+                    shared_output,
                 )
         except error:
             try:
@@ -546,7 +680,7 @@ def _pairs(
 
 
 def _gather(
-    source: DataFrame, names: List[String], rows: List[UInt32]
+    source: DataFrame, names: List[String], rows: Span[UInt32, _]
 ) raises -> List[Series]:
     if not names:
         return List[Series]()
@@ -596,7 +730,9 @@ def _join_rows(
     right: DataFrame,
     zero_copy: Bool,
     mut timings: HandoffTimings,
-) raises -> Tuple[List[UInt32], List[UInt32], Bool]:
+    *,
+    shared_output: Bool = False,
+) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var t = Int(perf_counter_ns())
     if plan.validation:
         # Retain the CPU's existing uniqueness rules and diagnostics. If
@@ -626,14 +762,14 @@ def _join_rows(
     )
     var outer = plan.how != JOIN_INNER
     var flipped = plan.how == JOIN_RIGHT
-    var a = List[UInt32]()
-    var b = List[UInt32]()
+    var a = _JoinTickets()
+    var b = _JoinTickets()
     var identity = False
     if left.height() and right.height():
         t = Int(perf_counter_ns())
         _ = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - t
-        var pairs: Tuple[List[UInt32], List[UInt32], Bool]
+        var pairs: Tuple[_JoinTickets, _JoinTickets, Bool]
         if flipped:
             pairs = _pairs(
                 right,
@@ -643,6 +779,7 @@ def _join_rows(
                 scope,
                 zero_copy,
                 True,
+                shared_output,
                 timings,
             )
         else:
@@ -654,6 +791,7 @@ def _join_rows(
                 scope,
                 zero_copy,
                 outer,
+                shared_output,
                 timings,
             )
         identity = pairs[2]
@@ -664,9 +802,13 @@ def _join_rows(
     elif outer:
         identity = True
         if flipped:
-            a = List[UInt32](length=right.height(), fill=UInt32.max)
+            a = _JoinTickets(
+                List[UInt32](length=right.height(), fill=UInt32.max)
+            )
         else:
-            b = List[UInt32](length=left.height(), fill=UInt32.max)
+            b = _JoinTickets(
+                List[UInt32](length=left.height(), fill=UInt32.max)
+            )
     if scope.initialized():
         scope.mark_success()
     return (a^, b^, identity)
@@ -685,9 +827,17 @@ def execute_equijoin(
         var left = row_scan_frame(region, plan.left_scan)
         var right = row_scan_frame(region, plan.right_scan)
         var timings = HandoffTimings()
-        var pairs = _join_rows(region, plan, left, right, zero_copy, timings)
-        ref a = pairs[0]
-        ref b = pairs[1]
+        var pairs = _join_rows(
+            region,
+            plan,
+            left,
+            right,
+            zero_copy,
+            timings,
+            shared_output=zero_copy,
+        )
+        var a = pairs[0].span()
+        var b = pairs[1].span()
         var t = Int(perf_counter_ns())
         var columns = left.select(plan.left_output)._columns.copy() if pairs[
             2
@@ -760,7 +910,7 @@ def execute_equijoin_group(
     var pairs = _join_rows(
         region, planned.join_plan, left, right, zero_copy, timings
     )
-    var rows = len(pairs[0])
+    var rows = pairs[0].length
     if rows >= Int(Int32.max):
         raise data_fault("Metal retained grouping has too many input rows")
     # Match tickets already refer to the original input rows in join order.
@@ -771,12 +921,12 @@ def execute_equijoin_group(
     for c in range(len(planned.columns)):
         batch.lists.append(Int(c >= len(planned.join_plan.left_output)))
     swap(batch.columns, planned.columns)
-    var a = List[UInt32]()
-    var b = List[UInt32]()
+    var a = _JoinTickets()
+    var b = _JoinTickets()
     swap(a, pairs[0])
     swap(b, pairs[1])
-    batch.rows.append(a^)
-    batch.rows.append(b^)
+    batch.rows.append(a.take_copied())
+    batch.rows.append(b.take_copied())
     var batches = SelectionBatches(planned.schema)
     if rows:
         batches.append(batch^)
