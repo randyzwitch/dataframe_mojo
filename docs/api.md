@@ -593,6 +593,22 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Every column's values moved n rows later (earlier when n is negative). Height and schema stay the same. The min(|n|, height) rows left empty at the start (or, for a negative n, the end) are null, or `fill_value` cast to each column's type. `fill_value` is a scalar expression evaluated against this frame: a literal, or a reduction such as `col("a").max()`.
 - `def vstack(self, other: Self) -> Self`
   Append other's rows; schemas must match exactly.
+- `def extend(mut self, other: Self)`
+  Append `other`'s rows to this frame in place.
+- `def hash_rows(self, seed: Int = Int(0)) -> Series`
+  One UInt64 hash per row over every column, never null, in a series named "".
+- `def corr(self, *, label: Optional[String] = None, method: String = "pearson") -> Self`
+  The correlation matrix of the columns, which must all be numeric (select them first, for example with `cs.numeric()`): one Float64 column per input column, and one row per input column in the same order. `label` names an added first column holding the input names; without it the rows are unnamed.
+- `def merge_sorted(self, other: Self, key: List[String], *, maintain_order: Bool = False) -> Self`
+  Interleave two frames that are each sorted by `key` (ascending, nulls first) into one frame sorted by `key`, such as a new day of rows into a sorted history. The schemas must match exactly. Rows with equal keys keep this frame's rows first, each side in its own order. Input that is not sorted comes out sorted by `key`; see LazyFrame.merge_sorted for how it runs.
+- `def merge_sorted(self, other: Self, key: String, *, maintain_order: Bool = False) -> Self`
+  `merge_sorted` on one key column.
+- `def update(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "left", include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` matching left_on[i] here to right_on[i] in `other`.
+- `def update(self, other: Self, on: List[String] = List(), how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  Overwrite values with `other`'s non-null values (pandas' `DataFrame.update`, SQL `UPDATE ... FROM`).
+- `def update(self, other: Self, on: String, how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` on one key column.
 - `def hstack(self, columns: List[Series]) -> Self`
 - `def hstack(self, other: Self) -> Self`
   Append other's columns; heights must match, names stay unique.
@@ -1962,6 +1978,16 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
   This plan's rows followed by `other`'s (SQL UNION ALL), as one plan: both inputs are optimized with the rest of it, and a column selection above reaches both scans. The inputs must have the same column names; a numeric column typed differently in the two takes the type that holds both, as in `concat`, and other types must match. `other`'s columns are taken in this plan's order. SQL UNION is `concat` followed by `unique`.
+- `def merge_sorted(self, other: Self, key: List[String], *, maintain_order: Bool = False) -> Self`
+  Interleave two plans that are each sorted by `key` (ascending, nulls first) into one plan sorted by `key`.
+- `def merge_sorted(self, other: Self, key: String, *, maintain_order: Bool = False) -> Self`
+  `merge_sorted` on one key column.
+- `def update(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "left", include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` matching left_on[i] in this plan to right_on[i] in `other`.
+- `def update(self, other: Self, on: List[String] = List(), how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  Overwrite this plan's values with `other`'s non-null values, on the rows whose `on` keys match (by row position when `on` is empty); see DataFrame.update.
+- `def update(self, other: Self, on: String, how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` on one key column.
 - `def sum(self) -> Self`
   Sum each numeric column; unsupported columns are null.
 - `def mean(self) -> Self`

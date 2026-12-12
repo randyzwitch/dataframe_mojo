@@ -20,6 +20,8 @@ from dataframe.fused_compare import fused_comparisons, selection_tree
 from dataframe.table_scan import conjunction, scan_filtered
 from dataframe.kernels.segment_statistics import compute_table_statistics
 from .expr import (
+    as_struct,
+    corr as _pair_corr,
     Expr,
     all_predicates,
     concat_str,
@@ -720,6 +722,216 @@ struct DataFrame(Copyable, Sized, Writable):
     def vstack(self, other: Self) raises -> Self:
         """Append other's rows; schemas must match exactly."""
         return concat([self.copy(), other.copy()], how="vertical")
+
+    def extend(mut self, other: Self) raises:
+        """Append `other`'s rows to this frame in place.
+
+        The schemas must match exactly: the same names in the same order,
+        with the same types (categorical columns with different
+        dictionaries are moved onto their union). Each column grows its own
+        buffers, so a loop that appends many small frames keeps one
+        contiguous column each instead of one chunk per call, as `vstack`
+        would. A column whose buffers are shared with another frame is
+        copied before it grows, so the other frame is not changed."""
+        _check_same_schema("extend", self, other)
+        if self.width() == 0:
+            self._height += other._height
+            return
+        var frames = _shared_dictionaries(
+            [self.copy(), other.copy()], "vertical"
+        )
+        for i in range(len(self._columns)):
+            if frames[0]._columns[i].dtype() != self._columns[i].dtype():
+                self._columns[i] = frames[0]._columns[i].copy()
+            self._columns[i]._append_series(frames[1]._columns[i])
+        self._height += other._height
+        self._statistics = None
+
+    def hash_rows(self, seed: Int = 0) raises -> Series:
+        """One UInt64 hash per row over every column, never null, in a
+        series named "".
+
+        It is `as_struct([every column]).hash(seed)`: equal rows hash equal
+        (every NaN alike, -0.0 as 0.0, a null as a value of its own), and
+        different seeds give unrelated hashes. For finding rows that changed
+        between two snapshots, surrogate keys and bucketing rows for
+        sampling. Hash values are stable within one release of the library
+        only."""
+        if self.width() == 0:
+            raise Error("hash_rows needs at least one column")
+        var fields = List[Expr](capacity=self.width())
+        for column in self._columns:
+            fields.append(col(column.name()))
+        var hashed = self.select(as_struct(fields).hash(seed).alias(""))
+        return hashed._columns[0].copy()
+
+    def corr(
+        self, *, label: Optional[String] = None, method: String = "pearson"
+    ) raises -> Self:
+        """The correlation matrix of the columns, which must all be
+        numeric (select them first, for example with `cs.numeric()`): one
+        Float64 column per input column, and one row per input column in
+        the same order. `label` names an added first column holding the
+        input names; without it the rows are unnamed.
+
+        Each pair uses the rows where neither column is null (pairwise
+        complete, as pandas does). A NaN in those rows gives NaN, and so do
+        a constant column and fewer than two rows. `method` is "pearson" or
+        "spearman" (Pearson on average ranks). Every pair is an aggregate
+        of one `select`, so the whole matrix comes from one plan over the
+        data."""
+        if method != "pearson" and method != "spearman":
+            raise Error(
+                "corr: method must be 'pearson' or 'spearman', got '"
+                + method
+                + "'"
+            )
+        var names = self.columns()
+        for column in self._columns:
+            if not column.dtype().is_numeric():
+                raise Error(
+                    "corr: column "
+                    + column.name()
+                    + " is "
+                    + column.dtype().name()
+                    + "; select the numeric columns first"
+                )
+        var n = len(names)
+        if label and label.value() in names:
+            raise Error("corr: label collides with column: " + label.value())
+        # Correlation is symmetric: compute the upper triangle once, the
+        # diagonal included (a constant column's is NaN, not 1).
+        var pairs = List[Expr]()
+        for i in range(n):
+            for j in range(i, n):
+                pairs.append(
+                    _pair_corr(col(names[i]), col(names[j]), method).alias(
+                        String(i) + "," + String(j)
+                    )
+                )
+        var values = List[Float64]()
+        if n > 0:
+            var row = self.select_exprs(pairs)
+            for column in row._columns:
+                var value = column.get(0)
+                values.append(
+                    Float64(
+                        FloatLiteral.nan
+                    ) if value.is_null() else value.float64()
+                )
+        var out = List[Series](capacity=n + 1)
+        if label:
+            out.append(Series(label.value(), Column[String](names.copy())))
+        for j in range(n):
+            var column = List[Float64](capacity=n)
+            for i in range(n):
+                var a = min(i, j)
+                var b = max(i, j)
+                # Index of (a, b) in the upper triangle, row by row.
+                column.append(values[a * n - a * (a - 1) // 2 + (b - a)])
+            out.append(Series(names[j], Column[Float64](column^)))
+        return Self(out^, height=n)
+
+    def merge_sorted(
+        self, other: Self, key: String, *, maintain_order: Bool = False
+    ) raises -> Self:
+        """`merge_sorted` on one key column."""
+        return self.merge_sorted(other, [key], maintain_order=maintain_order)
+
+    def merge_sorted(
+        self, other: Self, key: List[String], *, maintain_order: Bool = False
+    ) raises -> Self:
+        """Interleave two frames that are each sorted by `key` (ascending,
+        nulls first) into one frame sorted by `key`, such as a new day of
+        rows into a sorted history. The schemas must match exactly. Rows
+        with equal keys keep this frame's rows first, each side in its
+        own order. Input that is not sorted comes out sorted by `key`; see
+        LazyFrame.merge_sorted for how it runs."""
+        return self._row_order(
+            self.lazy().merge_sorted(
+                other.lazy(), key, maintain_order=maintain_order
+            )
+        )
+
+    def update(
+        self,
+        other: Self,
+        on: List[String] = List[String](),
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """Overwrite values with `other`'s non-null values (pandas'
+        `DataFrame.update`, SQL `UPDATE ... FROM`).
+
+        Rows match on the `on` columns, or by position when `on` is empty.
+        Every column of `other` that this frame also has, keys aside, is
+        written; `other`'s other columns are ignored. A null in `other`
+        leaves the value as it is unless `include_nulls`, when it writes
+        the null too (only on matched rows). `how`: "left" keeps every row
+        of this frame, "inner" only the matched ones, "full" adds `other`'s
+        unmatched rows too. Null keys never match. A key repeated in
+        `other` repeats the row, as a join does. A column whose types
+        differ takes the type that holds both, as `coalesce` does.
+
+        `maintain_order` ("left" by default, "right", "left_right",
+        "right_left" or "none") orders the rows: "left" keeps this frame's
+        order, then `other`'s unmatched rows in its order. It is a sort
+        after the join, which "none" skips."""
+        return (
+            self.lazy()
+            .update(
+                other.lazy(),
+                on,
+                how,
+                include_nulls=include_nulls,
+                maintain_order=maintain_order,
+            )
+            ._collect(optimize=True, streaming=True, batch_size=65536)
+        )
+
+    def update(
+        self,
+        other: Self,
+        on: String,
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` on one key column."""
+        return self.update(
+            other,
+            [on],
+            how,
+            include_nulls=include_nulls,
+            maintain_order=maintain_order,
+        )
+
+    def update(
+        self,
+        other: Self,
+        *,
+        left_on: List[String],
+        right_on: List[String],
+        how: String = "left",
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` matching left_on[i] here to right_on[i] in `other`."""
+        return (
+            self.lazy()
+            .update(
+                other.lazy(),
+                left_on=left_on,
+                right_on=right_on,
+                how=how,
+                include_nulls=include_nulls,
+                maintain_order=maintain_order,
+            )
+            ._collect(optimize=True, streaming=True, batch_size=65536)
+        )
 
     def hstack(self, other: Self) raises -> Self:
         """Append other's columns; heights must match, names stay unique."""
@@ -4720,6 +4932,42 @@ def _shared_dictionaries(
                 if out[f]._columns[i].dtype().is_categorical():
                     out[f]._columns[i] = recode(out[f]._columns[i], target)
     return out^
+
+
+def _check_same_schema(op: String, left: DataFrame, right: DataFrame) raises:
+    """Raise unless both frames have the same column names in the same
+    order with the same types. Categorical columns may differ in their
+    dictionaries: combining them moves both onto the union."""
+    var names = left.columns()
+    var other = right.columns()
+    if names != other:
+        raise Error(
+            op
+            + ": schemas differ: columns ["
+            + String(", ").join(names)
+            + "] and ["
+            + String(", ").join(other)
+            + "]"
+        )
+    var types = left.dtypes()
+    var other_types = right.dtypes()
+    for i in range(len(names)):
+        if types[i] != other_types[i] and not (
+            types[i].is_categorical()
+            and other_types[i].is_categorical()
+            and not types[i].is_enum()
+            and not other_types[i].is_enum()
+        ):
+            raise Error(
+                op
+                + ": column "
+                + names[i]
+                + " is "
+                + types[i].name()
+                + " here and "
+                + other_types[i].name()
+                + " in the other frame"
+            )
 
 
 def _concat_exact(frames: List[DataFrame]) raises -> DataFrame:
