@@ -121,6 +121,11 @@ the oracle is adjusted, or the error is allowed:
   input (a lone NaN included). Polars' normalized entropy of all-negative
   values is also finite where a negative value gives NaN here, hence the
   absolute values.
+- Seeded `shuffle` and `sample` draw from another generator than Polars',
+  so the `runs` step checks properties: `shuffle(seed).sort()` against the
+  column sorted, and a sample's row count. `search_sorted` runs on a column
+  sorted in the plan (`sort().search_sorted(...)`), with an element column
+  of the same type, as Polars requires.
 - A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
   in one pass as E[x²] − E[x]², which cancels when the values are large and
   close together (near 5e4 with a spread under 1 it is off in the 7th
@@ -177,7 +182,8 @@ pixi run -e oracle python3 tests/fuzz/fuzz.py replay build/fuzz/failures/seed123
 
 Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
-`interpolate,time_window`) to make those steps 20 times as likely. The expression family
+`interpolate,time_window`; `runs` for rle_id, peaks, repeat_by,
+search_sorted, shuffle and sample) to make those steps 20 times as likely. The expression family
 `bits` (integer bit operations and reductions) and `values` (`nan_max`,
 `nan_min`, `entropy`, `hash`, `is_close`) can be named the same way.
 Join
