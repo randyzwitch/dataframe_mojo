@@ -1,6 +1,6 @@
 """A resident inner equijoin followed by a native integer filter and sum."""
 from std.time import perf_counter_ns
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col, lit
 from dataframe.join_type import JOIN_INNER
 from dataframe.lazy import FILTER, SELECT
 from .accelerator.faults import data_fault
@@ -120,6 +120,23 @@ def plan_join_filter_sum(region: LazyFrame) raises -> Optional[JoinedFilterSum]:
         value_at >= 0,
         value_name^,
     )
+
+
+def filter_join_input(plan: JoinedFilterSum) raises -> LazyFrame:
+    # The accepted predicate uses only one side of an inner join. Apply it
+    # before the materialized join so rejected rows never become match pairs.
+    var join = plan.join.copy()
+    var scan = (
+        plan.keys.right_scan if plan.predicate_side else plan.keys.left_scan
+    )
+    var slot = join._plan._nodes[scan].source_slot()
+    var lo = Int32(max(plan.reduction.low, Int64(Int32.min)))
+    var hi = Int32(min(plan.reduction.high, Int64(Int32.max)))
+    var key = col(plan.predicate_name)
+    join._plan._frames[slot] = join._plan._frames[slot].filter(
+        (key >= lit(lo)) & (key <= lit(hi))
+    )
+    return join^
 
 
 def _finish_sum(

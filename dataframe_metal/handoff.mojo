@@ -51,7 +51,7 @@ from .equijoin import (
 )
 from .join_filter_sum import (
     execute_join_filter_sum,
-    join_filter_tail,
+    filter_join_input,
     plan_join_filter_sum,
 )
 from .semijoin import (
@@ -872,13 +872,20 @@ def _impl_execute_timed(
                 reduced = None
             if reduced:
                 return reduced.take()
-            var joined = execute_equijoin(plan.join, zero_copy)
-            var tail = join_filter_tail(region, joined[0])
-            var result = _impl_execute_timed(tail, zero_copy)
+            var started = Int(perf_counter_ns())
+            var filtered_join = filter_join_input(plan)
+            var filtering_ns = Int(perf_counter_ns()) - started
+            var joined = execute_equijoin(filtered_join, zero_copy)
+            var tail = region._plan.with_input(joined[0]).push(
+                region._plan._nodes[len(region._plan._nodes) - 1].copy()
+            )
+            var result = _impl_execute_timed(
+                LazyFrame(_context=tail^), zero_copy
+            )
             result[1].context_ns += joined[1].context_ns
             result[1].upload_ns += joined[1].upload_ns
             result[1].kernel_ns += joined[1].kernel_ns
-            result[1].finish_ns += joined[1].finish_ns
+            result[1].finish_ns += filtering_ns + joined[1].finish_ns
             return result^
         var joined_group = plan_equijoin_group(region)
         if joined_group:

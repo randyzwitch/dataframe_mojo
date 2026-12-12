@@ -635,13 +635,12 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     for i in range(len(cases)):
         var obs = ArcPointer(DeviceObservation())
         cases[i]._plan._device_observation = obs
+        var total = Int32(19 if i == 0 else (12 if i == 1 else 0))
         var expected = DataFrame(
             [
                 Series(
                     "total",
-                    Column[Int32](
-                        [19 if i == 0 else (12 if i == 1 else 0)], [i != 2]
-                    ),
+                    Column[Int32]([total], [i != 2]),
                 )
             ]
         )
@@ -667,6 +666,17 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     )
     assert_true(
         execute_timed(fallback)[0].equals(fallback.collect(engine="cpu"))
+    )
+    var left_fallback = (
+        left.lazy()
+        .join(dup.lazy(), on=["k"], how="inner")
+        .filter(col("v") >= 0)
+        .select(col("rank").sum(min_count=1).alias("total"))
+    )
+    assert_true(
+        execute_timed(left_fallback)[0].equals(
+            left_fallback.collect(engine="cpu")
+        )
     )
 
     # The two resident payloads can exceed a budget that still fits a
