@@ -206,6 +206,16 @@ frame position and column.
 `concat` also takes a list of LazyFrames and gives the same results and errors
 as one plan (see [lazy queries](lazy.md)).
 
+`DataFrame.extend` appends in place and raises unless names, order and types
+match exactly. `merge_sorted` expects both inputs sorted ascending with nulls
+first (as `sort` leaves them) and always puts the left input's rows first
+among equal keys, as Polars does only with `maintain_order=True`; its
+`maintain_order` is accepted and has no effect. Input that is not sorted comes
+out sorted by the key, where Polars gives an unspecified order.
+`update` with the default `maintain_order="left"` also keeps `other`'s order
+among the matches of one row (Polars' `"left_right"`). Updating a list, array
+or struct column raises for now (#1780).
+
 `Series.append` returns a new series and requires matching dtypes; the result
 keeps the left name. `Series.full_null(name, dtype, length)` builds an all-null
 column. Validity bitmaps are appended bytewise, with a shifted merge when the

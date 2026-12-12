@@ -721,6 +721,131 @@ struct DataFrame(Copyable, Sized, Writable):
         """Append other's rows; schemas must match exactly."""
         return concat([self.copy(), other.copy()], how="vertical")
 
+    def extend(mut self, other: Self) raises:
+        """Append `other`'s rows to this frame in place.
+
+        The schemas must match exactly: the same names in the same order,
+        with the same types (categorical columns with different
+        dictionaries are moved onto their union). Each column grows its own
+        buffers, so a loop that appends many small frames keeps one
+        contiguous column each instead of one chunk per call, as `vstack`
+        would. A column whose buffers are shared with another frame is
+        copied before it grows, so the other frame is not changed."""
+        _check_same_schema("extend", self, other)
+        if self.width() == 0:
+            self._height += other._height
+            return
+        var frames = _shared_dictionaries(
+            [self.copy(), other.copy()], "vertical"
+        )
+        for i in range(len(self._columns)):
+            if frames[0]._columns[i].dtype() != self._columns[i].dtype():
+                self._columns[i] = frames[0]._columns[i].copy()
+            self._columns[i]._append_series(frames[1]._columns[i])
+        self._height += other._height
+        self._statistics = None
+
+    def merge_sorted(
+        self, other: Self, key: String, *, maintain_order: Bool = False
+    ) raises -> Self:
+        """`merge_sorted` on one key column."""
+        return self.merge_sorted(other, [key], maintain_order=maintain_order)
+
+    def merge_sorted(
+        self, other: Self, key: List[String], *, maintain_order: Bool = False
+    ) raises -> Self:
+        """Interleave two frames that are each sorted by `key` (ascending,
+        nulls first) into one frame sorted by `key`, such as a new day of
+        rows into a sorted history. The schemas must match exactly. Rows
+        with equal keys keep this frame's rows first, each side in its
+        own order. Input that is not sorted comes out sorted by `key`; see
+        LazyFrame.merge_sorted for how it runs."""
+        return self._row_order(
+            self.lazy().merge_sorted(
+                other.lazy(), key, maintain_order=maintain_order
+            )
+        )
+
+    def update(
+        self,
+        other: Self,
+        on: List[String] = List[String](),
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """Overwrite values with `other`'s non-null values (pandas'
+        `DataFrame.update`, SQL `UPDATE ... FROM`).
+
+        Rows match on the `on` columns, or by position when `on` is empty.
+        Every column of `other` that this frame also has, keys aside, is
+        written; `other`'s other columns are ignored. A null in `other`
+        leaves the value as it is unless `include_nulls`, when it writes
+        the null too (only on matched rows). `how`: "left" keeps every row
+        of this frame, "inner" only the matched ones, "full" adds `other`'s
+        unmatched rows too. Null keys never match. A key repeated in
+        `other` repeats the row, as a join does. A column whose types
+        differ takes the type that holds both, as `coalesce` does.
+
+        `maintain_order` ("left" by default, "right", "left_right",
+        "right_left" or "none") orders the rows: "left" keeps this frame's
+        order, then `other`'s unmatched rows in its order. It is a sort
+        after the join, which "none" skips."""
+        return (
+            self.lazy()
+            .update(
+                other.lazy(),
+                on,
+                how,
+                include_nulls=include_nulls,
+                maintain_order=maintain_order,
+            )
+            ._collect(optimize=True, streaming=True, batch_size=65536)
+        )
+
+    def update(
+        self,
+        other: Self,
+        on: String,
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` on one key column."""
+        return self.update(
+            other,
+            [on],
+            how,
+            include_nulls=include_nulls,
+            maintain_order=maintain_order,
+        )
+
+    def update(
+        self,
+        other: Self,
+        *,
+        left_on: List[String],
+        right_on: List[String],
+        how: String = "left",
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` matching left_on[i] here to right_on[i] in `other`."""
+        return (
+            self.lazy()
+            .update(
+                other.lazy(),
+                left_on=left_on,
+                right_on=right_on,
+                how=how,
+                include_nulls=include_nulls,
+                maintain_order=maintain_order,
+            )
+            ._collect(optimize=True, streaming=True, batch_size=65536)
+        )
+
     def hstack(self, other: Self) raises -> Self:
         """Append other's columns; heights must match, names stay unique."""
         return concat([self.copy(), other.copy()], how="horizontal")
@@ -4720,6 +4845,42 @@ def _shared_dictionaries(
                 if out[f]._columns[i].dtype().is_categorical():
                     out[f]._columns[i] = recode(out[f]._columns[i], target)
     return out^
+
+
+def _check_same_schema(op: String, left: DataFrame, right: DataFrame) raises:
+    """Raise unless both frames have the same column names in the same
+    order with the same types. Categorical columns may differ in their
+    dictionaries: combining them moves both onto the union."""
+    var names = left.columns()
+    var other = right.columns()
+    if names != other:
+        raise Error(
+            op
+            + ": schemas differ: columns ["
+            + String(", ").join(names)
+            + "] and ["
+            + String(", ").join(other)
+            + "]"
+        )
+    var types = left.dtypes()
+    var other_types = right.dtypes()
+    for i in range(len(names)):
+        if types[i] != other_types[i] and not (
+            types[i].is_categorical()
+            and other_types[i].is_categorical()
+            and not types[i].is_enum()
+            and not other_types[i].is_enum()
+        ):
+            raise Error(
+                op
+                + ": column "
+                + names[i]
+                + " is "
+                + types[i].name()
+                + " here and "
+                + other_types[i].name()
+                + " in the other frame"
+            )
 
 
 def _concat_exact(frames: List[DataFrame]) raises -> DataFrame:
