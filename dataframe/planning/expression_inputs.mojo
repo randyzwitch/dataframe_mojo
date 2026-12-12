@@ -4,7 +4,7 @@ from dataframe.expr import (
     Expr,
     OVER,
     OVER_GLOBAL,
-    SELECTOR,
+    is_expanding,
     split_names,
 )
 from std.collections import (
@@ -16,7 +16,7 @@ def _references(expr: Expr) -> Optional[List[String]]:
     """Columns an expression reads, or None when a selector reads any."""
     var names = List[String]()
     for node in expr._nodes:
-        if node.op == SELECTOR:
+        if is_expanding(node.op):
             return None
         if node.op == COL:
             names.append(node.text)

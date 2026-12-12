@@ -5,9 +5,11 @@ evaluates it with `Series.apply`, so no kernel is written twice. Methods
 that take another expression take an `Expr` written against this series'
 name."""
 
+from std.collections import Optional
 from dataframe.dtype import DataType
 from dataframe.expr import Expr, _no_default, col
 from dataframe.series import Series
+from dataframe.frame import DataFrame
 
 
 @fieldwise_init
@@ -338,6 +340,12 @@ struct SeriesStr(Copyable):
             col(self._series.name()).str().to_integer(base, strict)
         )
 
+    def to_decimal(self, *, scale: Int) raises -> Series:
+        """See `Expr.str().to_decimal`."""
+        return self._series.apply(
+            col(self._series.name()).str().to_decimal(scale=scale)
+        )
+
     def join(
         self,
         delimiter: String = "",
@@ -606,6 +614,34 @@ struct SeriesList(Copyable):
     def get(self, index: Int) raises -> Series:
         """See `Expr.list().get`."""
         return self._series.apply(col(self._series.name()).list().get(index))
+
+    def item(self, *, allow_empty: Bool = False) raises -> Series:
+        """See `Expr.list().item`."""
+        return self._series.apply(
+            col(self._series.name()).list().item(allow_empty=allow_empty)
+        )
+
+    def sample(
+        self,
+        n: Optional[Int] = None,
+        *,
+        fraction: Optional[Float64] = None,
+        with_replacement: Bool = False,
+        shuffle: Bool = False,
+        seed: Optional[Int] = None,
+    ) raises -> Series:
+        """See `Expr.list().sample`."""
+        return self._series.apply(
+            col(self._series.name())
+            .list()
+            .sample(
+                n,
+                fraction=fraction,
+                with_replacement=with_replacement,
+                shuffle=shuffle,
+                seed=seed,
+            )
+        )
 
     def first(self) raises -> Series:
         """See `Expr.list().first`."""
@@ -910,6 +946,31 @@ struct SeriesStruct(Copyable):
             self._series._frame()
             ._select_exprs([col(self._series.name()).struct().field(name)])
             .column(name)
+        )
+
+    def rename_fields(self, names: List[String]) raises -> Series:
+        """See `Expr.struct().rename_fields`."""
+        return self._series.apply(
+            col(self._series.name()).struct().rename_fields(names)
+        )
+
+    def with_fields(self, fields: List[Expr]) raises -> Series:
+        """See `Expr.struct().with_fields`; other expressions in `fields`
+        can read only this series."""
+        return self._series.apply(
+            col(self._series.name()).struct().with_fields(fields)
+        )
+
+    def unnest(self) raises -> DataFrame:
+        """Every field as a column of a frame, null where the struct is."""
+        return self._series._frame().select_exprs(
+            [col(self._series.name()).struct().unnest()]
+        )
+
+    def json_encode(self) raises -> Series:
+        """See `Expr.struct().json_encode`."""
+        return self._series.apply(
+            col(self._series.name()).struct().json_encode()
         )
 
 

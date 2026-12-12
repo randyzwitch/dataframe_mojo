@@ -110,7 +110,9 @@ keep their original order unless `shuffle=True`, which also randomizes the
 order. The generator is
 SplitMix64 with unbiased bounded draws, so a seed gives the same rows on every
 platform and release. Without a
-seed it is seeded from the clock. `row(i)` returns a `List[AnyValue]` in schema order;
+seed it is seeded from the clock. `list().sample` uses the same generator per
+list, row i from seed + i, so its draws differ from Polars' for the same seed.
+`row(i)` returns a `List[AnyValue]` in schema order;
 `AnyValue` carries a dtype tag and validity, and its typed accessors raise on a
 dtype mismatch or null. `item()` requires exactly one cell; `item(row, column)`
 reads one cell. `rows()` materializes every row and is meant for small frames.
@@ -182,6 +184,17 @@ columns' names up front (`on_columns`) and gives the same cells. A missing
 cell is null for every aggregation function; within existing cells, `count`
 skips null values and `len` counts rows.
 
+`col("s").struct().unnest()` and `struct().field([names])` expand into one
+output per field when the input's schema is known, as selectors do, so they
+work in `select`, `with_columns`, `agg` and `filter` and can be followed by
+other operations. A struct's `json_encode` writes values in the NDJSON
+writer's forms, so temporal text can differ from Polars' (Polars writes a
+zoned datetime with a `T`, here it has a space as naive ones do), and
+binary is base64 (Polars cannot encode it). `str().to_decimal(scale=s)`
+gives null for text that is not a number, as Polars does, but raises, naming
+the value, for a number that does not fit 38 digits, where Polars gives
+null.
+
 ## Concatenation
 
 `concat(frames, how="vertical")` raises on an empty list because no schema is
@@ -246,7 +259,8 @@ the same name. The other expression methods that work on one column
 remaining math and trigonometric functions, and so on) are there too, with
 their `Expr` signatures. Reflected operators (`1 + series`) take `Int` or
 `Float64`; `series.eq("text")` and `fill_null("text")` take a `String`.
-`struct` is a Mojo keyword, so a struct series has `field(name)` directly.
+`struct` cannot name a top-level function in Mojo, so the struct constructor
+is `as_struct`; as a method it is allowed, so the namespace is `.struct()`.
 A namespace method that takes another expression (`list().contains(expr)`,
 `dt().combine(time_expr)`) takes an `Expr` written against the series' name.
 

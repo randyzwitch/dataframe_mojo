@@ -256,6 +256,14 @@ from .expr import (
     STR_NORMALIZE,
     STR_JSON_DECODE,
     STR_JSON_PATH,
+    STR_TO_DECIMAL,
+    STRUCT_RENAME,
+    STRUCT_WITH_FIELDS,
+    STRUCT_JSON_ENCODE,
+    STRUCT_UNNEST,
+    STRUCT_SELF_FIELD,
+    LIST_ITEM,
+    LIST_SAMPLE,
     is_nested_op,
     IMPLODE,
     STRUCT_PACK,
@@ -441,6 +449,8 @@ def _text_function_name(op: Int) -> String:
         return "str.decode"
     if op == STR_TO_INTEGER:
         return "str.to_integer"
+    if op == STR_TO_DECIMAL:
+        return "str.to_decimal"
     return "str.split_exact"
 
 
@@ -502,6 +512,35 @@ def _check_element_input(node: Node, input: DataType) raises:
             "map_elements with skip_nulls=False needs a function that takes"
             " an Optional, which is None at a null"
         )
+
+
+def with_fields_dtype(
+    own: DataType, packed: DataType, names: List[String]
+) raises -> DataType:
+    """The struct `own` with the new fields of `packed` (its fields after
+    the first) named `names`: a field of the same name is replaced in
+    place, others are appended in order."""
+    var field_names = own.field_names()
+    var field_types = own.field_dtypes()
+    var added = List[String]()
+    for k in range(len(names)):
+        var name = names[k]
+        if name in added:
+            raise Error(
+                "struct().with_fields: field '" + name + "' is given twice"
+            )
+        added.append(name)
+        var value = packed.field_dtype(k + 1)
+        var at = -1
+        for f in range(len(field_names)):
+            if field_names[f] == name:
+                at = f
+        if at >= 0:
+            field_types[at] = value
+        else:
+            field_names.append(name)
+            field_types.append(value)
+    return DataType.struct(field_names, field_types)
 
 
 def op_name(op: Int) -> String:
@@ -1758,6 +1797,13 @@ def _text_function_dtype(node: Node) raises -> DataType:
     if op == STR_JSON_PATH:
         _ = JsonPath(node.text)
         return DataType.STRING
+    if op == STR_TO_DECIMAL:
+        if node.min_count < 0 or node.min_count > 38:
+            raise Error(
+                "str.to_decimal scale must be between 0 and 38, found "
+                + String(node.min_count)
+            )
+        return DataType.decimal(38, node.min_count)
     if op == STR_JSON_DECODE:
         if len(node.dtypes) != 1 or not node.dtypes[0]:
             raise Error("str.json_decode requires an output dtype")
@@ -2208,6 +2254,16 @@ def _bind(
             raise Error(
                 "Selectors must be expanded before binding; use select,"
                 " with_columns, agg, or filter"
+            )
+        elif node.op == STRUCT_UNNEST:
+            raise Error(
+                "struct().unnest() and struct().field(names) give several"
+                " outputs; use them in select, with_columns or agg"
+            )
+        elif node.op == STRUCT_SELF_FIELD:
+            raise Error(
+                "field('" + node.text + "') names a struct's field only inside"
+                " struct().with_fields(); use col(...).struct().field(...)"
             )
         elif node.op == LIT_NULL:
             if len(node.dtypes) == 0 or not node.dtypes[0]:
@@ -3206,6 +3262,60 @@ def _bind(
                         + input.name()
                     )
                 dtype = input.field_dtype(input.field_index(node.text))
+            elif node.op == STRUCT_RENAME or node.op == STRUCT_JSON_ENCODE:
+                var method = (
+                    "struct().rename_fields" if node.op
+                    == STRUCT_RENAME else "struct().json_encode"
+                )
+                if not input.is_struct():
+                    raise Error(
+                        method
+                        + " requires a struct expression, found "
+                        + input.name()
+                    )
+                if node.op == STRUCT_JSON_ENCODE:
+                    validate_json_dtype(input, io=True)
+                    dtype = DataType.STRING
+                else:
+                    var names = split_names(node.text)
+                    if node.text.byte_length() == 0:
+                        names = List[String]()
+                    if len(names) != input.field_count():
+                        raise Error(
+                            method
+                            + " needs one name per field: got "
+                            + String(len(names))
+                            + " names for "
+                            + String(input.field_count())
+                            + " fields"
+                        )
+                    dtype = DataType.struct(names, input.field_dtypes())
+            elif node.op == STRUCT_WITH_FIELDS:
+                # The input packs the struct with its new fields.
+                var own = input.field_dtype(0)
+                if not own.is_struct():
+                    raise Error(
+                        "struct().with_fields requires a struct expression,"
+                        " found " + own.name()
+                    )
+                dtype = with_fields_dtype(own, input, split_names(node.text))
+            elif node.op == LIST_ITEM or node.op == LIST_SAMPLE:
+                if not input.is_list():
+                    raise Error(
+                        ("list.item" if node.op == LIST_ITEM else "list.sample")
+                        + " requires a list expression, found "
+                        + input.name()
+                    )
+                if node.op == LIST_ITEM:
+                    dtype = input.inner()
+                else:
+                    if node.integer >= 0 and node.floating >= 0:
+                        raise Error("list.sample takes n or fraction, not both")
+                    if node.integer < -1:
+                        raise Error("list.sample n must be nonnegative")
+                    if node.floating < 0 and node.floating != -1.0:
+                        raise Error("list.sample fraction must be nonnegative")
+                    dtype = input
             else:
                 if not input.is_list():
                     raise Error(
