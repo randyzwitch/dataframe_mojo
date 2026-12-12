@@ -1,7 +1,7 @@
 """Arrow contracts against independently authored C buffers and byte consumers."""
 # contract-group: io.arrow
 from std.memory import Pointer
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal, assert_false, assert_true
 from dataframe import (
     ArrowArray,
     ArrowSchema,
@@ -178,6 +178,62 @@ def test_arrow_dictionary_import_accepts_each_integer_index_width_and_duplicate_
             assert_true(result.get(1).is_null())
             assert_equal(result.get(2).string(), "green")
             assert_equal(result.get(3).string(), "red" if duplicate else "blue")
+
+
+def test_arrow_ordered_dictionaries_carry_enums() raises:
+    # An ordered dictionary from another producer reads as an enum whose
+    # categories are the dictionary values in their order (#1742).
+    var producer = dictionary_foreign("c", 1)
+    producer.nodes[0].schema.flags = 3  # nullable, dictionary ordered
+    var result = import_arrow_series(
+        producer.nodes[0].array, producer.nodes[0].schema
+    )
+    producer.assert_released()
+    producer.poison()
+    assert_true(result.dtype().is_enum())
+    var declared: List[String] = ["red", "blue", "green"]
+    assert_equal(result.dtype().categories(), declared)
+    assert_equal(result.get(0).string(), "blue")
+    assert_true(result.get(1).is_null())
+    assert_equal(result.get(2).string(), "green")
+    # A repeated value cannot be an enum category: it stays a categorical.
+    var repeated = dictionary_foreign("c", 1, duplicate=True)
+    repeated.nodes[0].schema.flags = 3
+    var kept = import_arrow_series(
+        repeated.nodes[0].array, repeated.nodes[0].schema
+    )
+    repeated.assert_released()
+    repeated.poison()
+    assert_true(kept.dtype().is_categorical())
+    assert_false(kept.dtype().is_enum())
+    # Export: an enum is an ordered dictionary of its declared categories,
+    # a categorical an unordered one; both read back as they were.
+    var labels = Series("s", Column[String](["high", "low", "medium"]))
+    var sizes: List[String] = ["low", "medium", "high"]
+    var frame = DataFrame(
+        [
+            labels.cast(DataType.enum(sizes)).rename("e"),
+            labels.cast(DataType.CATEGORICAL).rename("c"),
+        ]
+    )
+    var array = ArrowArray()
+    var schema = ArrowSchema()
+    export_arrow(frame, array, schema)
+    ref enum_field = at[ArrowSchema](
+        at[Int](schema.children)[unsafe_offset=0]
+    )[]
+    ref cat_field = at[ArrowSchema](at[Int](schema.children)[unsafe_offset=1])[]
+    assert_equal(enum_field.flags & 1, Int64(1))
+    assert_equal(cat_field.flags & 1, Int64(0))
+    var back = import_arrow(array, schema)
+    assert_true(back.column("e").dtype() == frame.column("e").dtype())
+    assert_equal(back.column("e").dtype().categories(), sizes)
+    assert_true(back.column("c").dtype().is_categorical())
+    assert_false(back.column("c").dtype().is_enum())
+    assert_true(back.equals(frame))
+    # Declared order, not label order, sorts the enum after the trip.
+    assert_equal(back.sort("e").column("e").get(0).string(), "low")
+    assert_equal(back.column("e").max().string(), "high")
 
 
 def test_arrow_dictionary_null_values_decode_as_null_cells() raises:

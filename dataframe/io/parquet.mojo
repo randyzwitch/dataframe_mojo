@@ -51,6 +51,7 @@ from .native_library import (
     parquet_library_candidates,
 )
 from dataframe.storage.buffer import _Buffer
+from dataframe.storage.field_metadata import _without_keys
 from std.collections import Dict, Optional
 from std.math import isnan
 from std.ffi import external_call
@@ -67,6 +68,7 @@ from .arrow import (
     export_arrow,
     _release_imported,
     _set_metadata,
+    ENUM_VALUES_KEY,
 )
 from ..expr import (
     AND,
@@ -88,7 +90,7 @@ from ..frame import DataFrame, concat, _concat_exact
 from dataframe.geo.metadata import geoparquet_metadata
 from ..categorical import decode_contiguous
 from dataframe.storage.column import Column
-from ..dtype import DataType
+from ..dtype import CategoricalDictionary, DataType
 from ..series import Series
 from ..schema import Schema
 from dataframe.storage.string import StringCodes, StringColumn
@@ -639,11 +641,30 @@ def _collect_stream(
         raise e^
 
 
+def _unfixed(dtype: DataType) raises -> DataType:
+    """An enum's dictionary, in the same order, as a plain categorical: a
+    file's column reads as String whether Arrow called it ordered or not."""
+    if not dtype.is_enum():
+        return dtype
+    ref held = dtype.dictionary()[]
+    return DataType.categorical(
+        CategoricalDictionary(held.bytes, held.offsets), distinct=True
+    )
+
+
 def _decode_coded_strings(
-    source: Series, dictionary: DataType
+    source: Series, enum_or_dictionary: DataType
 ) raises -> Series:
     """Decode public String values and retain the codes and their exact domain."""
     var chunk = source.rechunk() if source.is_chunked() else source.copy()
+    var dictionary = _unfixed(enum_or_dictionary)
+    if chunk.dtype().is_enum():
+        # Same order, so the codes keep their meaning as UInt32.
+        chunk = (
+            chunk.with_dtype(chunk.dtype().code_type())
+            .cast(DataType.UINT32)
+            .with_dtype(_unfixed(chunk.dtype()))
+        )
     ref coded = chunk._data[Column[UInt32]]
     var shared = coded._data.copy()
     if coded._offset != 0 or len(coded._data[]) != len(coded):
@@ -657,7 +678,10 @@ def _decode_coded_strings(
     strings._data[StringColumn]._codes = ArcPointer(
         StringCodes(shared, dictionary)
     )
-    strings._field_metadata = source._field_metadata
+    # The enum's category list does not describe a String column.
+    strings._field_metadata = _without_keys(
+        source._field_metadata, [String(ENUM_VALUES_KEY)]
+    )
     return strings^
 
 
