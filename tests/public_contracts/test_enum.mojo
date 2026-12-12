@@ -316,10 +316,9 @@ def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
     var schema = ArrowSchema()
     export_arrow_series(frame.column("size"), array, schema)
     var back = import_arrow_series(array, schema)
-    # Arrow has no enum marker, so the import is a categorical with the
-    # same dictionary and codes (Polars' from_arrow also gives Categorical).
-    assert_true(back.dtype().is_categorical())
-    assert_true(not back.dtype().is_enum())
+    # An enum crosses Arrow as an ordered dictionary of its categories, so
+    # it comes back as the same enum with the same codes (#1742).
+    assert_true(back.dtype() == _sizes())
     var imported = DataFrame([back.copy()])
     for lazy in [False, True]:
         var out = _run(
@@ -331,7 +330,7 @@ def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
             ],
             lazy,
         )
-        assert_true(out.column("cat_codes").dtype() == DataType.UINT32)
+        assert_true(out.column("cat_codes").dtype() == DataType.UINT8)
         assert_true(out.column("codes").dtype() == DataType.UINT8)
         var labels: List[String] = ["M", "S", "XL", "M", "L"]
         var codes: List[Int64] = [1, 0, 3, 1, 2]

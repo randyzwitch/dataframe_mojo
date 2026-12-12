@@ -2927,8 +2927,22 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def __mod__(self, other: Self) -> Self`
 - `def __pow__(self, other: Expr) -> Self`
 - `def __pow__(self, other: Self) -> Self`
+- `def __lshift__(self, other: Expr) -> Self`
+  `shift_left(other)`.
+- `def __lshift__(self, other: Self) -> Self`
+  `shift_left(other)`, rows paired by position.
+- `def __rshift__(self, other: Expr) -> Self`
+  `shift_right(other)`.
+- `def __rshift__(self, other: Self) -> Self`
+  `shift_right(other)`, rows paired by position.
+- `def __and__(self, other: Expr) -> Self`
+  See `Expr.__and__`: Kleene AND of Booleans, bitwise AND of integers; `other` is a value or an expression over this series' name.
 - `def __and__(self, other: Self) -> Self`
+- `def __or__(self, other: Expr) -> Self`
+  See `Expr.__or__`.
 - `def __or__(self, other: Self) -> Self`
+- `def __xor__(self, other: Expr) -> Self`
+  See `Expr.__xor__`.
 - `def __xor__(self, other: Self) -> Self`
 - `def __radd__(self, other: Float64) -> Self`
 - `def __radd__(self, other: Int) -> Self`
@@ -2983,6 +2997,30 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def ne(self, other: Expr) -> Self`
 - `def ne(self, other: Self) -> Self`
 - `def ne(self, other: String) -> Self`
+- `def shift_left(self, n: Expr) -> Self`
+  See `Expr.shift_left`.
+- `def shift_right(self, n: Expr) -> Self`
+  See `Expr.shift_right`.
+- `def bitwise_count_ones(self) -> Self`
+  See `Expr.bitwise_count_ones`.
+- `def bitwise_count_zeros(self) -> Self`
+  See `Expr.bitwise_count_zeros`.
+- `def bitwise_leading_zeros(self) -> Self`
+  See `Expr.bitwise_leading_zeros`.
+- `def bitwise_trailing_zeros(self) -> Self`
+  See `Expr.bitwise_trailing_zeros`.
+- `def bitwise_leading_ones(self) -> Self`
+  See `Expr.bitwise_leading_ones`.
+- `def bitwise_trailing_ones(self) -> Self`
+  See `Expr.bitwise_trailing_ones`.
+- `def bitwise_and(self) -> AnyValue`
+  AND of the valid values; see `Expr.bitwise_and`.
+- `def bitwise_or(self) -> AnyValue`
+  OR of the valid values; see `Expr.bitwise_or`.
+- `def bitwise_xor(self) -> AnyValue`
+  XOR of the valid values; see `Expr.bitwise_xor`.
+- `def hash(self, seed: Int = Int(0)) -> Self`
+  A UInt64 hash of each value; see `Expr.hash`.
 - `def apply(self, expr: Expr) -> Self`
   Evaluate any expression written against this series' name.
 - `def map_elements[In: Copyable & Deinitable, Out: Copyable & Deinitable](self, function: def(In) raises thin -> Out, return_dtype: Optional[DataType] = None, *, skip_nulls: Bool = True) -> Self`
@@ -3196,6 +3234,14 @@ A named column of one supported dtype, plus expression-backed methods.
   Whether any value is null.
 - `def approx_n_unique(self) -> Int`
   Distinct values, estimated; see `Expr.approx_n_unique`.
+- `def approx_quantile(self, quantile: Float64) -> AnyValue`
+  A quantile from a mergeable sketch; see `Expr.approx_quantile` for its error bound.
+- `def nan_max(self) -> AnyValue`
+  Largest value, or NaN if any value is NaN; see `Expr.nan_max`.
+- `def nan_min(self) -> AnyValue`
+  Smallest value, or NaN if any value is NaN; see `Expr.nan_min`.
+- `def entropy(self, base: Float64 = 2.7182818284590451, normalize: Bool = True) -> AnyValue`
+  Entropy of the values read as a distribution; see `Expr.entropy`.
 - `def product(self) -> AnyValue`
   The product of the values.
 - `def arr(self) -> SeriesArr`

@@ -1150,6 +1150,12 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             return AnyValue.binary(self.slice(index, 1))
         return AnyValue(String(self._data[StringColumn]._get(index)))
 
+    def _codes_as_uint32(self) raises -> Self:
+        """A categorical's codes as a UInt32 column."""
+        if self._data.isa[Column[UInt32]]():
+            return self.copy()
+        return self.with_dtype(self._dtype.code_type()).cast(DataType.UINT32)
+
     def equals(
         self, other: Self, *, null_equal: Bool = True, check_names: Bool = False
     ) -> Bool:
@@ -1197,9 +1203,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             and other._dtype.has_dictionary()
         ):
             # A categorical value is its label: two codes that index the
-            # same label are equal, as they are when grouped.
-            ref a = self._data[Column[UInt32]]
-            ref b = other._data[Column[UInt32]]
+            # same label are equal, as they are when grouped. An enum's
+            # codes may be stored narrower than UInt32.
+            var left_codes: Series
+            var right_codes: Series
+            try:
+                left_codes = self._codes_as_uint32()
+                right_codes = other._codes_as_uint32()
+            except:
+                return False
+            ref a = left_codes._data[Column[UInt32]]
+            ref b = right_codes._data[Column[UInt32]]
             var left_labels = self._dtype.dictionary()
             var right_labels = other._dtype.dictionary()
             var shared = left_labels.ptr() == right_labels.ptr()
@@ -1320,6 +1334,10 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             e = left & right
         elif op == "|":
             e = left | right
+        elif op == "<<":
+            e = left << right
+        elif op == ">>":
+            e = left >> right
         else:
             e = left ^ right
         return frame._select_exprs([e.alias(self._name)]).column(self._name)
@@ -1417,8 +1435,86 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def __xor__(self, other: Self) raises -> Self:
         return self._pair(other, "^")
 
+    def __and__(self, other: Expr) raises -> Self:
+        """See `Expr.__and__`: Kleene AND of Booleans, bitwise AND of
+        integers; `other` is a value or an expression over this series'
+        name."""
+        return self._apply(col(self._name) & other)
+
+    def __or__(self, other: Expr) raises -> Self:
+        """See `Expr.__or__`."""
+        return self._apply(col(self._name) | other)
+
+    def __xor__(self, other: Expr) raises -> Self:
+        """See `Expr.__xor__`."""
+        return self._apply(col(self._name) ^ other)
+
     def __invert__(self) raises -> Self:
         return self._apply(~col(self._name))
+
+    def __lshift__(self, other: Self) raises -> Self:
+        """`shift_left(other)`, rows paired by position."""
+        return self._pair(other, "<<")
+
+    def __lshift__(self, other: Expr) raises -> Self:
+        """`shift_left(other)`."""
+        return self._apply(col(self._name) << other)
+
+    def __rshift__(self, other: Self) raises -> Self:
+        """`shift_right(other)`, rows paired by position."""
+        return self._pair(other, ">>")
+
+    def __rshift__(self, other: Expr) raises -> Self:
+        """`shift_right(other)`."""
+        return self._apply(col(self._name) >> other)
+
+    def shift_left(self, n: Expr) raises -> Self:
+        """See `Expr.shift_left`."""
+        return self._apply(col(self._name).shift_left(n))
+
+    def shift_right(self, n: Expr) raises -> Self:
+        """See `Expr.shift_right`."""
+        return self._apply(col(self._name).shift_right(n))
+
+    def bitwise_count_ones(self) raises -> Self:
+        """See `Expr.bitwise_count_ones`."""
+        return self._apply(col(self._name).bitwise_count_ones())
+
+    def bitwise_count_zeros(self) raises -> Self:
+        """See `Expr.bitwise_count_zeros`."""
+        return self._apply(col(self._name).bitwise_count_zeros())
+
+    def bitwise_leading_zeros(self) raises -> Self:
+        """See `Expr.bitwise_leading_zeros`."""
+        return self._apply(col(self._name).bitwise_leading_zeros())
+
+    def bitwise_trailing_zeros(self) raises -> Self:
+        """See `Expr.bitwise_trailing_zeros`."""
+        return self._apply(col(self._name).bitwise_trailing_zeros())
+
+    def bitwise_leading_ones(self) raises -> Self:
+        """See `Expr.bitwise_leading_ones`."""
+        return self._apply(col(self._name).bitwise_leading_ones())
+
+    def bitwise_trailing_ones(self) raises -> Self:
+        """See `Expr.bitwise_trailing_ones`."""
+        return self._apply(col(self._name).bitwise_trailing_ones())
+
+    def bitwise_and(self) raises -> AnyValue:
+        """AND of the valid values; see `Expr.bitwise_and`."""
+        return self._scalar(col(self._name).bitwise_and())
+
+    def bitwise_or(self) raises -> AnyValue:
+        """OR of the valid values; see `Expr.bitwise_or`."""
+        return self._scalar(col(self._name).bitwise_or())
+
+    def bitwise_xor(self) raises -> AnyValue:
+        """XOR of the valid values; see `Expr.bitwise_xor`."""
+        return self._scalar(col(self._name).bitwise_xor())
+
+    def hash(self, seed: Int = 0) raises -> Self:
+        """A UInt64 hash of each value; see `Expr.hash`."""
+        return self._apply(col(self._name).hash(seed))
 
     def __getitem__(self, index: Int) raises -> AnyValue:
         """One cell; raises when out of bounds. Negative indices count
@@ -2269,6 +2365,26 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     def approx_n_unique(self) raises -> Int:
         """Distinct values, estimated; see `Expr.approx_n_unique`."""
         return Int(self._scalar(col(self._name).approx_n_unique()).uint32())
+
+    def approx_quantile(self, quantile: Float64) raises -> AnyValue:
+        """A quantile from a mergeable sketch; see `Expr.approx_quantile`
+        for its error bound."""
+        return self._scalar(col(self._name).approx_quantile(quantile))
+
+    def nan_max(self) raises -> AnyValue:
+        """Largest value, or NaN if any value is NaN; see `Expr.nan_max`."""
+        return self._scalar(col(self._name).nan_max())
+
+    def nan_min(self) raises -> AnyValue:
+        """Smallest value, or NaN if any value is NaN; see `Expr.nan_min`."""
+        return self._scalar(col(self._name).nan_min())
+
+    def entropy(
+        self, base: Float64 = 2.718281828459045, normalize: Bool = True
+    ) raises -> AnyValue:
+        """Entropy of the values read as a distribution; see
+        `Expr.entropy`."""
+        return self._scalar(col(self._name).entropy(base, normalize))
 
     def product(self) raises -> AnyValue:
         """The product of the values."""
