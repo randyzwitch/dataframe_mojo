@@ -19,9 +19,11 @@ locally as described under Running. Run it by hand with
   the file scans run too.
 - A plan is a random chain of filter, select, with_columns (arithmetic,
   string, temporal, list and struct expressions, `when`, `over` windows),
-  group_by + agg, joins (inner, left, right, full, semi, anti, cross; one to
-  three keys, including string and categorical keys), sort, unique,
-  head/tail/slice, explode, unnest, concat and a few others.
+  group_by + agg (reductions, and on ordered input a bare column or a
+  window such as `cum_sum` or `shift`, which collect a list per group),
+  joins (inner, left, right, full, semi, anti, cross; one to three keys,
+  including string and categorical keys), sort, unique, head/tail/slice,
+  explode, unnest, concat and a few others.
 - `fuzz_driver.mojo` is one Mojo program that reads a case and runs the
   plan four ways: `eager` (DataFrame calls), `lazy` (scans + collect),
   `lazy_noopt` (collect with optimize=False) and `lazy_mem` (read eagerly,
