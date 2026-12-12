@@ -96,18 +96,21 @@ from dataframe.expr import (
     variadic_exprs,
     variadic_strings,
     group_sequence_rows,
+    coalesce,
     col,
     exclude,
     has_grouping,
     is_grouping,
     lit,
     null,
+    when,
 )
 from dataframe.frame_udf import FrameFunction, frame_address, schema_type
 from dataframe.row_expressions import int_range, len as row_len
 from dataframe.schema import Schema
 from dataframe.frame import (
     DataFrame,
+    _check_same_schema,
     _describe_percentiles,
     _keys_not_null,
     _pivot_on_label,
@@ -1204,6 +1207,222 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         node.right = len(result._plan._nodes) - 1
         result._plan._nodes.append(node^)
         return result^
+
+    def merge_sorted(
+        self, other: Self, key: String, *, maintain_order: Bool = False
+    ) raises -> Self:
+        """`merge_sorted` on one key column."""
+        return self.merge_sorted(other, [key], maintain_order=maintain_order)
+
+    def merge_sorted(
+        self, other: Self, key: List[String], *, maintain_order: Bool = False
+    ) raises -> Self:
+        """Interleave two plans that are each sorted by `key` (ascending,
+        nulls first) into one plan sorted by `key`.
+
+        The schemas must match exactly: the same names in the same order,
+        with the same types. Rows with equal keys keep this plan's rows
+        before `other`'s, and each side's own order, whatever
+        `maintain_order` says (it is accepted for compatibility).
+
+        Runs as a stable sort of this plan's rows followed by `other`'s.
+        Each input is then one ascending run, which the sort finds and
+        merges in one pass instead of sorting from scratch. Inputs that are
+        not sorted come out fully sorted by `key`, at the cost of a full
+        sort. A later sort on the same keys finds its input already in that
+        order and is dropped from the plan."""
+        _ = maintain_order
+        if len(key) == 0:
+            raise Error("merge_sorted needs at least one key column")
+        var left = self._input_schema()
+        var right = other._input_schema()
+        _check_same_schema("merge_sorted", left, right)
+        var names = left.columns()
+        for name in key:
+            if name not in names:
+                raise Error("merge_sorted: key column not found: " + name)
+        return self.concat(other).sort(key, maintain_order=True)
+
+    def update(
+        self,
+        other: Self,
+        on: List[String] = List[String](),
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """Overwrite this plan's values with `other`'s non-null values, on
+        the rows whose `on` keys match (by row position when `on` is
+        empty); see DataFrame.update."""
+        return self._update(other, on, on, how, include_nulls, maintain_order)
+
+    def update(
+        self,
+        other: Self,
+        on: String,
+        how: String = "left",
+        *,
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` on one key column."""
+        return self._update(
+            other, [on], [on], how, include_nulls, maintain_order
+        )
+
+    def update(
+        self,
+        other: Self,
+        *,
+        left_on: List[String],
+        right_on: List[String],
+        how: String = "left",
+        include_nulls: Bool = False,
+        maintain_order: String = "left",
+    ) raises -> Self:
+        """`update` matching left_on[i] in this plan to right_on[i] in
+        `other`."""
+        return self._update(
+            other, left_on, right_on, how, include_nulls, maintain_order
+        )
+
+    def _update(
+        self,
+        other: Self,
+        left_on: List[String],
+        right_on: List[String],
+        how: String,
+        include_nulls: Bool,
+        maintain_order: String,
+    ) raises -> Self:
+        """A join of this plan to `other` on the keys, then for each column
+        both share (keys aside) the value from `other` where it has one
+        and this plan's otherwise.
+
+        Without `include_nulls` that is `coalesce(other's, this)`. With it a
+        null from `other` wins too, so the join also carries a column that
+        is true on every row `other` supplied: where it is null the row had
+        no match and keeps this plan's value. The join's output order is
+        not fixed, so row numbers taken on both sides before it put the
+        rows back in the order `maintain_order` names; they and the joined
+        copies of `other`'s columns are dropped at the end."""
+        if how != "left" and how != "inner" and how != "full":
+            raise Error(
+                "update: how must be 'left', 'inner' or 'full', got '"
+                + how
+                + "'"
+            )
+        if (
+            maintain_order != "none"
+            and maintain_order != "left"
+            and maintain_order != "right"
+            and maintain_order != "left_right"
+            and maintain_order != "right_left"
+        ):
+            raise Error(
+                "update: maintain_order must be 'none', 'left', 'right',"
+                " 'left_right' or 'right_left', got '" + maintain_order + "'"
+            )
+        if len(left_on) != len(right_on):
+            raise Error(
+                "update: left_on and right_on need the same number of keys"
+            )
+        var left_names = self._input_schema().columns()
+        var right_names = other._input_schema().columns()
+        for name in left_on:
+            if name not in left_names:
+                raise Error("update: left join column not found: " + name)
+        for name in right_on:
+            if name not in right_names:
+                raise Error("update: right join column not found: " + name)
+        var positional = len(left_on) == 0
+        # With only key columns, `other` has nothing to write.
+        if how != "full" and not positional:
+            if len(right_names) == len(right_on):
+                return self.copy()
+        var taken = left_names.copy()
+        taken.extend(right_names.copy())
+        var left = self.copy()
+        var right = other.copy()
+        var left_keys = left_on.copy()
+        var right_keys = right_on.copy()
+        # Order columns: this plan's row numbers, then other's (positional
+        # rows share one number, the key, so it alone orders them).
+        var order = List[String]()
+        var hidden = List[String]()
+        if positional:
+            var index = _unused_name("__update_row", taken)
+            taken.append(index)
+            left = left.with_row_index(index)
+            right = right.with_row_index(index)
+            left_keys = [index]
+            right_keys = [index]
+            hidden.append(index)
+            if maintain_order != "none":
+                order.append(index)
+        var right_row = String()
+        if not positional and maintain_order != "none":
+            var left_row = _unused_name("__update_left_row", taken)
+            taken.append(left_row)
+            right_row = _unused_name("__update_right_row", taken)
+            taken.append(right_row)
+            left = left.with_row_index(left_row)
+            right = right.with_row_index(right_row)
+            hidden.append(left_row)
+            hidden.append(right_row)
+            if maintain_order.startswith("right"):
+                order = [right_row, left_row]
+            else:
+                order = [left_row, right_row]
+        var picked = List[Expr]()
+        for name in right_keys:
+            picked.append(col(name))
+        if right_row != "":
+            picked.append(col(right_row))
+        var updated = List[String]()
+        var copies = List[String]()
+        for name in right_names:
+            if name in left_names and name not in right_keys:
+                var copy = _unused_name("__update_" + name, taken)
+                taken.append(copy)
+                updated.append(name)
+                copies.append(copy)
+                hidden.append(copy)
+                picked.append(col(name).alias(copy))
+        var matched = String()
+        if include_nulls:
+            matched = _unused_name("__update_matched", taken)
+            taken.append(matched)
+            hidden.append(matched)
+            picked.append(lit(True).alias(matched))
+        var joined = left.join(
+            right.select_exprs(picked),
+            left_on=left_keys,
+            right_on=right_keys,
+            how=how,
+            coalesce=True,
+        )
+        var writes = List[Expr]()
+        for i in range(len(updated)):
+            if include_nulls:
+                writes.append(
+                    when(col(matched).is_null())
+                    .then(col(updated[i]))
+                    .otherwise(col(copies[i]))
+                    .alias(updated[i])
+                )
+            else:
+                writes.append(
+                    coalesce([col(copies[i]), col(updated[i])]).alias(
+                        updated[i]
+                    )
+                )
+        if len(writes) > 0:
+            joined = joined.with_columns(writes)
+        if len(order) > 0:
+            joined = joined.sort(order, nulls_last=True, maintain_order=True)
+        return joined._push(_drop_node(columns=hidden))
 
     def sum(self) raises -> Self:
         """Sum each numeric column; unsupported columns are null."""

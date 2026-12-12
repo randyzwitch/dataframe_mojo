@@ -1022,6 +1022,25 @@ def to_pl_plan(p, srcs):
         )
     if op == "cross":
         return lf.join(to_pl_plan(p[2], srcs), how="cross")
+    if op == "merge_sorted":
+        # (merge_sorted P Q (list KEYS)): ties keep P's rows first here.
+        return lf.merge_sorted(
+            to_pl_plan(p[2], srcs), list(p[3][1:]), maintain_order=True
+        )
+    if op == "update":
+        # (update P Q (list ON) HOW INCLUDE_NULLS); no keys: by position.
+        # The default "left" here also keeps Q's order among a left row's
+        # matches, which Polars' "left" leaves unspecified.
+        return lf.update(
+            to_pl_plan(p[2], srcs),
+            on=list(p[3][1:]) or None,
+            how=p[4],
+            include_nulls=p[5],
+            maintain_order="left_right",
+        )
+    if op == "extend":
+        # (extend P Q): DataFrame.extend here, a vertical concat there.
+        return pl.concat([lf, to_pl_plan(p[2], srcs)])
     if op == "join_where":
         # (join_where P Q (list PREDICATES)); right names that collide
         # carry "_right", as the joined columns are named.
@@ -1670,9 +1689,10 @@ class PlanGen:
                  "unique", "head", "explode", "concat", "drop_nulls", "agg_select",
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
-                 "transpose", "upsample", "map_frame", "series_route"]
+                 "transpose", "upsample", "map_frame", "series_route",
+                 "merge_sorted", "update", "extend"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3]
+                   2, 1, 2, 2, 3, 2, 3, 1]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1864,6 +1884,18 @@ class PlanGen:
                 if p is not None:
                     other = ("filter", plan, p)
             return ("concat", "vertical", plan, other), ordered
+        if kind == "extend":
+            # The same source again, filtered differently, so schemas match.
+            other = plan
+            if r.random() < 0.5:
+                p = g.predicate()
+                if p is not None:
+                    other = ("filter", plan, p)
+            return ("extend", plan, other), ordered
+        if kind == "merge_sorted":
+            return self.merge_sorted_step(plan, schema, ordered, g)
+        if kind == "update":
+            return self.update_step(plan, schema, ordered, g)
         if kind == "drop_nulls":
             subset = r.sample(names, k=r.randint(0, min(2, len(names))))
             return ("drop_nulls", plan, ("list",) + tuple(subset)), ordered
@@ -1897,6 +1929,55 @@ class PlanGen:
         if kind == "upsample":
             return self.upsample_step(plan, schema, ordered)
         return None
+
+    def merge_sorted_step(self, plan, schema, ordered, g):
+        """Two copies of the plan (the second maybe filtered), each sorted
+        ascending with nulls first, merged on the sort keys. Float keys are
+        left out (-0.0 and NaN compare differently in Polars' merge)."""
+        r = self.rng
+        cand = [n for n in schema if schema[n] in INTS + ["string", "date", "bool"]]
+        if not cand:
+            return None
+        keys = r.sample(cand, k=min(len(cand), r.choice([1, 1, 2])))
+        other = plan
+        if r.random() < 0.6:
+            p = g.predicate()
+            if p is not None:
+                other = ("filter", plan, p)
+
+        def sorted_(q):
+            n = len(keys)
+            return ("sort", q, ("list",) + tuple(keys), ("list",) + (False,) * n,
+                    ("list",) + (False,) * n, True)
+
+        return ("merge_sorted", sorted_(plan), sorted_(other), ("list",) + tuple(keys)), ordered
+
+    def update_step(self, plan, schema, ordered, g):
+        """`update` from a filtered copy of the plan holding the keys and
+        some other columns. By position only when the plan's row order is
+        fixed, as positions mean nothing otherwise."""
+        r = self.rng
+        keys = [n for n in schema if is_key(schema[n]) and not is_float(schema[n])
+                and schema[n] != "decimal[10,2]"]
+        if not keys or (r.random() < 0.25 and ordered):
+            on = []
+        else:
+            on = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
+        # Nested columns cannot be written yet: coalesce and when/then
+        # reject them (#1780).
+        rest = [n for n in schema if n not in on and schema[n] not in NESTED_TYPES]
+        if not rest:
+            return None
+        written = r.sample(rest, k=r.randint(1, len(rest)))
+        other = plan
+        p = g.predicate()
+        if p is not None and r.random() < 0.7:
+            other = ("filter", plan, p)
+        if r.random() < 0.3:
+            other = ("reverse", other)
+        other = ("select", other, ("list",) + tuple(("col", n) for n in on + written))
+        how = r.choice(["left", "left", "inner", "full"])
+        return ("update", plan, other, ("list",) + tuple(on), how, r.random() < 0.4), ordered
 
     def to_dummies_step(self, plan, schema, ordered):
         """to_dummies of columns with few values: booleans, categoricals,
@@ -2249,6 +2330,9 @@ def expr_key(name, spec):
 def join_rows(p, srcs):
     """The rows a join step would produce, counted from its inputs' key
     frequencies, so the generator never materializes a huge join."""
+    if p[0] == "update" and len(p[3]) > 1:
+        # An update is a left, inner or full join on its keys.
+        return join_rows(("join", p[1], p[2], p[3], p[3], p[4]), srcs)
     if p[0] not in ("join", "cross", "join_where"):
         return 0
     left = to_pl_plan(p[1], srcs)
@@ -2637,6 +2721,8 @@ def noisy_sort(plan, expected):
 def final_sort_keys(plan):
     if plan[0] == "sort":
         return list(plan[2][1:])
+    if plan[0] == "merge_sorted":
+        return list(plan[3][1:])
     return None
 
 
@@ -2781,7 +2867,7 @@ def plan_children(p):
         return []
     if op == "concat":
         return list(range(2, len(p)))
-    if op in ("join", "cross", "join_where"):
+    if op in ("join", "cross", "join_where", "merge_sorted", "update", "extend"):
         return [1, 2]
     return [1]
 

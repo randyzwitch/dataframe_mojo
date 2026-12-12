@@ -1050,6 +1050,25 @@ def run_eager(t: Tree, i: Int, mut inputs: Inputs) raises -> DataFrame:
     if op == "cross":
         var right = run_eager(t, t.kid(i, 2), inputs)
         return df.join(right, how="cross")
+    if op == "merge_sorted":
+        # (merge_sorted P Q (list KEYS))
+        var right = run_eager(t, t.kid(i, 2), inputs)
+        return df.merge_sorted(right, t.strings(t.kid(i, 3)))
+    if op == "update":
+        # (update P Q (list ON) HOW INCLUDE_NULLS)
+        var right = run_eager(t, t.kid(i, 2), inputs)
+        return df.update(
+            right,
+            t.strings(t.kid(i, 3)),
+            t.text(t.kid(i, 4)),
+            include_nulls=t.flag(t.kid(i, 5)),
+        )
+    if op == "extend":
+        # (extend P Q)
+        var right = run_eager(t, t.kid(i, 2), inputs)
+        var out = df.copy()
+        out.extend(right)
+        return out^
     if op == "join_where":
         # (join_where P Q (list PREDICATES))
         var right = run_eager(t, t.kid(i, 2), inputs)
@@ -1179,6 +1198,23 @@ def run_lazy(
     if op == "cross":
         var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)
         return lf.join(right, how="cross")
+    if op == "merge_sorted":
+        var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)
+        return lf.merge_sorted(right, t.strings(t.kid(i, 3)))
+    if op == "update":
+        var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)
+        return lf.update(
+            right,
+            t.strings(t.kid(i, 3)),
+            t.text(t.kid(i, 4)),
+            include_nulls=t.flag(t.kid(i, 5)),
+        )
+    if op == "extend":
+        # DataFrame-only: the collected inputs, extended.
+        var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)
+        var out = lf.collect()
+        out.extend(right.collect())
+        return out.lazy()
     if op == "join_where":
         var right = run_lazy(t, t.kid(i, 2), inputs, from_memory)
         return lf.join_where(right, build_exprs(t, t.kid(i, 3)))
