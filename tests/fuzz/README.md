@@ -187,7 +187,8 @@ Set `FUZZ_DRIVER` to use a driver built elsewhere. Set `FUZZ_FOCUS` to a
 comma-separated list of plan step kinds (for example
 `interpolate,time_window`) to make those steps 20 times as likely. The expression family
 `bits` (integer bit operations and reductions) and `values` (`nan_max`,
-`nan_min`, `entropy`, `hash`, `is_close`) can be named the same way.
+`nan_min`, `entropy`, `hash`, `is_close`) and `struct` (struct columns and
+the struct namespace) can be named the same way.
 Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most

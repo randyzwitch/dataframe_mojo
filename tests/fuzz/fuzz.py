@@ -303,6 +303,8 @@ def gen_table(rng, n, prefix, shared_keys):
     for i in range(rng.randint(1, 5)):
         pool = SCALAR_TYPES if rng.random() < 0.85 else NESTED_TYPES
         spec = rng.choice(pool)
+        if "struct" in FOCUS and rng.random() < 0.3:
+            spec = "struct"
         name = f"{prefix}{i}_{spec.split('[')[0]}"
         cols[name] = gen_values(rng, spec, n, card)
         specs[name] = spec
@@ -1423,6 +1425,9 @@ class Gen:
         cs = self.cols(lambda s: s in ("date", "datetime", "list[int64]", "list[string]", "array[int64,3]", "struct"))
         if not cs:
             return None
+        structs = [c for c in cs if self.schema[c] == "struct"]
+        if structs and "struct" in FOCUS:
+            cs = structs
         c = r.choice(cs)
         t = self.schema[c]
         e = ("col", c)
@@ -1906,7 +1911,7 @@ class PlanGen:
             if not cs or "x" in schema or "y" in schema:
                 return None
             c = ("col", r.choice(cs))
-            if r.random() < 0.3:
+            if r.random() < (0.8 if "struct" in FOCUS else 0.3):
                 # The expression form: the fields as new columns.
                 e = ("struct.unnest", c)
                 if r.random() < 0.3:

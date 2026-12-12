@@ -560,9 +560,16 @@ def _unnested(expression: Expr, columns: List[Series]) raises -> List[Expr]:
         )
     var names = dtype.field_names()
     if node.text2.byte_length() > 0:
-        names = split_names(node.text2)
+        # The named fields, in the struct's order.
+        var wanted = split_names(node.text2)
+        for name in wanted:
+            _ = dtype.field_index(name)
+        var kept = List[String]()
+        for name in names:
+            if name in wanted:
+                kept.append(name)
+        names = kept^
     for name in names:
-        _ = dtype.field_index(name)
         var nodes = expression._nodes.copy()
         nodes[at] = _node(STRUCT_FIELD, node.left, text=name)
         var output = expression._name

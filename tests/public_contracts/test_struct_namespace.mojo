@@ -142,14 +142,15 @@ def test_unnest_expands_to_one_output_per_field() raises:
         .select("a", "b", "c"),
         expected,
     )
-    # Several named fields, in the order given; name operations apply.
+    # Several named fields come in the struct's order (Polars:
+    # field(["b", "a"]) -> a, b); name operations apply.
     _both(
         frame,
         [col("s").struct().field(["b", "a"])],
         DataFrame(
             [
-                _texts("b", ["x", "", "z"], [True, False, True]),
                 _ints("a", [1, 0, 0], [True, False, False]),
+                _texts("b", ["x", "", "z"], [True, False, True]),
             ]
         ),
     )

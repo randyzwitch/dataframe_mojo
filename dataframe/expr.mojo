@@ -5251,8 +5251,9 @@ struct StructNamespace(Copyable):
         return Expr(nodes^, name)
 
     def field(self, names: List[String]) -> Expr:
-        """Several fields, one output each, named after the fields (as
-        `unnest` for just these)."""
+        """Several fields, one output each, named after the fields and in
+        the struct's order whatever the order of `names` (as `unnest` for
+        just these)."""
         return self._unnest(join_names(names))
 
     def unnest(self) -> Expr:
