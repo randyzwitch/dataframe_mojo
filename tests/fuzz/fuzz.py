@@ -2452,7 +2452,7 @@ def run_driver(case_file, out_dir, threads, timeout=120):
                 try:
                     with pa.memory_map(str(arrow)) as src:
                         table = ipc.open_file(src).read_all()
-                    results[m] = ("ok", pl.from_arrow(table, rechunk=True))
+                    results[m] = ("ok", pl.from_arrow(wide_decimals(table), rechunk=True))
                 except Exception as exc:
                     results[m] = ("error", f"unreadable output: {exc}")
                 done.append(m)
@@ -2572,6 +2572,32 @@ def values_equal(a, b, rtol=RTOL):
     if isinstance(a, bool) != isinstance(b, bool):
         return False
     return a == b
+
+
+def _wide_decimal_type(t):
+    """`t` with every 32- or 64-bit decimal, nested ones included, as a
+    128-bit decimal of the same precision and scale."""
+    if pa.types.is_decimal(t) and t.byte_width < 16:
+        return pa.decimal128(t.precision, t.scale)
+    if pa.types.is_large_list(t):
+        return pa.large_list(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)))
+    if pa.types.is_list(t):
+        return pa.list_(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)))
+    if pa.types.is_fixed_size_list(t):
+        return pa.list_(pa.field(t.value_field.name, _wide_decimal_type(t.value_type)), t.list_size)
+    if pa.types.is_struct(t):
+        return pa.struct([pa.field(f.name, _wide_decimal_type(f.type)) for f in t])
+    return t
+
+
+def wide_decimals(table):
+    """The driver's result with narrow decimals widened: Polars 2.0 reads a
+    decimal64 inside a list from Arrow as garbage (5.95 comes back as
+    46116860184273879045.95), while the 128-bit form reads correctly."""
+    schema = pa.schema(
+        [pa.field(f.name, _wide_decimal_type(f.type)) for f in table.schema]
+    )
+    return table if schema == table.schema else table.cast(schema)
 
 
 def compare(expected, got, ordered, sort_keys=None, noisy_keys=False):
