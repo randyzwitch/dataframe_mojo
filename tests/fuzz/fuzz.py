@@ -1552,8 +1552,9 @@ class Gen:
             return (r.choice(["list.count_matches", "list.contains"]), e, value), None
         return e, t
 
-    def agg(self, allow_order):
-        """An aggregation expression for group_by().agg or a scalar select."""
+    def agg(self, allow_order, unreduced=True):
+        """An aggregation expression for group_by().agg or a scalar select.
+        `unreduced`: also draw expressions that keep one value per row."""
         r = self.rng
         cs = self.cols(lambda s: s is not None and s not in NESTED_TYPES)
         if not cs:
@@ -1617,7 +1618,7 @@ class Gen:
             e = ("len",)
         else:
             e = (f, base)
-        if allow_order and r.random() < 0.08:
+        if allow_order and unreduced and r.random() < 0.08:
             # An unreduced expression: a list of each group's values, in
             # row order, so only on ordered input.
             if t in ("int32", "int64", "float64") and r.random() < 0.6:
@@ -2405,7 +2406,9 @@ class PlanGen:
             ordered,
             self.noisy,
         )
-        aggs = [sub.agg(allow_order=ordered) for _ in range(r.randint(1, 3))]
+        # Time windows accept reductions only (#1774).
+        aggs = [sub.agg(allow_order=ordered, unreduced=False)
+                for _ in range(r.randint(1, 3))]
         # Reductions without a range path gather every window's rows, so
         # their cost grows with how much windows overlap; heavy overlap on
         # a large join result runs past the driver's time limit.
