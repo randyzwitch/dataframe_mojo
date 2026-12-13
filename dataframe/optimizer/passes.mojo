@@ -167,6 +167,7 @@ def plan_optimized(self: QueryContext) raises -> QueryContext:
         plan_lower_join_where(plan)
         # A lowered join's keys of two number types take one type.
         plan_align_join_keys(plan)
+        plan_drop_repeated_sorts(plan)
         plan_push_slices(plan)
         plan_fuse_top_k(plan)
         plan_eliminate_common_subexpressions(plan)
@@ -1794,6 +1795,35 @@ def plan_slice_over_ipc(self: QueryContext, index: Int) -> Bool:
     while self._nodes[cursor].kind in [SELECT, WITH_COLUMNS, SLICE]:
         cursor = self._nodes[cursor].left
     return self._nodes[cursor].kind == SCAN_IPC
+
+
+def plan_drop_repeated_sorts(mut self: QueryContext):
+    """A sort directly above a sort on the same keys, directions and null
+    placement has nothing left to do: its input is already in that order,
+    and the rows with equal keys keep it whether or not the upper sort
+    would. The upper sort takes the lower one's place (`merge_sorted`
+    followed by a sort on its key is the common case). Not when the upper
+    sort keeps only a prefix, nor when the lower one feeds another node
+    too."""
+    var readers = List[Int](length=len(self._nodes), fill=0)
+    for node in self._nodes:
+        if node.left >= 0:
+            readers[node.left] += 1
+        if node.right >= 0:
+            readers[node.right] += 1
+    for i in range(len(self._nodes)):
+        ref node = self._nodes[i]
+        if node.kind != SORT or node.sort_limit() >= 0:
+            continue
+        ref below = self._nodes[node.left]
+        if (
+            below.kind != SORT
+            or readers[node.left] != 1
+            or below.sort_keys() != node.sort_keys()
+            or below.sort_options() != node.sort_options()
+        ):
+            continue
+        self._nodes[i] = self._nodes[node.left].copy()
 
 
 def plan_fuse_top_k(mut self: QueryContext):
