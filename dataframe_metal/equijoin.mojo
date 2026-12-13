@@ -39,7 +39,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .equijoin_inputs import JoinInputs
+from .equijoin_inputs import JoinInputs, JoinWindow
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
@@ -391,18 +391,124 @@ def _emit(
     return (probe^, build^, False)
 
 
+def _encode_join_windows(
+    ctx: MetalContext,
+    scope: Scope,
+    windows: List[JoinWindow],
+    lut: DeviceBuffer[DType.uint64],
+    probe_codes: DeviceBuffer[DType.uint64],
+    build_codes: DeviceBuffer[DType.uint64],
+    fault: DeviceBuffer[DType.uint32],
+    probes: Int,
+    builds: Int,
+    *,
+    build_only: Bool = False,
+) raises:
+    for window in windows:
+        if build_only and not window.build:
+            continue
+        ref v = window.view
+        var output = build_codes.copy() if window.build else probe_codes.copy()
+        ctx.enqueue_function[encode_join_field](
+            v.values,
+            v.bits,
+            lut,
+            window.descriptor,
+            window.domain,
+            window.lookup,
+            UInt32(v.rows),
+            UInt32(window.base),
+            UInt32(builds if window.build else probes),
+            UInt32(window.field),
+            output,
+            fault,
+            grid_dim=(v.rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+
+
+def _enqueue_join_hash[
+    packed: Bool
+](
+    ctx: MetalContext,
+    scope: Scope,
+    windows: List[JoinWindow],
+    build_codes: DeviceBuffer[DType.uint64],
+    build_values: DeviceBuffer[DType.uint8],
+    build_bits: DeviceBuffer[DType.uint8],
+    build_descriptor: UInt64,
+    build_rows: Int,
+    lut: DeviceBuffer[DType.uint64],
+    table: DeviceBuffer[DType.uint32],
+    fallback: DeviceBuffer[DType.uint32],
+    mask: UInt32,
+    tickets: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+) raises:
+    ctx.enqueue_function[insert_unique_join_keys[packed]](
+        build_codes,
+        build_values,
+        build_bits,
+        build_descriptor,
+        UInt32(build_rows),
+        lut,
+        table,
+        mask,
+        fallback,
+        grid_dim=(build_rows + 255) // 256,
+        block_dim=256,
+    )
+    scope.record_launches(1)
+    for window in windows:
+        if window.build:
+            continue
+        ref v = window.view
+        ctx.enqueue_function[probe_unique_join_keys[packed]](
+            v.values,
+            v.bits,
+            window.descriptor,
+            UInt32(v.rows),
+            UInt32(window.base),
+            build_codes,
+            build_values,
+            build_descriptor,
+            UInt32(build_rows),
+            lut,
+            table,
+            fallback,
+            mask,
+            tickets,
+            counts,
+            grid_dim=(v.rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+
+
 def _probe_unique_keys(
     ctx: MetalContext,
     scope: Scope,
-    probe: DeviceBuffer[DType.uint64],
+    windows: List[JoinWindow],
     build: DeviceBuffer[DType.uint64],
+    lut: DeviceBuffer[DType.uint64],
+    empty: DeviceBuffer[DType.uint8],
+    fault: DeviceBuffer[DType.uint32],
     tickets: DeviceBuffer[DType.uint32],
     counts: DeviceBuffer[DType.uint32],
-    fault: DeviceBuffer[DType.uint32],
     probes: Int,
     build_rows: Int,
     outer: Bool,
 ) raises -> Int:
+    var build_index = -1
+    for i in range(len(windows)):
+        if windows[i].build:
+            if build_index >= 0:
+                # Native probe windows still avoid encoding when the build
+                # spans multiple owners and needs a contiguous comparison key.
+                build_index = -1
+                break
+            build_index = i
     var slots = 1
     while slots < 2 * build_rows:
         slots *= 2
@@ -424,29 +530,53 @@ def _probe_unique_keys(
         ctx.enqueue_memset(table, UInt32(0))
         ctx.enqueue_memset(tickets, UInt32.max - 1)
         ctx.enqueue_memset(counts, UInt32.max)
-        ctx.enqueue_function[insert_unique_join_keys](
-            build,
-            UInt32(build_rows),
-            table,
-            UInt32(slots - 1),
-            fault,
-            grid_dim=(build_rows + 255) // 256,
-            block_dim=256,
-        )
-        ctx.enqueue_function[probe_unique_join_keys](
-            probe,
-            build,
-            table,
-            fault,
-            UInt32(probes),
-            UInt32(build_rows),
-            UInt32(slots - 1),
-            tickets,
-            counts,
-            grid_dim=(probes + 255) // 256,
-            block_dim=256,
-        )
-        scope.record_launches(2)
+        if build_index >= 0:
+            ref window = windows[build_index]
+            _enqueue_join_hash[False](
+                ctx,
+                scope,
+                windows,
+                build,
+                window.view.values,
+                window.view.bits,
+                window.descriptor,
+                build_rows,
+                lut,
+                table,
+                fault,
+                UInt32(slots - 1),
+                tickets,
+                counts,
+            )
+        else:
+            _encode_join_windows(
+                ctx,
+                scope,
+                windows,
+                lut,
+                build,
+                build,
+                fault,
+                probes,
+                build_rows,
+                build_only=True,
+            )
+            _enqueue_join_hash[True](
+                ctx,
+                scope,
+                windows,
+                build,
+                empty,
+                empty,
+                UInt64(0),
+                build_rows,
+                lut,
+                table,
+                fault,
+                UInt32(slots - 1),
+                tickets,
+                counts,
+            )
         if fused:
             total = _scan_join_output[True](
                 ctx, scope, tickets, counts, fault, probes, build_rows, False
@@ -599,38 +729,18 @@ def _pairs(
             if inputs.lut:
                 ctx.enqueue_copy(lut, inputs.lut.unsafe_ptr())
                 scope.record_upload(8 * len(inputs.lut))
-            for window in inputs.windows:
-                ref v = window.view
-                var output = (
-                    build_codes.copy() if window.build else probe_codes.copy()
-                )
-                ctx.enqueue_function[encode_join_field](
-                    v.values,
-                    v.bits,
-                    lut,
-                    window.descriptor,
-                    window.domain,
-                    window.lookup,
-                    UInt32(v.rows),
-                    UInt32(window.base),
-                    UInt32(b if window.build else p),
-                    UInt32(window.field),
-                    output,
-                    fault,
-                    grid_dim=(v.rows + 255) // 256,
-                    block_dim=256,
-                )
-                scope.record_launches(1)
             var hashed = -1
             if use_hash:
                 hashed = _probe_unique_keys(
                     ctx,
                     scope,
-                    probe_codes,
+                    inputs.windows,
                     build_codes,
+                    lut,
+                    empty,
+                    fault,
                     starts.device(),
                     counts,
-                    fault,
                     p,
                     b,
                     outer,
@@ -657,10 +767,19 @@ def _pairs(
                         shared_output,
                     )
             else:
-                # Only the integer hash path can set fallback status. Its
-                # encoded key input cannot report a dictionary-domain fault.
                 if use_hash:
                     ctx.enqueue_memset(fault, UInt32(0))
+                _encode_join_windows(
+                    ctx,
+                    scope,
+                    inputs.windows,
+                    lut,
+                    probe_codes,
+                    build_codes,
+                    fault,
+                    p,
+                    b,
+                )
                 result = _sort_pairs(
                     ctx,
                     scope,
