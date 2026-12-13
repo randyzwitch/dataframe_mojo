@@ -17,6 +17,7 @@ comptime WriteRows = Pointer[UInt32, MutUntrackedOrigin]
 comptime JOIN_SCAN_BLOCK = 256
 comptime JOIN_CODE_OUT_OF_DOMAIN = UInt32(1)
 comptime JOIN_INVALID_RANGE = UInt32(2)
+comptime JOIN_HASH_FALLBACK = UInt32(4)
 
 
 def encode_join_field(
@@ -117,11 +118,11 @@ def insert_unique_join_keys[
             )
             == key
         ):
-            atomic_or(fallback, UInt32(1))
+            atomic_or(fallback, JOIN_HASH_FALLBACK)
             return
         slot = (slot + 1) & mask
         remaining -= 1
-    atomic_or(fallback, UInt32(1))
+    atomic_or(fallback, JOIN_HASH_FALLBACK)
 
 
 def probe_unique_join_keys[
@@ -144,7 +145,7 @@ def probe_unique_join_keys[
     counts: WriteRows,
 ):
     var local = global_idx.x
-    if local >= Int(rows) or fallback[unsafe_offset=0]:
+    if local >= Int(rows) or (fallback[unsafe_offset=0] & JOIN_HASH_FALLBACK):
         return
     var row = Int(base) + local
     tickets[unsafe_offset=row] = UInt32.max
@@ -249,7 +250,9 @@ def locate_join_ranges(
     counts[unsafe_offset=row] = UInt32(lo - start)
 
 
-def scan_join_counts(
+def scan_join_counts[
+    check_hash: Bool = False
+](
     starts: ReadRows,
     counts: WriteRows,
     totals: WriteWords,
@@ -260,7 +263,12 @@ def scan_join_counts(
 ):
     var row = global_idx.x
     var contribution = UInt64(0)
-    if row < Int(probes):
+    var active = row < Int(probes)
+    comptime if check_hash:
+        active = active and not (
+            Atomic[UInt32].load(fault) & JOIN_HASH_FALLBACK
+        )
+    if active:
         var count = counts[unsafe_offset=row]
         if count > build_rows:
             atomic_or(fault, JOIN_INVALID_RANGE)
