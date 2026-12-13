@@ -5,8 +5,8 @@ from std.memory import Pointer
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
-from dataframe.kernels.gather import take_parallel
-from dataframe.parallel import worker_count
+from dataframe.kernels.gather import take_parallel, take_sorted_chunked
+from dataframe.parallel import configured_workers, worker_count
 from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.planning.model import AGG
 from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
@@ -22,6 +22,7 @@ from .accelerator.gpu.equijoin import (
     emit_unique_inner_join_pairs,
     JOIN_CODE_OUT_OF_DOMAIN,
     JOIN_INVALID_RANGE,
+    JOIN_HASH_FALLBACK,
     JOIN_SCAN_BLOCK,
     scan_join_counts,
     scan_join_tiles,
@@ -38,7 +39,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .equijoin_inputs import JoinInputs
+from .equijoin_inputs import JoinInputs, JoinWindow
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
@@ -54,7 +55,9 @@ from .selection_group_reduce import (
 comptime JOIN_PAIRS_PER_THREAD = 4
 
 
-def _scan_join_output(
+def _scan_join_output[
+    check_hash: Bool = False
+](
     ctx: MetalContext,
     scope: Scope,
     starts: DeviceBuffer[DType.uint32],
@@ -78,7 +81,7 @@ def _scan_join_output(
     try:
         for size in sizes:
             levels.append(ctx.enqueue_create_buffer[DType.uint64](size))
-        ctx.enqueue_function[scan_join_counts](
+        ctx.enqueue_function[scan_join_counts[check_hash]](
             starts,
             counts,
             levels[0],
@@ -132,6 +135,9 @@ def _scan_join_output(
     _ = (levels^, reserved^)
     if status[0] & JOIN_CODE_OUT_OF_DOMAIN:
         raise data_fault("dictionary code exceeds equijoin key domain")
+    comptime if check_hash:
+        if status[0] & JOIN_HASH_FALLBACK:
+            return -1
     if status[0] & JOIN_INVALID_RANGE:
         raise Error("Incomplete Metal equijoin range")
     if total[0] >= UInt64(UInt32.max):
@@ -385,69 +391,217 @@ def _emit(
     return (probe^, build^, False)
 
 
+def _encode_join_windows(
+    ctx: MetalContext,
+    scope: Scope,
+    windows: List[JoinWindow],
+    lut: DeviceBuffer[DType.uint64],
+    probe_codes: DeviceBuffer[DType.uint64],
+    build_codes: DeviceBuffer[DType.uint64],
+    fault: DeviceBuffer[DType.uint32],
+    probes: Int,
+    builds: Int,
+    *,
+    build_only: Bool = False,
+) raises:
+    for window in windows:
+        if build_only and not window.build:
+            continue
+        ref v = window.view
+        var output = build_codes.copy() if window.build else probe_codes.copy()
+        ctx.enqueue_function[encode_join_field](
+            v.values,
+            v.bits,
+            lut,
+            window.descriptor,
+            window.domain,
+            window.lookup,
+            UInt32(v.rows),
+            UInt32(window.base),
+            UInt32(builds if window.build else probes),
+            UInt32(window.field),
+            output,
+            fault,
+            grid_dim=(v.rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+
+
+def _enqueue_join_hash[
+    packed: Bool
+](
+    ctx: MetalContext,
+    scope: Scope,
+    windows: List[JoinWindow],
+    build_codes: DeviceBuffer[DType.uint64],
+    build_values: DeviceBuffer[DType.uint8],
+    build_bits: DeviceBuffer[DType.uint8],
+    build_descriptor: UInt64,
+    build_rows: Int,
+    lut: DeviceBuffer[DType.uint64],
+    table: DeviceBuffer[DType.uint32],
+    fallback: DeviceBuffer[DType.uint32],
+    mask: UInt32,
+    tickets: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+) raises:
+    ctx.enqueue_function[insert_unique_join_keys[packed]](
+        build_codes,
+        build_values,
+        build_bits,
+        build_descriptor,
+        UInt32(build_rows),
+        lut,
+        table,
+        mask,
+        fallback,
+        grid_dim=(build_rows + 255) // 256,
+        block_dim=256,
+    )
+    scope.record_launches(1)
+    for window in windows:
+        if window.build:
+            continue
+        ref v = window.view
+        ctx.enqueue_function[probe_unique_join_keys[packed]](
+            v.values,
+            v.bits,
+            window.descriptor,
+            UInt32(v.rows),
+            UInt32(window.base),
+            build_codes,
+            build_values,
+            build_descriptor,
+            UInt32(build_rows),
+            lut,
+            table,
+            fallback,
+            mask,
+            tickets,
+            counts,
+            grid_dim=(v.rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+
+
 def _probe_unique_keys(
     ctx: MetalContext,
     scope: Scope,
-    probe: DeviceBuffer[DType.uint64],
+    windows: List[JoinWindow],
     build: DeviceBuffer[DType.uint64],
+    lut: DeviceBuffer[DType.uint64],
+    empty: DeviceBuffer[DType.uint8],
+    fault: DeviceBuffer[DType.uint32],
     tickets: DeviceBuffer[DType.uint32],
     counts: DeviceBuffer[DType.uint32],
     probes: Int,
     build_rows: Int,
-) raises -> Bool:
+    outer: Bool,
+) raises -> Int:
+    var build_index = -1
+    for i in range(len(windows)):
+        if windows[i].build:
+            if build_index >= 0:
+                # Native probe windows still avoid encoding when the build
+                # spans multiple owners and needs a contiguous comparison key.
+                build_index = -1
+                break
+            build_index = i
     var slots = 1
     while slots < 2 * build_rows:
         slots *= 2
     if slots > Int(UInt32.max):
-        return False
-    var bytes = checked_add(checked_mul(slots, 4), 4)
+        return -1
+    var bytes = checked_mul(slots, 4)
     var live, _, limit = scope.info()
     if limit >= 0 and bytes > limit - live:
-        return False
+        return -1
     var reserved = _NativeReservation(scope, bytes)
     var table = ctx.enqueue_create_buffer[DType.uint32](slots)
-    var fallback = ctx.enqueue_create_buffer[DType.uint32](1)
+    # A finite budget can release the table before the prefix allocations.
+    # Without a ceiling the prefix root can return count and hash status in
+    # the same synchronization, while the table stays alive for the probe.
+    var fused = not outer and limit < 0
+    var total = -1
     var status = List[UInt32](length=1, fill=UInt32.max)
     try:
         ctx.enqueue_memset(table, UInt32(0))
-        ctx.enqueue_memset(fallback, UInt32(0))
         ctx.enqueue_memset(tickets, UInt32.max - 1)
         ctx.enqueue_memset(counts, UInt32.max)
-        ctx.enqueue_function[insert_unique_join_keys](
-            build,
-            UInt32(build_rows),
-            table,
-            UInt32(slots - 1),
-            fallback,
-            grid_dim=(build_rows + 255) // 256,
-            block_dim=256,
-        )
-        ctx.enqueue_function[probe_unique_join_keys](
-            probe,
-            build,
-            table,
-            fallback,
-            UInt32(probes),
-            UInt32(build_rows),
-            UInt32(slots - 1),
-            tickets,
-            counts,
-            grid_dim=(probes + 255) // 256,
-            block_dim=256,
-        )
-        scope.record_launches(2)
-        ctx.enqueue_copy(status.unsafe_ptr(), fallback)
-        scope.synchronize()
-        scope.record_download(4)
+        if build_index >= 0:
+            ref window = windows[build_index]
+            _enqueue_join_hash[False](
+                ctx,
+                scope,
+                windows,
+                build,
+                window.view.values,
+                window.view.bits,
+                window.descriptor,
+                build_rows,
+                lut,
+                table,
+                fault,
+                UInt32(slots - 1),
+                tickets,
+                counts,
+            )
+        else:
+            _encode_join_windows(
+                ctx,
+                scope,
+                windows,
+                lut,
+                build,
+                build,
+                fault,
+                probes,
+                build_rows,
+                build_only=True,
+            )
+            _enqueue_join_hash[True](
+                ctx,
+                scope,
+                windows,
+                build,
+                empty,
+                empty,
+                UInt64(0),
+                build_rows,
+                lut,
+                table,
+                fault,
+                UInt32(slots - 1),
+                tickets,
+                counts,
+            )
+        if fused:
+            total = _scan_join_output[True](
+                ctx, scope, tickets, counts, fault, probes, build_rows, False
+            )
+        else:
+            ctx.enqueue_copy(status.unsafe_ptr(), fault)
+            scope.synchronize()
+            scope.record_download(4)
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (table^, fallback^, reserved^, status^)
+        _ = (table^, reserved^, status^)
         raise error^
-    _ = (table^, fallback^, reserved^)
-    return not status[0]
+    _ = (table^, reserved^)
+    if fused:
+        return total
+    if status[0] & JOIN_HASH_FALLBACK:
+        return -1
+    if outer:
+        return 0
+    return _scan_join_output(
+        ctx, scope, tickets, counts, fault, probes, build_rows, False
+    )
 
 
 def _sort_pairs(
@@ -575,38 +729,23 @@ def _pairs(
             if inputs.lut:
                 ctx.enqueue_copy(lut, inputs.lut.unsafe_ptr())
                 scope.record_upload(8 * len(inputs.lut))
-            for window in inputs.windows:
-                ref v = window.view
-                var output = (
-                    build_codes.copy() if window.build else probe_codes.copy()
-                )
-                ctx.enqueue_function[encode_join_field](
-                    v.values,
-                    v.bits,
+            var hashed = -1
+            if use_hash:
+                hashed = _probe_unique_keys(
+                    ctx,
+                    scope,
+                    inputs.windows,
+                    build_codes,
                     lut,
-                    window.descriptor,
-                    window.domain,
-                    window.lookup,
-                    UInt32(v.rows),
-                    UInt32(window.base),
-                    UInt32(b if window.build else p),
-                    UInt32(window.field),
-                    output,
+                    empty,
                     fault,
-                    grid_dim=(v.rows + 255) // 256,
-                    block_dim=256,
+                    starts.device(),
+                    counts,
+                    p,
+                    b,
+                    outer,
                 )
-                scope.record_launches(1)
-            if use_hash and _probe_unique_keys(
-                ctx,
-                scope,
-                probe_codes,
-                build_codes,
-                starts.device(),
-                counts,
-                p,
-                b,
-            ):
+            if hashed >= 0:
                 if outer:
                     var completed = _read_outer_build(ctx, scope, starts, b)
                     result = (
@@ -615,9 +754,6 @@ def _pairs(
                         True,
                     )
                 else:
-                    var total = _scan_join_output(
-                        ctx, scope, starts.device(), counts, fault, p, b, False
-                    )
                     result = _emit(
                         ctx,
                         scope,
@@ -626,11 +762,24 @@ def _pairs(
                         None,
                         p,
                         b,
-                        total,
+                        hashed,
                         False,
                         shared_output,
                     )
             else:
+                if use_hash:
+                    ctx.enqueue_memset(fault, UInt32(0))
+                _encode_join_windows(
+                    ctx,
+                    scope,
+                    inputs.windows,
+                    lut,
+                    probe_codes,
+                    build_codes,
+                    fault,
+                    p,
+                    b,
+                )
                 result = _sort_pairs(
                     ctx,
                     scope,
@@ -680,11 +829,29 @@ def _pairs(
 
 
 def _gather(
-    source: DataFrame, names: List[String], rows: Span[UInt32, _]
+    source: DataFrame,
+    names: List[String],
+    rows: Span[UInt32, _],
+    *,
+    probe_order: Bool = False,
 ) raises -> List[Series]:
     if not names:
         return List[Series]()
     var frame = source.select(names)
+    if probe_order and len(rows) > 0:
+        for column in frame._columns:
+            if column.is_chunked():
+                # The pair emission validates probe order and bounds. Repeated
+                # probe rows are legal when several build rows match.
+                var indices = List[Int](capacity=len(rows))
+                for row in rows:
+                    indices.append(Int(row))
+                return take_sorted_chunked(
+                    frame._columns,
+                    indices^,
+                    configured_workers(),
+                    allow_repeats=True,
+                )
     if UInt32.max not in rows:
         return gather_row_tickets(frame, rows, ordered=False)._columns.copy()
     var workers = worker_count(len(rows))
@@ -841,10 +1008,14 @@ def execute_equijoin(
         var t = Int(perf_counter_ns())
         var columns = left.select(plan.left_output)._columns.copy() if pairs[
             2
-        ] and plan.how == JOIN_LEFT else _gather(left, plan.left_output, a)
+        ] and plan.how == JOIN_LEFT else _gather(
+            left, plan.left_output, a, probe_order=plan.how != JOIN_RIGHT
+        )
         var extra = right.select(plan.right_output)._columns.copy() if pairs[
             2
-        ] and plan.how == JOIN_RIGHT else _gather(right, plan.right_output, b)
+        ] and plan.how == JOIN_RIGHT else _gather(
+            right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
+        )
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=max(len(a), len(b)))
