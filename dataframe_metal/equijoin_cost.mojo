@@ -1,11 +1,24 @@
 """Price both input geometries and observed duplicate fanout, including payload gather."""
 
 from std.collections import Dict
-from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
-from dataframe.join_type import JOIN_INNER, JOIN_RIGHT
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
+from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
+from dataframe.placement import calibration_path
 from .equijoin_plan import EquiJoinPlan, equijoin_key, _key_supported
+from .group_key_format import KEY_TYPES
 from .group_keys import sample_key_word
 from .row_selection_layout import gather_layout, row_scan_frame
+
+
+comptime EXACT_BUILD_LIMIT = 4096
+comptime FANOUT_SAMPLE_ROWS = 256
 
 
 def _sample_tuple(columns: List[Series], row: Int) raises -> Optional[String]:
@@ -32,7 +45,11 @@ def _fanout(
 ) raises -> String:
     # Use an exact bounded build histogram. Sampling the build alone could
     # miss a hot duplicate key and price a cross product as a sparse gather.
-    if not build.height() or not probe.height() or build.height() > 4096:
+    if (
+        not build.height()
+        or not probe.height()
+        or build.height() > EXACT_BUILD_LIMIT
+    ):
         return String()
     var b = List[Series]()
     var p = List[Series]()
@@ -45,7 +62,7 @@ def _fanout(
         if key:
             ref count = frequencies.setdefault(key.value(), 0)
             count += 1
-    var sample = min(256, probe.height())
+    var sample = min(FANOUT_SAMPLE_ROWS, probe.height())
     var output = 0
     var hit = 0
     var largest = 0
@@ -67,8 +84,63 @@ def _fanout(
     )
 
 
+def _dense_build_start[D: DType](source: Series) -> Optional[UInt64]:
+    """Prove an ordered, consecutive build range without constructing a table."""
+    var start = UInt64(0)
+    var offset = 0
+    for part in source.chunks():
+        if not len(part):
+            continue
+        if not part._data.isa[Column[Scalar[D]]]():
+            return None
+        ref column = part._data[Column[Scalar[D]]]
+        if column.null_count():
+            return None
+        var values = column.unsafe_values()
+        if not offset:
+            start = UInt64(values[unsafe_offset=0])
+            # Unsigned differences also cover signed ranges across zero.
+            # Verify the final value fits before checking all positions.
+            if UInt64(Scalar[D].max) - start < UInt64(len(source) - 1):
+                return None
+        var difference = UInt64(0)
+        for at in range(len(column)):
+            difference |= (UInt64(values[unsafe_offset=at]) - start) ^ UInt64(
+                offset + at
+            )
+        if difference:
+            return None
+        offset += len(column)
+    return Optional(start)
+
+
+def _dense_left_work(build: Series, probe: Series) raises -> String:
+    var first = Optional[UInt64]()
+    comptime for k in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[k]
+        comptime if D.is_integral() and D != DType.bool:
+            if build.dtype() == DataType.of(D):
+                first = _dense_build_start[D](build)
+    if not first:
+        return String()
+    var sample = min(FANOUT_SAMPLE_ROWS, len(probe))
+    var hits = 0
+    var start = first.value()
+    for i in range(sample):
+        var key = probe.get((2 * i + 1) * len(probe) // (2 * sample))
+        if not key.is_null():
+            var distance = UInt64(sample_key_word(key, probe.dtype())) - start
+            hits += Int(distance < UInt64(len(build)))
+    return (
+        ":dense_build_v1:build16="
+        + String((16 * len(build) + len(probe) // 2) // len(probe))
+        + ":matched16="
+        + String((16 * hits + sample // 2) // sample)
+    )
+
+
 def equijoin_layout_keys(
-    region: LazyFrame, plan: EquiJoinPlan
+    region: LazyFrame, plan: EquiJoinPlan, *, require_calibration: Bool = False
 ) raises -> Tuple[String, String]:
     var left = row_scan_frame(region, plan.left_scan)
     var right = row_scan_frame(region, plan.right_scan)
@@ -102,7 +174,24 @@ def equijoin_layout_keys(
                         + String(len(labels[].bytes[]))
                     )
     var work: String
-    if plan.how == JOIN_RIGHT:
+    var dense_build = (
+        plan.how == JOIN_LEFT and right.height() > EXACT_BUILD_LIMIT
+    )
+    if dense_build:
+        # This price scales with the preserved probe population. A proven
+        # unique build bounds output at exactly one row per probe.
+        if (
+            plan.left_scan != 0
+            or len(plan.left_keys) != 1
+            or plan.validation
+            or not left.height()
+            or (require_calibration and not calibration_path())
+        ):
+            return (String(), String())
+        work = _dense_left_work(
+            right.column(plan.right_keys[0]), left.column(plan.left_keys[0])
+        )
+    elif plan.how == JOIN_RIGHT:
         work = _fanout(left, right, plan.left_keys, plan.right_keys, True)
     else:
         work = _fanout(
@@ -118,8 +207,11 @@ def equijoin_layout_keys(
         return (String(), String())
     var key = (
         equijoin_key(region, plan)
-        + ":anchor=first_scan:other_rows="
-        + String(right.height() if plan.left_scan == 0 else left.height())
+        + ":anchor=first_scan"
+        + (
+            "" if dense_build else ":other_rows="
+            + String(right.height() if plan.left_scan == 0 else left.height())
+        )
         + work
         + dictionaries
     )

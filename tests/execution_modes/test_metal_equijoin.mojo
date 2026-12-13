@@ -718,3 +718,28 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     bounded._plan._device_memory_limit = 64 * 1024
     assert_true(execute_timed(bounded, False)[0].equals(expected))
     assert_equal(observed[].download_bytes.load(), Int64(16))
+
+
+def test_metal_dense_left_calibration_requires_exact_build_range() raises:
+    from dataframe_metal.handoff import layout_keys
+
+    var keys = List[Int32](capacity=5003)
+    var probe = List[Int32](capacity=10006)
+    for row in range(5003):
+        keys.append(Int32(row - 100))
+    for row in range(10006):
+        probe.append(Int32(row - 100))
+    var left = DataFrame([Series("k", Column[Int32](probe^))])
+    var right = DataFrame(
+        [_cut[DType.int32]("k", keys, List[Bool](length=5003, fill=True), 3041)]
+    )
+    var query = left.lazy().join(right.lazy(), on=["k"], how="left")
+    assert_true(
+        ":dense_build_v1:build16=8:matched16=8" in layout_keys(query)[0]
+    )
+    # A single duplicate in the second owner can defeat a sampled uniqueness
+    # test even when the build's endpoints and row count still match.
+    keys[4097] = keys[4096]
+    var duplicate = DataFrame([Series("k", Column[Int32](keys^))])
+    var declined = left.lazy().join(duplicate.lazy(), on=["k"], how="left")
+    assert_equal(layout_keys(declined)[0], String())
