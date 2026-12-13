@@ -22,6 +22,7 @@ from .accelerator.gpu.equijoin import (
     emit_unique_inner_join_pairs,
     JOIN_CODE_OUT_OF_DOMAIN,
     JOIN_INVALID_RANGE,
+    JOIN_HASH_FALLBACK,
     JOIN_SCAN_BLOCK,
     scan_join_counts,
     scan_join_tiles,
@@ -54,7 +55,9 @@ from .selection_group_reduce import (
 comptime JOIN_PAIRS_PER_THREAD = 4
 
 
-def _scan_join_output(
+def _scan_join_output[
+    check_hash: Bool = False
+](
     ctx: MetalContext,
     scope: Scope,
     starts: DeviceBuffer[DType.uint32],
@@ -78,7 +81,7 @@ def _scan_join_output(
     try:
         for size in sizes:
             levels.append(ctx.enqueue_create_buffer[DType.uint64](size))
-        ctx.enqueue_function[scan_join_counts](
+        ctx.enqueue_function[scan_join_counts[check_hash]](
             starts,
             counts,
             levels[0],
@@ -132,6 +135,9 @@ def _scan_join_output(
     _ = (levels^, reserved^)
     if status[0] & JOIN_CODE_OUT_OF_DOMAIN:
         raise data_fault("dictionary code exceeds equijoin key domain")
+    comptime if check_hash:
+        if status[0] & JOIN_HASH_FALLBACK:
+            return -1
     if status[0] & JOIN_INVALID_RANGE:
         raise Error("Incomplete Metal equijoin range")
     if total[0] >= UInt64(UInt32.max):
@@ -392,25 +398,30 @@ def _probe_unique_keys(
     build: DeviceBuffer[DType.uint64],
     tickets: DeviceBuffer[DType.uint32],
     counts: DeviceBuffer[DType.uint32],
+    fault: DeviceBuffer[DType.uint32],
     probes: Int,
     build_rows: Int,
-) raises -> Bool:
+    outer: Bool,
+) raises -> Int:
     var slots = 1
     while slots < 2 * build_rows:
         slots *= 2
     if slots > Int(UInt32.max):
-        return False
-    var bytes = checked_add(checked_mul(slots, 4), 4)
+        return -1
+    var bytes = checked_mul(slots, 4)
     var live, _, limit = scope.info()
     if limit >= 0 and bytes > limit - live:
-        return False
+        return -1
     var reserved = _NativeReservation(scope, bytes)
     var table = ctx.enqueue_create_buffer[DType.uint32](slots)
-    var fallback = ctx.enqueue_create_buffer[DType.uint32](1)
+    # A finite budget can release the table before the prefix allocations.
+    # Without a ceiling the prefix root can return count and hash status in
+    # the same synchronization, while the table stays alive for the probe.
+    var fused = not outer and limit < 0
+    var total = -1
     var status = List[UInt32](length=1, fill=UInt32.max)
     try:
         ctx.enqueue_memset(table, UInt32(0))
-        ctx.enqueue_memset(fallback, UInt32(0))
         ctx.enqueue_memset(tickets, UInt32.max - 1)
         ctx.enqueue_memset(counts, UInt32.max)
         ctx.enqueue_function[insert_unique_join_keys](
@@ -418,7 +429,7 @@ def _probe_unique_keys(
             UInt32(build_rows),
             table,
             UInt32(slots - 1),
-            fallback,
+            fault,
             grid_dim=(build_rows + 255) // 256,
             block_dim=256,
         )
@@ -426,7 +437,7 @@ def _probe_unique_keys(
             probe,
             build,
             table,
-            fallback,
+            fault,
             UInt32(probes),
             UInt32(build_rows),
             UInt32(slots - 1),
@@ -436,18 +447,31 @@ def _probe_unique_keys(
             block_dim=256,
         )
         scope.record_launches(2)
-        ctx.enqueue_copy(status.unsafe_ptr(), fallback)
-        scope.synchronize()
-        scope.record_download(4)
+        if fused:
+            total = _scan_join_output[True](
+                ctx, scope, tickets, counts, fault, probes, build_rows, False
+            )
+        else:
+            ctx.enqueue_copy(status.unsafe_ptr(), fault)
+            scope.synchronize()
+            scope.record_download(4)
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (table^, fallback^, reserved^, status^)
+        _ = (table^, reserved^, status^)
         raise error^
-    _ = (table^, fallback^, reserved^)
-    return not status[0]
+    _ = (table^, reserved^)
+    if fused:
+        return total
+    if status[0] & JOIN_HASH_FALLBACK:
+        return -1
+    if outer:
+        return 0
+    return _scan_join_output(
+        ctx, scope, tickets, counts, fault, probes, build_rows, False
+    )
 
 
 def _sort_pairs(
@@ -597,16 +621,21 @@ def _pairs(
                     block_dim=256,
                 )
                 scope.record_launches(1)
-            if use_hash and _probe_unique_keys(
-                ctx,
-                scope,
-                probe_codes,
-                build_codes,
-                starts.device(),
-                counts,
-                p,
-                b,
-            ):
+            var hashed = -1
+            if use_hash:
+                hashed = _probe_unique_keys(
+                    ctx,
+                    scope,
+                    probe_codes,
+                    build_codes,
+                    starts.device(),
+                    counts,
+                    fault,
+                    p,
+                    b,
+                    outer,
+                )
+            if hashed >= 0:
                 if outer:
                     var completed = _read_outer_build(ctx, scope, starts, b)
                     result = (
@@ -615,9 +644,6 @@ def _pairs(
                         True,
                     )
                 else:
-                    var total = _scan_join_output(
-                        ctx, scope, starts.device(), counts, fault, p, b, False
-                    )
                     result = _emit(
                         ctx,
                         scope,
@@ -626,11 +652,15 @@ def _pairs(
                         None,
                         p,
                         b,
-                        total,
+                        hashed,
                         False,
                         shared_output,
                     )
             else:
+                # Only the integer hash path can set fallback status. Its
+                # encoded key input cannot report a dictionary-domain fault.
+                if use_hash:
+                    ctx.enqueue_memset(fault, UInt32(0))
                 result = _sort_pairs(
                     ctx,
                     scope,

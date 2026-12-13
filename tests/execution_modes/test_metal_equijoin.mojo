@@ -462,7 +462,9 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
                 ]
             )
             assert_true(actual.equals(expected))
-            assert_equal(obs[].download_bytes.load(), Int64(16))
+            assert_equal(
+                obs[].download_bytes.load(), Int64(24 if how == "inner" else 16)
+            )
 
 
 # requires: metal
@@ -476,7 +478,7 @@ def test_metal_equijoin_device_prefix_empty_and_overflow_totals() raises:
     var obs = ArcPointer(DeviceObservation())
     empty._plan._device_observation = obs
     assert_equal(execute_equijoin(empty)[0].height(), 0)
-    assert_equal(obs[].download_bytes.load(), Int64(16))
+    assert_equal(obs[].download_bytes.load(), Int64(12))
     assert_true(obs[].completed_launches.load() > 0)
 
     var overflow = left.lazy().join(left.lazy(), on=["k"], how="inner")
@@ -583,10 +585,10 @@ def test_metal_unique_integer_join_compacts_sparse_probe_rows() raises:
     )
     var actual = execute_equijoin(query)[0].select(["l", "r"])
     assert_true(actual.equals(expected))
-    assert_equal(obs[].download_bytes.load(), Int64(16))
+    assert_equal(obs[].download_bytes.load(), Int64(12))
     var copying = ArcPointer(DeviceObservation())
     query._plan._device_observation = copying
     var copied = execute_equijoin(query, False)[0].select(["l", "r"])
     assert_true(copied.equals(expected))
-    assert_equal(copying[].download_bytes.load(), Int64(16 + 8 * 3))
+    assert_equal(copying[].download_bytes.load(), Int64(12 + 8 * 3))
     assert_true(obs[].completed_launches.load() > 0)
