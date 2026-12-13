@@ -4,7 +4,7 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col, lit
 from dataframe.join_type import JOIN_INNER
 from dataframe.lazy import FILTER, SELECT
 from .accelerator.faults import data_fault
-from .accelerator.gpu.equijoin import JOIN_INVALID_RANGE, encode_join_field
+from .accelerator.gpu.equijoin import JOIN_INVALID_RANGE
 from .accelerator.gpu.erased_input import numeric_views, single_native_span
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.join_filter_sum import (
@@ -181,7 +181,7 @@ def execute_join_filter_sum(
         var blocks = (probes + BLOCK_SIZE - 1) // BLOCK_SIZE
         var bytes = checked_add(
             checked_add(
-                checked_mul(checked_add(probes, builds), 16),
+                checked_mul(builds, 16),
                 checked_mul(probes, 8),
             ),
             checked_add(checked_mul(blocks, 16), 29),
@@ -236,7 +236,6 @@ def execute_join_filter_sum(
             zero_copy,
             empty,
         )
-        var probe_codes = ctx.enqueue_create_buffer[DType.uint64](2 * probes)
         var build_codes = ctx.enqueue_create_buffer[DType.uint64](2 * builds)
         var unused_lut = ctx.enqueue_create_buffer[DType.uint64](1)
         var fault = ctx.enqueue_create_buffer[DType.uint32](1)
@@ -251,34 +250,22 @@ def execute_join_filter_sum(
         var status = List[UInt32](length=1, fill=UInt32.max)
         try:
             ctx.enqueue_memset(fault, UInt32(0))
-            for window in keys.windows:
-                ref view = window.view
-                ctx.enqueue_function[encode_join_field](
-                    view.values,
-                    view.bits,
+            hashed = (
+                _probe_unique_keys[False](
+                    ctx,
+                    scope,
+                    keys.windows,
+                    build_codes,
                     unused_lut,
-                    window.descriptor,
-                    UInt32.max,
-                    UInt32(0),
-                    UInt32(view.rows),
-                    UInt32(window.base),
-                    UInt32(builds if window.build else probes),
-                    UInt32(0),
-                    build_codes.copy() if window.build else probe_codes.copy(),
+                    empty,
                     fault,
-                    grid_dim=(view.rows + 255) // 256,
-                    block_dim=256,
+                    tickets,
+                    counts,
+                    probes,
+                    builds,
+                    False,
                 )
-                scope.record_launches(1)
-            hashed = _probe_unique_keys(
-                ctx,
-                scope,
-                probe_codes,
-                build_codes,
-                tickets,
-                counts,
-                probes,
-                builds,
+                >= 0
             )
             if hashed:
                 ctx.enqueue_function[filtered_join_partials](
@@ -324,7 +311,6 @@ def execute_join_filter_sum(
                 payloads^,
                 owners^,
                 keys^,
-                probe_codes^,
                 build_codes^,
                 unused_lut^,
                 fault^,
@@ -341,7 +327,6 @@ def execute_join_filter_sum(
             payloads^,
             owners^,
             keys^,
-            probe_codes^,
             build_codes^,
             unused_lut^,
             fault^,
