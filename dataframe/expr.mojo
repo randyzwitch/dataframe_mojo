@@ -537,27 +537,27 @@ comptime EXPR_HIST = 398
 
 # The struct namespace beyond field access. STRUCT_RENAME: text the new
 # field names (SEP-joined).
-comptime STRUCT_RENAME = 399
+comptime STRUCT_RENAME = 406
 # Reads a STRUCT_PACK whose first field is the struct and the others its new
 # fields; text holds their names (SEP-joined). A new field replaces one of
 # the same name; the struct's nulls are kept.
-comptime STRUCT_WITH_FIELDS = 400
+comptime STRUCT_WITH_FIELDS = 407
 # Each struct row as JSON text.
-comptime STRUCT_JSON_ENCODE = 401
+comptime STRUCT_JSON_ENCODE = 408
 # One output per struct field (text2: SEP-joined field names, empty for all
 # of them). Like a selector it expands once the input schema is known, and
 # its text holds the output name operations.
-comptime STRUCT_UNNEST = 402
+comptime STRUCT_UNNEST = 409
 # `field(name)`: a field of the struct `with_fields` is applied to. Building
 # `with_fields` replaces it with STRUCT_FIELD on that struct.
-comptime STRUCT_SELF_FIELD = 403
+comptime STRUCT_SELF_FIELD = 410
 # The one element of each list; integer 1 makes an empty list null rather
 # than an error.
-comptime LIST_ITEM = 404
+comptime LIST_ITEM = 411
 # A random sample of each list. integer: n (-1 when not given); floating:
 # fraction (-1 when not given); min_count bit 0 with_replacement, bit 1
 # shuffle; text: the seed ("" for none).
-comptime LIST_SAMPLE = 405
+comptime LIST_SAMPLE = 412
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
