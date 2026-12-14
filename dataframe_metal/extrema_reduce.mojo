@@ -7,7 +7,7 @@ from .extrema_value import float_extrema_bits
 from .extrema_plan import ExtremaBundle, plan_extrema
 from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import NumericView, numeric_views
-from .accelerator.gpu.typed_storage import NativeColumnAny
+from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .accelerator.gpu.extrema_reduce import extrema_partials, EXTREMA_WORDS
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.reduction_inputs import (
@@ -15,7 +15,12 @@ from .accelerator.gpu.reduction_inputs import (
     _chunk_partials,
     _check_ran,
 )
-from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.query_scope import (
+    Scope,
+    shared_service,
+    checked_add,
+    checked_mul,
+)
 from .accelerator.gpu.target import METAL_TARGET
 
 
@@ -39,6 +44,7 @@ def _run[
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
+        var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         var inputs = List[List[NumericView]]()
@@ -89,7 +95,12 @@ def _run[
         var total_parts = 0
         for segment in segments:
             total_parts += _chunk_partials(segment[0].rows, frame.height())
-        var size = total_parts * arity
+        var size = checked_mul(total_parts, arity)
+        var metadata_words = checked_mul(len(segments), EXTREMA_WORDS)
+        var scratch = _NativeReservation(
+            scope,
+            checked_add(checked_mul(size, 24), checked_mul(metadata_words, 8)),
+        )
         var lows = ctx.enqueue_create_buffer[DType.int64](size)
         var highs = ctx.enqueue_create_buffer[DType.int64](size)
         var counts = ctx.enqueue_create_buffer[DType.uint32](size)
@@ -98,7 +109,7 @@ def _run[
         var hp = List[Int64](length=size, fill=0)
         var np = List[UInt32](length=size, fill=0)
         var xp = List[UInt32](length=size, fill=0)
-        var words = List[UInt64](length=len(segments) * EXTREMA_WORDS, fill=0)
+        var words = List[UInt64](length=metadata_words, fill=0)
         var output_offset = 0
         for index in range(len(segments)):
             ref segment = segments[index]
@@ -177,9 +188,11 @@ def _run[
                 pass
             _ = (lp^, hp^, np^, xp^, lows^, highs^, counts^, specials^)
             _ = (segments^, empty^, words^, metadata^, owners^)
+            _ = (scratch^, dummy^)
             raise error^
         _ = (lows^, highs^, counts^, specials^)
         _ = (segments^, empty^, words^, metadata^, owners^)
+        _ = (scratch^, dummy^)
         _check_ran(np)
         timings.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
