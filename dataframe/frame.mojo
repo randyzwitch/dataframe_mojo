@@ -20,6 +20,8 @@ from dataframe.fused_compare import fused_comparisons, selection_tree
 from dataframe.table_scan import conjunction, scan_filtered
 from dataframe.kernels.segment_statistics import compute_table_statistics
 from .expr import (
+    as_struct,
+    corr as _pair_corr,
     Expr,
     all_predicates,
     concat_str,
@@ -744,6 +746,91 @@ struct DataFrame(Copyable, Sized, Writable):
             self._columns[i]._append_series(frames[1]._columns[i])
         self._height += other._height
         self._statistics = None
+
+    def hash_rows(self, seed: Int = 0) raises -> Series:
+        """One UInt64 hash per row over every column, never null, in a
+        series named "".
+
+        It is `as_struct([every column]).hash(seed)`: equal rows hash equal
+        (every NaN alike, -0.0 as 0.0, a null as a value of its own), and
+        different seeds give unrelated hashes. For finding rows that changed
+        between two snapshots, surrogate keys and bucketing rows for
+        sampling. Hash values are stable within one release of the library
+        only."""
+        if self.width() == 0:
+            raise Error("hash_rows needs at least one column")
+        var fields = List[Expr](capacity=self.width())
+        for column in self._columns:
+            fields.append(col(column.name()))
+        var hashed = self.select(as_struct(fields).hash(seed).alias(""))
+        return hashed._columns[0].copy()
+
+    def corr(
+        self, *, label: Optional[String] = None, method: String = "pearson"
+    ) raises -> Self:
+        """The correlation matrix of the columns, which must all be
+        numeric (select them first, for example with `cs.numeric()`): one
+        Float64 column per input column, and one row per input column in
+        the same order. `label` names an added first column holding the
+        input names; without it the rows are unnamed.
+
+        Each pair uses the rows where neither column is null (pairwise
+        complete, as pandas does). A NaN in those rows gives NaN, and so do
+        a constant column and fewer than two rows. `method` is "pearson" or
+        "spearman" (Pearson on average ranks). Every pair is an aggregate
+        of one `select`, so the whole matrix comes from one plan over the
+        data."""
+        if method != "pearson" and method != "spearman":
+            raise Error(
+                "corr: method must be 'pearson' or 'spearman', got '"
+                + method
+                + "'"
+            )
+        var names = self.columns()
+        for column in self._columns:
+            if not column.dtype().is_numeric():
+                raise Error(
+                    "corr: column "
+                    + column.name()
+                    + " is "
+                    + column.dtype().name()
+                    + "; select the numeric columns first"
+                )
+        var n = len(names)
+        if label and label.value() in names:
+            raise Error("corr: label collides with column: " + label.value())
+        # Correlation is symmetric: compute the upper triangle once, the
+        # diagonal included (a constant column's is NaN, not 1).
+        var pairs = List[Expr]()
+        for i in range(n):
+            for j in range(i, n):
+                pairs.append(
+                    _pair_corr(col(names[i]), col(names[j]), method).alias(
+                        String(i) + "," + String(j)
+                    )
+                )
+        var values = List[Float64]()
+        if n > 0:
+            var row = self.select_exprs(pairs)
+            for column in row._columns:
+                var value = column.get(0)
+                values.append(
+                    Float64(
+                        FloatLiteral.nan
+                    ) if value.is_null() else value.float64()
+                )
+        var out = List[Series](capacity=n + 1)
+        if label:
+            out.append(Series(label.value(), Column[String](names.copy())))
+        for j in range(n):
+            var column = List[Float64](capacity=n)
+            for i in range(n):
+                var a = min(i, j)
+                var b = max(i, j)
+                # Index of (a, b) in the upper triangle, row by row.
+                column.append(values[a * n - a * (a - 1) // 2 + (b - a)])
+            out.append(Series(names[j], Column[Float64](column^)))
+        return Self(out^, height=n)
 
     def merge_sorted(
         self, other: Self, key: String, *, maintain_order: Bool = False

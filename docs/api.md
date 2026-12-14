@@ -595,6 +595,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Append other's rows; schemas must match exactly.
 - `def extend(mut self, other: Self)`
   Append `other`'s rows to this frame in place.
+- `def hash_rows(self, seed: Int = Int(0)) -> Series`
+  One UInt64 hash per row over every column, never null, in a series named "".
+- `def corr(self, *, label: Optional[String] = None, method: String = "pearson") -> Self`
+  The correlation matrix of the columns, which must all be numeric (select them first, for example with `cs.numeric()`): one Float64 column per input column, and one row per input column in the same order. `label` names an added first column holding the input names; without it the rows are unnamed.
 - `def merge_sorted(self, other: Self, key: List[String], *, maintain_order: Bool = False) -> Self`
   Interleave two frames that are each sorted by `key` (ascending, nulls first) into one frame sorted by `key`, such as a new day of rows into a sorted history. The schemas must match exactly. Rows with equal keys keep this frame's rows first, each side in its own order. Input that is not sorted comes out sorted by `key`; see LazyFrame.merge_sorted for how it runs.
 - `def merge_sorted(self, other: Self, key: String, *, maintain_order: Bool = False) -> Self`
