@@ -43,8 +43,8 @@ def _segment_offsets(
 ) -> Tuple[Int, Int, Int, Int]:
     """Descriptor offset, local block, output block and source row base.
 
-    Keep the device pointer out of the geometry tuple passed to the shared
-    shader. The Metal compiler can lose its address space on that path.
+    Keep the device pointer out of the geometry tuple. Passing it through
+    the tuple produces incorrect descriptor reads on Metal.
     """
     if offset != UInt32.max:
         var at = Int(offset)
@@ -67,36 +67,20 @@ def _segment_offsets(
 
 
 @always_inline
-def segment_info(
-    root: Pointer[UInt64, UntrackedOrigin[mut=False]],
-    offset: UInt32,
-    group: Int,
-) -> Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int]:
-    """Metadata and workgroup positions for the dedicated batch kernels."""
-    var positions = _segment_offsets(root, offset, group)
-    return (
-        root.unsafe_offset(positions[0]),
-        positions[1],
-        positions[2],
-        positions[3],
-    )
-
-
-@always_inline
-def static_segment_info[
+def static_segment_offsets[
     batched: Bool
 ](
     root: Pointer[UInt64, UntrackedOrigin[mut=False]],
     offset: UInt32,
     group: Int,
-) -> Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int]:
+) -> Tuple[Int, Int, Int, Int]:
     # Separate entry points let the compiler erase the batch table and all
     # row-base pointer arithmetic for ordinary contiguous/copy inputs.
     comptime if batched:
-        return segment_info(root, UInt32.max, group)
+        return _segment_offsets(root, UInt32.max, group)
     else:
-        var meta = root.unsafe_offset(Int(offset))
-        return (meta, group, Int(meta[unsafe_offset=2]) + group, 0)
+        var at = Int(offset)
+        return (at, group, Int(root[unsafe_offset=at + 2]) + group, 0)
 
 
 @always_inline

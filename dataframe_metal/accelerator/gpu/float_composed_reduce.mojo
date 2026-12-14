@@ -10,7 +10,7 @@ from .composed_reduce import (
     float_value,
     HEADER_WORDS,
     FIELD_WORDS,
-    static_segment_info,
+    static_segment_offsets,
 )
 from .float_predicate import float_in_range
 from .exact_float_state import ExactFloatState
@@ -55,10 +55,10 @@ def float_composed_partials[
     comptime assert 1 <= arity and arity <= 4
     comptime assert 0 <= exact_fields and exact_fields <= arity
     comptime assert -1 <= native_predicate and native_predicate <= 2
-    var geometry = static_segment_info[batched](
+    var geometry = static_segment_offsets[batched](
         metadata, metadata_offset, Int(block_idx.x)
     )
-    var meta = geometry[0]
+    var meta = metadata.unsafe_offset(geometry[0])
     var row_base = geometry[3]
     var rows = Int(meta[unsafe_offset=0])
     var stride = Int(meta[unsafe_offset=1])

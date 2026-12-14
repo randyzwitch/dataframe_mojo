@@ -8,7 +8,7 @@ from std.memory import Pointer, bitcast
 from max.gpu import block_idx, thread_idx
 from max.gpu.primitives import block
 from .multi_reduce import Bytes, read_integer
-from .composed_reduce import static_segment_info, HEADER_WORDS
+from .composed_reduce import static_segment_offsets, HEADER_WORDS
 from .float_predicate import float_in_range, _ordered
 from .filter_sum import BLOCK_SIZE, _valid
 from .exact_float_state import ExactFloatState
@@ -46,10 +46,10 @@ def native_float_mixed_partials[
     specials: Pointer[UInt32, MutUntrackedOrigin],
     faults: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    var geometry = static_segment_info[batched](
+    var geometry = static_segment_offsets[batched](
         metadata, metadata_offset, Int(block_idx.x)
     )
-    var meta = geometry[0]
+    var meta = metadata.unsafe_offset(geometry[0])
     var row_base = geometry[3]
     var rows = Int(meta[unsafe_offset=0])
     var stride = Int(meta[unsafe_offset=1])
