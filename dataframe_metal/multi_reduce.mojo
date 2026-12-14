@@ -8,7 +8,7 @@ from .exact_float import finish_float_bins
 from .accelerator.faults import data_fault
 from .accelerator.gpu.numeric_view import intersect_numeric_views
 from .accelerator.gpu.erased_input import NumericView, numeric_views
-from .accelerator.gpu.typed_storage import NativeColumnAny
+from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .accelerator.gpu.multi_reduce import multi_partials
 from .accelerator.gpu.precise_reduce import precise_partials
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
@@ -17,7 +17,12 @@ from .accelerator.gpu.reduction_inputs import (
     _chunk_partials,
     _check_ran,
 )
-from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.query_scope import (
+    Scope,
+    shared_service,
+    checked_add,
+    checked_mul,
+)
 from .accelerator.gpu.target import METAL_TARGET
 
 
@@ -43,6 +48,7 @@ def _run[
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
+        var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = List[List[NumericView]]()
         # Byte views retain device buffers; typed owners additionally retain
@@ -80,18 +86,21 @@ def _run[
         var total_parts = 0
         for segment in segments:
             total_parts += _chunk_partials(segment[0].rows, frame.height())
-        var size = total_parts * nf
+        var size = checked_mul(total_parts, nf)
+        var bin_words = checked_mul(size, BIN_COUNT) if precise else 1
+        var special_words = checked_mul(size, 6) if precise else 1
+        var bytes = checked_add(
+            checked_mul(size, 28), checked_mul(bin_words, 8)
+        )
+        bytes = checked_add(bytes, checked_mul(special_words, 4))
+        var scratch = _NativeReservation(scope, bytes)
         var high = ctx.enqueue_create_buffer[DType.int64](size)
         var low = ctx.enqueue_create_buffer[DType.uint64](size)
         var sums = ctx.enqueue_create_buffer[DType.float32](size)
         var compensation = ctx.enqueue_create_buffer[DType.float32](size)
         var counts = ctx.enqueue_create_buffer[DType.uint32](size)
-        var bins = ctx.enqueue_create_buffer[DType.int64](
-            size * BIN_COUNT if precise else 1
-        )
-        var specials = ctx.enqueue_create_buffer[DType.uint32](
-            size * 6 if precise else 1
-        )
+        var bins = ctx.enqueue_create_buffer[DType.int64](bin_words)
+        var specials = ctx.enqueue_create_buffer[DType.uint32](special_words)
         var hp = List[Int64](length=size, fill=0)
         var lp = List[UInt64](length=size, fill=0)
         var sp = List[Float32](length=size, fill=0)
@@ -196,11 +205,13 @@ def _run[
             _ = (high^, low^, sums^, compensation^, counts^, bins^, specials^)
             _ = (segments^, empty^)
             _ = owners^
+            _ = (scratch^, dummy^)
             raise error^
         # Explicit last use keeps typed reservations alive through the drain.
         _ = (high^, low^, sums^, compensation^, counts^, bins^, specials^)
         _ = (segments^, empty^)
         _ = owners^
+        _ = (scratch^, dummy^)
         _check_ran(np)
         timings.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
