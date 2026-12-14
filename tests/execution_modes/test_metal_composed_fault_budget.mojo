@@ -68,7 +68,17 @@ def test_metal_composed_fault_budget_declines_before_launch() raises:
     field_scope.mark_success()
 
     var denied = ArcPointer(DeviceObservation())
-    var limited = Scope(budget=input_budget, observation=denied)
+    # Without tree-specific state, the base scratch still needs a budget.
+    var base_limited = Scope(budget=input_budget)
+    with assert_raises(contains="memory budget"):
+        _ = _scan[False, False, 3, 1, False, 1, mixed=True](
+            bundle, frame, base_limited, False, timings
+        )
+    assert_equal(base_limited.transfers()[2], 0)
+    assert_equal(base_limited.info()[0], 0)
+
+    var required = field_scope.info()[1]
+    var limited = Scope(budget=required - 1, observation=denied)
     with assert_raises(contains="memory budget"):
         _ = _scan[False, False, 3, 1, False, 1, mixed=True, trees=True](
             bundle, frame, limited, False, timings
@@ -76,3 +86,13 @@ def test_metal_composed_fault_budget_declines_before_launch() raises:
     assert_equal(denied[].launches.load(), Int64(0))
     assert_equal(denied[].completed_launches.load(), Int64(0))
     assert_equal(limited.info()[0], 0)
+
+    var exact = Scope(budget=required)
+    var repeated = _scan[False, False, 3, 1, False, 1, mixed=True, trees=True](
+        bundle, frame, exact, False, timings
+    )
+    assert_equal(repeated.floating, fields.floating)
+    assert_equal(exact.transfers()[2], 1)
+    assert_equal(exact.info()[0], 0)
+    assert_equal(exact.info()[1], required)
+    exact.mark_success()

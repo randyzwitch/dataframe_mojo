@@ -603,9 +603,10 @@ Building is unchanged. Metal is the default provider (`-I .`); on Linux
 the default runtime. The byte limit bounds tracked Metal reservations during
 a collect, including automatically placed regions. An explicit
 `MetalRuntime(memory_limit_bytes=n)` supplies the limit for that execution.
-The default is unlimited. Some device allocations fall outside reservation
-accounting, including partial-result buffers for arithmetic sums and
-multi-column reductions.
+The default is unlimited. The limit counts tracked device buffers, including
+reduction partials and their device metadata. Host readback buffers are
+outside the device limit. Other allocation paths may have incomplete
+reservation accounting.
 
 ## Design
 

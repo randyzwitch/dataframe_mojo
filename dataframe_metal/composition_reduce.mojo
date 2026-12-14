@@ -62,7 +62,12 @@ from .accelerator.gpu.reduction_inputs import (
     MIN_CHUNK_PARTIALS,
     _check_ran,
 )
-from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
+from .accelerator.gpu.query_scope import (
+    Scope,
+    shared_service,
+    checked_add,
+    checked_mul,
+)
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 
 
@@ -386,6 +391,7 @@ def _scan_host(
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
+        var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = List[List[NumericView]]()
         # Byte views retain device buffers; typed owners additionally retain
@@ -465,34 +471,47 @@ def _scan_host(
         var total_parts = 0
         for segment in segments:
             total_parts += _chunk_partials(segment[0].rows, frame.height())
-        var size = total_parts * nf
-        var moment_reservation = Optional[_NativeReservation]()
-        if mode.moments:
-            moment_reservation = _NativeReservation(
-                scope, size * MOMENT_PARTIAL_WORDS * 8
-            )
-        var fault_reservation = Optional[_NativeReservation]()
-        if mode.trees and nf > 1:
-            # Field workgroups add independent fault words to the original
-            # per-partial workspace. Charge that growth before allocation.
-            fault_reservation = _NativeReservation(
-                scope, checked_mul(size - total_parts, 4)
-            )
-        var high_words = size * (
+        var size = checked_mul(total_parts, nf)
+        var high_words = checked_mul(
+            size,
             (5 if mode.mixed else 1)
-            + (MOMENT_PARTIAL_WORDS if mode.moments else 0)
+            + (MOMENT_PARTIAL_WORDS if mode.moments else 0),
         )
+        var bin_words = checked_mul(size, bin_count) if mode.precise else 1
+        var special_words = checked_mul(size, 6) if mode.precise else 1
+        # Field workgroups publish independent faults.
+        var fault_words = size if mode.trees else total_parts
+        # One immutable metadata block per intersected chunk segment. Its host
+        # source and device root stay alive until the final queue drain.
+        var prefix = 2 if batched else 0
+        var base_words = checked_add(
+            prefix, checked_mul(len(segments), META_WORDS)
+        )
+        var predicate_words = 0
+        if mode.compound:
+            predicate_words = predicate_program_words(program.value())
+        var tree_words = 0
+        if mode.trees:
+            for value in bundle.fields:
+                tree_words += value_program_words(value.tree, value.conditions)
+        var tail_words = checked_add(predicate_words, tree_words)
+        var metadata_words = checked_add(
+            base_words, checked_mul(len(segments), tail_words)
+        )
+        var bytes = checked_mul(size, 20)  # low, sums, compensation, counts
+        bytes = checked_add(bytes, checked_mul(high_words, 8))
+        bytes = checked_add(bytes, checked_mul(bin_words, 8))
+        bytes = checked_add(bytes, checked_mul(special_words, 4))
+        bytes = checked_add(bytes, checked_mul(fault_words, 4))
+        bytes = checked_add(bytes, checked_mul(metadata_words, 8))
+        var scratch = _NativeReservation(scope, bytes)
         var high = ctx.enqueue_create_buffer[DType.int64](high_words)
         var low = ctx.enqueue_create_buffer[DType.uint64](size)
         var sums = ctx.enqueue_create_buffer[DType.float32](size)
         var compensation = ctx.enqueue_create_buffer[DType.float32](size)
         var counts = ctx.enqueue_create_buffer[DType.uint32](size)
-        var bins = ctx.enqueue_create_buffer[DType.int64](
-            size * bin_count if mode.precise else 1
-        )
-        var specials = ctx.enqueue_create_buffer[DType.uint32](
-            size * 6 if mode.precise else 1
-        )
+        var bins = ctx.enqueue_create_buffer[DType.int64](bin_words)
+        var specials = ctx.enqueue_create_buffer[DType.uint32](special_words)
         var hp = List[Int64](length=high_words, fill=0)
         var lp = List[UInt64](length=size, fill=0)
         var sp = List[Float32](length=size, fill=0)
@@ -502,26 +521,9 @@ def _scan_host(
             length=size * bin_count if mode.precise else 0, fill=0
         )
         var xp = List[UInt32](length=size * 6 if mode.precise else 0, fill=0)
-        # A field workgroup publishes its own fault, avoiding cross-field
-        # writes racing to clear another field's arithmetic error.
-        var fault_words = size if mode.trees else total_parts
         var faults = ctx.enqueue_create_buffer[DType.uint32](fault_words)
         var fp = List[UInt32](length=fault_words, fill=0)
-        # One immutable metadata block per intersected chunk segment. Its host
-        # source and device root stay alive until the final queue drain.
-        var prefix = 2 if batched else 0
-        var base_words = prefix + len(segments) * META_WORDS
-        var predicate_words = 0
-        if mode.compound:
-            predicate_words = predicate_program_words(program.value())
-        var tree_words = 0
-        if mode.trees:
-            for value in bundle.fields:
-                tree_words += value_program_words(value.tree, value.conditions)
-        var tail_words = predicate_words + tree_words
-        var words = List[UInt64](
-            length=base_words + len(segments) * tail_words, fill=0
-        )
+        var words = List[UInt64](length=metadata_words, fill=0)
         if batched:
             words[0] = UInt64(len(segments))
         var output_offset = 0
@@ -689,15 +691,13 @@ def _scan_host(
             _ = (high^, low^, sums^, compensation^, counts^, bins^, specials^)
             _ = (segments^, empty^, words^, metadata^, faults^)
             _ = owners^
-            _ = moment_reservation^
-            _ = fault_reservation^
+            _ = (scratch^, dummy^)
             raise error^
         # Explicit last use keeps typed reservations alive through the drain.
         _ = (high^, low^, sums^, compensation^, counts^, bins^, specials^)
         _ = (segments^, empty^, words^, metadata^, faults^)
         _ = owners^
-        _ = moment_reservation^
-        _ = fault_reservation^
+        _ = (scratch^, dummy^)
         _check_ran(np)
         _check_ran(fp)
         for fault in fp:
