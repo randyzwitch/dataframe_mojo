@@ -63,6 +63,7 @@ from dataframe.expr import (
     OVER_MAPPING_MASK,
     RANK,
     SELECTOR,
+    is_expanding,
     UNTYPED,
     VALUE_COUNTS,
     WHEN,
@@ -333,7 +334,7 @@ def _column_free(expr: Expr, root: Int) -> Bool:
         ref node = expr._nodes[i]
         if (
             node.op == COL
-            or node.op == SELECTOR
+            or is_expanding(node.op)
             or is_reduction(node.op)
             or is_window(node.op)
         ):
@@ -448,7 +449,7 @@ def _shared_text(expr: Expr, root: Int) -> Optional[String]:
         or op == LIT_BOOL
         or op == LIT_STRING
         or op == LIT_NULL
-        or op == SELECTOR
+        or is_expanding(op)
         # A horizontal reduction's input list is evaluated by the reduction
         # above it, never as a column of its own.
         or op == HORIZONTAL_ARGS
@@ -459,7 +460,7 @@ def _shared_text(expr: Expr, root: Int) -> Optional[String]:
     for node in part._nodes:
         # Row-local only (`_row_local`): no reduction or window.
         if (
-            node.op == SELECTOR
+            is_expanding(node.op)
             or node.op == OVER
             or is_reduction(node.op)
             or is_window(node.op)
@@ -720,7 +721,7 @@ def outer_windows(expr: Expr) -> Optional[List[Int]]:
     outside[n - 1] = True
     for i in range(n - 1, -1, -1):
         ref node = expr._nodes[i]
-        if node.op == SELECTOR:
+        if is_expanding(node.op):
             return None
         if not outside[i]:
             continue
@@ -760,7 +761,11 @@ def row_steps_over_windows(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
     var rows = List[Bool](capacity=n)
     for i in range(n):
         ref node = expr._nodes[i]
-        if node.op == SELECTOR or node.op == _SCALAR_SOURCE or is_udf(node.op):
+        if (
+            is_expanding(node.op)
+            or node.op == _SCALAR_SOURCE
+            or is_udf(node.op)
+        ):
             return None
         var per_row = node.op == COL or node.op == OVER
         for child in node_children(node):
@@ -833,7 +838,7 @@ def outer_reductions(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
     outside[n - 1] = True
     for i in range(n - 1, -1, -1):
         ref node = expr._nodes[i]
-        if node.op == SELECTOR:
+        if is_expanding(node.op):
             return None
         if not outside[i]:
             continue
