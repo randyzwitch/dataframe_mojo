@@ -486,7 +486,9 @@ def _enqueue_join_hash[
         scope.record_launches(1)
 
 
-def _probe_unique_keys(
+def _probe_unique_keys[
+    count_matches: Bool = True
+](
     ctx: MetalContext,
     scope: Scope,
     windows: List[JoinWindow],
@@ -523,7 +525,7 @@ def _probe_unique_keys(
     # A finite budget can release the table before the prefix allocations.
     # Without a ceiling the prefix root can return count and hash status in
     # the same synchronization, while the table stays alive for the probe.
-    var fused = not outer and limit < 0
+    var fused = count_matches and not outer and limit < 0
     var total = -1
     var status = List[UInt32](length=1, fill=UInt32.max)
     try:
@@ -597,7 +599,7 @@ def _probe_unique_keys(
         return total
     if status[0] & JOIN_HASH_FALLBACK:
         return -1
-    if outer:
+    if outer or not count_matches:
         return 0
     return _scan_join_output(
         ctx, scope, tickets, counts, fault, probes, build_rows, False
