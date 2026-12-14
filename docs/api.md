@@ -593,6 +593,22 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Every column's values moved n rows later (earlier when n is negative). Height and schema stay the same. The min(|n|, height) rows left empty at the start (or, for a negative n, the end) are null, or `fill_value` cast to each column's type. `fill_value` is a scalar expression evaluated against this frame: a literal, or a reduction such as `col("a").max()`.
 - `def vstack(self, other: Self) -> Self`
   Append other's rows; schemas must match exactly.
+- `def extend(mut self, other: Self)`
+  Append `other`'s rows to this frame in place.
+- `def hash_rows(self, seed: Int = Int(0)) -> Series`
+  One UInt64 hash per row over every column, never null, in a series named "".
+- `def corr(self, *, label: Optional[String] = None, method: String = "pearson") -> Self`
+  The correlation matrix of the columns, which must all be numeric (select them first, for example with `cs.numeric()`): one Float64 column per input column, and one row per input column in the same order. `label` names an added first column holding the input names; without it the rows are unnamed.
+- `def merge_sorted(self, other: Self, key: List[String], *, maintain_order: Bool = False) -> Self`
+  Interleave two frames that are each sorted by `key` (ascending, nulls first) into one frame sorted by `key`, such as a new day of rows into a sorted history. The schemas must match exactly. Rows with equal keys keep this frame's rows first, each side in its own order. Input that is not sorted comes out sorted by `key`; see LazyFrame.merge_sorted for how it runs.
+- `def merge_sorted(self, other: Self, key: String, *, maintain_order: Bool = False) -> Self`
+  `merge_sorted` on one key column.
+- `def update(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "left", include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` matching left_on[i] here to right_on[i] in `other`.
+- `def update(self, other: Self, on: List[String] = List(), how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  Overwrite values with `other`'s non-null values (pandas' `DataFrame.update`, SQL `UPDATE ... FROM`).
+- `def update(self, other: Self, on: String, how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` on one key column.
 - `def hstack(self, columns: List[Series]) -> Self`
 - `def hstack(self, other: Self) -> Self`
   Append other's columns; heights must match, names stay unique.
@@ -1670,6 +1686,14 @@ One schema entry: a column (or struct field) name and its dtype.
 - `def __eq__(self, other: Self) -> Bool`
 - `def write_to(self, mut writer: T)`
 
+## `field`
+
+Inside `struct().with_fields(...)`: the field `name` of the struct being changed. Anywhere else binding raises.
+
+```mojo
+def field(name: String) -> Expr
+```
+
 ## `first`
 
 The first column in the schema.
@@ -1992,6 +2016,16 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Cast named columns in place, as DataFrame.cast: a with_columns of `col(name).cast(dtype, strict)` per entry, so filters on other columns move below it and a cast column nothing above reads is not computed. An unknown name raises when the plan runs.
 - `def concat(self, other: Self) -> Self`
   This plan's rows followed by `other`'s (SQL UNION ALL), as one plan: both inputs are optimized with the rest of it, and a column selection above reaches both scans. The inputs must have the same column names; a numeric column typed differently in the two takes the type that holds both, as in `concat`, and other types must match. `other`'s columns are taken in this plan's order. SQL UNION is `concat` followed by `unique`.
+- `def merge_sorted(self, other: Self, key: List[String], *, maintain_order: Bool = False) -> Self`
+  Interleave two plans that are each sorted by `key` (ascending, nulls first) into one plan sorted by `key`.
+- `def merge_sorted(self, other: Self, key: String, *, maintain_order: Bool = False) -> Self`
+  `merge_sorted` on one key column.
+- `def update(self, other: Self, *, left_on: List[String], right_on: List[String], how: String = "left", include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` matching left_on[i] in this plan to right_on[i] in `other`.
+- `def update(self, other: Self, on: List[String] = List(), how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  Overwrite this plan's values with `other`'s non-null values, on the rows whose `on` keys match (by row position when `on` is empty); see DataFrame.update.
+- `def update(self, other: Self, on: String, how: String = "left", *, include_nulls: Bool = False, maintain_order: String = "left") -> Self`
+  `update` on one key column.
 - `def sum(self) -> Self`
   Sum each numeric column; unsupported columns are null.
 - `def mean(self) -> Self`
@@ -2344,6 +2378,10 @@ Expressions on list columns. A null list gives a null result.
   The elements at the given positions of each list (negative counts from the end). A position outside a list raises, or gives a null element with null_on_oob.
 - `def gather_every(self, n: Int, offset: Int = Int(0)) -> Expr`
   Every nth element of each list, starting at position offset.
+- `def item(self, *, allow_empty: Bool = False) -> Expr`
+  The one element of each list. A list with more elements raises, as does an empty one unless `allow_empty` (then null).
+- `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Expr`
+  A random sample of each list: `n` elements, or `fraction` of the list's length (rounded down), or one when neither is given. Elements keep their order unless `shuffle`. Without replacement a list shorter than the sample raises. With a seed the result repeats; each row draws from its own stream.
 - `def drop_nulls(self) -> Expr`
   Each list without its null elements.
 - `def shift(self, n: Int = Int(1)) -> Expr`
@@ -3692,6 +3730,10 @@ List operations: the `Expr.list()` methods over this series.
   See `Expr.list().len`.
 - `def get(self, index: Int) -> Series`
   See `Expr.list().get`.
+- `def item(self, *, allow_empty: Bool = False) -> Series`
+  See `Expr.list().item`.
+- `def sample(self, n: Optional[Int] = None, *, fraction: Optional[Float64] = None, with_replacement: Bool = False, shuffle: Bool = False, seed: Optional[Int] = None) -> Series`
+  See `Expr.list().sample`.
 - `def first(self) -> Series`
   See `Expr.list().first`.
 - `def last(self) -> Series`
@@ -3881,6 +3923,8 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().normalize`.
 - `def to_integer(self, base: Int = Int(10), strict: Bool = True) -> Series`
   See `Expr.str().to_integer`.
+- `def to_decimal(self, *, scale: Int) -> Series`
+  See `Expr.str().to_decimal`.
 - `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Series`
   See `Expr.str().join`.
 
@@ -3890,6 +3934,14 @@ Struct operations: the `Expr.struct()` methods over this series.
 
 - `def field(self, name: String) -> Series`
   See `Expr.struct().field`; the result is named after the field.
+- `def rename_fields(self, names: List[String]) -> Series`
+  See `Expr.struct().rename_fields`.
+- `def with_fields(self, fields: List[Expr]) -> Series`
+  See `Expr.struct().with_fields`; other expressions in `fields` can read only this series.
+- `def unnest(self) -> DataFrame`
+  Every field as a column of a frame, null where the struct is.
+- `def json_encode(self) -> Series`
+  See `Expr.struct().json_encode`.
 
 ## `set_memory_limit`
 
@@ -4064,6 +4116,8 @@ is searched as a substring.
   Unicode 17 NFC, NFD, NFKC or NFKD normalization. Nulls propagate; already-normalized chunks retain their existing storage.
 - `def to_integer(self, base: Int = Int(10), strict: Bool = True) -> Expr`
   Parse an optionally signed integer in base 2 to 36 as Int64. Unparseable or overflowing text raises when strict, or is null otherwise.
+- `def to_decimal(self, *, scale: Int) -> Expr`
+  Parse as Decimal(38, scale): an optional sign, digits with an optional point, and an optional exponent ("1.5e3"). Digits past `scale` round half to even. Text that is not such a number is null; a number that does not fit 38 digits raises, naming the value.
 - `def join(self, delimiter: String = "", ignore_nulls: Bool = True) -> Expr`
   Aggregate: every value joined into one string (per group inside agg). Nulls are skipped, or with ignore_nulls=False make the result null; no values give "".
 
@@ -4095,6 +4149,16 @@ Struct expressions.
 
 - `def field(self, name: String) -> Expr`
   One field of a struct column, named after the field and null where the struct is null.
+- `def field(self, names: List[String]) -> Expr`
+  Several fields, one output each, named after the fields and in the struct's order whatever the order of `names` (as `unnest` for just these).
+- `def unnest(self) -> Expr`
+  Every field as its own output, named after the field; null where the struct is null. Like a selector, it expands when the input's schema is known, so it can be followed by more operations (`unnest() * 2`) and by `name()` operations.
+- `def rename_fields(self, names: List[String]) -> Expr`
+  The struct with its fields renamed in order; `names` must name every field.
+- `def with_fields(self, fields: List[Expr]) -> Expr`
+  The struct with fields added, or replaced where one of the same name exists. Inside `fields`, `field("a")` is this struct's field `a`; other expressions read the frame as usual. Each new field takes its expression's output name; two new fields may not share one. A null struct row stays null.
+- `def json_encode(self) -> Expr`
+  Each struct row as JSON text, in the NDJSON writer's forms: a null struct is the text `null`, nested lists and structs keep their nulls, non-finite floats are null, and temporal and decimal values are strings.
 
 ## `sum`
 
