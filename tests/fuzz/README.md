@@ -23,7 +23,8 @@ locally as described under Running. Run it by hand with
   window such as `cum_sum` or `shift`, which collect a list per group),
   joins (inner, left, right, full, semi, anti, cross; one to three keys,
   including string and categorical keys), sort, unique, head/tail/slice,
-  explode, unnest, concat and a few others.
+  explode, unnest, concat, merge_sorted, update, extend, hash_rows, corr
+  and a few others.
 - `fuzz_driver.mojo` is one Mojo program that reads a case and runs the
   plan four ways: `eager` (DataFrame calls), `lazy` (scans + collect),
   `lazy_noopt` (collect with optimize=False) and `lazy_mem` (read eagerly,
@@ -108,6 +109,16 @@ the oracle is adjusted, or the error is allowed:
 - `bitwise_and`/`or`/`xor` of an all-null Bool group is the fold's identity
   in Polars (true for `and`) and null here, as for integers; the generator
   reduces only integer columns with them.
+- `merge_sorted` keeps the left input's rows first among equal keys, and
+  `update` keeps `other`'s order among one row's matches; the oracle passes
+  Polars `maintain_order=True` and `maintain_order="left_right"`. The
+  `update` step writes no list, array or struct column (#1780). `extend` is
+  checked against a vertical concat.
+- `hash_rows(seed)` is checked like `hash`, through the number of distinct
+  row hashes, on integer, string, bool and temporal columns. `corr` is
+  checked against pandas, pair by pair over the rows where neither column is
+  null; a NaN among them gives NaN here (pandas drops it), so the oracle
+  gives NaN there too. Its output columns count as noisy floats.
 - Hashes differ from Polars' by design, so `hash(seed)` is checked through
   `hash(seed).n_unique()`: equal values must hash equal and distinct ones
   apart.
@@ -128,6 +139,14 @@ the oracle is adjusted, or the error is allowed:
   column sorted, and a sample's row count. `search_sorted` runs on a column
   sorted in the plan (`sort().search_sorted(...)`), with an element column
   of the same type, as Polars requires.
+- `list().sample` draws differ from Polars' for the same seed, so it is
+  checked through what does not depend on the draw: a full sample
+  (`fraction=1.0`, shuffled or not) sorted, and the lengths of a
+  `fraction` sample. `list().item` is checked on each list's `head(1)`
+  with `allow_empty=True`, since a longer list raises in both engines.
+- `str().to_decimal` raises here for a number past 38 digits, where Polars
+  gives null; the generator parses strings and integers cast to text,
+  which stay far below that.
 - A weighted `rolling_var`/`rolling_std` is exact here. Polars computes it
   in one pass as E[x²] − E[x]², which cancels when the values are large and
   close together (near 5e4 with a spread under 1 it is off in the 7th
@@ -198,7 +217,8 @@ comma-separated list of plan step kinds (for example
 `interpolate,time_window`; `runs` for rle_id, peaks, repeat_by,
 search_sorted, shuffle and sample) to make those steps 20 times as likely. The expression family
 `bits` (integer bit operations and reductions) and `values` (`nan_max`,
-`nan_min`, `entropy`, `hash`, `is_close`) can be named the same way.
+`nan_min`, `entropy`, `hash`, `is_close`) and `struct` (struct columns and
+the struct namespace) can be named the same way.
 Join
 options have their own focus names: `join_validate` (a `validate` check on
 most inner and left joins) and `join_expr` (computed join keys on most

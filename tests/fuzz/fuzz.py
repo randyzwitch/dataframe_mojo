@@ -303,6 +303,8 @@ def gen_table(rng, n, prefix, shared_keys):
     for i in range(rng.randint(1, 5)):
         pool = SCALAR_TYPES if rng.random() < 0.85 else NESTED_TYPES
         spec = rng.choice(pool)
+        if "struct" in FOCUS and rng.random() < 0.3:
+            spec = "struct"
         name = f"{prefix}{i}_{spec.split('[')[0]}"
         cols[name] = gen_values(rng, spec, n, card)
         specs[name] = spec
@@ -919,6 +921,29 @@ def to_pl_expr(e, types):
         return pl.concat_list([E(1), E(2)])
     if op == "field":
         return E(1).struct.field(e[2])
+    if op == "struct.fields":
+        return E(1).struct.field(list(e[2][1:]))
+    if op == "struct.unnest":
+        return E(1).struct.unnest()
+    if op == "struct.rename_fields":
+        return E(1).struct.rename_fields(list(e[2][1:]))
+    if op == "struct.with_fields":
+        # (struct.with_fields EXPR): double x in place, copy y to a new z.
+        return E(1).struct.with_fields(
+            (pl.field("x") * 2).alias("x"), pl.field("y").alias("z")
+        )
+    if op == "struct.json_encode":
+        return E(1).struct.json_encode()
+    if op == "str.to_decimal":
+        return E(1).str.to_decimal(scale=e[2])
+    if op == "list.item1":
+        # The one element of each list's head(1): null for an empty list.
+        return E(1).list.head(1).list.item(allow_empty=True)
+    if op == "list.sample_all":
+        # A full sample, sorted, is the sorted list whatever was drawn.
+        return E(1).list.sample(fraction=1.0, shuffle=e[2], seed=0).list.sort()
+    if op == "list.sample_len":
+        return E(1).list.sample(fraction=e[2], seed=3).list.len()
     raise ValueError("unknown expression " + op)
 
 
@@ -1023,6 +1048,26 @@ BIT_COUNTS = (
 )
 
 
+def pandas_corr(df, method):
+    """The correlation matrix from pandas, pair by pair over the rows where
+    neither column is null. pandas also drops NaN; here a NaN in those rows
+    gives NaN (as Polars' `corr` expression does), so such pairs are NaN."""
+    names = df.columns
+    out = {n: [] for n in names}
+    for a in names:
+        for b in names:
+            pair = df.select(pl.col(a).cast(pl.Float64).alias("a"),
+                             pl.col(b).cast(pl.Float64).alias("b")).drop_nulls()
+            if pair.select(pl.col("a").is_nan().any() | pl.col("b").is_nan().any()).item():
+                value = float("nan")
+            elif pair.height < 2:
+                value = float("nan")
+            else:
+                value = float(pair.to_pandas().corr(method=method).iloc[0, 1])
+            out[b].append(value)
+    return pl.DataFrame(out, schema={n: pl.Float64 for n in names})
+
+
 def to_pl_plan(p, srcs):
     """Translate a plan tree into a Polars LazyFrame. srcs are the input
     frames as Polars read them."""
@@ -1063,6 +1108,32 @@ def to_pl_plan(p, srcs):
         )
     if op == "cross":
         return lf.join(to_pl_plan(p[2], srcs), how="cross")
+    if op == "merge_sorted":
+        # (merge_sorted P Q (list KEYS)): ties keep P's rows first here.
+        return lf.merge_sorted(
+            to_pl_plan(p[2], srcs), list(p[3][1:]), maintain_order=True
+        )
+    if op == "update":
+        # (update P Q (list ON) HOW INCLUDE_NULLS); no keys: by position.
+        # The default "left" here also keeps Q's order among a left row's
+        # matches, which Polars' "left" leaves unspecified.
+        return lf.update(
+            to_pl_plan(p[2], srcs),
+            on=list(p[3][1:]) or None,
+            how=p[4],
+            include_nulls=p[5],
+            maintain_order="left_right",
+        )
+    if op == "extend":
+        # (extend P Q): DataFrame.extend here, a vertical concat there.
+        return pl.concat([lf, to_pl_plan(p[2], srcs)])
+    if op == "hash_rows":
+        # (hash_rows P (list COLUMNS) SEED): distinct hashes, as hash_distinct.
+        hashes = lf.select(list(p[2][1:])).collect().hash_rows(seed=p[3])
+        return pl.DataFrame({"n": [hashes.n_unique()]}).lazy()
+    if op == "corr":
+        # (corr P (list COLUMNS) METHOD) against pandas.
+        return pandas_corr(lf.select(list(p[2][1:])).collect(), p[3]).lazy()
     if op == "join_where":
         # (join_where P Q (list PREDICATES)); right names that collide
         # carry "_right", as the joined columns are named.
@@ -1421,6 +1492,17 @@ class Gen:
         else:
             cs = list(self.schema)
             x = (("col", r.choice(cs)), None) if cs else None
+        if k == 8 and r.random() < 0.15:
+            # Parsing text as a decimal: strings, or integers as text.
+            texts = self.cols(lambda s: s == "string")
+            ints = self.cols(lambda s: s in ("int32", "int64"))
+            source = None
+            if ints and (not texts or r.random() < 0.6):
+                source = ("cast", ("col", r.choice(ints)), "string", True)
+            elif texts:
+                source = ("col", r.choice(texts))
+            if source is not None:
+                x = (("str.to_decimal", source, r.choice([0, 2, 5])), None)
         if x is None:
             return None
         return ("alias", x[0], self.name())
@@ -1430,6 +1512,9 @@ class Gen:
         cs = self.cols(lambda s: s in ("date", "datetime", "list[int64]", "list[string]", "array[int64,3]", "struct"))
         if not cs:
             return None
+        structs = [c for c in cs if self.schema[c] == "struct"]
+        if structs and "struct" in FOCUS:
+            cs = structs
         c = r.choice(cs)
         t = self.schema[c]
         e = ("col", c)
@@ -1446,6 +1531,16 @@ class Gen:
         if t == "array[int64,3]":
             return self.arr_expr(e)
         if t == "struct":
+            k = r.randrange(5)
+            if k == 1:
+                names = ("list", "p", "q")
+                return ("field", ("struct.rename_fields", e, names),
+                        r.choice(["p", "q"])), None
+            if k == 2:
+                return ("field", ("struct.with_fields", e),
+                        r.choice(["x", "y", "z"])), None
+            if k == 3:
+                return ("struct.json_encode", e), "string"
             return ("field", e, r.choice(["x", "y"])), None
         return None
 
@@ -1514,8 +1609,14 @@ class Gen:
         e = ("col", c)
         for _ in range(r.randint(1, 2)):
             e = self.list_transform(e, t)
+        if r.random() < 0.1:
+            e = ("list.sample_all", e, r.random() < 0.5)
         if r.random() < 0.4:
             k = r.randrange(4)
+            if k == 3 and r.random() < 0.4:
+                if r.random() < 0.5:
+                    return ("list.item1", e), None
+                return ("list.sample_len", e, r.choice([0.0, 0.5, 1.0])), "int"
             if k == 0:
                 return (r.choice(["list.len", "list.n_unique", "list.first"]), e), "int"
             if t == "list[int64]" and k == 1:
@@ -1689,10 +1790,19 @@ def noisy_floats(plan, schema):
                 seen[name] = any(noisy_expr(e) for e in found or ())
         return seen[name]
 
+    # A correlation matrix is every float column made by a reduction.
+    matrix = any(node[0] == "corr" for node in plan_nodes(plan))
     return frozenset(
         n for n, s in schema.items() if s is not None and is_float(s)
-        and noisy_col(n)
+        and (matrix or noisy_col(n))
     )
+
+
+def plan_nodes(p):
+    """Every plan node of the tree under p, p included."""
+    yield p
+    for k in plan_children(p):
+        yield from plan_nodes(p[k])
 
 
 def plan_schema(plan, srcs):
@@ -1724,9 +1834,9 @@ class PlanGen:
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
                  "transpose", "upsample", "map_frame", "series_route", "runs",
-                 "hist"]
-        weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2,
-                   3, 2, 1, 2, 2, 3, 3, 2]
+                 "merge_sorted", "update", "extend", "hash_rows", "corr", "hist"]
+        weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
+                   2, 1, 2, 2, 3, 3, 2, 3, 1, 1, 1, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1942,7 +2052,14 @@ class PlanGen:
             cs = g.cols(lambda s: s == "struct")
             if not cs or "x" in schema or "y" in schema:
                 return None
-            return ("unnest", plan, r.choice(cs)), ordered
+            c = ("col", r.choice(cs))
+            if r.random() < (0.8 if "struct" in FOCUS else 0.3):
+                # The expression form: the fields as new columns.
+                e = ("struct.unnest", c)
+                if r.random() < 0.3:
+                    e = ("struct.fields", c, ("list", "y", "x"))
+                return ("with_columns", plan, ("list", e)), ordered
+            return ("unnest", plan, c[1]), ordered
         if kind == "concat":
             # The same source again, filtered differently, so schemas match.
             other = plan
@@ -1951,6 +2068,31 @@ class PlanGen:
                 if p is not None:
                     other = ("filter", plan, p)
             return ("concat", "vertical", plan, other), ordered
+        if kind == "extend":
+            # The same source again, filtered differently, so schemas match.
+            other = plan
+            if r.random() < 0.5:
+                p = g.predicate()
+                if p is not None:
+                    other = ("filter", plan, p)
+            return ("extend", plan, other), ordered
+        if kind == "merge_sorted":
+            return self.merge_sorted_step(plan, schema, ordered, g)
+        if kind == "hash_rows":
+            # Not floats: Polars hashes -0.0 and 0.0 (and NaNs) apart.
+            cs = g.cols(lambda s: s in INTS + ["string", "bool", "date", "datetime"])
+            if not cs:
+                return None
+            keep = r.sample(cs, k=r.randint(1, min(3, len(cs))))
+            return ("hash_rows", plan, ("list",) + tuple(keep), r.choice([0, 1, 42])), True
+        if kind == "corr":
+            cs = g.cols(lambda s: s in INTS + FLOATS)
+            if not cs:
+                return None
+            keep = r.sample(cs, k=r.randint(1, min(4, len(cs))))
+            return ("corr", plan, ("list",) + tuple(keep), r.choice(["pearson", "spearman"])), True
+        if kind == "update":
+            return self.update_step(plan, schema, ordered, g)
         if kind == "drop_nulls":
             subset = r.sample(names, k=r.randint(0, min(2, len(names))))
             return ("drop_nulls", plan, ("list",) + tuple(subset)), ordered
@@ -1986,6 +2128,55 @@ class PlanGen:
         if kind == "upsample":
             return self.upsample_step(plan, schema, ordered)
         return None
+
+    def merge_sorted_step(self, plan, schema, ordered, g):
+        """Two copies of the plan (the second maybe filtered), each sorted
+        ascending with nulls first, merged on the sort keys. Float keys are
+        left out (-0.0 and NaN compare differently in Polars' merge)."""
+        r = self.rng
+        cand = [n for n in schema if schema[n] in INTS + ["string", "date", "bool"]]
+        if not cand:
+            return None
+        keys = r.sample(cand, k=min(len(cand), r.choice([1, 1, 2])))
+        other = plan
+        if r.random() < 0.6:
+            p = g.predicate()
+            if p is not None:
+                other = ("filter", plan, p)
+
+        def sorted_(q):
+            n = len(keys)
+            return ("sort", q, ("list",) + tuple(keys), ("list",) + (False,) * n,
+                    ("list",) + (False,) * n, True)
+
+        return ("merge_sorted", sorted_(plan), sorted_(other), ("list",) + tuple(keys)), ordered
+
+    def update_step(self, plan, schema, ordered, g):
+        """`update` from a filtered copy of the plan holding the keys and
+        some other columns. By position only when the plan's row order is
+        fixed, as positions mean nothing otherwise."""
+        r = self.rng
+        keys = [n for n in schema if is_key(schema[n]) and not is_float(schema[n])
+                and schema[n] != "decimal[10,2]"]
+        if not keys or (r.random() < 0.25 and ordered):
+            on = []
+        else:
+            on = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
+        # Nested columns cannot be written yet: coalesce and when/then
+        # reject them (#1780).
+        rest = [n for n in schema if n not in on and schema[n] not in NESTED_TYPES]
+        if not rest:
+            return None
+        written = r.sample(rest, k=r.randint(1, len(rest)))
+        other = plan
+        p = g.predicate()
+        if p is not None and r.random() < 0.7:
+            other = ("filter", plan, p)
+        if r.random() < 0.3:
+            other = ("reverse", other)
+        other = ("select", other, ("list",) + tuple(("col", n) for n in on + written))
+        how = r.choice(["left", "left", "inner", "full"])
+        return ("update", plan, other, ("list",) + tuple(on), how, r.random() < 0.4), ordered
 
     def to_dummies_step(self, plan, schema, ordered):
         """to_dummies of columns with few values: booleans, categoricals,
@@ -2389,6 +2580,9 @@ def expr_key(name, spec):
 def join_rows(p, srcs):
     """The rows a join step would produce, counted from its inputs' key
     frequencies, so the generator never materializes a huge join."""
+    if p[0] == "update" and len(p[3]) > 1:
+        # An update is a left, inner or full join on its keys.
+        return join_rows(("join", p[1], p[2], p[3], p[3], p[4]), srcs)
     if p[0] not in ("join", "cross", "join_where"):
         return 0
     left = to_pl_plan(p[1], srcs)
@@ -2826,6 +3020,8 @@ def noisy_sort(plan, expected):
 def final_sort_keys(plan):
     if plan[0] == "sort":
         return list(plan[2][1:])
+    if plan[0] == "merge_sorted":
+        return list(plan[3][1:])
     return None
 
 
@@ -2971,7 +3167,7 @@ def plan_children(p):
         return []
     if op == "concat":
         return list(range(2, len(p)))
-    if op in ("join", "cross", "join_where"):
+    if op in ("join", "cross", "join_where", "merge_sorted", "update", "extend"):
         return [1, 2]
     return [1]
 

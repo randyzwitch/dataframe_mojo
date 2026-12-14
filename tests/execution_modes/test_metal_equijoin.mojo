@@ -431,7 +431,9 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
         var left = DataFrame(
             [
                 Series("k", Column[Int32](key.copy(), valid)),
-                Series("l", Column[Int32](tickets^)),
+                _cut[DType.int32](
+                    "l", tickets, List[Bool](length=rows, fill=True), rows // 2
+                ),
             ]
         )
         for how in ["inner", "left"]:
@@ -462,7 +464,9 @@ def test_metal_equijoin_device_prefix_preserves_sparse_outer_rows() raises:
                 ]
             )
             assert_true(actual.equals(expected))
-            assert_equal(obs[].download_bytes.load(), Int64(16))
+            assert_equal(
+                obs[].download_bytes.load(), Int64(24 if how == "inner" else 16)
+            )
 
 
 # requires: metal
@@ -476,7 +480,7 @@ def test_metal_equijoin_device_prefix_empty_and_overflow_totals() raises:
     var obs = ArcPointer(DeviceObservation())
     empty._plan._device_observation = obs
     assert_equal(execute_equijoin(empty)[0].height(), 0)
-    assert_equal(obs[].download_bytes.load(), Int64(16))
+    assert_equal(obs[].download_bytes.load(), Int64(12))
     assert_true(obs[].completed_launches.load() > 0)
 
     var overflow = left.lazy().join(left.lazy(), on=["k"], how="inner")
@@ -583,10 +587,134 @@ def test_metal_unique_integer_join_compacts_sparse_probe_rows() raises:
     )
     var actual = execute_equijoin(query)[0].select(["l", "r"])
     assert_true(actual.equals(expected))
-    assert_equal(obs[].download_bytes.load(), Int64(16))
+    assert_equal(obs[].download_bytes.load(), Int64(12))
     var copying = ArcPointer(DeviceObservation())
     query._plan._device_observation = copying
     var copied = execute_equijoin(query, False)[0].select(["l", "r"])
     assert_true(copied.equals(expected))
-    assert_equal(copying[].download_bytes.load(), Int64(16 + 8 * 3))
+    assert_equal(copying[].download_bytes.load(), Int64(12 + 8 * 3))
     assert_true(obs[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [1, 99, 2, 2, 3, 1], [True, True, True, True, False, True]
+                ),
+            ),
+            Series(
+                "v",
+                Column[Int32](
+                    [8, 10, 14, 0, 30, -3],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1, 3])),
+            Series("rank", Column[Int32]([9, 6, 2], [True, True, False])),
+        ]
+    )
+    var cases = [
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter((col("rank") >= 6) & (col("rank") <= 10))
+        .select(col("v").sum(min_count=1).alias("total")),
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter((col("v") >= -3) & (col("v") < 10))
+        .select(col("rank").sum(min_count=1).alias("total")),
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="inner")
+        .filter(col("rank") < 0)
+        .select(col("v").sum(min_count=1).alias("total")),
+    ]
+    for i in range(len(cases)):
+        var obs = ArcPointer(DeviceObservation())
+        cases[i]._plan._device_observation = obs
+        var total = Int32(19 if i == 0 else (12 if i == 1 else 0))
+        var expected = DataFrame(
+            [
+                Series(
+                    "total",
+                    Column[Int32]([total], [i != 2]),
+                )
+            ]
+        )
+        assert_true(execute_timed(cases[i])[0].equals(expected))
+        assert_equal(obs[].download_bytes.load(), Int64(24))
+        assert_true(obs[].completed_launches.load() > 0)
+        var profile = cases[i].profile(
+            accelerator=runtime, streaming=False, optimize=False
+        )
+        assert_true(profile[0].equals(expected))
+        var last = profile[1].height() - 1
+        assert_equal(
+            profile[1].item(last, "algorithm").string(),
+            "handoff join filter reduction",
+        )
+        assert_equal(profile[1].item(last, "download_bytes").int64(), Int64(24))
+    var dup = right.vstack(right).rechunk()
+    var fallback = (
+        left.lazy()
+        .join(dup.lazy(), on=["k"], how="inner")
+        .filter(col("rank") >= 6)
+        .select(col("v").sum().alias("total"))
+    )
+    assert_true(
+        execute_timed(fallback)[0].equals(fallback.collect(engine="cpu"))
+    )
+    var left_fallback = (
+        left.lazy()
+        .join(dup.lazy(), on=["k"], how="inner")
+        .filter(col("v") >= 0)
+        .select(col("rank").sum(min_count=1).alias("total"))
+    )
+    assert_true(
+        execute_timed(left_fallback)[0].equals(
+            left_fallback.collect(engine="cpu")
+        )
+    )
+
+    # The build scratch can exceed a budget that still fits after the
+    # materialized fallback pushes the selective predicate into the build.
+    var unmatched = DataFrame(
+        [
+            Series("k", Column[Int32](List[Int32](length=512, fill=-1))),
+            Series("v", Column[Int32](List[Int32](length=512, fill=3))),
+        ]
+    )
+    var build_keys = List[Int32](capacity=8192)
+    for row in range(8192):
+        build_keys.append(Int32(row))
+    var ranks = List[Int32](length=8192, fill=0)
+    ranks[0] = 6
+    ranks[1] = 9
+    var large_build = DataFrame(
+        [
+            Series("k", Column[Int32](build_keys^)),
+            Series("rank", Column[Int32](ranks^)),
+        ]
+    )
+    var bounded = (
+        unmatched.lazy()
+        .join(large_build.lazy(), on=["k"], how="inner")
+        .filter(col("rank") >= 6)
+        .select(col("v").sum(min_count=1).alias("total"))
+    )
+    var expected = bounded.collect(engine="cpu")
+    var observed = ArcPointer(DeviceObservation())
+    bounded._plan._device_observation = observed
+    bounded._plan._device_memory_limit = 64 * 1024
+    assert_true(execute_timed(bounded, False)[0].equals(expected))
+    assert_equal(observed[].download_bytes.load(), Int64(16))
