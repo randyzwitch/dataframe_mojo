@@ -202,6 +202,14 @@ def test_series_hist_matches_narwhals() raises:
     assert_frame(nulls.hist(bin_count=2), _hist_expected([0.5, 1.0], [0, 0]))
     var single = Series("x", Column[Float64]([5.0, 5.0]))
     assert_frame(single.hist(bin_count=2), _hist_expected([5.0, 5.5], [2, 0]))
+    # The fifth edge is exactly 1.0, and closes the bin below it.
+    var exact = Series("x", Column[Float64]([-4993.0, 1.0, 1.0, 4995.0]))
+    assert_frame(
+        exact.hist(bin_count=10, include_breakpoint=False),
+        DataFrame(
+            [Series("count", Column[UInt32]([1, 0, 0, 0, 2, 0, 0, 0, 0, 1]))]
+        ),
+    )
     assert_equal(x.hist(List[Float64]()).height(), 0)
     assert_equal(x.hist([2.0]).height(), 0)
     assert_equal(x.hist(bin_count=0).height(), 0)
