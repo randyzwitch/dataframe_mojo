@@ -51,6 +51,7 @@ from .expr import (
     all_horizontal,
     any_horizontal,
     as_struct,
+    field,
     by_dtype,
     exclude,
     first,

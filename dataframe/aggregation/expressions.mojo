@@ -42,7 +42,7 @@ from dataframe.expr import (
     APPROX_QUANTILE,
     QUANTILE,
     ROW_LEN,
-    SELECTOR,
+    is_expanding,
     SKEW,
     STD,
     SUM,
@@ -295,7 +295,7 @@ def _stream_reductions(
                     and not (listed and picks)
                 )
                 or node.op == OVER
-                or node.op == SELECTOR
+                or is_expanding(node.op)
             ):
                 return False
             if not reachable[i]:

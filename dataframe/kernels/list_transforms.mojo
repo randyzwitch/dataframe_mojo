@@ -21,6 +21,8 @@ which split their input across workers.
 """
 from std.math import isnan
 from std.memory import Pointer, unsafe_memcmp
+from std.time import perf_counter_ns
+from dataframe.kernels.sampling import sample_indices, sample_size
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.expr import (
     LIST_TO_STRUCT,
@@ -610,6 +612,36 @@ def _gathered(lists: ListColumn, var chosen: _Chosen) raises -> Series:
     return Series(
         "", ListColumn(chosen^.into_offsets(), elements^, _row_bits(lists))
     )
+
+
+def list_sample(
+    lists: ListColumn,
+    n: Optional[Int],
+    fraction: Optional[Float64],
+    with_replacement: Bool,
+    shuffle: Bool,
+    seed: Optional[Int],
+) raises -> Series:
+    """A random sample of each list (`sample_size` elements chosen by
+    `sample_indices`, the frame sampler). Row i draws from the stream of
+    seed + i, so rows are independent and a seed repeats the result; with
+    no seed the base is taken from the clock once."""
+    var rows = len(lists)
+    var view = _View(lists)
+    var base = seed.value() if seed else Int(perf_counter_ns())
+    var offsets = List[Int64](length=rows + 1, fill=0)
+    var positions = List[Int]()
+    for i in range(rows):
+        if view.valid(i):
+            var count = view.count(i)
+            var size = sample_size(count, n, fraction, with_replacement)
+            var start = view.start(i)
+            for j in sample_indices(
+                count, size, with_replacement, shuffle, Optional(base + i)
+            ):
+                positions.append(start + j)
+        offsets[i + 1] = Int64(len(positions))
+    return _gathered(lists, _Chosen(offsets^, positions^, False))
 
 
 # --- Comparing elements ----------------------------------------------------
