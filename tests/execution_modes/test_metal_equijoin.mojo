@@ -686,20 +686,35 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
         )
     )
 
-    # The two resident payloads can exceed a budget that still fits a
-    # materialized join with no matches and a reduction over its empty output.
+    # The build scratch can exceed a budget that still fits after the
+    # materialized fallback pushes the selective predicate into the build.
     var unmatched = DataFrame(
         [
-            Series("k", Column[Int32](List[Int32](length=8192, fill=-1))),
-            Series("v", Column[Int32](List[Int32](length=8192, fill=3))),
+            Series("k", Column[Int32](List[Int32](length=512, fill=-1))),
+            Series("v", Column[Int32](List[Int32](length=512, fill=3))),
+        ]
+    )
+    var build_keys = List[Int32](capacity=8192)
+    for row in range(8192):
+        build_keys.append(Int32(row))
+    var ranks = List[Int32](length=8192, fill=0)
+    ranks[0] = 6
+    ranks[1] = 9
+    var large_build = DataFrame(
+        [
+            Series("k", Column[Int32](build_keys^)),
+            Series("rank", Column[Int32](ranks^)),
         ]
     )
     var bounded = (
         unmatched.lazy()
-        .join(right.lazy(), on=["k"], how="inner")
+        .join(large_build.lazy(), on=["k"], how="inner")
         .filter(col("rank") >= 6)
         .select(col("v").sum(min_count=1).alias("total"))
     )
     var expected = bounded.collect(engine="cpu")
-    bounded._plan._device_memory_limit = 240 * 1024
+    var observed = ArcPointer(DeviceObservation())
+    bounded._plan._device_observation = observed
+    bounded._plan._device_memory_limit = 64 * 1024
     assert_true(execute_timed(bounded, False)[0].equals(expected))
+    assert_equal(observed[].download_bytes.load(), Int64(16))
