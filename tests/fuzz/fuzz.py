@@ -2086,8 +2086,12 @@ class PlanGen:
             plan = ("sort", plan, ("list",) + tuple(keys), ("list",) + tuple(desc), ("list",) + tuple(nl), maintain)
             return plan, total or (maintain and ordered)
         if kind == "unique":
-            cand = [n for n in names if schema[n] is not None]
+            # Values equal in exact arithmetic can differ in the last bits of
+            # a noisy float, so rows are not told apart by one.
+            cand = [n for n in names if schema[n] is not None and n not in self.noisy]
             if r.random() < 0.5 or not ordered:
+                if self.noisy:
+                    return None
                 return ("unique", plan, ("list",), r.choice(["any", "first", "none"]) if ordered else r.choice(["any", "none"]), ordered and r.random() < 0.5), False if not ordered else None
             if not cand:
                 # Every column was made by an expression of unknown type.
