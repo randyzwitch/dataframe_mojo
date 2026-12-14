@@ -140,7 +140,7 @@ def _run[
             output_offset += partials
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
         try:
-            ctx.enqueue_copy(metadata, words.unsafe_ptr())
+            scope.enqueue_upload(ctx, metadata, words.unsafe_ptr())
             ctx.enqueue_memset(counts, UInt32.max)
             for index in range(len(segments)):
                 ref segment = segments[index]
@@ -176,10 +176,10 @@ def _run[
                     block_dim=BLOCK_SIZE,
                 )
                 scope.record_launches(1)
-            ctx.enqueue_copy(lp.unsafe_ptr(), lows)
-            ctx.enqueue_copy(hp.unsafe_ptr(), highs)
-            ctx.enqueue_copy(np.unsafe_ptr(), counts)
-            ctx.enqueue_copy(xp.unsafe_ptr(), specials)
+            scope.enqueue_download(ctx, lows, lp.unsafe_ptr())
+            scope.enqueue_download(ctx, highs, hp.unsafe_ptr())
+            scope.enqueue_download(ctx, counts, np.unsafe_ptr())
+            scope.enqueue_download(ctx, specials, xp.unsafe_ptr())
             scope.synchronize()
         except error:
             try:

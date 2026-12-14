@@ -1,6 +1,7 @@
 """Shared query scope, context ownership and checked byte accounting."""
 
 from max.gpu.host import DeviceBuffer
+from std.sys import size_of
 from std.atomic import Atomic
 from std.ffi import _get_global
 from std.memory import ArcPointer, Pointer
@@ -458,6 +459,32 @@ struct Scope(Copyable):
                 .observation.value()[]
                 .download_bytes.fetch_add(Int64(bytes))
             )
+
+    def enqueue_download[
+        dtype: DType
+    ](
+        self,
+        context: DeviceContext,
+        buffer: DeviceBuffer[dtype],
+        destination: Pointer[Scalar[dtype], MutAnyOrigin],
+    ) raises:
+        """Queue and count a full device-to-host copy."""
+        var bytes = checked_mul(len(buffer), size_of[Scalar[dtype]]())
+        context.enqueue_copy(destination, buffer)
+        self.record_download(bytes)
+
+    def enqueue_upload[
+        dtype: DType
+    ](
+        self,
+        context: DeviceContext,
+        buffer: DeviceBuffer[dtype],
+        source: Pointer[Scalar[dtype], _],
+    ) raises:
+        """Queue and count a full host-to-device copy."""
+        var bytes = checked_mul(len(buffer), size_of[Scalar[dtype]]())
+        context.enqueue_copy(buffer, source)
+        self.record_upload(bytes)
 
     def record_launches(self, count: Int = 1):
         _ = self._state[].launches.fetch_add(Int64(count))
