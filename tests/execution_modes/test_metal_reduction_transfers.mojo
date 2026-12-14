@@ -12,7 +12,8 @@ from dataframe_metal.multi_plan import ReductionBundle, ReductionField
 from dataframe_metal.multi_reduce import _run as run_bundle
 from dataframe_metal.composition_reduce import _scan
 from dataframe_metal.accelerator.gpu.composed_reduce import META_WORDS
-from tests.support.metal_composed_fields import _frame, _mixed
+from dataframe_metal.composition_plan import Composition
+from tests.support.metal_composed_fields import _field
 from dataframe_metal.extrema_plan import ExtremaBundle
 from dataframe_metal.extrema_reduce import _run as run_extrema
 from dataframe_metal.accelerator.gpu.extrema_reduce import EXTREMA_WORDS
@@ -62,19 +63,22 @@ def test_metal_reduction_transfer_counts() raises:
 
 # requires: metal
 def test_metal_composed_transfer_counts() raises:
-    var frame = _frame(0, False)
-    var bundle = _mixed()
-    bundle.precise_float = False
-    bundle.fields[0].needs_mean = False
+    var frame = DataFrame([Series("x", Column[Float32]([1, 2, 3]))])
+    var bundle = Composition(
+        FilterSum("x", "result", DataType.FLOAT32),
+        [_field("x", DataType.FLOAT32, 0, True)],
+        [],
+        ["x"],
+        True,
+    )
     var timings = HandoffTimings()
     var scope = Scope()
-    var result = _scan[False, False, 3, 1, False, 1, mixed=True](
+    var result = _scan[True, False, 1, 1, True](
         bundle, frame, scope, False, timings
     )
-    assert_equal(result.floating[0], Float64(16))
-    # Four uploaded inputs have 20 value bytes per row and two bitmap bytes
-    # each. Every field copies five high words, a low word and three UInt32
-    # states, with a single common fault word.
-    assert_equal(scope.transfers()[0], 20 * 9 + 8 + 8 * META_WORDS)
-    assert_equal(scope.transfers()[1], 3 * (5 * 8 + 8 + 3 * 4) + 4)
+    assert_equal(result.floating[0], Float64(6))
+    assert_equal(scope.transfers()[0], 12 + 8 * META_WORDS)
+    # Standard partials, three Int64 bins, six UInt32 special words and one
+    # fault word.
+    assert_equal(scope.transfers()[1], 28 + 24 + 24 + 4)
     scope.mark_success()

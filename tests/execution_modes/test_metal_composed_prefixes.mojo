@@ -9,6 +9,7 @@ from dataframe.expr import COL, SUM, MIN, MAX, COUNT
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.composition_plan import Composition, ValueField
 from dataframe_metal.composition_reduce import _scan
+from dataframe_metal.accelerator.gpu.composed_reduce import META_WORDS
 from dataframe_metal.filter_plan import FilterSum
 from dataframe_metal.multi_plan import ReductionOutput
 from dataframe_metal.accelerator.gpu.query_scope import Scope
@@ -151,7 +152,13 @@ def check_prefix[
         var launches = arity + 1 if layout == 1 else 1
         assert_equal(observed[].launches.load(), Int64(launches))
         assert_equal(observed[].completed_launches.load(), Int64(launches))
-        assert_equal(scope.transfers()[0], 0)
+        # Mapped values and validity are zero-copy. The scan still uploads
+        # one descriptor per intersection, plus a header for a shared batch.
+        var segments = 1 if layout == 0 else arity + 1
+        var batch_words = 2 if layout == 2 else 0
+        assert_equal(
+            scope.transfers()[0], 8 * (segments * META_WORDS + batch_words)
+        )
         assert_equal(scope.info()[0], 0)
         scope.mark_success()
 
