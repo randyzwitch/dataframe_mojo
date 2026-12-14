@@ -36,19 +36,19 @@ comptime META_WORDS = HEADER_WORDS + 4 * FIELD_WORDS
 
 
 @always_inline
-def segment_info(
+def _segment_offsets(
     root: Pointer[UInt64, UntrackedOrigin[mut=False]],
     offset: UInt32,
     group: Int,
-) -> Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int]:
-    """Metadata, local block, output block and row base for one workgroup.
+) -> Tuple[Int, Int, Int, Int]:
+    """Descriptor offset, local block, output block and source row base.
 
-    A batch keeps the original segment grids and reduction order. Only the
-    submission is combined; no CPU pointer addresses enter this table.
+    Keep the device pointer out of the geometry tuple passed to the shared
+    shader. The Metal compiler can lose its address space on that path.
     """
     if offset != UInt32.max:
-        var meta = root.unsafe_offset(Int(offset))
-        return (meta, group, Int(meta[unsafe_offset=2]) + group, 0)
+        var at = Int(offset)
+        return (at, group, Int(root[unsafe_offset=at + 2]) + group, 0)
     var first = 0
     var last = Int(root[unsafe_offset=0])
     while first + 1 < last:
@@ -57,12 +57,28 @@ def segment_info(
             first = middle
         else:
             last = middle
-    var meta = root.unsafe_offset(2 + first * META_WORDS)
+    var at = 2 + first * META_WORDS
     return (
-        meta,
-        group - Int(meta[unsafe_offset=2]),
+        at,
+        group - Int(root[unsafe_offset=at + 2]),
         group,
-        Int(meta[unsafe_offset=13]),
+        Int(root[unsafe_offset=at + 13]),
+    )
+
+
+@always_inline
+def segment_info(
+    root: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    offset: UInt32,
+    group: Int,
+) -> Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int]:
+    """Metadata and workgroup positions for the dedicated batch kernels."""
+    var positions = _segment_offsets(root, offset, group)
+    return (
+        root.unsafe_offset(positions[0]),
+        positions[1],
+        positions[2],
+        positions[3],
     )
 
 
@@ -284,7 +300,7 @@ def _composed_scan[
     predicate: Bytes,
     predicate_bits: Bytes,
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
-    geometry: Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int],
+    geometry: Tuple[Int, Int, Int, Int],
     field_base: Int,
     field_count: Int,
     high: Pointer[Int64, MutUntrackedOrigin],
@@ -300,7 +316,7 @@ def _composed_scan[
     comptime assert not moments or with_extrema
     comptime assert 1 <= arity and arity <= 4
     comptime assert 0 <= float_fields <= arity
-    var meta = geometry[0]
+    var meta = metadata.unsafe_offset(geometry[0])
     var row_base = geometry[3]
     var rows = UInt32(meta[unsafe_offset=0])
     var stride = UInt32(meta[unsafe_offset=1])
@@ -923,9 +939,7 @@ def _scan_geometry[
 ](
     metadata: Pointer[UInt64, UntrackedOrigin[mut=False]],
     offset: UInt32,
-) -> Tuple[
-    Tuple[Pointer[UInt64, UntrackedOrigin[mut=False]], Int, Int, Int], Int, Int
-]:
+) -> Tuple[Tuple[Int, Int, Int, Int], Int, Int]:
     var group = Int(block_idx.x)
     var field_base = 0
     var fields = fallback_fields
@@ -938,7 +952,7 @@ def _scan_geometry[
             fields = fallback_fields
         field_base = Int(UInt32(block_idx.x) % UInt32(fields))
         group = Int(UInt32(block_idx.x) // UInt32(fields))
-    return (segment_info(metadata, offset, group), field_base, fields)
+    return (_segment_offsets(metadata, offset, group), field_base, fields)
 
 
 def composed_partials[
@@ -986,7 +1000,8 @@ def composed_partials[
     var field_base = mapped[1]
     var fields = mapped[2]
     var floats = Int(
-        (geometry[0][unsafe_offset=14] >> UInt64(FLOAT_COUNT_SHIFT)) & 7
+        (metadata[unsafe_offset=geometry[0] + 14] >> UInt64(FLOAT_COUNT_SHIFT))
+        & 7
     )
     comptime for variant in range(2 if trees else 1):
         if not trees or (field_base < floats) == (variant == 1):
@@ -1081,12 +1096,13 @@ def mixed_partials[
     var geometry = mapped[0]
     var field_base = mapped[1]
     var fields = mapped[2]
-    var tail_offset = geometry[0][unsafe_offset=3]
+    var tail_offset = metadata[unsafe_offset=geometry[0] + 3]
     comptime if compound:
         tail_offset &= 0xFFFF_FFFF
     var extrema_tail = high.unsafe_offset(Int(tail_offset))
     var floats = Int(
-        (geometry[0][unsafe_offset=14] >> UInt64(FLOAT_COUNT_SHIFT)) & 7
+        (metadata[unsafe_offset=geometry[0] + 14] >> UInt64(FLOAT_COUNT_SHIFT))
+        & 7
     )
     comptime for variant in range(2 if trees else 1):
         if not trees or (field_base < floats) == (variant == 1):
