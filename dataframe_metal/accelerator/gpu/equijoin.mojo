@@ -17,6 +17,7 @@ comptime WriteRows = Pointer[UInt32, MutUntrackedOrigin]
 comptime JOIN_SCAN_BLOCK = 256
 comptime JOIN_CODE_OUT_OF_DOMAIN = UInt32(1)
 comptime JOIN_INVALID_RANGE = UInt32(2)
+comptime JOIN_HASH_FALLBACK = UInt32(4)
 
 
 def encode_join_field(
@@ -56,18 +57,49 @@ def encode_join_field(
 comptime JOIN_HASH_WALK = 128
 
 
-def insert_unique_join_keys(
-    keys: ReadWords,
+@always_inline
+def _join_build_key[
+    packed: Bool
+](
+    codes: ReadWords,
+    values: Bytes,
+    descriptor: UInt64,
+    row: Int,
+    rows: Int,
+    metadata: ReadWords,
+) -> Int64:
+    comptime if packed:
+        return bitcast[DType.int64](codes[unsafe_offset=rows + row])
+    else:
+        return _tuple_value[False](values, descriptor, row, metadata)
+
+
+def insert_unique_join_keys[
+    packed: Bool
+](
+    codes: ReadWords,
+    values: Bytes,
+    bits: Bytes,
+    descriptor: UInt64,
     rows: UInt32,
+    metadata: ReadWords,
     slots: WriteRows,
     mask: UInt32,
     fallback: WriteRows,
 ):
     var row = global_idx.x
-    if row >= Int(rows) or keys[unsafe_offset=row]:
+    if row >= Int(rows):
         return
-    var key = keys[unsafe_offset=Int(rows) + row]
-    var slot = _key_hash(bitcast[DType.int64](key)) & mask
+    comptime if packed:
+        if codes[unsafe_offset=row]:
+            return
+    else:
+        if not _key_valid(bits, descriptor, row):
+            return
+    var key = _join_build_key[packed](
+        codes, values, descriptor, row, Int(rows), metadata
+    )
+    var slot = _key_hash(key) & mask
     var remaining = min(Int(mask) + 1, JOIN_HASH_WALK)
     while remaining:
         var address = slots.unsafe_offset(Int(slot))
@@ -80,39 +112,63 @@ def insert_unique_join_keys(
             if not owner:
                 # A spurious weak CAS failure still leaves this slot free.
                 continue
-        if keys[unsafe_offset=Int(rows) + Int(owner) - 1] == key:
-            atomic_or(fallback, UInt32(1))
+        if (
+            _join_build_key[packed](
+                codes, values, descriptor, Int(owner) - 1, Int(rows), metadata
+            )
+            == key
+        ):
+            atomic_or(fallback, JOIN_HASH_FALLBACK)
             return
         slot = (slot + 1) & mask
         remaining -= 1
-    atomic_or(fallback, UInt32(1))
+    atomic_or(fallback, JOIN_HASH_FALLBACK)
 
 
-def probe_unique_join_keys(
-    probe: ReadWords,
-    build: ReadWords,
+def probe_unique_join_keys[
+    packed: Bool
+](
+    values: Bytes,
+    bits: Bytes,
+    descriptor: UInt64,
+    rows: UInt32,
+    base: UInt32,
+    build_codes: ReadWords,
+    build_values: Bytes,
+    build_descriptor: UInt64,
+    build_rows: UInt32,
+    metadata: ReadWords,
     slots: ReadRows,
     fallback: ReadRows,
-    probes: UInt32,
-    build_rows: UInt32,
     mask: UInt32,
     tickets: WriteRows,
     counts: WriteRows,
 ):
-    var row = global_idx.x
-    if row >= Int(probes) or fallback[unsafe_offset=0]:
+    var local = global_idx.x
+    if local >= Int(rows) or (fallback[unsafe_offset=0] & JOIN_HASH_FALLBACK):
         return
+    var row = Int(base) + local
     tickets[unsafe_offset=row] = UInt32.max
     counts[unsafe_offset=row] = 0
-    if probe[unsafe_offset=row]:
+    if not _key_valid(bits, descriptor, local):
         return
-    var key = probe[unsafe_offset=Int(probes) + row]
-    var slot = _key_hash(bitcast[DType.int64](key)) & mask
+    var key = _tuple_value[False](values, descriptor, local, metadata)
+    var slot = _key_hash(key) & mask
     for _ in range(min(Int(mask) + 1, JOIN_HASH_WALK)):
         var owner = slots[unsafe_offset=Int(slot)]
         if not owner:
             return
-        if build[unsafe_offset=Int(build_rows) + Int(owner) - 1] == key:
+        if (
+            _join_build_key[packed](
+                build_codes,
+                build_values,
+                build_descriptor,
+                Int(owner) - 1,
+                Int(build_rows),
+                metadata,
+            )
+            == key
+        ):
             tickets[unsafe_offset=row] = owner - 1
             counts[unsafe_offset=row] = 1
             return
@@ -194,7 +250,9 @@ def locate_join_ranges(
     counts[unsafe_offset=row] = UInt32(lo - start)
 
 
-def scan_join_counts(
+def scan_join_counts[
+    check_hash: Bool = False
+](
     starts: ReadRows,
     counts: WriteRows,
     totals: WriteWords,
@@ -205,7 +263,12 @@ def scan_join_counts(
 ):
     var row = global_idx.x
     var contribution = UInt64(0)
-    if row < Int(probes):
+    var active = row < Int(probes)
+    comptime if check_hash:
+        active = active and not (
+            Atomic[UInt32].load(fault) & JOIN_HASH_FALLBACK
+        )
+    if active:
         var count = counts[unsafe_offset=row]
         if count > build_rows:
             atomic_or(fault, JOIN_INVALID_RANGE)

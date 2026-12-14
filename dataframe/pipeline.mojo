@@ -44,7 +44,7 @@ from .expr import (
     FIRST,
     IMPLODE,
     LAST,
-    SELECTOR,
+    is_expanding,
     WHEN,
     Expr,
 )
@@ -313,7 +313,7 @@ def _reads(exprs: List[Expr]) -> Optional[List[String]]:
     var names = List[String]()
     for expr in exprs:
         for node in expr._nodes:
-            if node.op == SELECTOR:
+            if is_expanding(node.op):
                 return None
             if node.op == COL and node.text not in names:
                 names.append(node.text)
@@ -440,7 +440,7 @@ def _extract_aggregate_inputs(
                 for node in input._nodes:
                     reads = reads or node.op == COL
                     local = local and not (
-                        is_reduction(node.op) or node.op == SELECTOR
+                        is_reduction(node.op) or is_expanding(node.op)
                     )
                 if not reads or not local or not _row_local([input.copy()]):
                     continue

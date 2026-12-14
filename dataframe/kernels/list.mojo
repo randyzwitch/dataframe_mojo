@@ -2,6 +2,7 @@
 and struct field access. Nulls propagate: a null list row gives a null
 result, and a null struct row makes every field null."""
 from std.math import isnan
+from std.collections.string import atol
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, _append_validity
 from dataframe.checked import wide_add
@@ -22,10 +23,17 @@ from dataframe.expr import (
     STR_EXTRACT_GROUPS,
     STR_SPLIT,
     STRUCT_FIELD,
+    STRUCT_RENAME,
+    STRUCT_WITH_FIELDS,
+    STRUCT_JSON_ENCODE,
+    LIST_ITEM,
+    LIST_SAMPLE,
     Node,
     is_list_transform,
+    split_names,
 )
-from dataframe.kernels.list_transforms import list_transform
+from dataframe.kernels.list_transforms import list_transform, list_sample
+from dataframe.json.encode import json_encode
 from dataframe.kernels.list_reductions import list_reduce
 from dataframe.storage.nested import ListColumn, StructColumn
 from regex_mojo import Regex
@@ -98,7 +106,33 @@ def nested_op(
         )
     if node.op == STRUCT_FIELD:
         return _struct_field(input, node.text)
+    if node.op == STRUCT_RENAME:
+        return _rename_fields(input, split_names(node.text))
+    if node.op == STRUCT_WITH_FIELDS:
+        return _with_fields(input, split_names(node.text))
+    if node.op == STRUCT_JSON_ENCODE:
+        return json_encode(input)
     var lists = input.list_column()
+    if node.op == LIST_ITEM:
+        return _item(lists, node.integer == 1)
+    if node.op == LIST_SAMPLE:
+        var seed: Optional[Int] = None
+        if node.text.byte_length() > 0:
+            seed = atol(node.text)
+        var n: Optional[Int] = None
+        if node.integer >= 0:
+            n = Int(node.integer)
+        var fraction: Optional[Float64] = None
+        if node.floating >= 0:
+            fraction = node.floating
+        return list_sample(
+            lists,
+            n,
+            fraction,
+            (node.min_count & 1) != 0,
+            (node.min_count & 2) != 0,
+            seed,
+        )
     if is_list_transform(node.op):
         if node.op >= LIST_MEDIAN and node.op <= LIST_HAS:
             return list_reduce(node, lists)
@@ -235,6 +269,28 @@ def _get(lists: ListColumn, index: Int) raises -> Series:
         else:
             rows.append(lists._start(i) + at)
     return lists.child().take_or_null(rows).rename("")
+
+
+def _item(lists: ListColumn, allow_empty: Bool) raises -> Series:
+    """The one element of each list; a null list gives null, and so does
+    an empty one when allowed. Any other length raises."""
+    for i in range(len(lists)):
+        if not lists._valid(i):
+            continue
+        var count = lists.element_count(i)
+        if count == 1 or (count == 0 and allow_empty):
+            continue
+        raise Error(
+            "list.item expects one element per list, found "
+            + String(count)
+            + " at row "
+            + String(i)
+            + (
+                " (allow_empty=True makes an empty list null)" if count
+                == 0 else ""
+            )
+        )
+    return _get(lists, 0)
 
 
 def _contains(lists: ListColumn, node: Node) raises -> Series:
@@ -403,6 +459,50 @@ def _reduce(lists: ListColumn, op: Int) raises -> Series:
                 extremes.append(best)
             return Series("", Column[Scalar[D]](extremes^, valid))
     raise Error("list reductions need a numeric list")
+
+
+def _struct_bits(structs: StructColumn) -> List[UInt8]:
+    """The struct rows' validity as a bitmap starting at row 0 (empty when
+    every row is valid)."""
+    if structs.null_count() == 0:
+        return List[UInt8]()
+    var valid = List[Bool](capacity=len(structs))
+    for i in range(len(structs)):
+        valid.append(structs._valid(i))
+    return _pack(valid)
+
+
+def _rename_fields(input: Series, names: List[String]) raises -> Series:
+    """The same fields and nulls under new names; no values are copied."""
+    var structs = input.struct_column()
+    var fields = List[Series](capacity=len(names))
+    for i in range(structs.field_count()):
+        fields.append(structs.field(i).rename(names[i]))
+    return Series(
+        "", StructColumn(fields^, _struct_bits(structs), len(structs))
+    )
+
+
+def _with_fields(input: Series, names: List[String]) raises -> Series:
+    """`input` packs a struct (field 0) with new fields named `names`: a new
+    field replaces the struct's field of that name in place, or is appended.
+    The struct's own nulls are kept."""
+    var packed = input.struct_column()
+    var own = packed.field(0).struct_column()
+    var fields = List[Series](capacity=own.field_count() + len(names))
+    for i in range(own.field_count()):
+        fields.append(own.field(i))
+    for k in range(len(names)):
+        var value = packed.field(k + 1).rename(names[k])
+        var at = -1
+        for f in range(len(fields)):
+            if fields[f].name() == names[k]:
+                at = f
+        if at >= 0:
+            fields[at] = value^
+        else:
+            fields.append(value^)
+    return Series("", StructColumn(fields^, _struct_bits(own), len(own)))
 
 
 def _struct_field(input: Series, name: String) raises -> Series:

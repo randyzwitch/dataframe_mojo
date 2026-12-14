@@ -113,7 +113,9 @@ platform and release. Without a
 seed it is seeded from the clock. `Expr.sample` and `Expr.shuffle` draw the
 same way for each column, group or `over()` partition, so a seed gives the
 same rows whatever the thread count; Polars uses another generator, so the
-rows differ from the ones Polars picks for the same seed. `row(i)` returns a `List[AnyValue]` in schema order;
+rows differ from the ones Polars picks for the same seed. `list().sample` uses
+the same generator per list, row i from seed + i, so its draws differ from
+Polars' for the same seed too. `row(i)` returns a `List[AnyValue]` in schema order;
 `AnyValue` carries a dtype tag and validity, and its typed accessors raise on a
 dtype mismatch or null. `item()` requires exactly one cell; `item(row, column)`
 reads one cell. `rows()` materializes every row and is meant for small frames.
@@ -187,6 +189,17 @@ columns' names up front (`on_columns`) and gives the same cells. A missing
 cell is null for every aggregation function; within existing cells, `count`
 skips null values and `len` counts rows.
 
+`col("s").struct().unnest()` and `struct().field([names])` expand into one
+output per field when the input's schema is known, as selectors do, so they
+work in `select`, `with_columns`, `agg` and `filter` and can be followed by
+other operations. A struct's `json_encode` writes values in the NDJSON
+writer's forms, so temporal text can differ from Polars' (Polars writes a
+zoned datetime with a `T`, here it has a space as naive ones do), and
+binary is base64 (Polars cannot encode it). `str().to_decimal(scale=s)`
+gives null for text that is not a number, as Polars does, but raises, naming
+the value, for a number that does not fit 38 digits, where Polars gives
+null.
+
 ## Concatenation
 
 `concat(frames, how="vertical")` raises on an empty list because no schema is
@@ -210,6 +223,23 @@ frame position and column.
 
 `concat` also takes a list of LazyFrames and gives the same results and errors
 as one plan (see [lazy queries](lazy.md)).
+
+`DataFrame.extend` appends in place and raises unless names, order and types
+match exactly. `merge_sorted` expects both inputs sorted ascending with nulls
+first (as `sort` leaves them) and always puts the left input's rows first
+among equal keys, as Polars does only with `maintain_order=True`; its
+`maintain_order` is accepted and has no effect. Input that is not sorted comes
+out sorted by the key, where Polars gives an unspecified order.
+`update` with the default `maintain_order="left"` also keeps `other`'s order
+among the matches of one row (Polars' `"left_right"`). Updating a list, array
+or struct column raises for now (#1780).
+
+`DataFrame.corr` uses, for each pair of columns, the rows where neither is
+null (as pandas does); Polars' `DataFrame.corr` goes through NumPy, where any
+null makes the column's correlations NaN. A NaN in the used rows still gives
+NaN. It also takes `method` ("pearson" or "spearman"). `DataFrame.hash_rows`
+is `as_struct(every column).hash(seed)`: its values differ from Polars' and
+are stable within one release only.
 
 `Series.append` returns a new series and requires matching dtypes; the result
 keeps the left name. `Series.full_null(name, dtype, length)` builds an all-null
@@ -251,7 +281,8 @@ the same name. The other expression methods that work on one column
 remaining math and trigonometric functions, and so on) are there too, with
 their `Expr` signatures. Reflected operators (`1 + series`) take `Int` or
 `Float64`; `series.eq("text")` and `fill_null("text")` take a `String`.
-`struct` is a Mojo keyword, so a struct series has `field(name)` directly.
+`struct` cannot name a top-level function in Mojo, so the struct constructor
+is `as_struct`; as a method it is allowed, so the namespace is `.struct()`.
 A namespace method that takes another expression (`list().contains(expr)`,
 `dt().combine(time_expr)`) takes an `Expr` written against the series' name.
 
