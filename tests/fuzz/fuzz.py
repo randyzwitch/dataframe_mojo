@@ -1136,9 +1136,13 @@ def to_pl_plan(p, srcs):
     if op == "cross":
         return lf.join(to_pl_plan(p[2], srcs), how="cross")
     if op == "merge_sorted":
-        # (merge_sorted P Q (list KEYS)): ties keep P's rows first here.
-        return lf.merge_sorted(
-            to_pl_plan(p[2], srcs), list(p[3][1:]), maintain_order=True
+        # (merge_sorted P Q (list KEYS)): ties keep P's rows first here,
+        # null keys included. Polars' merge_sorted mixes the two inputs'
+        # rows among null keys even with maintain_order=True, so the
+        # expected rows are the stable sort of P then Q.
+        keys = list(p[3][1:])
+        return pl.concat([lf, to_pl_plan(p[2], srcs)]).sort(
+            keys, nulls_last=False, maintain_order=True
         )
     if op == "update":
         # (update P Q (list ON) HOW INCLUDE_NULLS); no keys: by position.

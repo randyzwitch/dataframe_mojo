@@ -173,6 +173,9 @@ the oracle is adjusted, or the error is allowed:
   so float inputs to it are clipped to finite values. NaN is skipped when
   finding the range, so all-NaN input gives the bins of no values ([0, 1])
   where Polars gives NaN edges; NaN is filled with 0 first.
+- Polars' `merge_sorted` mixes the two inputs' rows among null keys, even
+  with `maintain_order=True`; here the left input's rows come first for
+  every key. The expected rows are the stable sort of the two inputs.
 - `rolling_map` is fuzzed with one function, the window's largest value,
   which both engines compute exactly.
 - Float columns made by a reduction, window or interpolation (`sum`,
