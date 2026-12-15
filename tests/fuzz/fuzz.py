@@ -1027,6 +1027,33 @@ BIT_COUNTS = (
 )
 
 
+def pl_pivot(df, p):
+    """(pivot P ON (list INDEX) (list VALUES) AGG SORT_COLUMNS) in Polars.
+    A missing cell is null here for every aggregate (docs/dev/semantics.md);
+    Polars fills len and sum with 0, so cells no row has are nulled from
+    a count of each cell's rows. Polars has no "count" aggregate name."""
+    on, index, values, agg, sort = p[2], list(p[3][1:]), list(p[4][1:]), p[5], p[6]
+    fn = pl.element().count() if agg == "count" else agg
+    wide = df.pivot(on, index=index, values=values, aggregate_function=fn,
+                    sort_columns=sort, maintain_order=True)
+    rows = df.pivot(on, index=index, values=values[0], aggregate_function="len",
+                    sort_columns=sort, maintain_order=True)
+    labels = [c for c in rows.columns if c not in index]
+    rows = rows.select([pl.col(c).alias("__rows_" + c) for c in labels])
+    wide = pl.concat([wide, rows], how="horizontal")
+    fixed = []
+    for v in values:
+        for label in labels:
+            name = label if len(values) == 1 else v + "_" + label
+            fixed.append(pl.when(pl.col("__rows_" + label) > 0)
+                         .then(pl.col(name)).otherwise(None).alias(name))
+    wide = wide.with_columns(fixed).drop(["__rows_" + c for c in labels])
+    if agg in ("len", "count"):
+        # Counts are Int64 here (see the README).
+        wide = wide.with_columns(pl.exclude(index).cast(pl.Int64))
+    return wide
+
+
 def pandas_corr(df, method):
     """The correlation matrix from pandas, pair by pair over the rows where
     neither column is null. pandas also drops NaN; here a NaN in those rows
@@ -1165,6 +1192,8 @@ def to_pl_plan(p, srcs):
         ).lazy()
     if op == "transpose":
         return lf.collect().transpose(include_header=p[2]).lazy()
+    if op == "pivot":
+        return pl_pivot(lf.collect(), p).lazy()
     if op == "upsample":
         return lf.collect().upsample(
             p[2], every=p[3], group_by=list(p[4][1:]) or None,
@@ -1813,9 +1842,9 @@ class PlanGen:
                  "with_row_index", "reverse", "unnest", "drop", "interpolate",
                  "time_window", "list_ops", "rolling_expr", "to_dummies",
                  "transpose", "upsample", "map_frame", "series_route", "runs",
-                 "merge_sorted", "update", "extend", "hash_rows", "corr"]
+                 "merge_sorted", "update", "extend", "hash_rows", "corr", "pivot"]
         weights = [14, 12, 6, 14, 12, 9, 6, 5, 3, 3, 2, 3, 1, 1, 2, 1, 3, 4, 2, 3,
-                   2, 1, 2, 2, 3, 3, 2, 3, 1, 1, 1]
+                   2, 1, 2, 2, 3, 3, 2, 3, 1, 1, 1, 2]
         # FUZZ_FOCUS=kind,kind makes those steps 20 times as likely.
         focus = os.environ.get("FUZZ_FOCUS", "").split(",")
         weights = [w * 20 if k in focus else w for k, w in zip(kinds, weights)]
@@ -1974,8 +2003,12 @@ class PlanGen:
             plan = ("sort", plan, ("list",) + tuple(keys), ("list",) + tuple(desc), ("list",) + tuple(nl), maintain)
             return plan, total or (maintain and ordered)
         if kind == "unique":
-            cand = [n for n in names if schema[n] is not None]
+            # Values equal in exact arithmetic can differ in the last bits of
+            # a noisy float, so rows are not told apart by one.
+            cand = [n for n in names if schema[n] is not None and n not in self.noisy]
             if r.random() < 0.5 or not ordered:
+                if self.noisy:
+                    return None
                 return ("unique", plan, ("list",), r.choice(["any", "first", "none"]) if ordered else r.choice(["any", "none"]), ordered and r.random() < 0.5), False if not ordered else None
             if not cand:
                 # Every column was made by an expression of unknown type.
@@ -2076,7 +2109,43 @@ class PlanGen:
             return self.transpose_step(plan, schema, ordered)
         if kind == "upsample":
             return self.upsample_step(plan, schema, ordered)
+        if kind == "pivot":
+            return self.pivot_step(plan, schema, ordered)
         return None
+
+    def pivot_step(self, plan, schema, ordered):
+        """pivot of an `on` column with few values (booleans, or integers
+        reduced modulo 3: a raw column could have thousands) by one or two
+        key columns, spreading one to three number columns in one pass.
+        first/last only where the row order is defined, and the new
+        columns sorted unless their first-appearance order is."""
+        r = self.rng
+        g = Gen(r, schema, ordered, self.noisy)
+        ons = g.cols(lambda s: s == "bool" or is_int(s))
+        if not ons:
+            return None
+        c = r.choice(ons)
+        on = c
+        if is_int(schema[c]):
+            on = g.name("p")
+            plan = ("with_columns", plan,
+                    ("list", ("alias", ("mod", ("col", c), 3), on)))
+        keys = [k for k in g.cols(lambda s: is_int(s) or s in ("string", "bool", "date"))
+                if k != c]
+        if not keys:
+            return None
+        index = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
+        nums = [k for k in g.cols(lambda s: is_int(s) or s == "float64")
+                if k != c and k not in index and k not in self.noisy]
+        if not nums:
+            return None
+        values = r.sample(nums, k=min(len(nums), r.choice([1, 2, 2, 3])))
+        aggs = ["sum", "mean", "min", "max", "len", "count", "median"]
+        if ordered:
+            aggs += ["first", "last"]
+        sort = (not ordered) or r.random() < 0.5
+        return ("pivot", plan, on, ("list",) + tuple(index),
+                ("list",) + tuple(values), r.choice(aggs), sort), ordered
 
     def merge_sorted_step(self, plan, schema, ordered, g):
         """Two copies of the plan (the second maybe filtered), each sorted
@@ -3270,6 +3339,10 @@ def check_order(p, case):
         return plan_ordered(p[1], case)
     if op == "unique" and (len(p[2]) > 1 or p[3] in ("first", "last")):
         return plan_ordered(p[1], case)
+    if op == "pivot" and (p[5] in ("first", "last") or not p[6]):
+        # The cells' first/last rows, and the new columns' order unless
+        # sorted, follow the input order.
+        return plan_ordered(p[1], case)
     if op in ("group_by", "with_columns", "select", "filter", "rolling", "dynamic"):
         if uses_order(p) and not plan_ordered(p[1], case):
             return False
@@ -3288,6 +3361,8 @@ def uses_order(node):
                        "rolling_agg", "rolling_quantile", "rolling_median",
                        "rolling_moment", "rolling_rank", "rolling_pair",
                        "rolling_window", "ewm"):
+            return True
+        if node[0] == "pivot" and node[5] in ("first", "last"):
             return True
         return any(uses_order(k) for k in node[1:] if isinstance(k, tuple))
     return False

@@ -293,8 +293,29 @@ struct PlanNode(Copyable, Deinitable, Movable):
     def pivot_on(self) -> ref[self.names[0]] String:
         return self.names[self.offset]
 
-    def pivot_values(self) -> ref[self.names[0]] String:
-        return self.names[self.offset + 1]
+    def pivot_values(self) -> List[String]:
+        """A pivot's values columns, each spread into a block of output
+        columns."""
+        return List[String](self.names[self.offset + 1 :])
+
+    def pivot_separator(self) -> ref[self.names2[0]] String:
+        """What joins a values column's name to an `on` label when a
+        pivot has several values columns."""
+        return self.names2[0]
+
+    def pivot_names(self, labels: List[String]) -> List[String]:
+        """A pivot's output column names after its index columns, for the
+        `on` labels `labels`: the labels themselves with one values
+        column, else each values column's block of labels, prefixed with
+        its name and the separator (`v_x`, `v_y`, `w_x`, `w_y`)."""
+        var values = self.pivot_values()
+        if len(values) == 1:
+            return labels.copy()
+        var names = List[String](capacity=len(values) * len(labels))
+        for value in values:
+            for label in labels:
+                names.append(value + self.pivot_separator() + label)
+        return names^
 
     def pivot_found(self) -> Bool:
         """Whether a pivot's output columns are the `on` values its rows
@@ -307,18 +328,18 @@ struct PlanNode(Copyable, Deinitable, Movable):
 
     def pivot_cells(self) -> Bool:
         """Whether a pivot's input is its cells already reduced: one row
-        per index key and `on` value, its reduction under the values
-        column's name (`set_pivot_cells`)."""
-        return len(self.names2) > 0
+        per index key and `on` value, each values column's reduction under
+        its own name (`set_pivot_cells`)."""
+        return len(self.names2) > 1
 
-    def pivot_cell_rows(self) -> ref[self.names2[0]] String:
+    def pivot_cell_rows(self) -> ref[self.names2[1]] String:
         """The column of a pivot's cells counting each cell's rows, which
         may be one at most with no aggregate function; empty when not
         counted."""
-        return self.names2[0]
+        return self.names2[1]
 
     def set_pivot_cells(mut self, cell_rows: String):
-        self.names2 = [cell_rows]
+        self.names2 = [self.names2[0], cell_rows]
 
     def filter_is_pinned(self) -> Bool:
         return len(self.flags) > 0 and self.flags[0]
@@ -478,7 +499,11 @@ struct PlanNode(Copyable, Deinitable, Movable):
         if self.kind == UPSAMPLE:
             return len(self.names) >= 1
         if self.kind == PIVOT:
-            return self.offset >= 0 and len(self.names) == self.offset + 2
+            return (
+                self.offset >= 0
+                and len(self.names) >= self.offset + 2
+                and len(self.names2) >= 1
+            )
         if self.kind == UNPIVOT:
             return len(self.right_keys) == 2
         if self.kind == GROUP_BY_DYNAMIC or self.kind == ROLLING:
@@ -542,7 +567,7 @@ def _plan_node(
 
 
 # Long-to-wide pivot with output names declared in advance. names holds index
-# columns, then the on column and values column; offset gives the number of
-# index columns. Declared output names make the lazy schema knowable before
-# execution.
+# columns, then the on column and one or more values columns; offset gives the
+# number of index columns, and names2 the separator of value-prefixed names.
+# Declared output names make the lazy schema knowable before execution.
 comptime PIVOT = 42

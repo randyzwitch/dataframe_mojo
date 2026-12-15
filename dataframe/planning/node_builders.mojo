@@ -344,20 +344,25 @@ def _unpivot_node(
 def _pivot_node(
     index: List[String],
     on: String,
-    values: String,
+    values: List[String],
     output_columns: List[String],
     aggregate_function: String,
     left: Int = -1,
     found: Bool = False,
     sort_columns: Bool = False,
+    separator: String = "_",
 ) -> PlanNode:
     """`found`: the output columns are every `on` value the rows hold (in
     first-appearance order, or sorted with `sort_columns`), not
-    `output_columns`."""
+    `output_columns`. Each values column gets a block of those columns,
+    prefixed with its name and `separator` when there are several."""
+    var names = index + [on]
+    names.extend(values.copy())
     var node = _plan_node(
         PIVOT,
         left=left,
-        names=index + [on, values],
+        names=names,
+        names2=[separator],
         offset=len(index),
         text=aggregate_function,
         right_keys=output_columns,

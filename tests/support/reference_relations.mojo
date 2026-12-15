@@ -126,14 +126,14 @@ def pivot_model(
         labels.append(label^)
         order.append(c)
     if sort_columns:
-        # Scalar string ordering, null after every valid key.
+        # Scalar string ordering, null before every valid key (as sort).
         for c in range(1, len(order)):
             var value = order[c]
             var at = c
             ref next = model.rows[columns[value][0]]
             while at > 0:
                 ref previous = model.rows[columns[order[at - 1]][0]]
-                if not next.sv or (previous.sv and next.s >= previous.s):
+                if not previous.sv or (next.sv and next.s >= previous.s):
                     break
                 order[at] = order[at - 1]
                 at -= 1
