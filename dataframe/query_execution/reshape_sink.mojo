@@ -34,9 +34,12 @@ spread out:
   A key's first cell holds its first row, so that is also the order of first
   appearance in the input. It then checks the names and picks the output
   columns.
-- a round of tasks, a part each, writes for each output column the cell each
+- a round of tasks, a part each, writes for each `on` label the cell each
   row reads: no two cells share an index key and `on` value.
-- a round of tasks gathers the columns, a column a task.
+- a round of tasks gathers the columns, a column a task. Every values
+  column was reduced in the same grouping, so each cell holds all of them:
+  a values column's block of output columns reads the same cells as every
+  other block, from its own column of the cells.
 """
 from std.collections import Dict, Optional
 
@@ -172,8 +175,9 @@ struct ReshapeSink(Movable, Rounds):
     var width: Int
     # Pivot: the index key columns, the cells by range and their keys by
     # hash part, each output row's first cell and each `on` value's, the
-    # output columns' names, whether some cell has each, the cell each of
-    # their rows reads (-1: none), and the columns gathered.
+    # `on` labels, whether some cell has each, the cell each of their rows
+    # reads (-1: none), the values columns, the output names after the
+    # index, and the columns gathered.
     var keys: List[Series]
     var part_bits: Int
     var ranges: List[_CellRange]
@@ -183,6 +187,8 @@ struct ReshapeSink(Movable, Rounds):
     var labels: List[String]
     var present: List[Bool]
     var picks: List[List[Int]]
+    var values: List[String]
+    var spread_names: List[String]
     var gathered: List[Series]
 
     def __init__(out self, var input: DataFrame, node: PlanNode) raises:
@@ -206,6 +212,8 @@ struct ReshapeSink(Movable, Rounds):
         self.labels = List[String]()
         self.present = List[Bool]()
         self.picks = List[List[Int]]()
+        self.values = List[String]()
+        self.spread_names = List[String]()
         self.gathered = List[Series]()
 
     def next_round(mut self) raises -> Int:
@@ -273,12 +281,16 @@ struct ReshapeSink(Movable, Rounds):
                     self.gathered[c] = self.input.column(index[c]).take(
                         self.row_firsts
                     )
-                elif self.present[c - len(index)]:
-                    self.gathered[c] = (
-                        self.input.column(self.node.pivot_values())
-                        .take_or_null(self.picks[c - len(index)])
-                        .rename(self.labels[c - len(index)])
-                    )
+                else:
+                    # Values column `v`'s block, `on` label `k`.
+                    var v = (c - len(index)) // len(self.labels)
+                    var k = (c - len(index)) % len(self.labels)
+                    if self.present[k]:
+                        self.gathered[c] = (
+                            self.input.column(self.values[v])
+                            .take_or_null(self.picks[k])
+                            .rename(self.spread_names[c - len(index)])
+                        )
 
     # Unpivot.
 
@@ -450,12 +462,15 @@ struct ReshapeSink(Movable, Rounds):
         for k in range(len(self.column_firsts)):
             order.append(k)
         if self.node.pivot_sorts_columns():
-            order = on.take(self.column_firsts).arg_sort()
-        # Every `on` value's name, checked against the index and the
-        # names before it.
+            # Sorted as `sort` orders values: nulls first.
+            order = on.take(self.column_firsts).arg_sort(nulls_last=False)
+        # Every `on` value's name, checked against the names before it
+        # and, when the labels are the output names, the index.
+        self.values = self.node.pivot_values()
         var taken = Dict[String, Bool]()
-        for name in index:
-            taken[name] = True
+        if len(self.values) == 1:
+            for name in index:
+                taken[name] = True
         var named = Dict[String, Int]()
         var found = List[String](capacity=len(order))
         for k in order:
@@ -469,6 +484,15 @@ struct ReshapeSink(Movable, Rounds):
             self.labels = found^
         else:
             self.labels = self.node.pivot_output_columns().copy()
+        self.spread_names = self.node.pivot_names(self.labels)
+        if len(self.values) > 1:
+            var spread = Dict[String, Bool]()
+            for name in index:
+                spread[name] = True
+            for name in self.spread_names:
+                if name in spread:
+                    raise Error("pivot column name collides: " + name)
+                spread[name] = True
         # The output column of each `on` value's cells (-1: none), and the
         # cell each output row reads.
         var n_rows = len(self.row_firsts)
@@ -495,16 +519,23 @@ struct ReshapeSink(Movable, Rounds):
         self.ranges = List[_CellRange]()
         self.parts = List[_KeyPart]()
         # A name no cell has: nulls of the reduction's type.
-        var dtype = self.input.column(self.node.pivot_values()).dtype()
-        self.gathered = List[Series](capacity=len(index) + len(self.labels))
+        self.gathered = List[Series](
+            capacity=len(index) + len(self.spread_names)
+        )
+        # Placeholders for the index columns, which their tasks replace.
+        var first = self.input.column(self.values[0]).dtype()
         for name in index:
-            self.gathered.append(Series.full_null(name, dtype, 0))
-        for c in range(len(self.labels)):
-            self.gathered.append(
-                Series.full_null(
-                    self.labels[c], dtype, 0 if self.present[c] else n_rows
+            self.gathered.append(Series.full_null(name, first, 0))
+        for v in range(len(self.values)):
+            var dtype = self.input.column(self.values[v]).dtype()
+            for k in range(len(self.labels)):
+                self.gathered.append(
+                    Series.full_null(
+                        self.spread_names[v * len(self.labels) + k],
+                        dtype,
+                        0 if self.present[k] else n_rows,
+                    )
                 )
-            )
         self.stage = _GATHER
         self.width = round_width(len(self.gathered))
         if self.width == 0:

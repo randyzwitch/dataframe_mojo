@@ -144,7 +144,7 @@ def plan_label(self: QueryContext, index: Int) -> String:
                 List[String](node.pivot_columns()[: node.pivot_index_count()])
             )
             + " values "
-            + node.pivot_values()
+            + _joined(node.pivot_values())
             + " columns "
             + _joined(node.pivot_output_columns())
         )

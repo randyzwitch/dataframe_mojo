@@ -6,14 +6,14 @@ from .arithmetic_plan import ArithmeticSum, plan_arithmetic
 from .accelerator.faults import data_fault
 from .accelerator.gpu.arithmetic_sum import arithmetic_partials
 from .accelerator.gpu.erased_input import NumericView, numeric_views
-from .accelerator.gpu.typed_storage import NativeColumnAny
+from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.reduction_inputs import (
     HandoffTimings,
     _chunk_partials,
     _check_ran,
 )
-from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.target import METAL_TARGET
 
 
@@ -31,6 +31,7 @@ def _run(
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
+        var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         var inputs = List[List[NumericView]]()
@@ -77,6 +78,7 @@ def _run(
             consumed += length
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
+        var scratch = _NativeReservation(scope, checked_mul(total_parts, 32))
         var high = ctx.enqueue_create_buffer[DType.int64](total_parts)
         var low = ctx.enqueue_create_buffer[DType.uint64](total_parts)
         var sums = ctx.enqueue_create_buffer[DType.float32](total_parts)
@@ -155,10 +157,12 @@ def _run(
             _ = (high^, low^, sums^, comp^, counts^, faults^)
             _ = (segments^, empty^)
             _ = owners^
+            _ = (scratch^, dummy^)
             raise error^
         _ = (high^, low^, sums^, comp^, counts^, faults^)
         _ = (segments^, empty^)
         _ = owners^
+        _ = (scratch^, dummy^)
         _check_ran(np)
         timings.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
