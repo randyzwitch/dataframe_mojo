@@ -393,20 +393,24 @@ def region_key(region: LazyFrame) raises -> String:
     return String()
 
 
-def layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
+def layout_keys(
+    region: LazyFrame, *, require_calibration: Bool = False
+) raises -> Tuple[String, String]:
     """One operator/layout key for placement, capture and execution traces."""
     var layout = region._resident_layout(True)
     if layout:
         var cached = layout.value()[].lookup()
         if cached:
             return cached.take()
-    var keys = _derive_layout_keys(region)
+    var keys = _derive_layout_keys(region, require_calibration)
     if layout and keys[0]:
         layout.value()[].publish(keys)
     return keys^
 
 
-def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
+def _derive_layout_keys(
+    region: LazyFrame, require_calibration: Bool
+) raises -> Tuple[String, String]:
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
     var topk = plan_topk(region)
@@ -420,7 +424,9 @@ def _derive_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
         return semijoin_layout_keys(region, semijoin.value())
     var equijoin = plan_equijoin(region)
     if equijoin:
-        return equijoin_layout_keys(region, equijoin.value())
+        return equijoin_layout_keys(
+            region, equijoin.value(), require_calibration=require_calibration
+        )
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
@@ -449,7 +455,7 @@ def estimate_costs(
 ) -> Tuple[String, Float64, Float64]:
     """Measured Metal cost only for this build, host, threads and layout."""
     try:
-        var keys = layout_keys(region)
+        var keys = layout_keys(region, require_calibration=True)
         var key = keys[0].copy()
         if not key:
             return (String(), Float64(-1), Float64(-1))
