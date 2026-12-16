@@ -98,12 +98,14 @@ def plan_bundle(region: LazyFrame) raises -> Optional[ReductionBundle]:
             )
         )
     if precise:
-        # Float32 fields form a compact prefix for the exact-bin kernel.
+        # Float32 sums form a compact prefix for the exact-bin kernel.
         # Outputs retain projection order through this schema-only remap.
         var order = List[Int]()
         for floating in [True, False]:
             for i in range(len(fields)):
-                if (fields[i].dtype == DataType.FLOAT32) == floating:
+                if (
+                    fields[i].dtype == DataType.FLOAT32 and fields[i].needs_sum
+                ) == floating:
                     order.append(i)
         var packed = List[ReductionField]()
         var remap = List[Int](length=len(fields), fill=0)

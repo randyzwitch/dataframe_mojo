@@ -243,11 +243,15 @@ def multi_partials[
         var n = block.sum[block_size=BLOCK_SIZE, broadcast=False](nc[field])
         var output = (Int(partial_offset) + block_idx.x) * Int(fields) + field
         if thread_idx.x == 0 and field < Int(fields):
-            high[unsafe_offset=output] = h
-            low[unsafe_offset=output] = l
-            sums[unsafe_offset=output] = s
-            compensations[unsafe_offset=output] = c
             counts[unsafe_offset=output] = n
+            if (sum_flags >> UInt32(field)) & 1:
+                if tags[field] != 2:
+                    high[unsafe_offset=output] = h
+                    if tags[field] == 1:
+                        low[unsafe_offset=output] = l
+                else:
+                    sums[unsafe_offset=output] = s
+                    compensations[unsafe_offset=output] = c
         comptime if precise:
             comptime for bin in range(BIN_COUNT):
                 var b = block.sum[block_size=BLOCK_SIZE, broadcast=False](
