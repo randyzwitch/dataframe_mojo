@@ -62,8 +62,10 @@ VALIDATION_ERROR = "join keys did not fulfill"
 ATOL = 1e-8
 
 # Our errors that are documented choices rather than bugs: integer
-# arithmetic raises on overflow where Polars wraps.
-ALLOWED_ERRORS = ["overflow"]
+# arithmetic raises on overflow where Polars wraps. And one limit still to be
+# lifted: update() fills a column's nulls, which list and struct columns do not
+# support yet (#1780).
+ALLOWED_ERRORS = ["overflow", "fill_null does not support list or struct"]
 
 # ---------------------------------------------------------------------------
 # Types. A dtype is a short spec string shared by the generator, the driver
