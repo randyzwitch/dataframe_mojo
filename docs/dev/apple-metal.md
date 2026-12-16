@@ -250,6 +250,24 @@ cost. Set `DATAFRAME_HANDOFF_CALIBRATION` to a profile path or install a
 profile for discovery. An empty override disables discovery. Queries without
 a matching measurement keep their fused CPU pipeline.
 
+On Apple silicon, run the device probe, package build, repeated capture and
+holdout placement audit together:
+
+```sh
+DATAFRAME_THREADS=8 pixi run --locked metal-calibrate
+```
+
+Each run writes the identified packages, raw measurements, versioned profile
+and `audit.json` under a fresh directory in `build/metal-calibration`. The
+audit reports the device and worker identity, calibration status, first and
+subsequent profiled timings, placement reasons and completed GPU launches.
+A verified CPU result is valid if the fitted costs favor CPU execution.
+Use `--sizes N N N --audit-size N` to change the measured and held-out row
+counts. Use the task's printed `-O3 -I` options to build a separate
+application against those packages. Run it on the measured Mac with the same
+`DATAFRAME_THREADS` and the printed `DATAFRAME_HANDOFF_CALIBRATION` setting
+to opt into the profile.
+
 Build the packages first so the measurements carry actual CPU and Metal
 source/compiler identities. Build both the capture program and application
 with `-O3` and the same compiler settings. A source checkout has no valid

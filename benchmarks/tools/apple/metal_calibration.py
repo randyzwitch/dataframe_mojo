@@ -518,6 +518,7 @@ def capture_main(argv):
     }
     path = publish(profile, output / "profiles")
     print(path)
+    return path
 
 
 def fit_main(argv):
