@@ -77,7 +77,7 @@ from .expr import (
     BINS_INDEX,
 )
 from dataframe.kernels.binary import checked_add, validity
-from dataframe.checked import wide_add
+from dataframe.checked import OVERFLOW, wide_add
 from dataframe.kernels.wide_bits import signed_bits, unsigned_bits
 from dataframe.storage.string import StringColumn
 from dataframe.storage.nested import StructColumn
@@ -177,7 +177,7 @@ def _widen(input: Series) raises -> Series:
                     var x = column._get(i)
                     comptime if D == DType.uint64:
                         if valid[i] and x > Int64.max.cast[D]():
-                            raise Error("uint64 window sum overflow")
+                            raise Error("uint64 window sum" + OVERFLOW)
                     values.append(x.cast[DType.int64]())
                 return Series("", Column[Int64](values^, valid))
     return input.copy()
@@ -205,7 +205,9 @@ def _narrow_sum(result: Series, target: DataType) raises -> Series:
                             or x.cast[DType.int128]()
                             < Scalar[D].min.cast[DType.int128]()
                         ):
-                            raise Error(target.name() + " window sum overflow")
+                            raise Error(
+                                target.name() + " window sum" + OVERFLOW
+                            )
                         values.append(x.cast[D]())
                 return Series("", Column[Scalar[D]](values^, valid))
     return result.copy()
@@ -751,12 +753,12 @@ def _running_values[
                 )
             elif D == DType.uint64:
                 if value > Scalar[D].max - current:
-                    raise Error("uint64 window sum overflow")
+                    raise Error("uint64 window sum" + OVERFLOW)
                 current += value
             elif is_wide(D):
                 var total = wide_add(current, value)
                 if total[1]:
-                    raise Error(String(D) + " window sum overflow")
+                    raise Error(String(D) + " window sum" + OVERFLOW)
                 current = total[0]
             else:
                 current += value
@@ -1689,7 +1691,7 @@ def _sliding_int_frames[
                 )
             else:
                 if good and (total > highest or total < lowest):
-                    raise Error("Int64 expression sum overflow")
+                    raise Error("Int64 expression sum" + OVERFLOW)
                 int_out[unsafe_offset=j] = total.cast[
                     DType.int64
                 ]() if good else 0

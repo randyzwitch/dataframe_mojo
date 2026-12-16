@@ -89,6 +89,8 @@ from .expr import (
     DIV,
     FLOORDIV,
     MOD,
+    QUOTIENT,
+    REMAINDER,
     POW,
     CLIP_LOW,
     CLIP_HIGH,
@@ -620,9 +622,9 @@ def op_name(op: Int) -> String:
         return "*"
     if op == DIV:
         return "/"
-    if op == FLOORDIV:
+    if op == FLOORDIV or op == QUOTIENT:
         return "//"
-    if op == MOD:
+    if op == MOD or op == REMAINDER:
         return "%"
     if op == POW:
         return "pow"
@@ -1186,7 +1188,7 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
             return decimal_mul_type(left, right)
         if op == DIV or op == FLOORDIV:
             return DataType.FLOAT64
-        if op == MOD:
+        if op == MOD or op == REMAINDER:
             return decimal_mod_type(left, right)
         if op == FILL_NULL:
             return common_decimal(left, right)
@@ -1251,6 +1253,8 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         raise Error(
             op_name(op) + " requires numeric operands, found " + left.name()
         )
+    if op == QUOTIENT and not left.is_integer():
+        raise Error("// requires integers, found " + left.name())
     if op == DIV:
         # Integer division yields float64; narrower floats keep their type.
         return left if _narrow_float(left) else DataType.FLOAT64
@@ -1776,6 +1780,8 @@ def _stays_untyped(op: Int) -> Bool:
         or op == MUL
         or op == FLOORDIV
         or op == MOD
+        or op == QUOTIENT
+        or op == REMAINDER
         or op == POW
         or op == CLIP_LOW
         or op == CLIP_HIGH
@@ -2020,6 +2026,8 @@ def _promotes(op: Int) -> Int:
         or op == DIV
         or op == FLOORDIV
         or op == MOD
+        or op == QUOTIENT
+        or op == REMAINDER
         or op == POW
     ):
         return 1

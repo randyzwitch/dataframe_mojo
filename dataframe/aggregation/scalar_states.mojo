@@ -6,6 +6,8 @@ This allows arbitrary partitions and merge trees without intermediate overflow.
 from std.collections import Optional
 from std.math import sqrt
 
+from dataframe.checked import OVERFLOW
+
 comptime WideInt = SIMD[DType.int128, 1]
 
 
@@ -36,7 +38,7 @@ struct IntSumState(Copyable):
         if self.total > WideInt(9223372036854775807) or self.total < WideInt(
             -9223372036854775808
         ):
-            raise Error("Int64 expression sum overflow")
+            raise Error("Int64 expression sum" + OVERFLOW)
         return self.total.cast[DType.int64]()
 
 

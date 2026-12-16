@@ -78,6 +78,8 @@ from .expr import (
     DIV,
     FLOORDIV,
     MOD,
+    QUOTIENT,
+    REMAINDER,
     POW,
     CLIP_LOW,
     CLIP_HIGH,
@@ -164,6 +166,7 @@ from .expr import (
     horizontal_inputs,
 )
 from dataframe.kernels.horizontal import horizontal
+from dataframe.kernels.truncated_division import truncated_division
 from dataframe.kernels.bitwise import bitwise_binary, bitwise_unary
 from .expr import is_bitwise, HASH, IS_CLOSE, _bits_float
 from dataframe.kernels.value_hash import hash_values
@@ -906,6 +909,13 @@ def _eval[
             left_type,
             right_type,
             bound.dtypes[index],
+            mask,
+        )
+    if node.op == QUOTIENT or node.op == REMAINDER:
+        return truncated_division(
+            node.op,
+            _logical(left, left_type),
+            _logical(right, right_type),
             mask,
         )
     return _binary_op[width](node.op, left, right, mask)

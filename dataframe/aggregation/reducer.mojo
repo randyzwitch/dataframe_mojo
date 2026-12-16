@@ -27,7 +27,7 @@ from dataframe.decimal import (
     precision_limit,
 )
 from dataframe.series import Series
-from dataframe.checked import wide_mul
+from dataframe.checked import OVERFLOW, wide_mul
 from dataframe.kernels.wide_bits import (
     from_ordered_bits,
     ordered_bits,
@@ -437,10 +437,10 @@ def _checked_product(
     var high = widest if unsigned else Int64.max.cast[DType.int128]()
     var low = Int128(0) if unsigned else Int64.min.cast[DType.int128]()
     if a != 0 and b != 0 and abs(a) > widest // abs(b):
-        raise Error(("UInt64" if unsigned else "Int64") + " product overflow")
+        raise Error(("UInt64" if unsigned else "Int64") + " product" + OVERFLOW)
     var product = a * b
     if product > high or product < low:
-        raise Error(("UInt64" if unsigned else "Int64") + " product overflow")
+        raise Error(("UInt64" if unsigned else "Int64") + " product" + OVERFLOW)
     return product
 
 
@@ -1719,7 +1719,7 @@ struct Reducer(Movable):
                         Int(members[unsafe_offset=j])
                     )[].cast[DType.int128]()
                 if total > Int128(Int64.max) or total < Int128(Int64.min):
-                    raise Error("Int64 expression sum overflow")
+                    raise Error("Int64 expression sum" + OVERFLOW)
                 to[unsafe_offset=g - first] = total.cast[D]()
         if short:
             var valid = List[Bool](length=n, fill=True)
@@ -3532,7 +3532,7 @@ struct Reducer(Movable):
                             or total < Scalar[D].min.cast[DType.int128]()
                         ):
                             raise Error(
-                                target.name() + " expression sum overflow"
+                                target.name() + " expression sum" + OVERFLOW
                             )
                         output[g] = total.cast[D]()
                     return Series("", Column[Scalar[D]](output^, valid))

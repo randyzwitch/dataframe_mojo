@@ -703,6 +703,10 @@ comptime ENTROPY = 396
 comptime APPROX_QUANTILE = 397
 # Each value repeated `right` times, as a list.
 comptime REPEAT_BY = 46
+# Division rounding toward zero that raises for a zero divisor, where
+# FLOORDIV and MOD round down and give null. Only SQL queries build these.
+comptime QUOTIENT = 47
+comptime REMAINDER = 48
 
 # Order-dependent sequences over a whole column or partition.
 # EXPR_SEARCH_SORTED: the UInt32 position each value of `right` takes in the
