@@ -849,7 +849,11 @@ def to_pl_expr(e, types):
         edges = list(e[2][1:])
         if edges:
             return E(1).hist(edges, include_breakpoint=e[4])
-        return E(1).hist(bin_count=e[3], include_breakpoint=e[4])
+        # Equal-width bins span the finite values, and the others are not
+        # counted; Polars has no edges for them (#1791).
+        x = E(1)
+        return x.filter(x.is_finite()).hist(
+            bin_count=e[3], include_breakpoint=e[4])
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
         ms = None if e[4] < 0 else e[4]
@@ -2033,12 +2037,6 @@ class PlanGen:
             if r.random() < 0.5 and len(edges) >= 2:
                 e = ("hist", c, ("list",) + tuple(edges), 0)
             else:
-                if is_float(schema[name]):
-                    # Equal-width bins over an infinite range are not
-                    # defined (#1791); keep the values finite. All-NaN
-                    # input has no range here (bins over [0, 1]) where
-                    # Polars gives NaN edges, so NaN becomes 0.
-                    c = ("clip", ("fill_nan", c, 0.0), -1e6, 1e6)
                 e = ("hist", c, ("list",), r.choice([1, 2, 3, 5, 10]))
             if r.random() < 0.3:
                 e = ("field", e + (True,), "breakpoint")
