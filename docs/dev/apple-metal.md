@@ -244,6 +244,23 @@ runtime lets the CPU workers consume each match directly. The device merges
 their wide sum and validity-count states in one launch. A profile reports
 `handoff integral partials` and the bytes used for the worker states.
 
+**Revision-specific GPU validation.** From a clean checkout of the exact PR
+or release commit on a trusted Apple silicon Mac, run:
+
+```sh
+scripts/test_metal_local.sh --receipt build/metal-receipt
+```
+
+Use a fresh output directory under the ignored `build` directory or outside
+the checkout. Attach `receipt.json` and `validation.log` to the PR or release.
+The receipt records the commit, compiler, macOS SDK, MAX SDK, device and
+worker identity, completed contract names and actual skip count. The selected
+contracts cover automatic placement with missing and matching calibration,
+identity mismatch checks, memory-budget rejection and numeric replay. A
+separate device binary verifies exact Float32 division fixtures. A failed
+device probe or missing required result leaves a log without a receipt.
+Run `scripts/test_metal_local.sh` to execute the full hardware suite.
+
 **Placement.** `engine="accel"` (or passing a `MetalRuntime`) hands Metal
 every node it supports. `engine="auto"` places supported pipelines by measured
 cost. Set `DATAFRAME_HANDOFF_CALIBRATION` to a profile path or install a
