@@ -13,6 +13,14 @@ def _floats(input: Series) raises -> Series:
     return series^
 
 
+@no_inline
+def _rounded_product(a: Float64, b: Float64) -> Float64:
+    """`a * b` rounded to Float64. Never inlined, so that it is not fused
+    with a following add into one operation that rounds once: that can leave
+    an edge just below a value equal to it, which then counts one bin up."""
+    return a * b
+
+
 def _uniform_edges(values: Column[Float64], bin_count: Int) -> List[Float64]:
     """`bin_count` equal-width bins from the smallest to the largest value.
     One distinct value gets a unit-wide range around it, and no value the
@@ -48,7 +56,7 @@ def _uniform_edges(values: Column[Float64], bin_count: Int) -> List[Float64]:
     var width = (upper - offset) / Float64(bin_count)
     var edges = List[Float64](capacity=bin_count + 1)
     for k in range(bin_count):
-        edges.append(Float64(k) * width + offset)
+        edges.append(_rounded_product(Float64(k), width) + offset)
     edges.append(upper)
     return edges^
 
