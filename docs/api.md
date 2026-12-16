@@ -3964,6 +3964,22 @@ Yield zero-copy frame slices lazily; retain buffers after iteration.
 - `def __next__(mut self) -> DataFrame`
 - `def bounds(self) -> Tuple[Int, Optional[Int]]`
 
+## `sql`
+
+Plan a SQL query over named frames. Nothing runs until `collect`.
+
+```mojo
+def sql(query: String) -> LazyFrame
+```
+
+```mojo
+def sql(query: String, frames: Dict[String, DataFrame]) -> LazyFrame
+```
+
+```mojo
+def sql(query: String, frames: Dict[String, LazyFrame]) -> LazyFrame
+```
+
 ## `StringBuilder`
 
 Appends rows into fresh UTF-8, offset, and validity buffers.

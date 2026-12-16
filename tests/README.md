@@ -12,6 +12,7 @@ contracts, adversarial dimensions and evidence to maintain.
 | `planner_correctness/` | Rewrites with execution settings fixed |
 | `execution_modes/` | Batches, workers and backends with optimization fixed |
 | `interchange/` | Format compatibility, metadata and foreign ownership |
+| `sql/` | SQL answers compared with DuckDB for the same text |
 | `support/` | Logical generators, production adapters and typed comparisons |
 | `tooling/` | Suite orchestration, runtime policy and runner checks |
 
@@ -44,6 +45,8 @@ limited to independent external format adapters and tests of Python benchmark,
 calibration and diagram tools. After the full suite,
 `pixi run -e oracle test-interchange-oracles` checks actual writer artifacts with
 independent consumers; CI runs this separately.
+`pixi run -e oracle test-sql-answers` runs the queries in `sql/queries.sql` here
+and in DuckDB and compares the rows; `--clickbench` uses ClickBench's queries.
 
 Every program under `tests/` must be run by the contract runner, CI, a pixi task
 or a documented script. `scripts/check_test_reachability.py` fails CI for any
