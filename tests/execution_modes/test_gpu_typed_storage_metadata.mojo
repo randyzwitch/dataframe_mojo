@@ -1024,8 +1024,8 @@ def test_native_coalesced_views_retain_one_typed_owner_through_readback() raises
 def test_composed_batch_metadata_preserves_local_and_output_block_ranges() raises:
     from std.memory import Pointer
     from dataframe_metal.accelerator.gpu.composed_reduce import (
-        segment_info,
-        static_segment_info,
+        _segment_offsets,
+        static_segment_offsets,
         META_WORDS,
     )
 
@@ -1043,23 +1043,29 @@ def test_composed_batch_metadata_preserves_local_and_output_block_ranges() raise
     )
     for group in range(14):
         var i = 0 if group < 2 else (1 if group < 6 else 2)
-        var result = segment_info(pointer, UInt32.max, group)
-        assert_equal(Int(result[0][unsafe_offset=0]), sizes[i])
+        var result = _segment_offsets(pointer, UInt32.max, group)
+        assert_equal(result[0], 2 + i * META_WORDS)
+        assert_equal(Int(pointer[unsafe_offset=result[0]]), sizes[i])
         assert_equal(result[1], group - bases[i])
         assert_equal(result[2], group)
         assert_equal(result[3], starts[i])
-        var specialized = static_segment_info[True](pointer, UInt32.max, group)
+        var specialized = static_segment_offsets[True](
+            pointer, UInt32.max, group
+        )
+        assert_equal(specialized[0], result[0])
         assert_equal(specialized[1], result[1])
         assert_equal(specialized[2], result[2])
         assert_equal(specialized[3], result[3])
     for i in range(3):
-        var result = segment_info(pointer, UInt32(2 + i * META_WORDS), 1)
+        var at = 2 + i * META_WORDS
+        var result = _segment_offsets(pointer, UInt32(at), 1)
+        assert_equal(result[0], at)
+        assert_equal(Int(pointer[unsafe_offset=result[0]]), sizes[i])
         assert_equal(result[1], 1)
         assert_equal(result[2], bases[i] + 1)
         assert_equal(result[3], 0)
-        var specialized = static_segment_info[False](
-            pointer, UInt32(2 + i * META_WORDS), 1
-        )
+        var specialized = static_segment_offsets[False](pointer, UInt32(at), 1)
+        assert_equal(specialized[0], result[0])
         assert_equal(specialized[1], result[1])
         assert_equal(specialized[2], result[2])
         assert_equal(specialized[3], result[3])
