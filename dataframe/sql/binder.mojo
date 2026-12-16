@@ -63,6 +63,7 @@ from dataframe.sql.ast import (
     STRING_LITERAL,
     SUBSCRIPT,
     SqlExpr,
+    SqlTable,
     SqlTree,
     TABLE_JOIN,
     TABLE_QUERY,
@@ -82,6 +83,7 @@ from dataframe.sql.functions import (
     type_named,
     unary_function,
 )
+from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
 from dataframe.storage.column import Column
@@ -93,6 +95,9 @@ comptime _NULL = 1
 comptime _TEXT = 2
 comptime _INTEGER = 3
 comptime _DECIMAL = 4
+
+comptime _USING = "USING"
+"""The clause of a condition whose columns are positions, not names."""
 
 comptime _ROW = "__sql_row"
 """The column of the one row a query without FROM selects from."""
@@ -112,7 +117,7 @@ def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
     as in `sum(x::HUGEINT)`.
 
     Errors in the query name their line and column. Forms the library does
-    not run yet, such as joins and window functions, raise an error naming
+    not run yet, such as window functions, raise an error naming
     the form.
     """
     var binder = _Binder(parse_query(query), frames)
@@ -158,10 +163,20 @@ struct _Output(Copyable):
 struct _Scope(Copyable):
     """What names mean in one clause."""
 
-    var table: String
-    """The name that may qualify a column."""
+    var tables: List[String]
+    """The names that may qualify a column, in lower case."""
     var names: List[String]
-    """The table's columns."""
+    """The tables' columns, as the frame being built names them."""
+    var labels: List[String]
+    """Each column's name in the query. `names` differ where two tables have
+    a column of one name, and where a join keeps one of two equal keys."""
+    var owners: List[Int]
+    """Each column's position in `tables`."""
+    var hidden: List[Bool]
+    """Columns that need a qualifier, as USING keeps one of two."""
+    var first: Int
+    """The first column in view: ON sees only the tables it joins."""
+    var last: Int
     var empty: DataFrame
     """The rows expressions read, without any rows: their types come from
     evaluating them over it."""
@@ -173,9 +188,14 @@ struct _Scope(Copyable):
     var computed: Dict[String, String]
     """Columns holding grouping keys and aggregates, by signature."""
 
-    def __init__(out self, var table: String, var empty: DataFrame):
-        self.table = table^
+    def __init__(out self, table: String, var empty: DataFrame):
+        self.tables = [table.lower()]
         self.names = empty.columns()
+        self.labels = self.names.copy()
+        self.owners = List[Int](length=len(self.names), fill=0)
+        self.hidden = List[Bool](length=len(self.names), fill=False)
+        self.first = 0
+        self.last = len(self.names)
         self.empty = empty^
         self.outputs = List[_Output]()
         self.clause = "SELECT"
@@ -186,6 +206,142 @@ struct _Scope(Copyable):
         out.clause = clause
         return out^
 
+    def append(mut self, other: Self) raises:
+        """Add the columns of another table or join."""
+        for owner in other.owners:
+            self.owners.append(owner + len(self.tables))
+        self.tables.extend(other.tables.copy())
+        self.names.extend(other.names.copy())
+        self.labels.extend(other.labels.copy())
+        self.hidden.extend(other.hidden.copy())
+        self.last = len(self.names)
+        self.empty = self.empty.hstack(other.empty._columns)
+
+    def add_shown(mut self, at: Int, name: String):
+        """Put a new column before `at` and hide that one. It belongs to no
+        table, so a qualified name never means it."""
+        self.tables.append("")
+        self.names.insert(at, name)
+        self.labels.insert(at, self.labels[at].copy())
+        self.owners.insert(at, len(self.tables) - 1)
+        self.hidden.insert(at, False)
+        self.hidden[at + 1] = True
+        self.last = len(self.names)
+
+
+@fieldwise_init
+struct _Key(Copyable):
+    """One side of a join's equality: an expression, and its column if it is
+    only a column."""
+
+    var name: String
+    var expr: Expr
+    var dtype: DataType
+
+
+struct _Keys(Copyable):
+    """The key columns of one side of a join, and those still to compute."""
+
+    var names: List[String]
+    var computed: List[Expr]
+
+    def __init__(out self):
+        self.names = List[String]()
+        self.computed = List[Expr]()
+
+    def add(
+        mut self, key: _Key, mut used: Dict[String, Bool], copied: Bool = False
+    ):
+        """Add a key, under a name of its own if `copied`, if it is not a
+        column or if that column is a key already."""
+        var name = key.name.copy()
+        if name == "" or copied or name in self.names:
+            name = "__sql_on_" + String(len(used))
+            used[name] = True
+            self.computed.append(key.expr.alias(name))
+        self.names.append(name^)
+
+    def added_to(self, frame: LazyFrame) raises -> LazyFrame:
+        if len(self.computed) == 0:
+            return frame.copy()
+        return frame.with_columns(self.computed)
+
+    def only_where(
+        mut self,
+        frame: LazyFrame,
+        condition: Expr,
+        mut used: Dict[String, Bool],
+    ) raises -> LazyFrame:
+        """Make the first key null in rows where `condition` is not true."""
+        var name = "__sql_on_" + String(len(used))
+        used[name] = True
+        var key = when(condition).then(col(self.names[0])).end()
+        self.names[0] = name
+        return frame.with_columns(key.alias(name))
+
+
+@fieldwise_init
+struct _Condition(Copyable):
+    """A part of an ON or WHERE that must hold, seeing columns `first` to
+    `last`. For an equality between two sets of tables, `left` and `right`
+    are its sides and `left_inputs` and `right_inputs` what they read."""
+
+    var expr: Int
+    var clause: String
+    var first: Int
+    var last: Int
+    var left: Int
+    var right: Int
+    var left_inputs: List[Int]
+    var right_inputs: List[Int]
+    var inputs: List[Int]
+
+    def is_key(self) -> Bool:
+        return len(self.left_inputs) > 0
+
+
+struct _From(Movable):
+    """The tables of a FROM clause that inner joins combine in any order, and
+    the conditions that combine them."""
+
+    var scope: _Scope
+    var frames: List[LazyFrame]
+    var input_of: List[Int]
+    """Each column's position in `frames`."""
+    var conditions: List[_Condition]
+
+    def __init__(out self, var scope: _Scope, var frame: LazyFrame):
+        self.input_of = List[Int](length=len(scope.names), fill=0)
+        self.scope = scope^
+        self.frames = [frame^]
+        self.conditions = List[_Condition]()
+
+    def append(mut self, var other: Self) raises:
+        var columns = len(self.scope.names)
+        for input in other.input_of:
+            self.input_of.append(input + len(self.frames))
+        for condition in other.conditions:
+            var moved = condition.copy()
+            moved.first += columns
+            moved.last += columns
+            for ref input in moved.inputs:
+                input += len(self.frames)
+            for ref input in moved.left_inputs:
+                input += len(self.frames)
+            for ref input in moved.right_inputs:
+                input += len(self.frames)
+            self.conditions.append(moved^)
+        self.frames.extend(other.frames.copy())
+        self.scope.append(other.scope)
+
+
+def _distinct(names: List[String]) -> List[String]:
+    var out = List[String]()
+    for name in names:
+        if name not in out:
+            out.append(name)
+    return out^
+
 
 struct _Binder(Movable):
     var tree: SqlTree
@@ -193,6 +349,8 @@ struct _Binder(Movable):
     var common_names: List[String]
     """WITH queries in scope, the innermost last."""
     var common: List[LazyFrame]
+    var used: Dict[String, Bool]
+    """Column names the tables of the current FROM have taken."""
     var expanding: List[String]
     """Aliases being replaced by their expressions, to stop one that refers
     to itself."""
@@ -202,6 +360,7 @@ struct _Binder(Movable):
         self.frames = frames.copy()
         self.common_names = List[String]()
         self.common = List[LazyFrame]()
+        self.used = Dict[String, Bool]()
         self.expanding = List[String]()
 
     def error(self, at: Int, message: String) -> Error:
@@ -265,8 +424,6 @@ struct _Binder(Movable):
         var table = self.tree.tables[index].copy()
         var alias = table.alias.copy()
         var frame: LazyFrame
-        if table.kind == TABLE_JOIN:
-            raise self.unsupported(table.start, "joins are")
         if table.kind == TABLE_QUERY:
             frame = self.query(table.query)
         elif table.kind == NAMED_TABLE:
@@ -366,15 +523,21 @@ struct _Binder(Movable):
             var row = DataFrame([Series(_ROW, Column[Bool]([True]))])
             frame = row.lazy()
             scope = _Scope("", row.clear())
+            scope.last = 0
             scope.names = List[String]()
         else:
-            var source = self.table(query.table)
-            frame = source[0].copy()
-            var empty = self.schema_of(
-                frame, self.tree.tables[query.table].start
-            )
-            scope = _Scope(source[1].copy(), empty^)
-        scope.outputs = self.outputs(index, scope)
+            var outer = self.used.copy()
+            self.used = Dict[String, Bool]()
+            var tables = self.from_tables(query.table)
+            self.used = outer^
+            tables.scope.outputs = self.outputs(index, tables.scope)
+            if len(tables.frames) > 1 and query.where_ >= 0:
+                self.add_conditions(tables, query.where_, "WHERE", 0)
+                query.where_ = -1
+            frame = self.joined(tables)
+            scope = tables.scope.copy()
+        if query.table < 0:
+            scope.outputs = self.outputs(index, scope)
 
         if query.where_ >= 0:
             var condition = self.condition(query.where_, scope.within("WHERE"))
@@ -425,17 +588,25 @@ struct _Binder(Movable):
                 if len(scope.names) == 0:
                     raise self.error(node.start, "* needs a FROM clause")
                 self.check_qualifier(node, scope)
-                for name in scope.names:
-                    var column = SqlExpr(COLUMN, node.start, node.end, name)
+                for at in range(len(scope.names)):
+                    if node.qualifier != "":
+                        ref owner = scope.tables[scope.owners[at]]
+                        if owner != node.qualifier.lower():
+                            continue
+                    elif scope.hidden[at]:
+                        continue
+                    ref label = scope.labels[at]
+                    var column = SqlExpr(COLUMN, node.start, node.end, label)
+                    column.column = at
                     self.tree.exprs.append(column^)
-                    found.append(_Output(name, len(self.tree.exprs) - 1))
+                    found.append(_Output(label, len(self.tree.exprs) - 1))
                 continue
             var label = item.alias.copy()
             if label == "":
                 label = self.tree.source(item.expr)
                 if node.kind == COLUMN:
                     var at = self.find_column(node, scope)
-                    label = scope.names[at] if at >= 0 else node.text
+                    label = scope.labels[at] if at >= 0 else node.text
             found.append(_Output(label^, item.expr))
         var used = Dict[String, Bool]()
         for output in found:
@@ -463,6 +634,536 @@ struct _Binder(Movable):
             return frame.select_exprs(exprs)
         # Literals alone would select one row; each input row gives one.
         return frame.with_columns(exprs).select(labels)
+
+    # Joins ----------------------------------------------------------------
+
+    def from_tables(mut self, index: Int) raises -> _From:
+        """The tables of a FROM clause or of one side of a join."""
+        var table = self.tree.tables[index].copy()
+        if table.kind != TABLE_JOIN:
+            return self.one_table(index)
+        var left = self.from_tables(table.left)
+        var right = self.from_tables(table.right)
+        for name in right.scope.tables:
+            if name != "" and name in left.scope.tables:
+                raise self.error(
+                    table.start,
+                    "two tables are named '" + name + "'; give one an alias",
+                )
+        var columns = len(left.scope.names)
+        if table.join == "inner" or table.join == "cross":
+            for condition in right.conditions:
+                if condition.clause == _USING:
+                    for arg in self.tree.exprs[condition.expr].args.copy():
+                        self.tree.exprs[arg].column += columns
+            left.append(right^)
+            if table.on >= 0:
+                self.add_conditions(left, table.on, "ON", 0)
+            self.add_using(left, table, columns)
+            return left^
+        return self.outer_join(table, left^, right^)
+
+    def one_table(mut self, index: Int) raises -> _From:
+        var source = self.table(index)
+        var at = self.tree.tables[index].start
+        var scope = _Scope(source[1], self.schema_of(source[0], at))
+        # A frame's column names are distinct, so a name an earlier table
+        # has gets another one here.
+        var renamed = Dict[String, String]()
+        for ref name in scope.names:
+            var free = name.copy()
+            var count = 0
+            while free in self.used:
+                count += 1
+                free = name + "__sql_" + String(count)
+            self.used[free] = True
+            if count > 0:
+                renamed[name] = free
+                name = free^
+        if len(renamed) == 0:
+            return _From(scope^, source[0].copy())
+        scope.empty = scope.empty.rename(renamed)
+        return _From(scope^, source[0].rename(renamed))
+
+    def add_using(
+        mut self, mut tables: _From, table: SqlTable, columns: Int
+    ) raises:
+        """Conditions for USING, which names columns both sides have. The
+        left side starts at column 0 and the right at `columns`."""
+        for name in table.using:
+            var sides = List[Int]()
+            for side in range(2):
+                var node = SqlExpr(COLUMN, table.start, table.start, name)
+                tables.scope.first = columns if side else 0
+                tables.scope.last = len(tables.scope.names) if side else columns
+                node.column = self.find_column(node, tables.scope)
+                if node.column < 0:
+                    raise self.error(
+                        table.start,
+                        "USING needs a column '"
+                        + name
+                        + "' on both sides of the join",
+                    )
+                self.tree.exprs.append(node^)
+                sides.append(len(self.tree.exprs) - 1)
+            tables.scope.first = 0
+            tables.scope.last = len(tables.scope.names)
+            tables.scope.hidden[self.tree.exprs[sides[1]].column] = True
+            var equal = SqlExpr(BINARY, table.start, table.start, "=", sides^)
+            self.tree.exprs.append(equal^)
+            self.add_conditions(tables, len(self.tree.exprs) - 1, _USING, 0)
+
+    def add_conditions(
+        mut self, mut tables: _From, expr: Int, clause: String, first: Int
+    ) raises:
+        """Split a condition on AND, and note what each part reads."""
+        var parts = List[Int]()
+        self.split(expr, "and", parts)
+        for part in parts:
+            var node = self.tree.exprs[part].copy()
+            if node.kind == BINARY and node.text == "or":
+                # (k and a) or (k and b) is k and (a or b). A join's key is
+                # often written in every branch.
+                var common = self.common_conditions(part, tables.scope)
+                if len(common) > 0:
+                    for each in common:
+                        self.add_conditions(tables, each, clause, first)
+                    continue
+            var condition = _Condition(
+                part,
+                clause,
+                first,
+                len(tables.scope.names),
+                -1,
+                -1,
+                List[Int](),
+                List[Int](),
+                self.inputs(part, tables),
+            )
+            if node.kind == BINARY and node.text == "=":
+                var left = self.inputs(node.args[0], tables)
+                var right = self.inputs(node.args[1], tables)
+                var apart = len(left) > 0 and len(right) > 0
+                for input in left:
+                    apart = apart and input not in right
+                if apart:
+                    condition.left = node.args[0]
+                    condition.right = node.args[1]
+                    condition.left_inputs = left^
+                    condition.right_inputs = right^
+            tables.conditions.append(condition^)
+
+    def split(self, expr: Int, operator: String, mut parts: List[Int]):
+        """Append the operands of nested ANDs or ORs."""
+        ref node = self.tree.exprs[expr]
+        if node.kind == BINARY and node.text == operator:
+            for arg in node.args:
+                self.split(arg, operator, parts)
+        else:
+            parts.append(expr)
+
+    def common_conditions(
+        mut self, expr: Int, scope: _Scope
+    ) raises -> List[Int]:
+        """What every branch of an OR requires, then the OR without it. Empty
+        if the branches share nothing."""
+        var branches = List[Int]()
+        self.split(expr, "or", branches)
+        var shared = Dict[String, Int]()
+        var out = List[Int]()
+        for i in range(len(branches)):
+            var parts = List[Int]()
+            self.split(branches[i], "and", parts)
+            var seen = Dict[String, Int]()
+            for part in parts:
+                var signature = self.signature(part, scope)
+                if i == 0 or signature in shared:
+                    seen[signature] = part
+            shared = seen^
+        if len(shared) == 0:
+            return out^
+        for entry in shared.items():
+            out.append(entry.value)
+        var rest = -1
+        for branch in branches:
+            var parts = List[Int]()
+            self.split(branch, "and", parts)
+            var left = -1
+            for part in parts:
+                if self.signature(part, scope) not in shared:
+                    left = part if left < 0 else self.both("and", left, part)
+            if left < 0:
+                # This branch needs nothing more, so the OR does not either.
+                return out^
+            rest = left if rest < 0 else self.both("or", rest, left)
+        out.append(rest)
+        return out^
+
+    def both(mut self, operator: String, left: Int, right: Int) -> Int:
+        self.tree.exprs.append(
+            SqlExpr(
+                BINARY,
+                self.start(left),
+                self.tree.exprs[right].end,
+                operator,
+                [left, right],
+            )
+        )
+        return len(self.tree.exprs) - 1
+
+    def inputs(self, expr: Int, tables: _From) raises -> List[Int]:
+        """The tables, as positions in `frames`, that `expr` reads."""
+        var columns = List[Int]()
+        self.find_columns(expr, tables.scope, columns)
+        var out = List[Int]()
+        for column in columns:
+            if tables.input_of[column] not in out:
+                out.append(tables.input_of[column])
+        return out^
+
+    def view(self, scope: _Scope, condition: _Condition) -> _Scope:
+        """`scope` as the condition's clause sees it."""
+        var out = scope.within(condition.clause)
+        out.first = condition.first
+        out.last = condition.last
+        return out^
+
+    def joined(mut self, mut tables: _From) raises -> LazyFrame:
+        """Join the tables on their conditions. Joins by key come before
+        pairing every row, whatever order the query lists the tables in; the
+        optimizer then picks the order among them."""
+        var count = len(tables.frames)
+        var part_of = List[Int](capacity=count)
+        for i in range(count):
+            part_of.append(i)
+        var done = List[Bool](length=len(tables.conditions), fill=False)
+        for i in range(count):
+            self.filter_part(tables, part_of, i, done)
+        for _ in range(count - 1):
+            var next = self.next_join(tables, part_of, done)
+            var left = next[0]
+            var right = next[1]
+            self.join_parts(tables, part_of, left, right, done)
+            for ref part in part_of:
+                if part == right:
+                    part = left
+            self.filter_part(tables, part_of, left, done)
+        var frame = tables.frames[0].copy()
+        for i in range(len(done)):
+            # What reads no column, as WHERE false.
+            if not done[i]:
+                ref condition = tables.conditions[i]
+                var scope = self.view(tables.scope, condition)
+                frame = frame.filter(self.condition(condition.expr, scope))
+        return frame^
+
+    def part(self, inputs: List[Int], part_of: List[Int]) -> Int:
+        """The part all `inputs` are in, or -1."""
+        var out = -1
+        for input in inputs:
+            if out >= 0 and part_of[input] != out:
+                return -1
+            out = part_of[input]
+        return out
+
+    def filter_part(
+        mut self,
+        mut tables: _From,
+        part_of: List[Int],
+        part: Int,
+        mut done: List[Bool],
+    ) raises:
+        """Apply the conditions that read only tables already joined."""
+        var keep = Optional[Expr]()
+        for i in range(len(done)):
+            ref condition = tables.conditions[i]
+            if done[i] or self.part(condition.inputs, part_of) != part:
+                continue
+            done[i] = True
+            var scope = self.view(tables.scope, condition)
+            var value = self.condition(condition.expr, scope)
+            keep = keep.value() & value if keep else value^
+        if keep:
+            tables.frames[part] = tables.frames[part].filter(keep.value())
+
+    def next_join(
+        self, tables: _From, part_of: List[Int], done: List[Bool]
+    ) -> Tuple[Int, Int]:
+        """The two parts to join next: those an equality connects, else those
+        any condition does, else the first two."""
+        var best = (-1, -1)
+        for i in range(len(done)):
+            ref condition = tables.conditions[i]
+            if done[i] or not condition.is_key():
+                continue
+            var left = self.part(condition.left_inputs, part_of)
+            var right = self.part(condition.right_inputs, part_of)
+            if left < 0 or right < 0:
+                continue
+            var pair = (min(left, right), max(left, right))
+            if best[0] < 0 or pair[0] < best[0]:
+                best = pair
+        if best[0] >= 0:
+            return best
+        for i in range(len(done)):
+            ref condition = tables.conditions[i]
+            if done[i] or len(condition.inputs) == 0:
+                continue
+            var first = part_of[condition.inputs[0]]
+            for input in condition.inputs:
+                if part_of[input] != first:
+                    return (
+                        min(first, part_of[input]),
+                        max(first, part_of[input]),
+                    )
+        for part in part_of:
+            if part != part_of[0]:
+                return (part_of[0], part)
+        return best
+
+    def join_parts(
+        mut self,
+        mut tables: _From,
+        part_of: List[Int],
+        left: Int,
+        right: Int,
+        mut done: List[Bool],
+    ) raises:
+        var keys = List[Tuple[Int, Int]]()
+        var views = List[Int]()
+        for i in range(len(done)):
+            ref condition = tables.conditions[i]
+            if done[i] or not condition.is_key():
+                continue
+            var a = self.part(condition.left_inputs, part_of)
+            var b = self.part(condition.right_inputs, part_of)
+            if a == left and b == right:
+                keys.append((condition.left, condition.right))
+            elif a == right and b == left:
+                keys.append((condition.right, condition.left))
+            else:
+                continue
+            views.append(i)
+            done[i] = True
+        if len(keys) == 0:
+            tables.frames[left] = tables.frames[left].join(
+                tables.frames[right], how="cross"
+            )
+            return
+        var left_keys = _Keys()
+        var right_keys = _Keys()
+        # The join keeps one column of two equal keys. The right one's name
+        # then means the left one, if their values are the same exactly.
+        var merged = Dict[String, String]()
+        for i in range(len(keys)):
+            var scope = self.view(tables.scope, tables.conditions[views[i]])
+            var pair = self.key_pair(keys[i][0], keys[i][1], scope)
+            ref a = pair[0]
+            ref b = pair[1]
+            left_keys.add(a, self.used)
+            if (
+                a.name != ""
+                and b.name != ""
+                and a.dtype == b.dtype
+                and not a.dtype.is_float()
+                and b.name not in right_keys.names
+            ):
+                merged[b.name] = a.name
+                right_keys.names.append(b.name)
+            else:
+                right_keys.add(b, self.used, copied=True)
+        tables.frames[left] = left_keys.added_to(tables.frames[left]).join(
+            right_keys.added_to(tables.frames[right]),
+            left_on=left_keys.names,
+            right_on=right_keys.names,
+            how="inner",
+        )
+        for ref name in tables.scope.names:
+            if name in merged:
+                name = merged[name].copy()
+
+    def key_pair(
+        mut self, left: Int, right: Int, scope: _Scope
+    ) raises -> Tuple[_Key, _Key]:
+        """The two sides of an equality as join keys."""
+        var args: List[Int] = [left, right]
+        var values = self.bind_all(args, scope)
+        var types = [
+            self.key_dtype(values[0], left, scope),
+            self.key_dtype(values[1], right, scope),
+        ]
+        var names = [
+            self.column_read(left, scope),
+            self.column_read(right, scope),
+        ]
+        if types[0] != types[1] and not (
+            types[0].is_numeric() and types[1].is_numeric()
+        ):
+            var sides = self.matched(values, args, scope)
+            self.check(_compare("=", sides[0], sides[1]), left, scope)
+            return (
+                _Key("", sides[0].copy(), types[0]),
+                _Key("", sides[1].copy(), types[1]),
+            )
+        var keys = (
+            _Key(names[0], values[0].expr.copy(), types[0]),
+            _Key(names[1], values[1].expr.copy(), types[1]),
+        )
+        if types[0] != types[1]:
+            var common = self.common_type(types[0], types[1])
+            if types[0] != common:
+                keys[0] = _Key("", values[0].expr.cast(common), common)
+            if types[1] != common:
+                keys[1] = _Key("", values[1].expr.cast(common), common)
+        return keys^
+
+    def common_type(self, a: DataType, b: DataType) raises -> DataType:
+        """The type that holds the values of two columns."""
+        if a == DataType.NULL or (a.is_date() and b.is_datetime()):
+            return b
+        if b == DataType.NULL or (a.is_datetime() and b.is_date()):
+            return a
+        var none = DataFrame([Series(_ROW, Column[Bool]([True]))]).clear()
+        return self.dtype(
+            _Bound(coalesce([null(a), null(b)])), _Scope("", none^)
+        )
+
+    def key_dtype(
+        self, value: _Bound, expr: Int, scope: _Scope
+    ) raises -> DataType:
+        self.check(value.expr, expr, scope)
+        return self.dtype(value, scope)
+
+    def outer_join(
+        mut self, table: SqlTable, var left: _From, var right: _From
+    ) raises -> _From:
+        """A join that keeps unmatched rows, or only left rows. Its ON decides
+        what matches, so it cannot become a filter of the joined rows."""
+        var left_frame = self.joined(left)
+        var right_frame = self.joined(right)
+        var columns = len(left.scope.names)
+        var left_names = _distinct(left.scope.names)
+        var right_names = _distinct(right.scope.names)
+        var both = _From(left.scope.copy(), left_frame.copy())
+        both.append(_From(right.scope.copy(), right_frame.copy()))
+        if table.on >= 0:
+            self.add_conditions(both, table.on, "ON", 0)
+        self.add_using(both, table, columns)
+
+        # A right join is a left join seen from the other side.
+        var swapped = table.join == "right"
+        var how = String("left") if swapped else table.join.copy()
+        var kept = 1 if swapped else 0
+        var frames = [left_frame^, right_frame^]
+        var left_keys = _Keys()
+        var right_keys = _Keys()
+        var own = Optional[Expr]()
+        var others = Optional[Expr]()
+        var residual = Optional[Expr]()
+        for i in range(len(both.conditions)):
+            var condition = both.conditions[i].copy()
+            var scope = self.view(both.scope, condition)
+            if condition.is_key():
+                var first = condition.left_inputs[0] == kept
+                var pair = self.key_pair(
+                    condition.left if first else condition.right,
+                    condition.right if first else condition.left,
+                    scope,
+                )
+                # Copies, since the join drops the right keys.
+                left_keys.add(pair[0], self.used, copied=how == "full")
+                right_keys.add(
+                    pair[1],
+                    self.used,
+                    copied=how != "semi" and how != "anti",
+                )
+                continue
+            var value = self.condition(condition.expr, scope)
+            if len(condition.inputs) == 1 and condition.inputs[0] == kept:
+                own = own.value() & value if own else value^
+            elif len(condition.inputs) == 1:
+                others = others.value() & value if others else value^
+            else:
+                residual = residual.value() & value if residual else value^
+
+        var other = 1 - kept
+        if others and how != "full":
+            # Rows that can match nothing.
+            frames[other] = frames[other].filter(others.value())
+            others = Optional[Expr]()
+        if own and how == "semi":
+            frames[kept] = frames[kept].filter(own.value())
+            own = Optional[Expr]()
+        if how == "full" and (residual or len(left_keys.names) == 0):
+            raise self.unsupported(
+                table.start,
+                "a FULL JOIN whose ON is not equalities of the two sides is",
+            )
+        frames[kept] = left_keys.added_to(frames[kept])
+        frames[other] = right_keys.added_to(frames[other])
+        if len(left_keys.names) > 0:
+            # A row failing a condition on its own side matches nothing, as
+            # a null key does.
+            if own:
+                frames[kept] = left_keys.only_where(
+                    frames[kept], own.value(), self.used
+                )
+            if others:
+                frames[other] = right_keys.only_where(
+                    frames[other], others.value(), self.used
+                )
+        elif own:
+            residual = residual.value() & own.value() if residual else own^
+        if not residual and len(left_keys.names) == 0:
+            residual = lit(True)
+        var frame: LazyFrame
+        if residual:
+            frame = conditional_join(
+                frames[kept],
+                frames[other],
+                left_keys.names,
+                right_keys.names,
+                residual.value(),
+                how,
+                right_names if swapped else left_names,
+                left_names if swapped else right_names,
+            )
+        else:
+            frame = frames[kept].join(
+                frames[other],
+                left_on=left_keys.names,
+                right_on=right_keys.names,
+                how=how,
+            )
+        if how == "semi" or how == "anti":
+            return _From(left.scope.copy(), frame^)
+        if len(table.using) == 0 or table.join == "left":
+            return _From(both.scope.copy(), frame^)
+        # The column USING shows has the value of whichever side has one.
+        var merged = List[Expr]()
+        for name in table.using:
+            var at = -1
+            for i in range(columns):
+                if not both.scope.hidden[i]:
+                    if both.scope.labels[i].lower() == name.lower():
+                        at = i
+            var other_at = -1
+            for i in range(columns, len(both.scope.names)):
+                if both.scope.hidden[i]:
+                    if both.scope.labels[i].lower() == name.lower():
+                        other_at = i
+            var shown = "__sql_using_" + String(len(self.used))
+            self.used[shown] = True
+            merged.append(
+                coalesce(
+                    [col(both.scope.names[at]), col(both.scope.names[other_at])]
+                ).alias(shown)
+            )
+            var empty = both.scope.empty.column(both.scope.names[at])
+            both.scope.empty = both.scope.empty.hstack([empty.alias(shown)])
+            both.scope.add_shown(at, shown)
+            columns += 1
+        return _From(both.scope.copy(), frame.with_columns(merged))
 
     # Grouping -------------------------------------------------------------
 
@@ -540,12 +1241,12 @@ struct _Binder(Movable):
                 continue
             # A key that only reads other keys cannot split their groups, and
             # a constant cannot split any: both are computed afterwards.
-            var columns = List[String]()
+            var columns = List[Int]()
             self.find_columns(key, scope, columns)
             var value = self.checked(key, inside)
             var splits = False
             for column in columns:
-                splits = splits or column not in fixed
+                splits = splits or scope.names[column] not in fixed
             if not splits:
                 continue
             var name = "__sql_key_" + String(len(groups))
@@ -590,14 +1291,15 @@ struct _Binder(Movable):
             self.find_aggregates(arg, scope, found)
 
     def find_columns(
-        self, expr: Int, scope: _Scope, mut found: List[String]
+        self, expr: Int, scope: _Scope, mut found: List[Int]
     ) raises:
-        """Append the table columns `expr` reads, also through aliases."""
+        """Append the positions of the columns `expr` reads, also through
+        aliases."""
         ref node = self.tree.exprs[expr]
         if node.kind == COLUMN:
             var at = self.find_column(node, scope)
             if at >= 0:
-                found.append(scope.names[at])
+                found.append(at)
                 return
             var alias = self.find_alias(node, scope)
             if alias >= 0 and scope.outputs[alias].expr != expr:
@@ -608,7 +1310,7 @@ struct _Binder(Movable):
 
     def reads_rows(self, expr: Int, scope: _Scope) raises -> Bool:
         """Whether the value comes from the rows, not only from literals."""
-        var columns = List[String]()
+        var columns = List[Int]()
         self.find_columns(expr, scope, columns)
         var aggregates = List[Int]()
         self.find_aggregates(expr, scope, aggregates)
@@ -621,7 +1323,8 @@ struct _Binder(Movable):
         if node.kind == COLUMN:
             var at = self.find_column(node, scope)
             if at >= 0:
-                return "(c " + String(at) + ")"
+                ref name = scope.names[at]
+                return "(c " + String(name.byte_length()) + ":" + name + ")"
             var alias = self.find_alias(node, scope)
             if alias >= 0 and scope.outputs[alias].expr != expr:
                 return self.signature(scope.outputs[alias].expr, scope)
@@ -735,39 +1438,56 @@ struct _Binder(Movable):
     # Names ----------------------------------------------------------------
 
     def check_qualifier(self, node: SqlExpr, scope: _Scope) raises:
-        if (
-            node.qualifier != ""
-            and node.qualifier.lower() != scope.table.lower()
-        ):
+        if node.qualifier != "" and node.qualifier.lower() not in scope.tables:
             raise self.error(
                 node.start,
                 "there is no table named '" + node.qualifier + "' in FROM",
             )
 
     def find_column(self, node: SqlExpr, scope: _Scope) raises -> Int:
-        """The table column a name refers to, or -1. A column spelled exactly
-        so comes first; otherwise letter case must leave only one."""
+        """The position of the column a name refers to, or -1. A column
+        spelled exactly so comes first; otherwise letter case must leave only
+        one."""
+        if node.column >= 0:
+            return node.column
         self.check_qualifier(node, scope)
-        for i in range(len(scope.names)):
-            if scope.names[i] == node.text:
-                return i
+        var found = self.find_spelled(node, scope, False)
+        return found if found >= 0 else self.find_spelled(node, scope, True)
+
+    def find_spelled(
+        self, node: SqlExpr, scope: _Scope, any_case: Bool
+    ) raises -> Int:
+        var qualifier = node.qualifier.lower()
+        var name = node.text.lower() if any_case else node.text.copy()
         var found = -1
-        var folded = node.text.lower()
-        for i in range(len(scope.names)):
-            if scope.names[i].lower() == folded:
-                if found >= 0:
-                    raise self.error(
-                        node.start,
-                        "the name '"
-                        + node.text
-                        + "' matches both '"
-                        + scope.names[found]
-                        + "' and '"
-                        + scope.names[i]
-                        + "'",
-                    )
-                found = i
+        for i in range(scope.first, scope.last):
+            if any_case:
+                if scope.labels[i].lower() != name:
+                    continue
+            elif scope.labels[i] != name:
+                continue
+            if qualifier == "":
+                if scope.hidden[i]:
+                    continue
+            elif scope.tables[scope.owners[i]] != qualifier:
+                continue
+            if found >= 0:
+                raise self.error(
+                    node.start,
+                    "the name '"
+                    + node.text
+                    + "' matches both "
+                    + self.described(scope, found)
+                    + " and "
+                    + self.described(scope, i),
+                )
+            found = i
         return found
+
+    def described(self, scope: _Scope, at: Int) -> String:
+        """A column as it can be written to mean no other."""
+        ref table = scope.tables[scope.owners[at]]
+        return "'" + (table + "." if table else "") + scope.labels[at] + "'"
 
     def find_alias(self, node: SqlExpr, scope: _Scope) -> Int:
         """The SELECT item with this alias or label, or -1."""
@@ -803,10 +1523,15 @@ struct _Binder(Movable):
             _ = self.expanding.pop()
             return out^
         var known = String("")
-        for i in range(min(len(scope.names), 10)):
-            known += (", " if i else "") + scope.names[i]
-        if len(scope.names) > 10:
-            known += ", ..."
+        var shown = 0
+        for i in range(scope.first, scope.last):
+            if scope.hidden[i]:
+                continue
+            if shown == 10:
+                known += ", ..."
+                break
+            known += (", " if shown else "") + scope.labels[i]
+            shown += 1
         raise self.error(
             node.start,
             "there is no column named '"

@@ -325,6 +325,34 @@ def test_lazy_frames_and_overflow() raises:
     assert_true(raised)
 
 
+def test_joins() raises:
+    """Conditions match rows in ON and filter them in WHERE; tables may be
+    listed in any order."""
+    _gives(
+        "SELECT a.i, b.j FROM t a JOIN t b ON a.i = b.i AND a.j < b.j",
+        "i,j / 2,5",
+    )
+    _gives(
+        "SELECT a.i, b.i AS other, b.j FROM t a LEFT JOIN t b"
+        " ON a.i = b.i AND b.j > 5 ORDER BY a.j, a.i",
+        "i,other,j / 2,, / 2,, / 7,, / 1,1,10 / ,, / 4,,",
+    )
+    _gives(
+        "SELECT i, count(*) n FROM t FULL JOIN (SELECT 7 AS i) u"
+        " USING (i) GROUP BY i HAVING i > 4",
+        "i,n / 7,1",
+    )
+    _gives(
+        "SELECT a.i, c.s FROM t a, (SELECT 1 AS one) o, t c"
+        " WHERE a.i = c.i AND a.i = o.one",
+        "i,s / 1,abc",
+    )
+    _gives(
+        "SELECT i FROM t ANTI JOIN t b ON t.i = b.i - 1 ORDER BY i",
+        "i / 2 / 2 / 4 / 7 / ",
+    )
+
+
 def test_integer_division() raises:
     """`//` and `%` round toward zero, and dividing by zero is an error unless
     a CASE or an earlier condition leaves the row out."""
@@ -385,7 +413,12 @@ def test_errors_name_the_place() raises:
 
 
 def test_forms_not_supported_yet_are_named() raises:
-    _fails("SELECT * FROM t JOIN t u ON true", 17, "joins")
+    _fails(
+        "SELECT i FROM t FULL JOIN t u ON t.i < u.i", 17, "a FULL JOIN whose ON"
+    )
+    _fails("SELECT i FROM t JOIN t u ON t.i = u.i", 8, "both 't.i' and 'u.i'")
+    _fails("SELECT t.i FROM t JOIN t ON true", 19, "give one an alias")
+    _fails("SELECT i FROM t JOIN t u USING (k)", 17, "a column 'k' on both")
     _fails("SELECT i FROM t UNION SELECT j FROM t", 1, "UNION")
     _fails("SELECT sum(i) OVER () FROM t", 8, "window functions")
     _fails("SELECT i FROM t WHERE i = (SELECT 1)", 27, "subqueries")
