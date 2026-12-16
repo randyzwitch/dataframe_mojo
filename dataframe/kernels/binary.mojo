@@ -43,6 +43,7 @@ from dataframe.decimal import (
     decimal_mod_type,
     decimal_mul_type,
     check_limit,
+    decimal_round_type,
     precision_limit,
     divide_half_even,
     pow10,
@@ -1811,6 +1812,59 @@ def _chunk_unary_int[
         return Series("", Column[Float64](values=floats^, bits=valid^))
     else:
         return Series("", Column[Scalar[D]](values=values^, bits=valid^))
+
+
+def _decimal_round[
+    op: Int
+](input: Series, decimals: Int, mask: List[Bool]) raises -> Series:
+    """ROUND (half away from zero, to `decimals` places), FLOOR or CEIL of a
+    decimal column, exactly."""
+    var source = input._decimal128()
+    if source.is_chunked():
+        source = source.rechunk()
+    var places = decimals if op == ROUND else 0
+    var dtype = decimal_round_type(input.dtype(), places)
+    ref column = source._data[Column[Int128]]
+    var n = len(column)
+    var values = List[Int128](length=n, fill=0)
+    var bits = _copy_validity(column._bits[], column._offset, n)
+    var raw = column._ptr()
+    # The stored integer holds `scale` places; `dropped` of them go.
+    var dropped = input.dtype().scale() - places
+    # Every 38-digit value is under half of 10^39, so it rounds to zero.
+    var divisor = pow10(max(dropped, 0)) if dropped <= 38 else Int128(0)
+    var unit = pow10(-places) if places < 0 and dropped <= 38 else Int128(1)
+    var limit = precision_limit(dtype.precision())
+    var active = fit_mask(mask, n)
+    for i in range(n):
+        var value = raw[unsafe_offset=i]
+        if dropped > 38 or not column.is_valid(i):
+            continue
+        var whole: Int128
+        var rest: Int128
+        var magnitude = -value if value < 0 else value
+        # Both fit 64 bits: one hardware division, not a 128-bit call.
+        if magnitude <= Int128(Int64.max) and divisor <= Int128(Int64.max):
+            var m = Int64(magnitude)
+            var d = Int64(divisor)
+            whole = Int128(m // d)
+            rest = Int128(m % d)
+        else:
+            whole = magnitude // divisor
+            rest = magnitude % divisor
+        comptime if op == ROUND:
+            whole += Int128(rest >= divisor - rest)
+        elif op == FLOOR:
+            whole += Int128(value < 0 and rest > 0)
+        else:
+            whole += Int128(value > 0 and rest > 0)
+        if value < 0:
+            whole = -whole
+        # Rows outside the mask are never read, so they cannot fail.
+        if len(active) > 0 and not active[i]:
+            continue
+        values[i] = check_limit(whole * unit, limit, dtype)
+    return _decimal_output_bits(values^, bits^, dtype)
 
 
 def _math[
@@ -3633,6 +3687,9 @@ def _impl_unary[
             return _math[op, width](input, integer, mask).with_dtype(
                 input.dtype()
             )
+    elif op == ROUND or op == FLOOR or op == CEIL:
+        if input.dtype().is_decimal():
+            return _decimal_round[op](input, Int(integer), mask)
     else:
         if input.dtype().is_decimal() and input.dtype().decimal_width() != 128:
             return unary[op, width](input._decimal128(), integer, mask)

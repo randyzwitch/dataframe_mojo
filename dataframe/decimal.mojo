@@ -347,6 +347,18 @@ def decimal_mean(total: Int128, count: Int64, scale: Int) -> Float64:
     return -mean if negative else mean
 
 
+def decimal_round_type(input: DataType, decimals: Int) raises -> DataType:
+    """The type of a decimal rounded to `decimals` places (0 for floor and
+    ceil). The places dropped make room for a carry, as from 99.95 to 100.0;
+    rounding left of the decimal point drops none, so it adds a digit."""
+    var scale = min(max(decimals, 0), input.scale())
+    return DataType.decimal(
+        min(input.precision() + Int(decimals < 0), 38),
+        scale,
+        input.decimal_width() if decimals >= 0 else 128,
+    )
+
+
 def round_half_even(
     magnitude: Int128, remainder: Int128, divisor: Int128
 ) -> Int128:

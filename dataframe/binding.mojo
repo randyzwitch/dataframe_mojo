@@ -373,6 +373,7 @@ from .decimal import (
     decimal_add_type,
     decimal_mod_type,
     decimal_mul_type,
+    decimal_round_type,
     pow10,
 )
 from .promotion import promoted_operands
@@ -3487,6 +3488,12 @@ def _bind(
             else:
                 _default(nodes, types, node.left)
                 dtype = _unary_dtype(node.op, types[node.left])
+                if dtype.is_decimal() and (
+                    node.op == ROUND or node.op == FLOOR or node.op == CEIL
+                ):
+                    dtype = decimal_round_type(
+                        dtype, Int(node.integer) if node.op == ROUND else 0
+                    )
                 if node.op == NOT and dtype.is_integer():
                     nodes[i].op = BIT_NOT
             shape = shapes[node.left]
