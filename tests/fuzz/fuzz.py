@@ -84,7 +84,16 @@ SCALAR_TYPES = INTS + FLOATS + [
     # alone (see the README on tolerances).
     "float16",
 ]
-NESTED_TYPES = ["list[int64]", "list[string]", "array[int64,3]", "struct"]
+NESTED_TYPES = [
+    "list[int64]",
+    "list[string]",
+    "array[int64,3]",
+    "struct",
+    # Carried, hashed, grouped and compared, with no expressions of their own:
+    # a Float16 leaf, and one beside a wide unsigned one.
+    "list[float16]",
+    "struct_numbers",
+]
 # How often an expression calls a user function (map_batches,
 # map_elements); FUZZ_UDF raises it to fuzz those calls.
 UDF_RATE = float(os.environ.get("FUZZ_UDF", "0.04"))
@@ -115,6 +124,8 @@ def pl_dtype(spec):
         "list[string]": pl.List(pl.String),
         "array[int64,3]": pl.Array(pl.Int64, 3),
         "struct": pl.Struct({"x": pl.Int64, "y": pl.String}),
+        "list[float16]": pl.List(pl.Float16),
+        "struct_numbers": pl.Struct({"h": pl.Float16, "u": pl.UInt64}),
     }
     return m[spec]
 
@@ -227,6 +238,10 @@ def gen_values(rng, spec, n, card):
     keys repeat."""
     null_p = rng.choice([0.0, 0.0, 0.1, 0.3, 1.0 if rng.random() < 0.03 else 0.2])
 
+    def small_float():
+        """A nested Float16: few distinct values, so whole rows repeat."""
+        return rng.choice([None, 0.0, -0.0, float("nan"), 0.5, -2.0, float("inf")])
+
     def one():
         if rng.random() < null_p:
             return None
@@ -281,6 +296,16 @@ def gen_values(rng, spec, n, card):
                 None if rng.random() < 0.1 else rng.choice(WORDS)
                 for _ in range(rng.choice([0, 1, 2, 3]))
             ]
+        if spec == "list[float16]":
+            return [
+                small_float() for _ in range(rng.choice([0, 1, 1, 2, 3]))
+            ]
+        if spec == "struct_numbers":
+            return {
+                "h": small_float(),
+                # The top bits too, which small values leave clear.
+                "u": None if rng.random() < 0.1 else rng.choice([0, 1, 2**63, 2**64 - 1]),
+            }
         if spec == "struct":
             return {
                 "x": None if rng.random() < 0.1 else rng.randint(-card, card),
@@ -1230,9 +1255,10 @@ def to_pl_plan(p, srcs):
         # (extend P Q): DataFrame.extend here, a vertical concat there.
         return pl.concat([lf, to_pl_plan(p[2], srcs)])
     if op == "hash_rows":
-        # (hash_rows P (list COLUMNS) SEED): distinct hashes, as hash_distinct.
-        hashes = lf.select(list(p[2][1:])).collect().hash_rows(seed=p[3])
-        return pl.DataFrame({"n": [hashes.n_unique()]}).lazy()
+        # (hash_rows P (list COLUMNS) SEED): as many distinct hashes as there
+        # are distinct rows, counted as rows and not by Polars' hashes.
+        rows = lf.select(list(p[2][1:])).collect()
+        return pl.DataFrame({"n": [rows.n_unique()]}).lazy()
     if op == "corr":
         # (corr P (list COLUMNS) METHOD) against pandas.
         return pandas_corr(lf.select(list(p[2][1:])).collect(), p[3]).lazy()
@@ -2053,7 +2079,8 @@ class PlanGen:
             return ("select", plan, ("list",) + tuple(es)), True
         if kind == "group_by":
             keys = g.keys() + g.cols(
-                lambda s: s in ("list[int64]", "struct") and r.random() < 0.3
+                lambda s: s in ("list[int64]", "struct", "list[float16]", "struct_numbers")
+                and r.random() < 0.3
             )
             if not keys:
                 return None
@@ -2199,8 +2226,12 @@ class PlanGen:
         if kind == "merge_sorted":
             return self.merge_sorted_step(plan, schema, ordered, g)
         if kind == "hash_rows":
-            # Not floats: Polars hashes -0.0 and 0.0 (and NaNs) apart.
-            cs = g.cols(lambda s: s in INTS + ["string", "bool", "date", "datetime"])
+            # Not floats whose last bits may differ between the engines.
+            cs = [
+                c
+                for c in g.cols(lambda s: s in SCALAR_TYPES + NESTED_TYPES)
+                if c not in self.noisy
+            ]
             if not cs:
                 return None
             keep = r.sample(cs, k=r.randint(1, min(3, len(cs))))
@@ -2369,6 +2400,8 @@ class PlanGen:
         r = self.rng
         keys = [n for n in schema if is_key(schema[n]) and not is_float(schema[n])
                 and schema[n] != "decimal[10,2]"]
+        if not keys and not ordered:
+            return None
         if not keys or (r.random() < 0.25 and ordered):
             on = []
         else:
@@ -3061,7 +3094,9 @@ def sort_key(row):
             if math.isnan(v):
                 key.append((2, 0))
             else:
-                key.append((1, float(f"{v:.10g}")))
+                # What compares equal to zero sorts as zero: rounding noise,
+                # and -0.0, which a nested key's text would sort apart.
+                key.append((1, 0.0 if abs(v) <= ATOL else float(f"{v:.10g}")))
         elif isinstance(v, bool):
             key.append((1, int(v)))
         elif isinstance(v, (int,)):
