@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -41,6 +43,7 @@ def committed_revision():
 
 def run_logged(log, directory, name, *command):
     log.write(f"\n== {name}\n")
+    log.write(shlex.join(map(str, command)) + "\n")
     log.flush()
     completed = subprocess.run(command, cwd=directory, text=True,
                                stdout=subprocess.PIPE, stderr=log)
@@ -83,10 +86,15 @@ def validate(directory):
         provider = json.loads((stage / "provider.json").read_text())
         if provider["engine_revision"] != revision or provider["engine_dirty"]:
             raise ValueError("Packaged validation inputs do not match the receipt revision.")
+        # Keep the checkout off the contract compiler's search path. Mojo
+        # can otherwise resolve transitive test imports to source modules,
+        # bypassing the identified packages selected by the entry point.
+        harness = directory / "harness"
+        shutil.copytree(ROOT / "tests", harness / "tests")
         driver = directory / "metal-release-validation"
-        run("Build Metal release contracts", "mojo", "build", "-j", "1", "-O2",
-            "-I", stage, "-I", ROOT,
-            ROOT / "tests/tooling/metal_release_validation.mojo", "-o", driver)
+        run("Build Metal release contracts", "mojo", "build", "-j", "1", "-O1",
+            "-I", stage, "-I", harness,
+            harness / "tests/tooling/metal_release_validation.mojo", "-o", driver)
         identity = contract_results(run("Metal release contracts", driver))
         if identity["runtime_build_id"] != provider["runtime_build_id"]:
             raise ValueError("Metal contracts used a different provider build.")
@@ -95,9 +103,11 @@ def validate(directory):
         run("Exact Fraction oracle", sys.executable,
             ROOT / "scripts/check_metal_numeric_accuracy.py", "--output", oracle)
         division = directory / "metal-float-division-device"
+        division_source = harness / "check_metal_float_division_device.mojo"
+        shutil.copyfile(ROOT / "scripts" / division_source.name, division_source)
         run("Build actual-device Float32 division check", "mojo", "build",
-            "-j", "1", "-O3", "-I", stage, "-I", ROOT,
-            ROOT / "scripts/check_metal_float_division_device.mojo", "-o", division)
+            "-j", "1", "-O3", "-I", stage, "-I", harness,
+            division_source, "-o", division)
         fixtures = oracle / "fixtures.csv"
         fixture_count = len(fixtures.read_bytes().splitlines())
         answer = run("Actual-device Float32 division", division, fixtures)

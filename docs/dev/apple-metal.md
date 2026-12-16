@@ -245,7 +245,7 @@ their wide sum and validity-count states in one launch. A profile reports
 `handoff integral partials` and the bytes used for the worker states.
 
 **Revision-specific GPU validation.** From a clean checkout of the exact PR
-or release commit on a trusted Apple silicon Mac, run:
+or release commit on a trusted Apple silicon Mac, run the receipt workflow.
 
 ```sh
 scripts/test_metal_local.sh --receipt build/metal-receipt
