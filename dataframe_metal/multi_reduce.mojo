@@ -187,14 +187,14 @@ def _run[
                 )
                 scope.record_launches(1)
                 output_offset += partials
-            ctx.enqueue_copy(hp.unsafe_ptr(), high)
-            ctx.enqueue_copy(lp.unsafe_ptr(), low)
-            ctx.enqueue_copy(sp.unsafe_ptr(), sums)
-            ctx.enqueue_copy(cp.unsafe_ptr(), compensation)
-            ctx.enqueue_copy(np.unsafe_ptr(), counts)
+            scope.enqueue_download(ctx, high, hp.unsafe_ptr())
+            scope.enqueue_download(ctx, low, lp.unsafe_ptr())
+            scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
+            scope.enqueue_download(ctx, compensation, cp.unsafe_ptr())
+            scope.enqueue_download(ctx, counts, np.unsafe_ptr())
             comptime if precise:
-                ctx.enqueue_copy(bp.unsafe_ptr(), bins)
-                ctx.enqueue_copy(xp.unsafe_ptr(), specials)
+                scope.enqueue_download(ctx, bins, bp.unsafe_ptr())
+                scope.enqueue_download(ctx, specials, xp.unsafe_ptr())
             scope.synchronize()
         except error:
             try:

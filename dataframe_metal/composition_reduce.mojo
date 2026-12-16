@@ -631,7 +631,7 @@ def _scan_host(
             output_offset += partials
         var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
         try:
-            ctx.enqueue_copy(metadata, words.unsafe_ptr())
+            scope.enqueue_upload(ctx, metadata, words.unsafe_ptr())
             ctx.enqueue_memset(counts, UInt32.max)
             ctx.enqueue_memset(faults, UInt32.max)
             if mode.precise:
@@ -672,15 +672,15 @@ def _scan_host(
                     nf,
                 )
                 scope.record_launches(1)
-            ctx.enqueue_copy(fp.unsafe_ptr(), faults)
-            ctx.enqueue_copy(hp.unsafe_ptr(), high)
-            ctx.enqueue_copy(lp.unsafe_ptr(), low)
-            ctx.enqueue_copy(sp.unsafe_ptr(), sums)
-            ctx.enqueue_copy(cp.unsafe_ptr(), compensation)
-            ctx.enqueue_copy(np.unsafe_ptr(), counts)
+            scope.enqueue_download(ctx, faults, fp.unsafe_ptr())
+            scope.enqueue_download(ctx, high, hp.unsafe_ptr())
+            scope.enqueue_download(ctx, low, lp.unsafe_ptr())
+            scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
+            scope.enqueue_download(ctx, compensation, cp.unsafe_ptr())
+            scope.enqueue_download(ctx, counts, np.unsafe_ptr())
             if mode.precise:
-                ctx.enqueue_copy(bp.unsafe_ptr(), bins)
-                ctx.enqueue_copy(xp.unsafe_ptr(), specials)
+                scope.enqueue_download(ctx, bins, bp.unsafe_ptr())
+                scope.enqueue_download(ctx, specials, xp.unsafe_ptr())
             scope.synchronize()
         except error:
             try:
