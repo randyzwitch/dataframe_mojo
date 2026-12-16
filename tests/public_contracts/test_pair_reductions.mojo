@@ -1,9 +1,20 @@
 """Public two-input reductions use complete pairs and independently ranked ties."""
 # contract-group: reduce.global
 # contract-group: reduce.grouped
-from std.math import isnan, abs
+from std.math import isinf, isnan, abs
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import Column, DataFrame, DataType, Expr, Series, col, corr, cov
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    col,
+    corr,
+    cov,
+    rolling_corr,
+    rolling_cov,
+)
 from tests.support.numeric_model import INTEGER_DTYPES, FLOAT_DTYPES
 from tests.support.coverage_generators import offset_layout, chunk_layout
 from tests.support.pair_reduction_reference import PairReference, average_ranks
@@ -263,6 +274,183 @@ def test_pairwise_float_constants_nonfinite_values_and_hidden_null_payloads() ra
                                     actual.item(output, name).float64(),
                                     expected,
                                 )
+
+
+def _times(values: List[Float64], factor: Float64) -> List[Float64]:
+    var result = List[Float64](capacity=len(values))
+    for value in values:
+        result.append(value * factor)
+    return result^
+
+
+def _relative(actual: Float64, expected: Float64, label: String) raises:
+    if isnan(expected):
+        assert_true(isnan(actual), label)
+    elif isinf(expected) or expected == 0:
+        assert_equal(actual, expected, label)
+    else:
+        assert_true(
+            abs(actual / expected - 1) <= 2e-12,
+            label + ": " + String(actual) + " is not " + String(expected),
+        )
+
+
+def _pair_outputs() raises -> List[Expr]:
+    return [
+        corr(col("x"), col("y")).alias("corr"),
+        cov(col("x"), col("y")).alias("cov"),
+    ]
+
+
+def test_correlation_ignores_the_scale_of_each_input() raises:
+    """The correlation of x * a and y * b is that of x and y, whatever the
+    size of a and b, and the covariance is a * b times theirs. Expected
+    values are centered sums of the unscaled inputs."""
+    var xs: List[Float64] = [3, 1, -2, 5, 4, 0, 9, 2]
+    var ys: List[Float64] = [2, -1, 7, 3, 3, -4, 6, 1]
+    var flat = List[Float64](length=8, fill=3)
+    var xv: List[Bool] = [True, True, True, True, False, True, True, True]
+    var yv: List[Bool] = [True, True, True, True, True, True, True, True]
+    var all: List[Int] = [0, 1, 2, 3, 4, 5, 6, 7]
+    var members: List[List[Int]] = [[0, 2, 4, 6], [1, 3, 5, 7]]
+    # The middle sizes overflow only the product of the two second moments,
+    # the outer ones a single square.
+    var scales: List[Float64] = [1e-300, 1e-100, 1, 1e100, 1e300]
+    for a in scales:
+        for size in scales:
+            for b in [size, -size]:
+                var sign = 1.0 if b > 0 else -1.0
+                for constant in [False, True]:
+                    ref y_base = flat if constant else ys
+                    var raw = DataFrame(
+                        [
+                            Series("x", Column[Float64](_times(xs, a), xv)),
+                            Series("y", Column[Float64](_times(y_base, b), yv)),
+                            Series(
+                                "g", Column[Int64]([0, 1, 0, 1, 0, 1, 0, 1])
+                            ),
+                        ]
+                    )
+                    var label = String(a) + " by " + String(b)
+                    for frame in [raw.copy(), chunk_layout(raw)]:
+                        var whole = PairReference(xs, y_base, xv, yv, all)
+                        var actual = frame.select_exprs(_pair_outputs())
+                        _relative(
+                            actual.item(0, "corr").float64(),
+                            whole.pearson * sign,
+                            "corr " + label,
+                        )
+                        _relative(
+                            actual.item(0, "cov").float64(),
+                            whole.covariance(1) * a * b,
+                            "cov " + label,
+                        )
+                        var matrix = frame.select(["x", "y"]).corr()
+                        _relative(
+                            matrix.item(0, "y").float64(),
+                            whole.pearson * sign,
+                            "matrix " + label,
+                        )
+                        _relative(
+                            matrix.item(0, "x").float64(), 1, "self " + label
+                        )
+                        var grouped = frame.group_by(
+                            "g", maintain_order=True
+                        ).agg(_pair_outputs())
+                        for g in range(2):
+                            var model = PairReference(
+                                xs, y_base, xv, yv, members[g]
+                            )
+                            _relative(
+                                grouped.item(g, "corr").float64(),
+                                model.pearson * sign,
+                                "group corr " + label,
+                            )
+                            _relative(
+                                grouped.item(g, "cov").float64(),
+                                model.covariance(1) * a * b,
+                                "group cov " + label,
+                            )
+                        var rolling = frame.select_exprs(
+                            [
+                                rolling_corr(
+                                    "x", "y", window_size=4, min_samples=2
+                                ).alias("corr"),
+                                rolling_cov(
+                                    "x", "y", window_size=4, min_samples=2
+                                ).alias("cov"),
+                            ]
+                        )
+                        for row in range(1, 8):
+                            var window = List[Int]()
+                            for k in range(max(0, row - 3), row + 1):
+                                window.append(k)
+                            var model = PairReference(
+                                xs, y_base, xv, yv, window
+                            )
+                            _relative(
+                                rolling.item(row, "corr").float64(),
+                                model.pearson * sign,
+                                "rolling corr " + label,
+                            )
+                            _relative(
+                                rolling.item(row, "cov").float64(),
+                                model.covariance(1) * a * b,
+                                "rolling cov " + label,
+                            )
+
+
+def test_correlation_of_values_whose_size_changes_along_the_column() raises:
+    """Rows 0-3 of x are near 1e-200 and rows 4-7 near 1e200. Beside a large
+    value the small ones are zero; a window of small ones alone keeps their
+    own correlation."""
+    var small: List[Float64] = [3, 1, 2, 5]
+    var large: List[Float64] = [4, 7, 1, 9]
+    var ys: List[Float64] = [2, -1, 7, 3, 3, -4, 6, 1]
+    var valid = List[Bool](length=8, fill=True)
+    for reverse in [False, True]:
+        var x = List[Float64]()
+        var only_small = List[Float64]()
+        var only_large = List[Float64]()
+        for row in range(8):
+            var is_small = (row < 4) != reverse
+            var value = small[row % 4] if is_small else large[row % 4]
+            x.append(value * (1e-200 if is_small else 1e200))
+            only_small.append(value)
+            only_large.append(0 if is_small else value)
+        var raw = DataFrame(
+            [
+                Series("x", Column[Float64](x^)),
+                Series("y", Column[Float64](ys.copy())),
+            ]
+        )
+        for frame in [raw.copy(), chunk_layout(raw)]:
+            _relative(
+                frame.select(corr(col("x"), col("y")).alias("r"))
+                .item(0, "r")
+                .float64(),
+                PairReference(
+                    only_large, ys, valid, valid, [0, 1, 2, 3, 4, 5, 6, 7]
+                ).pearson,
+                "whole",
+            )
+            var rolling = frame.select(
+                rolling_corr("x", "y", window_size=3).alias("r")
+            )
+            for row in range(2, 8):
+                var has_large = row >= 4 if not reverse else row - 2 < 4
+                var model = PairReference(
+                    only_large if has_large else only_small,
+                    ys,
+                    valid,
+                    valid,
+                    [row - 2, row - 1, row],
+                )
+                _relative(
+                    rolling.item(row, "r").float64(),
+                    model.pearson,
+                    "window ending at " + String(row),
+                )
 
 
 def test_pairwise_binding_rejects_invalid_types_methods_and_degrees_of_freedom() raises:

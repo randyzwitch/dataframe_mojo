@@ -241,9 +241,46 @@ struct MomentState(Copyable):
         return excess if fisher else excess + 3
 
 
+# A co-moment state holds its values times a power of two, so that squares of
+# very large or very small inputs neither overflow nor vanish. The scale is
+# one of three, set by the largest magnitude seen: the factor is 2^682 below
+# 2^-340, 1 up to 2^340, and 2^-682 above that, which puts the largest value
+# between 2^-392 and 2^342. Two different values near it differ by at least
+# 2^-53 of it, so a square stays above 2^-900, and 2^63 rows of squares stay
+# below 2^800. Factors are powers of two, so scaling rounds nothing.
+comptime _SCALE_TINY: UInt32 = 0
+comptime _SCALE_ONE: UInt32 = 1
+comptime _SCALE_HUGE: UInt32 = 2
+comptime _TINY_BELOW = Float64(2.0) ** -340
+comptime _HUGE_ABOVE = Float64(2.0) ** 340
+comptime _STEP_DOWN = Float64(2.0) ** -682
+comptime _STEP_UP = Float64(2.0) ** 682
+
+
+def _scale_for(value: Float64) -> UInt32:
+    """The scale a value of this magnitude needs; NaN needs none."""
+    var size = abs(value)
+    if size > _HUGE_ABOVE:
+        return _SCALE_HUGE
+    return _SCALE_ONE if size >= _TINY_BELOW else _SCALE_TINY
+
+
+def _scaled(value: Float64, scale: UInt32) -> Float64:
+    if scale == _SCALE_ONE:
+        return value
+    return value * (_STEP_UP if scale == _SCALE_TINY else _STEP_DOWN)
+
+
 struct CoMomentState(Copyable):
     """Running means, co-moment and second moments of (x, y) pairs, for
-    Pearson correlation and covariance; `merge` is the pairwise update."""
+    Pearson correlation and covariance; `merge` is the pairwise update.
+
+    The means and moments are of x and y each times its column's scale
+    (above). `correlation` and `covariance_over` account for it. Every bit
+    zero is the empty state: the group-by table keeps this struct in its
+    zeroed rows, `WORDS` words each."""
+
+    comptime WORDS = 7
 
     var count: Int64
     var mean_x: Float64
@@ -251,6 +288,8 @@ struct CoMomentState(Copyable):
     var cxy: Float64
     var m2x: Float64
     var m2y: Float64
+    var scale_x: UInt32
+    var scale_y: UInt32
 
     def __init__(out self):
         self.count = 0
@@ -259,8 +298,42 @@ struct CoMomentState(Copyable):
         self.cxy = 0
         self.m2x = 0
         self.m2y = 0
+        self.scale_x = _SCALE_TINY
+        self.scale_y = _SCALE_TINY
 
+    def _raise_scales(mut self, x: UInt32, y: UInt32):
+        """Bring each column to at least the given scale. What this rounds
+        away is too small to count beside the value that needs it."""
+        while self.scale_x < x:
+            self.mean_x *= _STEP_DOWN
+            self.cxy *= _STEP_DOWN
+            self.m2x = self.m2x * _STEP_DOWN * _STEP_DOWN
+            self.scale_x += 1
+        while self.scale_y < y:
+            self.mean_y *= _STEP_DOWN
+            self.cxy *= _STEP_DOWN
+            self.m2y = self.m2y * _STEP_DOWN * _STEP_DOWN
+            self.scale_y += 1
+
+    @always_inline
     def add(mut self, x: Float64, y: Float64):
+        if (
+            self.scale_x == _SCALE_ONE
+            and self.scale_y == _SCALE_ONE
+            and abs(x) <= _HUGE_ABOVE
+            and abs(y) <= _HUGE_ABOVE
+        ):
+            self._add_scaled(x, y)
+        else:
+            self._add_rescaling(x, y)
+
+    @no_inline
+    def _add_rescaling(mut self, x: Float64, y: Float64):
+        self._raise_scales(_scale_for(x), _scale_for(y))
+        self._add_scaled(_scaled(x, self.scale_x), _scaled(y, self.scale_y))
+
+    @always_inline
+    def _add_scaled(mut self, x: Float64, y: Float64):
         self.count += 1
         var n = Float64(self.count)
         var dx = x - self.mean_x
@@ -277,23 +350,41 @@ struct CoMomentState(Copyable):
         if self.count == 0:
             self = other.copy()
             return
+        var added = other.copy()
+        self._raise_scales(added.scale_x, added.scale_y)
+        added._raise_scales(self.scale_x, self.scale_y)
         var a = Float64(self.count)
-        var b = Float64(other.count)
+        var b = Float64(added.count)
         var n = a + b
-        var dx = other.mean_x - self.mean_x
-        var dy = other.mean_y - self.mean_y
-        self.cxy += other.cxy + dx * dy * a * b / n
-        self.m2x += other.m2x + dx * dx * a * b / n
-        self.m2y += other.m2y + dy * dy * a * b / n
+        var dx = added.mean_x - self.mean_x
+        var dy = added.mean_y - self.mean_y
+        self.cxy += added.cxy + dx * dy * a * b / n
+        self.m2x += added.m2x + dx * dx * a * b / n
+        self.m2y += added.m2y + dy * dy * a * b / n
         self.mean_x += dx * b / n
         self.mean_y += dy * b / n
-        self.count += other.count
+        self.count += added.count
 
     def correlation(self) -> Float64:
         """Pearson's r; NaN below two pairs or for a constant side."""
-        if self.count < 2:
+        if self.count < 2 or self.m2x == 0 or self.m2y == 0:
             return Float64(0) / Float64(0)
-        return self.cxy / sqrt(self.m2x * self.m2y)
+        # One root rounds less than two, but the product of two finite
+        # second moments can leave Float64's range.
+        var product = self.m2x * self.m2y
+        if product >= 1e-290 and product <= 1e290:
+            return self.cxy / sqrt(product)
+        return self.cxy / sqrt(self.m2x) / sqrt(self.m2y)
+
+    def covariance_over(self, divisor: Float64) -> Float64:
+        """The co-moment over `divisor`, of the values before scaling."""
+        var value = self.cxy / divisor
+        # The factors of x and y are undone together: one may cancel the
+        # other, and undoing it alone could overflow.
+        var steps = Int(self.scale_x + self.scale_y) - 2
+        for _ in range(abs(steps)):
+            value *= _STEP_UP if steps > 0 else _STEP_DOWN
+        return value
 
     def covariance(self, ddof: Int) -> Optional[Float64]:
         """Null with no pairs; 0.0 when pairs do not exceed ddof;
@@ -302,4 +393,4 @@ struct CoMomentState(Copyable):
             return None
         if self.count <= Int64(ddof):
             return Float64(0)
-        return self.cxy / Float64(self.count - Int64(ddof))
+        return self.covariance_over(Float64(self.count - Int64(ddof)))

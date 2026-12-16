@@ -261,7 +261,7 @@ def comoment_frames(
         if queue.non_finite > 0:
             out[j] = Float64(0) / Float64(0)
         elif correlation:
-            out[j] = state.cxy / sqrt(state.m2x * state.m2y)
+            out[j] = state.correlation()
         else:
-            out[j] = state.cxy / Float64(count - ddof)
+            out[j] = state.covariance_over(Float64(count - ddof))
     return Series("", Column[Float64](out^, ok))

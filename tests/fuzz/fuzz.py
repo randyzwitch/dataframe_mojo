@@ -830,8 +830,11 @@ def to_pl_expr(e, types):
         # (rolling_pair FN A B WINDOW MIN_SAMPLES DDOF)
         ms = None if e[5] < 0 else e[5]
         if e[1] == "corr":
-            return pl.rolling_corr(E(2), E(3), window_size=e[4],
-                                   min_samples=ms)
+            # A window where one input is constant has no correlation: NaN.
+            # Polars' running sums can leave a rounding error over a zero
+            # deviation there, which is infinite (#1792).
+            r = pl.rolling_corr(E(2), E(3), window_size=e[4], min_samples=ms)
+            return pl.when(r.is_infinite()).then(r - r).otherwise(r)
         return pl.rolling_cov(E(2), E(3), window_size=e[4], min_samples=ms,
                               ddof=e[6])
     if op == "rolling_map":
