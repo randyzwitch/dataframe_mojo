@@ -18,7 +18,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## Quixote
 
 The SQL tokenizer, syntax tree and parser in `dataframe/sql/` are ported from
-[Quixote](https://quixote.sh) (commit `1c91c98`), under the MIT License:
+[Quixote](https://quixote.sh) (commit `1c91c98`), under the MIT License. The
+rules in `binder.mojo` that turn subqueries into joins follow its planner:
 
 Copyright (c) 2026 Kenn Software, Inc.
 

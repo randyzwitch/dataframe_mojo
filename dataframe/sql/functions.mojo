@@ -295,3 +295,35 @@ def unary_function(name: String, value: Expr) raises -> Optional[Expr]:
     if is_date_part(name):
         return date_part(name, value)
     return None
+
+
+def interval_text(unit: String, count: Int) -> String:
+    """An INTERVAL as `dt.offset_by` takes it, or "" for an unknown unit."""
+    var length = unit.byte_length() - Int(unit.endswith("s"))
+    var name = String(unit[byte=0:length])
+    var amount = count
+    var short: String
+    if name == "year":
+        short = "y"
+    elif name == "quarter":
+        short = "mo"
+        amount *= 3
+    elif name == "month":
+        short = "mo"
+    elif name == "week":
+        short = "w"
+    elif name == "day":
+        short = "d"
+    elif name == "hour":
+        short = "h"
+    elif name == "minute":
+        short = "m"
+    elif name == "second":
+        short = "s"
+    elif name == "millisecond":
+        short = "ms"
+    elif name == "microsecond":
+        short = "us"
+    else:
+        return ""
+    return String(amount) + short

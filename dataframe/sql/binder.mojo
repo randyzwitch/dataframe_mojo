@@ -15,6 +15,8 @@ from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
 from dataframe.expr import (
     Expr,
+    concat_list,
+    duration,
     QUOTIENT,
     REMAINDER,
     coalesce,
@@ -26,7 +28,7 @@ from dataframe.expr import (
     null,
     when,
 )
-from dataframe.frame import DataFrame
+from dataframe.frame import DataFrame, concat
 from dataframe.lazy_api import (
     LazyFrame,
     scan_csv,
@@ -59,10 +61,12 @@ from dataframe.sql.ast import (
     OrderKey,
     SCALAR_QUERY,
     SELECT_QUERY,
+    SelectItem,
     STAR,
     STRING_LITERAL,
     SUBSCRIPT,
     SqlExpr,
+    SqlQuery,
     SqlTable,
     SqlTree,
     TABLE_JOIN,
@@ -76,6 +80,7 @@ from dataframe.sql.ast import (
 from dataframe.sql.functions import (
     cast_to,
     date_part,
+    interval_text,
     is_aggregate,
     like_expression,
     replacement_text,
@@ -95,10 +100,15 @@ comptime _NULL = 1
 comptime _TEXT = 2
 comptime _INTEGER = 3
 comptime _DECIMAL = 4
+comptime _MIDNIGHT = 5
+"""A constant timestamp that is the start of a day, as DATE '2024-01-31' +
+INTERVAL 1 MONTH is. Compared with dates it is that day."""
 
 comptime _USING = "USING"
 """The clause of a condition whose columns are positions, not names."""
 
+comptime _FROM_LEFT = "__sql_from_left"
+comptime _FROM_RIGHT = "__sql_from_right"
 comptime _ROW = "__sql_row"
 """The column of the one row a query without FROM selects from."""
 
@@ -177,6 +187,9 @@ struct _Scope(Copyable):
     var first: Int
     """The first column in view: ON sees only the tables it joins."""
     var last: Int
+    var inner: Int
+    """Where a subquery's own columns begin, after those of the query around
+    it. A name means one of its own if it has one; otherwise 0."""
     var empty: DataFrame
     """The rows expressions read, without any rows: their types come from
     evaluating them over it."""
@@ -196,6 +209,7 @@ struct _Scope(Copyable):
         self.hidden = List[Bool](length=len(self.names), fill=False)
         self.first = 0
         self.last = len(self.names)
+        self.inner = 0
         self.empty = empty^
         self.outputs = List[_Output]()
         self.clause = "SELECT"
@@ -216,6 +230,15 @@ struct _Scope(Copyable):
         self.hidden.extend(other.hidden.copy())
         self.last = len(self.names)
         self.empty = self.empty.hstack(other.empty._columns)
+
+    def add_computed(mut self, name: String, value: Series) raises:
+        """Add a subquery's result, which no name in the query means."""
+        self.names.append(name)
+        self.labels.append("")
+        self.owners.append(0)
+        self.hidden.append(True)
+        self.last = len(self.names)
+        self.empty = self.empty.hstack([value.alias(name)])
 
     def add_shown(mut self, at: Int, name: String):
         """Put a new column before `at` and hide that one. It belongs to no
@@ -335,6 +358,11 @@ struct _From(Movable):
         self.scope.append(other.scope)
 
 
+def _only_value(name: String) -> Expr:
+    """The value of the one row there is, or null if there is none."""
+    return col(name).implode().list().item(allow_empty=True).alias(name)
+
+
 def _distinct(names: List[String]) -> List[String]:
     var out = List[String]()
     for name in names:
@@ -383,14 +411,131 @@ struct _Binder(Movable):
                 self.renamed(frame, common.column_aliases, common.start)
             )
             self.common_names.append(common.name)
-        if query.kind == VALUES_QUERY:
-            raise self.unsupported(query.start, "VALUES is")
-        if query.kind != SELECT_QUERY:
-            raise self.unsupported(query.start, query.operator.upper() + " is")
-        var out = self.select(index)
+        var out: LazyFrame
+        if query.kind == SELECT_QUERY:
+            out = self.select(index)
+        else:
+            if query.kind == VALUES_QUERY:
+                out = self.values(query)
+            else:
+                out = self.combined(query)
+            out = self.ordered(query, out)
         while len(self.common) > outside:
             _ = self.common.pop()
             _ = self.common_names.pop()
+        return out^
+
+    def values(mut self, query: SqlQuery) raises -> LazyFrame:
+        """The rows of VALUES, with columns `col0`, `col1` and so on."""
+        var row = DataFrame([Series(_ROW, Column[Bool]([True]))])
+        var scope = _Scope("", row.clear())
+        scope.last = 0
+        scope.clause = "VALUES"
+        var columns = List[Expr]()
+        var names = List[String]()
+        for i in range(len(query.rows[0])):
+            var args = List[Int]()
+            for values in query.rows:
+                args.append(values[i])
+            var bound = self.bind_all(args, scope)
+            var items = List[Expr]()
+            var dtype = DataType.NULL
+            for item in self.matched(bound, args, scope):
+                items.append(item.copy())
+                var next = self.dtype(_Bound(item.copy()), scope)
+                if next != dtype:
+                    dtype = self.common_type(dtype, next)
+            for ref item in items:
+                item = item.cast(dtype)
+            names.append("col" + String(i))
+            var list = concat_list(items)
+            self.check(list, args[0], scope)
+            columns.append(list.alias(names[i]))
+        return row.select_exprs(columns).explode(names).lazy()
+
+    def combined(mut self, query: SqlQuery) raises -> LazyFrame:
+        """UNION, INTERSECT or EXCEPT: columns pair by position and take the
+        left names. Nulls count as equal."""
+        var name = query.operator.upper()
+        if query.keep_duplicates and query.operator != "union":
+            raise self.unsupported(query.start, name + " ALL is")
+        var left = self.query(query.left)
+        var right = self.query(query.right)
+        var at = self.tree.queries[query.right].start
+        var left_empty = self.schema_of(left, query.start)
+        var right_empty = self.schema_of(right, at)
+        if left_empty.width() != right_empty.width():
+            raise self.error(
+                at,
+                name
+                + " needs as many columns on both sides, got "
+                + String(left_empty.width())
+                + " and "
+                + String(right_empty.width()),
+            )
+        var left_exprs = List[Expr]()
+        var right_exprs = List[Expr]()
+        var names = left_empty.columns()
+        var right_names = right_empty.columns()
+        for i in range(len(names)):
+            var a = left_empty.column(names[i]).dtype()
+            var b = right_empty.column(right_names[i]).dtype()
+            var dtype = a
+            if a != b:
+                try:
+                    dtype = self.common_type(a, b)
+                except:
+                    raise self.error(
+                        at,
+                        "column "
+                        + String(i + 1)
+                        + " is "
+                        + String(a)
+                        + " on the left of "
+                        + name
+                        + " and "
+                        + String(b)
+                        + " on the right; CAST one of them",
+                    )
+            left_exprs.append(col(names[i]).cast(dtype).alias(names[i]))
+            right_exprs.append(col(right_names[i]).cast(dtype).alias(names[i]))
+        if query.operator != "union":
+            left_exprs.append(lit(True).alias(_FROM_LEFT))
+            right_exprs.append(lit(False).alias(_FROM_LEFT))
+        var both = concat(
+            [left.select_exprs(left_exprs), right.select_exprs(right_exprs)]
+        )
+        if query.operator == "union":
+            return both^ if query.keep_duplicates else both.unique()
+        # One row for each distinct row, with which sides it came from.
+        var found = both.group_by(names).agg(
+            [
+                col(_FROM_LEFT).any().alias(_FROM_LEFT),
+                (~col(_FROM_LEFT)).any().alias(_FROM_RIGHT),
+            ]
+        )
+        var kept = col(_FROM_LEFT) & (
+            col(_FROM_RIGHT) if query.operator
+            == "intersect" else ~col(_FROM_RIGHT)
+        )
+        return found.filter(kept).select(names)
+
+    def ordered(
+        mut self, query: SqlQuery, frame: LazyFrame
+    ) raises -> LazyFrame:
+        """ORDER BY and LIMIT after VALUES or a set operation, whose keys may
+        read only the result's columns."""
+        var out = frame.copy()
+        if len(query.order_by) > 0:
+            var scope = _Scope("", self.schema_of(frame, query.start))
+            scope.clause = "ORDER BY"
+            for i in range(len(scope.names)):
+                var column = self.column_at(i, query.start)
+                scope.outputs.append(_Output(scope.names[i], column))
+            var keys = self.order_keys(query.order_by, scope)
+            out = self.sort(out, scope, keys).select(scope.names)
+        if query.limit >= 0 or query.offset > 0:
+            out = out.slice(query.offset, query.limit)
         return out^
 
     def renamed(
@@ -504,8 +649,6 @@ struct _Binder(Movable):
 
     def select(mut self, index: Int) raises -> LazyFrame:
         var query = self.tree.queries[index].copy()
-        if len(query.distinct_on) > 0:
-            raise self.unsupported(query.start, "DISTINCT ON is")
         if query.grouping_sets:
             raise self.unsupported(
                 query.start, "ROLLUP, CUBE and GROUPING SETS are"
@@ -517,6 +660,8 @@ struct _Binder(Movable):
                 self.tree.windows[query.windows[0]].start, "WINDOW is"
             )
 
+        var around = self.used.copy()
+        self.used = Dict[String, Bool]()
         var frame: LazyFrame
         var scope: _Scope
         if query.table < 0:
@@ -526,12 +671,11 @@ struct _Binder(Movable):
             scope.last = 0
             scope.names = List[String]()
         else:
-            var outer = self.used.copy()
-            self.used = Dict[String, Bool]()
             var tables = self.from_tables(query.table)
-            self.used = outer^
             tables.scope.outputs = self.outputs(index, tables.scope)
-            if len(tables.frames) > 1 and query.where_ >= 0:
+            if query.where_ >= 0 and (
+                len(tables.frames) > 1 or self.has_subquery(query.where_)
+            ):
                 self.add_conditions(tables, query.where_, "WHERE", 0)
                 query.where_ = -1
             frame = self.joined(tables)
@@ -560,17 +704,37 @@ struct _Binder(Movable):
         )
         if grouped:
             frame = self.aggregate(frame, scope, keys, aggregates)
-            if query.having >= 0:
+            if query.having >= 0 and self.has_subquery(query.having):
+                frame = self.filtered(
+                    frame, scope, _distinct(scope.names), query.having
+                )
+            elif query.having >= 0:
                 frame = frame.filter(self.condition(query.having, scope))
+        for i in range(len(scope.outputs)):
+            var expr = scope.outputs[i].expr
+            var lowered = self.without_subqueries(expr, frame, scope)
+            if lowered != expr:
+                scope.outputs[i].expr = lowered
+                for ref key in order:
+                    if key.expr == expr:
+                        key.expr = lowered
+        for ref key in order:
+            key.expr = self.without_subqueries(key.expr, frame, scope)
 
-        if query.distinct:
+        var distinct = query.distinct and len(query.distinct_on) == 0
+        if distinct:
             frame = self.project(frame, scope).unique()
             frame = self.sort_distinct(frame, scope, order)
         else:
             frame = self.sort(frame, scope, order)
+        if len(query.distinct_on) > 0:
+            frame = self.first_of_each(
+                frame, scope, query.distinct_on, len(order) > 0
+            )
         if query.limit >= 0 or query.offset > 0:
             frame = frame.slice(query.offset, query.limit)
-        return frame^ if query.distinct else self.project(frame, scope)
+        self.used = around^
+        return frame^ if distinct else self.project(frame, scope)
 
     def schema_of(self, frame: LazyFrame, at: Int) raises -> DataFrame:
         try:
@@ -740,7 +904,11 @@ struct _Binder(Movable):
                 List[Int](),
                 self.inputs(part, tables),
             )
-            if node.kind == BINARY and node.text == "=":
+            if (
+                node.kind == BINARY
+                and node.text == "="
+                and not self.has_subquery(part)
+            ):
                 var left = self.inputs(node.args[0], tables)
                 var right = self.inputs(node.args[1], tables)
                 var apart = len(left) > 0 and len(right) > 0
@@ -811,10 +979,12 @@ struct _Binder(Movable):
         )
         return len(self.tree.exprs) - 1
 
-    def inputs(self, expr: Int, tables: _From) raises -> List[Int]:
+    def inputs(mut self, expr: Int, tables: _From) raises -> List[Int]:
         """The tables, as positions in `frames`, that `expr` reads."""
         var columns = List[Int]()
         self.find_columns(expr, tables.scope, columns)
+        if self.has_subquery(expr):
+            self.find_outer_columns(expr, tables.scope, columns)
         var out = List[Int]()
         for column in columns:
             if tables.input_of[column] not in out:
@@ -848,14 +1018,17 @@ struct _Binder(Movable):
                 if part == right:
                     part = left
             self.filter_part(tables, part_of, left, done)
-        var frame = tables.frames[0].copy()
         for i in range(len(done)):
             # What reads no column, as WHERE false.
-            if not done[i]:
+            if not done[i] and not self.has_subquery(tables.conditions[i].expr):
                 ref condition = tables.conditions[i]
                 var scope = self.view(tables.scope, condition)
-                frame = frame.filter(self.condition(condition.expr, scope))
-        return frame^
+                tables.frames[0] = tables.frames[0].filter(
+                    self.condition(condition.expr, scope)
+                )
+                done[i] = True
+        self.filter_by_subqueries(tables, part_of, 0, done, True)
+        return tables.frames[0].copy()
 
     def part(self, inputs: List[Int], part_of: List[Int]) -> Int:
         """The part all `inputs` are in, or -1."""
@@ -879,12 +1052,15 @@ struct _Binder(Movable):
             ref condition = tables.conditions[i]
             if done[i] or self.part(condition.inputs, part_of) != part:
                 continue
+            if self.has_subquery(condition.expr):
+                continue
             done[i] = True
             var scope = self.view(tables.scope, condition)
             var value = self.condition(condition.expr, scope)
             keep = keep.value() & value if keep else value^
         if keep:
             tables.frames[part] = tables.frames[part].filter(keep.value())
+        self.filter_by_subqueries(tables, part_of, part, done, False)
 
     def next_join(
         self, tables: _From, part_of: List[Int], done: List[Bool]
@@ -1044,8 +1220,8 @@ struct _Binder(Movable):
         var columns = len(left.scope.names)
         var left_names = _distinct(left.scope.names)
         var right_names = _distinct(right.scope.names)
-        var both = _From(left.scope.copy(), left_frame.copy())
-        both.append(_From(right.scope.copy(), right_frame.copy()))
+        var both = _From(left.scope.copy(), left_frame^)
+        both.append(_From(right.scope.copy(), right_frame^))
         if table.on >= 0:
             self.add_conditions(both, table.on, "ON", 0)
         self.add_using(both, table, columns)
@@ -1053,88 +1229,14 @@ struct _Binder(Movable):
         # A right join is a left join seen from the other side.
         var swapped = table.join == "right"
         var how = String("left") if swapped else table.join.copy()
-        var kept = 1 if swapped else 0
-        var frames = [left_frame^, right_frame^]
-        var left_keys = _Keys()
-        var right_keys = _Keys()
-        var own = Optional[Expr]()
-        var others = Optional[Expr]()
-        var residual = Optional[Expr]()
-        for i in range(len(both.conditions)):
-            var condition = both.conditions[i].copy()
-            var scope = self.view(both.scope, condition)
-            if condition.is_key():
-                var first = condition.left_inputs[0] == kept
-                var pair = self.key_pair(
-                    condition.left if first else condition.right,
-                    condition.right if first else condition.left,
-                    scope,
-                )
-                # Copies, since the join drops the right keys.
-                left_keys.add(pair[0], self.used, copied=how == "full")
-                right_keys.add(
-                    pair[1],
-                    self.used,
-                    copied=how != "semi" and how != "anti",
-                )
-                continue
-            var value = self.condition(condition.expr, scope)
-            if len(condition.inputs) == 1 and condition.inputs[0] == kept:
-                own = own.value() & value if own else value^
-            elif len(condition.inputs) == 1:
-                others = others.value() & value if others else value^
-            else:
-                residual = residual.value() & value if residual else value^
-
-        var other = 1 - kept
-        if others and how != "full":
-            # Rows that can match nothing.
-            frames[other] = frames[other].filter(others.value())
-            others = Optional[Expr]()
-        if own and how == "semi":
-            frames[kept] = frames[kept].filter(own.value())
-            own = Optional[Expr]()
-        if how == "full" and (residual or len(left_keys.names) == 0):
-            raise self.unsupported(
-                table.start,
-                "a FULL JOIN whose ON is not equalities of the two sides is",
-            )
-        frames[kept] = left_keys.added_to(frames[kept])
-        frames[other] = right_keys.added_to(frames[other])
-        if len(left_keys.names) > 0:
-            # A row failing a condition on its own side matches nothing, as
-            # a null key does.
-            if own:
-                frames[kept] = left_keys.only_where(
-                    frames[kept], own.value(), self.used
-                )
-            if others:
-                frames[other] = right_keys.only_where(
-                    frames[other], others.value(), self.used
-                )
-        elif own:
-            residual = residual.value() & own.value() if residual else own^
-        if not residual and len(left_keys.names) == 0:
-            residual = lit(True)
-        var frame: LazyFrame
-        if residual:
-            frame = conditional_join(
-                frames[kept],
-                frames[other],
-                left_keys.names,
-                right_keys.names,
-                residual.value(),
-                how,
-                right_names if swapped else left_names,
-                left_names if swapped else right_names,
-            )
-        else:
-            frame = frames[kept].join(
-                frames[other],
-                left_on=left_keys.names,
-                right_on=right_keys.names,
-                how=how,
-            )
+        var frame = self.matching(
+            both,
+            right_names if swapped else left_names,
+            left_names if swapped else right_names,
+            how,
+            1 if swapped else 0,
+            table.start,
+        )
         if how == "semi" or how == "anti":
             return _From(left.scope.copy(), frame^)
         if len(table.using) == 0 or table.join == "left":
@@ -1164,6 +1266,849 @@ struct _Binder(Movable):
             both.scope.add_shown(at, shown)
             columns += 1
         return _From(both.scope.copy(), frame.with_columns(merged))
+
+    def matching_bounds(
+        mut self,
+        both: _From,
+        at: Int,
+        kept: Int,
+        left: LazyFrame,
+        right: LazyFrame,
+        left_keys: List[String],
+        right_keys: List[String],
+        negated: Bool,
+    ) raises -> Optional[LazyFrame]:
+        """A semi or anti join with one comparison of the two sides besides
+        its keys, if the smallest and largest right values of each key decide
+        it: some value is above x if the largest is, and some value differs
+        from x if either of the two does."""
+        ref condition = both.conditions[at]
+        var node = self.tree.exprs[condition.expr].copy()
+        var operator = node.text.copy()
+        if node.kind != BINARY or operator not in [
+            "!=",
+            "<>",
+            "<",
+            "<=",
+            ">",
+            ">=",
+        ]:
+            return None
+        var first = self.inputs(node.args[0], both)
+        var second = self.inputs(node.args[1], both)
+        if len(first) != 1 or len(second) != 1 or first[0] == second[0]:
+            return None
+        var scope = self.view(both.scope, condition)
+        var values = self.bind_all(node.args, scope)
+        var sides = self.matched(values, node.args, scope)
+        for side in sides:
+            # NaN has no place in the order min and max use.
+            if self.dtype(_Bound(side.copy()), scope).is_float():
+                return None
+        var here = 0 if first[0] == kept else 1
+        ref value = sides[here]
+        ref theirs = sides[1 - here]
+        if here == 1 and operator.startswith("<"):
+            operator = operator.replace("<", ">")
+        elif here == 1 and operator.startswith(">"):
+            operator = operator.replace(">", "<")
+        var low = self.fresh("low")
+        var high = self.fresh("high")
+        var found: Expr
+        var bounds = List[Expr]()
+        if operator.startswith("<"):
+            bounds.append(theirs.max().alias(high))
+            found = _compare(operator, value, col(high))
+        elif operator.startswith(">"):
+            bounds.append(theirs.min().alias(low))
+            found = _compare(operator, value, col(low))
+        else:
+            bounds.append(theirs.min().alias(low))
+            bounds.append(theirs.max().alias(high))
+            found = (value != col(low)) | (value != col(high))
+        var keys = List[Expr]()
+        for name in right_keys:
+            keys.append(col(name))
+        var joined = left.join(
+            right.group_by(keys).agg(bounds),
+            left_on=left_keys,
+            right_on=right_keys,
+            how="left" if negated else "inner",
+        )
+        if negated:
+            return joined.filter(~found.fill_null(lit(False)))
+        return joined.filter(found)
+
+    def matching(
+        mut self,
+        both: _From,
+        kept_names: List[String],
+        other_names: List[String],
+        how: String,
+        kept: Int,
+        at: Int,
+    ) raises -> LazyFrame:
+        """Join the two frames of `both` on its conditions, as `how` says seen
+        from frame `kept`. An `inner` join needs an equality."""
+        var frames = both.frames.copy()
+        var left_keys = _Keys()
+        var right_keys = _Keys()
+        var own = Optional[Expr]()
+        var others = Optional[Expr]()
+        var residual = Optional[Expr]()
+        var residuals = List[Int]()
+        for i in range(len(both.conditions)):
+            var condition = both.conditions[i].copy()
+            var scope = self.view(both.scope, condition)
+            if condition.is_key():
+                var first = condition.left_inputs[0] == kept
+                var pair = self.key_pair(
+                    condition.left if first else condition.right,
+                    condition.right if first else condition.left,
+                    scope,
+                )
+                # Copies, since the join drops the right keys.
+                left_keys.add(pair[0], self.used, copied=how == "full")
+                right_keys.add(
+                    pair[1],
+                    self.used,
+                    copied=how != "semi" and how != "anti",
+                )
+                continue
+            var value = self.condition(condition.expr, scope)
+            if len(condition.inputs) == 1 and condition.inputs[0] == kept:
+                own = own.value() & value if own else value^
+            elif len(condition.inputs) == 1:
+                others = others.value() & value if others else value^
+            else:
+                residual = residual.value() & value if residual else value^
+                residuals.append(i)
+
+        var other = 1 - kept
+        if others and how != "full":
+            # Rows that can match nothing.
+            frames[other] = frames[other].filter(others.value())
+            others = Optional[Expr]()
+        if own and (how == "semi" or how == "inner"):
+            frames[kept] = frames[kept].filter(own.value())
+            own = Optional[Expr]()
+        if how == "full" and (residual or len(left_keys.names) == 0):
+            raise self.unsupported(
+                at,
+                "a FULL JOIN whose ON is not equalities of the two sides is",
+            )
+        frames[kept] = left_keys.added_to(frames[kept])
+        frames[other] = right_keys.added_to(frames[other])
+        if len(left_keys.names) > 0:
+            # A row failing a condition on its own side matches nothing, as
+            # a null key does.
+            if own:
+                frames[kept] = left_keys.only_where(
+                    frames[kept], own.value(), self.used
+                )
+            if others:
+                frames[other] = right_keys.only_where(
+                    frames[other], others.value(), self.used
+                )
+        elif own:
+            residual = residual.value() & own.value() if residual else own^
+        if not residual and len(left_keys.names) == 0:
+            residual = lit(True)
+        if (
+            len(residuals) == 1
+            and len(left_keys.names) > 0
+            and (how == "semi" or how == "anti")
+        ):
+            var bounded = self.matching_bounds(
+                both,
+                residuals[0],
+                kept,
+                frames[kept],
+                frames[other],
+                left_keys.names,
+                right_keys.names,
+                how == "anti",
+            )
+            if bounded:
+                return bounded.take()
+        if residual:
+            return conditional_join(
+                frames[kept],
+                frames[other],
+                left_keys.names,
+                right_keys.names,
+                residual.value(),
+                how,
+                kept_names,
+                other_names,
+            )
+        return frames[kept].join(
+            frames[other],
+            left_on=left_keys.names,
+            right_on=right_keys.names,
+            how=how,
+        )
+
+    # Subqueries -----------------------------------------------------------
+    #
+    # A subquery in an expression becomes a join. EXISTS and IN keep the rows
+    # with a match; a subquery used as a value is computed for every key it is
+    # compared on and joined to the rows as a column.
+
+    def has_subquery(self, expr: Int) -> Bool:
+        ref node = self.tree.exprs[expr]
+        if node.query >= 0:
+            return True
+        for arg in node.args:
+            if self.has_subquery(arg):
+                return True
+        return False
+
+    def fresh(mut self, stem: String) -> String:
+        """A column name no table has."""
+        var name = "__sql_" + stem + "_" + String(len(self.used))
+        self.used[name] = True
+        return name^
+
+    def column_at(mut self, at: Int, start: Int) -> Int:
+        """An expression for the column at a position of the scope."""
+        var node = SqlExpr(COLUMN, start, start, "")
+        node.column = at
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
+
+    def pinned(mut self, expr: Int, scope: _Scope) raises -> Int:
+        """`expr` with its names replaced by what they mean in `scope`, which
+        they then mean everywhere."""
+        var node = self.tree.exprs[expr].copy()
+        if node.kind == COLUMN:
+            var at = self.find_column(node, scope)
+            if at < 0:
+                return expr
+            node.column = at
+        for ref arg in node.args:
+            arg = self.pinned(arg, scope)
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
+
+    def outer_columns(
+        self, expr: Int, own: _Scope, scope: _Scope, mut found: List[Int]
+    ) raises:
+        """Append the columns of `scope`, the query around a subquery, that an
+        expression in the subquery reads. `own` are the subquery's columns."""
+        ref node = self.tree.exprs[expr]
+        if node.kind == COLUMN and node.column < 0:
+            var known = node.qualifier == ""
+            known = known or node.qualifier.lower() in own.tables
+            if known and self.find_column(node, own) >= 0:
+                return
+            if node.qualifier != "":
+                if node.qualifier.lower() not in scope.tables:
+                    return
+            var at = self.find_column(node, scope)
+            if at >= 0:
+                found.append(at)
+            return
+        for arg in node.args:
+            self.outer_columns(arg, own, scope, found)
+
+    def own_scope(mut self, query: SqlQuery) raises -> _Scope:
+        """What a subquery's FROM provides."""
+        if query.table < 0:
+            var none = DataFrame([Series(_ROW, Column[Bool]([True]))]).clear()
+            var out = _Scope("", none^)
+            out.last = 0
+            return out^
+        var used = self.used.copy()
+        var out = self.from_tables(query.table).scope.copy()
+        self.used = used^
+        return out^
+
+    def correlated(mut self, index: Int, scope: _Scope) raises -> List[Int]:
+        """The columns of `scope` that the subquery reads from the query
+        around it."""
+        var found = List[Int]()
+        var query = self.tree.queries[index].copy()
+        if query.kind != SELECT_QUERY:
+            return found^
+        var own = self.own_scope(query)
+        var parts = List[Int]()
+        for item in query.items:
+            parts.append(item.expr)
+        for expr in [query.where_, query.having, query.qualify]:
+            if expr >= 0:
+                parts.append(expr)
+        for keys in query.group_by:
+            parts.extend(keys.copy())
+        for part in parts:
+            self.outer_columns(part, own, scope, found)
+        return found^
+
+    def find_outer_columns(
+        mut self, expr: Int, scope: _Scope, mut found: List[Int]
+    ) raises:
+        """Append the columns of `scope` that subqueries in `expr` read."""
+        var node = self.tree.exprs[expr].copy()
+        if node.query >= 0:
+            found.extend(self.correlated(node.query, scope))
+        for arg in node.args:
+            self.find_outer_columns(arg, scope, found)
+
+    def filter_by_subqueries(
+        mut self,
+        mut tables: _From,
+        part_of: List[Int],
+        part: Int,
+        mut done: List[Bool],
+        rest: Bool,
+    ) raises:
+        """Apply the conditions with subqueries that read only tables already
+        joined, or with `rest` all that remain."""
+        for i in range(len(done)):
+            var condition = tables.conditions[i].copy()
+            if done[i] or not self.has_subquery(condition.expr):
+                continue
+            if not rest and self.part(condition.inputs, part_of) != part:
+                continue
+            done[i] = True
+            var names = List[String]()
+            for at in range(len(tables.scope.names)):
+                ref name = tables.scope.names[at]
+                if part_of[tables.input_of[at]] == part and name not in names:
+                    names.append(name)
+            var view = self.view(tables.scope, condition)
+            if (
+                condition.last == tables.scope.last
+                or len(tables.input_of) > condition.last
+            ):
+                view.last = tables.scope.last
+            tables.frames[part] = self.filtered(
+                tables.frames[part], view, names, condition.expr
+            )
+            # Results of subqueries that other conditions could reuse stay.
+            for at in range(len(tables.scope.names), len(view.names)):
+                var empty = view.empty.column(view.names[at])
+                tables.scope.add_computed(view.names[at], empty)
+                tables.input_of.append(part)
+
+    def filtered(
+        mut self,
+        frame: LazyFrame,
+        mut scope: _Scope,
+        names: List[String],
+        expr: Int,
+    ) raises -> LazyFrame:
+        """The rows of `frame`, whose columns are `names`, for which a
+        condition with subqueries is true."""
+        var node = self.tree.exprs[expr].copy()
+        if node.kind == UNARY and node.text == "not":
+            var negated = self.tree.exprs[node.args[0]].copy()
+            if negated.kind == EXISTS or negated.kind == IN_QUERY:
+                negated.negated = not negated.negated
+                node = negated^
+        if node.kind == COMPARE_QUERY:
+            if (node.text == "=" and not node.flag) or (
+                node.text == "!=" and node.flag
+            ):
+                node.kind = IN_QUERY
+                node.negated = node.flag
+        if node.kind == EXISTS:
+            var reads = self.correlated(node.query, scope)
+            if len(reads) > 0:
+                return self.filter_exists(frame, scope, names, node, -1)
+        if node.kind == IN_QUERY and not self.has_subquery(node.args[0]):
+            var reads = self.correlated(node.query, scope)
+            if len(reads) > 0 and not node.negated:
+                return self.filter_exists(
+                    frame, scope, names, node, node.args[0]
+                )
+            if len(reads) == 0:
+                return self.filter_in(frame, scope, names, node)
+        if node.kind == BINARY and node.text == "and":
+            var left = self.filtered(frame, scope, names, node.args[0])
+            return self.filtered(left, scope, names, node.args[1])
+        var input = frame.copy()
+        var lowered = self.without_subqueries(expr, input, scope, strict=True)
+        return input.filter(self.condition(lowered, scope))
+
+    def check_correlated(
+        self, query: SqlQuery, scope: _Scope, at: Int, grouped: Bool
+    ) raises:
+        """Refuse the forms of subqueries that read the query around them for
+        which there is no join."""
+        var what = String()
+        if scope.clause == "":
+            what = "after GROUP BY"
+        elif query.limit >= 0 or query.offset > 0:
+            what = "with LIMIT"
+        elif len(query.group_by) > 0 or query.group_by_all:
+            what = "with GROUP BY"
+        elif query.having >= 0:
+            what = "with HAVING"
+        elif query.qualify >= 0 or len(query.windows) > 0:
+            what = "with window functions"
+        elif len(query.distinct_on) > 0:
+            what = "with DISTINCT ON"
+        elif query.table < 0:
+            what = "without FROM"
+        elif not grouped:
+            for item in query.items:
+                if self.has_aggregate(item.expr):
+                    what = "with an aggregate here"
+        if what:
+            raise self.unsupported(
+                at, "a subquery that reads the outer query " + what + " is"
+            )
+
+    def has_aggregate(self, expr: Int) -> Bool:
+        ref node = self.tree.exprs[expr]
+        if node.kind == CALL and node.window < 0 and is_aggregate(node.text):
+            return True
+        for arg in node.args:
+            if self.has_aggregate(arg):
+                return True
+        return False
+
+    def filter_exists(
+        mut self,
+        frame: LazyFrame,
+        scope: _Scope,
+        names: List[String],
+        node: SqlExpr,
+        value: Int,
+    ) raises -> LazyFrame:
+        """Keep the rows for which a subquery that reads them has a row, or
+        none if `node` is negated. With `value`, its row must equal that."""
+        var query = self.tree.queries[node.query].copy()
+        self.check_correlated(query, scope, node.start, False)
+        var own = self.from_tables(query.table)
+        var outside = List[Int]()
+        if query.where_ >= 0:
+            var parts = List[Int]()
+            self.split(query.where_, "and", parts)
+            for part in parts:
+                var reads = List[Int]()
+                self.outer_columns(part, own.scope, scope, reads)
+                if len(reads) > 0:
+                    outside.append(part)
+                else:
+                    self.add_conditions(own, part, "WHERE", 0)
+        var item = -1
+        if value >= 0:
+            if len(query.items) != 1:
+                raise self.error(
+                    node.start, "IN needs a subquery of one column"
+                )
+            item = query.items[0].expr
+        var inner = self.joined(own)
+        var both = self.beside(frame, scope, own.scope, inner)
+        for part in outside:
+            self.add_conditions(both, part, "WHERE", 0)
+        if value >= 0:
+            # The item's own names, not those of the query around it.
+            var item_node = self.pinned(item, both.scope)
+            self.add_equality(both, self.pinned(value, scope), item_node)
+        return self.matching(
+            both,
+            names,
+            _distinct(own.scope.names),
+            "anti" if node.negated else "semi",
+            0,
+            node.start,
+        )
+
+    def beside(
+        self,
+        frame: LazyFrame,
+        scope: _Scope,
+        own: _Scope,
+        inner: LazyFrame,
+    ) raises -> _From:
+        """The rows of a query and of its subquery, to be matched."""
+        var outer = scope.copy()
+        outer.outputs = List[_Output]()
+        outer.first = 0
+        outer.last = len(outer.names)
+        var columns = len(outer.names)
+        var both = _From(outer^, frame.copy())
+        both.append(_From(own.copy(), inner.copy()))
+        both.scope.inner = columns
+        return both^
+
+    def add_equality(mut self, mut both: _From, left: Int, right: Int) raises:
+        var start = self.start(left)
+        self.tree.exprs.append(
+            SqlExpr(BINARY, start, start, "=", [left, right])
+        )
+        self.add_conditions(both, len(self.tree.exprs) - 1, "WHERE", 0)
+
+    def one_column(
+        mut self, index: Int, at: Int
+    ) raises -> Tuple[LazyFrame, _Scope]:
+        """A subquery that gives one column, under a name of its own."""
+        var plan = self.query(index)
+        var empty = self.schema_of(plan, at)
+        if empty.width() != 1:
+            raise self.error(
+                at,
+                "this subquery must give one column, not "
+                + String(empty.width()),
+            )
+        var name = self.fresh("value")
+        var old = empty.columns()[0]
+        return (
+            plan.select_exprs([col(old).alias(name)]),
+            _Scope("", empty.rename({old: name})),
+        )
+
+    def filter_in(
+        mut self,
+        frame: LazyFrame,
+        scope: _Scope,
+        names: List[String],
+        node: SqlExpr,
+    ) raises -> LazyFrame:
+        """Keep the rows whose value a subquery's rows hold, or with NOT IN
+        those whose value they do not."""
+        var values = self.one_column(node.query, node.start)
+        var both = self.beside(frame, scope, values[1], values[0])
+        var value = self.pinned(node.args[0], scope)
+        var column = self.column_at(len(scope.names), node.start)
+        self.add_equality(both, value, column)
+        var out = self.matching(
+            both,
+            names,
+            values[1].names,
+            "anti" if node.negated else "semi",
+            0,
+            node.start,
+        )
+        if not node.negated:
+            return out^
+        # With a null among the values, or a null to look for, a value that
+        # matches none is neither in nor not in them.
+        ref name = values[1].names[0]
+        var rows = self.fresh("rows")
+        var present = self.fresh("present")
+        var counts = values[0].select_exprs(
+            [row_count().alias(rows), col(name).count().alias(present)]
+        )
+        var known = self.bind(value, scope).expr.is_not_null()
+        return out.join(counts, how="cross").filter(
+            (col(rows) == Expr(0)) | ((col(rows) == col(present)) & known)
+        )
+
+    def without_subqueries(
+        mut self,
+        expr: Int,
+        mut frame: LazyFrame,
+        mut scope: _Scope,
+        strict: Bool = False,
+    ) raises -> Int:
+        """`expr` with each subquery replaced by a column joined to `frame`.
+        With `strict`, rows for which `expr` is null are not needed."""
+        if not self.has_subquery(expr):
+            return expr
+        var node = self.tree.exprs[expr].copy()
+        if node.kind == SCALAR_QUERY:
+            return self.scalar(node, frame, scope, strict)
+        var comparison = node.kind == BINARY and node.text in [
+            "=",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+        ]
+        for ref arg in node.args:
+            arg = self.without_subqueries(
+                arg, frame, scope, strict and comparison
+            )
+        if node.kind == EXISTS:
+            return self.exists_mark(node, frame, scope)
+        if node.kind == IN_QUERY:
+            return self.in_mark(node, frame, scope)
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
+
+    def add_result(
+        mut self,
+        mut scope: _Scope,
+        name: String,
+        dtype: DataType,
+        at: Int,
+    ) raises -> Int:
+        """An expression for a subquery's result, now a column of the rows."""
+        var row = DataFrame([Series(_ROW, Column[Bool]([True]))]).clear()
+        var empty = row.select(null(dtype).alias(name)).clear()
+        scope.add_computed(name, empty.column(name))
+        return self.column_at(len(scope.names) - 1, at)
+
+    def scalar(
+        mut self,
+        node: SqlExpr,
+        mut frame: LazyFrame,
+        mut scope: _Scope,
+        strict: Bool,
+    ) raises -> Int:
+        """A subquery used as a value: null if it has no row, and an error if
+        it has several."""
+        var query = self.tree.queries[node.query].copy()
+        if len(self.correlated(node.query, scope)) > 0:
+            return self.correlated_scalar(query, node, frame, scope, strict)
+        var values = self.one_column(node.query, node.start)
+        ref name = values[1].names[0]
+        var dtype = values[1].empty.column(name).dtype()
+        var plan = values[0].copy()
+        var one_row = (
+            query.kind == SELECT_QUERY
+            and len(query.group_by) == 0
+            and not query.group_by_all
+            and query.having < 0
+            and query.limit < 0
+            and query.offset == 0
+            and self.has_aggregate(query.items[0].expr)
+        )
+        if not one_row:
+            plan = plan.select_exprs([_only_value(name)])
+        frame = frame.join(plan, how="cross")
+        return self.add_result(scope, name, dtype, node.start)
+
+    def correlated_scalar(
+        mut self,
+        query: SqlQuery,
+        node: SqlExpr,
+        mut frame: LazyFrame,
+        mut scope: _Scope,
+        strict: Bool,
+    ) raises -> Int:
+        """A value for each row, from a subquery that compares its rows with
+        it: the subquery grouped by what it compares, then joined."""
+        self.check_correlated(query, scope, node.start, True)
+        if len(query.items) != 1:
+            raise self.error(
+                node.start,
+                "this subquery must give one column, not "
+                + String(len(query.items)),
+            )
+        var item = query.items[0].expr
+        var own = self.own_scope(query)
+        var outer_reads = List[Int]()
+        self.outer_columns(item, own, scope, outer_reads)
+        var parts = List[Int]()
+        if query.where_ >= 0:
+            self.split(query.where_, "and", parts)
+        var grouped = SqlQuery(SELECT_QUERY, query.start)
+        grouped.table = query.table
+        var keys = List[Int]()
+        var sides = List[Int]()
+        for part in parts:
+            var reads = List[Int]()
+            self.outer_columns(part, own, scope, reads)
+            if len(reads) == 0:
+                grouped.where_ = part if grouped.where_ < 0 else self.both(
+                    "and", grouped.where_, part
+                )
+                continue
+            var equal = self.tree.exprs[part].copy()
+            var side = -1
+            if equal.kind == BINARY and equal.text == "=":
+                for i in range(2):
+                    var here = List[Int]()
+                    self.outer_columns(equal.args[i], own, scope, here)
+                    var there = List[Int]()
+                    self.outer_columns(equal.args[1 - i], own, scope, there)
+                    var local = self.reads_own(equal.args[i], own)
+                    if len(here) > 0 and not local and len(there) == 0:
+                        side = i
+            if side < 0:
+                raise self.unsupported(
+                    self.start(part),
+                    "a subquery used as a value that compares the outer query"
+                    " other than by = is",
+                )
+            sides.append(self.pinned(equal.args[side], scope))
+            keys.append(equal.args[1 - side])
+        if len(outer_reads) > 0 or len(keys) == 0:
+            raise self.unsupported(
+                node.start,
+                "a subquery that selects columns of the outer query is",
+            )
+        var aggregated = self.has_aggregate(item)
+        for key in keys:
+            grouped.items.append(SelectItem(key, self.fresh("key")))
+        var name = self.fresh("value")
+        grouped.items.append(SelectItem(item, name))
+        if aggregated:
+            grouped.group_by.append(keys.copy())
+        grouped.distinct = query.distinct
+        var plan = self.select_from(grouped.copy())
+        var inner = _Scope("", self.schema_of(plan, node.start))
+        var dtype = inner.empty.column(name).dtype()
+        if not aggregated:
+            var by = List[Expr]()
+            for i in range(len(keys)):
+                by.append(col(inner.names[i]))
+            plan = plan.group_by(by).agg([_only_value(name)])
+        var empty_value = aggregated and not self.null_for_no_rows(item)
+        var found = String()
+        if empty_value:
+            found = self.fresh("found")
+            plan = plan.with_columns([lit(True).alias(found)])
+        var both = self.beside(frame, scope, inner, plan)
+        for i in range(len(keys)):
+            var key = self.column_at(len(scope.names) + i, node.start)
+            self.add_equality(both, sides[i], key)
+        frame = self.matching(
+            both,
+            List[String](),
+            List[String](),
+            "inner" if strict and not empty_value else "left",
+            0,
+            node.start,
+        )
+        if empty_value:
+            # What the subquery gives without a row, such as a count of 0.
+            var none = SqlQuery(SELECT_QUERY, query.start)
+            none.table = query.table
+            var other = self.fresh("value")
+            none.items.append(SelectItem(item, other))
+            self.tree.exprs.append(
+                SqlExpr(BOOL_LITERAL, node.start, node.start, flag=False)
+            )
+            none.where_ = len(self.tree.exprs) - 1
+            frame = frame.join(self.select_from(none^), how="cross")
+            var result = self.fresh("value")
+            frame = frame.with_columns(
+                [
+                    when(col(found).is_not_null())
+                    .then(col(name))
+                    .otherwise(col(other))
+                    .alias(result)
+                ]
+            )
+            name = result^
+        return self.add_result(scope, name, dtype, node.start)
+
+    def reads_own(self, expr: Int, own: _Scope) raises -> Bool:
+        """Whether `expr` in a subquery reads the subquery's own columns."""
+        ref node = self.tree.exprs[expr]
+        if node.kind == COLUMN:
+            if node.qualifier != "":
+                if node.qualifier.lower() not in own.tables:
+                    return False
+            return self.find_column(node, own) >= 0
+        for arg in node.args:
+            if self.reads_own(arg, own):
+                return True
+        return False
+
+    def select_from(mut self, var query: SqlQuery) raises -> LazyFrame:
+        self.tree.queries.append(query^)
+        return self.select(len(self.tree.queries) - 1)
+
+    def null_for_no_rows(self, expr: Int) -> Bool:
+        """Whether an expression over aggregates is surely null if there are
+        no rows: every aggregate but a count is, and arithmetic keeps it."""
+        ref node = self.tree.exprs[expr]
+        if node.kind == CALL and is_aggregate(node.text):
+            return node.text != "count"
+        if (
+            node.kind == CAST
+            or (node.kind == UNARY and node.text != "not")
+            or (
+                node.kind == BINARY
+                and node.text in ["+", "-", "*", "/", "//", "%"]
+            )
+        ):
+            for arg in node.args:
+                if self.null_for_no_rows(arg):
+                    return True
+        return False
+
+    def exists_mark(
+        mut self, node: SqlExpr, mut frame: LazyFrame, mut scope: _Scope
+    ) raises -> Int:
+        """EXISTS as a true or false column."""
+        var query = self.tree.queries[node.query].copy()
+        var name = self.fresh("exists")
+        if len(self.correlated(node.query, scope)) == 0:
+            var plan = self.query(node.query)
+            var has_rows = row_count() > Expr(0)
+            frame = frame.join(
+                plan.slice(0, 1).select_exprs([has_rows.alias(name)]),
+                how="cross",
+            )
+        else:
+            # As a value: true for the keys that have a row, null for others.
+            self.check_correlated(query, scope, node.start, False)
+            self.tree.exprs.append(
+                SqlExpr(BOOL_LITERAL, node.start, node.start, flag=True)
+            )
+            query.items = [SelectItem(len(self.tree.exprs) - 1, "")]
+            query.distinct = True
+            var value = self.correlated_scalar(query, node, frame, scope, False)
+            var found = scope.names[self.tree.exprs[value].column]
+            frame = frame.with_columns([col(found).is_not_null().alias(name)])
+        var out = self.add_result(scope, name, DataType.BOOL, node.start)
+        return self.negated(out) if node.negated else out
+
+    def negated(mut self, expr: Int) -> Int:
+        var start = self.start(expr)
+        self.tree.exprs.append(SqlExpr(UNARY, start, start, "not", [expr]))
+        return len(self.tree.exprs) - 1
+
+    def in_mark(
+        mut self, node: SqlExpr, mut frame: LazyFrame, mut scope: _Scope
+    ) raises -> Int:
+        """IN (subquery) as a true, false or null column."""
+        if len(self.correlated(node.query, scope)) > 0:
+            raise self.unsupported(
+                node.start,
+                "IN inside another expression, with a subquery that reads the"
+                " outer query, is",
+            )
+        var values = self.one_column(node.query, node.start)
+        ref value = values[1].names[0]
+        var found = self.fresh("found")
+        var rows = self.fresh("rows")
+        var present = self.fresh("present")
+        var distinct = values[0].unique().with_columns([lit(True).alias(found)])
+        var both = self.beside(frame, scope, values[1], distinct)
+        var sought = self.pinned(node.args[0], scope)
+        var column = self.column_at(len(scope.names), node.start)
+        self.add_equality(both, sought, column)
+        var counts = values[0].select_exprs(
+            [row_count().alias(rows), col(value).count().alias(present)]
+        )
+        var missing = self.bind(sought, scope).expr.is_null()
+        var name = self.fresh("in")
+        frame = (
+            self.matching(
+                both,
+                List[String](),
+                List[String](),
+                "left",
+                0,
+                node.start,
+            )
+            .join(counts, how="cross")
+            .with_columns(
+                [
+                    when(col(found).is_not_null())
+                    .then(lit(True))
+                    .when(
+                        (col(rows) > col(present))
+                        | (missing & (col(rows) > Expr(0)))
+                    )
+                    .then(null(DataType.BOOL))
+                    .otherwise(lit(False))
+                    .alias(name)
+                ]
+            )
+        )
+        var out = self.add_result(scope, name, DataType.BOOL, node.start)
+        return self.negated(out) if node.negated else out
 
     # Grouping -------------------------------------------------------------
 
@@ -1390,6 +2335,27 @@ struct _Binder(Movable):
             input = frame.with_columns(added)
         return input.sort(names, descending=descending, nulls_last=nulls_last)
 
+    def first_of_each(
+        mut self,
+        frame: LazyFrame,
+        scope: _Scope,
+        keys: List[Int],
+        sorted: Bool,
+    ) raises -> LazyFrame:
+        """DISTINCT ON: the first row, in the query's order, for each value
+        of the keys."""
+        var names = List[String]()
+        var added = List[Expr]()
+        for key in keys:
+            var at = self.position(key, "DISTINCT ON", scope)
+            var expr = scope.outputs[at].expr if at >= 0 else key
+            var name = self.fresh("distinct")
+            added.append(self.checked(expr, scope).alias(name))
+            names.append(name)
+        return frame.with_columns(added).unique(
+            names, keep="first" if sorted else "any", maintain_order=sorted
+        )
+
     def sort_distinct(
         self, frame: LazyFrame, scope: _Scope, keys: List[OrderKey]
     ) raises -> LazyFrame:
@@ -1451,6 +2417,16 @@ struct _Binder(Movable):
         if node.column >= 0:
             return node.column
         self.check_qualifier(node, scope)
+        if scope.inner > 0:
+            var own = scope.copy()
+            own.first = scope.inner
+            own.inner = 0
+            var found = self.find_column(node, own)
+            if found >= 0:
+                return found
+            own.first = scope.first
+            own.last = scope.inner
+            return self.find_column(node, own)
         var found = self.find_spelled(node, scope, False)
         return found if found >= 0 else self.find_spelled(node, scope, True)
 
@@ -1503,7 +2479,7 @@ struct _Binder(Movable):
         var node = self.tree.exprs[expr].copy()
         var at = self.find_column(node, scope)
         if at >= 0:
-            if scope.clause == "":
+            if scope.clause == "" and scope.labels[at] != "":
                 raise self.error(
                     node.start,
                     "the column '"
@@ -1609,6 +2585,9 @@ struct _Binder(Movable):
                     "'" + value.text + "' is not a valid " + String(dtype),
                 )
             return typed^
+        if value.kind == _MIDNIGHT and dtype.is_date():
+            var day = value.expr.cast(DataType.DATE)
+            return lit(scope.empty.select(day.alias("v")).item())
         if value.kind == _DECIMAL and dtype.is_float():
             return lit(Float64(value.text))
         return value.expr.copy()
@@ -1738,7 +2717,7 @@ struct _Binder(Movable):
             raise self.unsupported(node.start, "INTERVAL is")
         if kind == SUBSCRIPT or kind == LIST_LITERAL or kind == TUPLE:
             raise self.unsupported(node.start, "lists and tuples are")
-        raise self.unsupported(node.start, "subqueries in expressions are")
+        raise self.unsupported(node.start, "a subquery in this place is")
 
     def unary(mut self, node: SqlExpr, scope: _Scope) raises -> _Bound:
         if node.text == "not":
@@ -1758,6 +2737,9 @@ struct _Binder(Movable):
             var left = self.truth(node.args[0], scope)
             var right = self.truth(node.args[1], scope)
             return _Bound(left & right if op == "and" else left | right)
+        for i in range(2):
+            if self.tree.exprs[node.args[i]].kind == INTERVAL_LITERAL:
+                return self.shifted(node, op, i, scope)
         var values = self.bind_all(node.args, scope)
         if op == "||":
             return self.concatenated(values, scope, False)
@@ -1804,12 +2786,15 @@ struct _Binder(Movable):
                     left = side^
                 else:
                     right = side^
-        for i in range(2):
-            if self.may_be_temporal(node.args[i], scope):
-                if self.dtype(values[i], scope).is_temporal():
-                    raise self.unsupported(
-                        node.start, "arithmetic on dates and times is"
-                    )
+        if self.may_be_temporal(node.args[0], scope) or self.may_be_temporal(
+            node.args[1], scope
+        ):
+            var types: List[DataType] = [
+                self.dtype(_Bound(left.copy()), scope),
+                self.dtype(_Bound(right.copy()), scope),
+            ]
+            if types[0].is_temporal() or types[1].is_temporal():
+                return self.date_arithmetic(node, op, left, right, types)
         if op == "+":
             return _Bound(left + right)
         if op == "-":
@@ -1836,6 +2821,88 @@ struct _Binder(Movable):
             right = right.cast(DataType.FLOAT64)
         return _Bound(left / right)
 
+    def date_arithmetic(
+        self,
+        node: SqlExpr,
+        op: String,
+        left: Expr,
+        right: Expr,
+        types: List[DataType],
+    ) raises -> _Bound:
+        """A date and a number of days, or the time between two dates (whole
+        days) or timestamps (a duration)."""
+        if types[0].is_date() and types[1].is_integer():
+            var days = duration(days=right.cast(DataType.INT64))
+            if op == "+":
+                return _Bound((left + days).cast(DataType.DATE))
+            if op == "-":
+                return _Bound((left - days).cast(DataType.DATE))
+        if types[0].is_integer() and types[1].is_date() and op == "+":
+            var days = duration(days=left.cast(DataType.INT64))
+            return _Bound((right + days).cast(DataType.DATE))
+        if op == "-":
+            if types[0].is_date() and types[1].is_date():
+                return _Bound((left - right).dt().total_days())
+            if types[0].is_datetime() and types[1].is_date():
+                return _Bound(left - right.cast(types[0]))
+            if types[0].is_date() and types[1].is_datetime():
+                return _Bound(left.cast(types[1]) - right)
+            if types[0].is_datetime() and types[0] == types[1]:
+                return _Bound(left - right)
+        raise self.error(
+            node.start,
+            "cannot compute "
+            + String(types[0])
+            + " "
+            + op
+            + " "
+            + String(types[1]),
+        )
+
+    def shifted(
+        mut self, node: SqlExpr, op: String, interval: Int, scope: _Scope
+    ) raises -> _Bound:
+        """A date or timestamp and an INTERVAL. The result is a timestamp."""
+        var span = self.tree.exprs[node.args[interval]].copy()
+        var other = node.args[1 - interval]
+        var value = self.bind(other, scope)
+        if value.kind == _TEXT:
+            value = _Bound(
+                self.typed(value, DataType.DATE, self.start(other), scope)
+            )
+        var dtype = self.dtype(value, scope)
+        if not (dtype.is_date() or dtype.is_datetime()) or not (
+            op == "+" or (op == "-" and interval == 1)
+        ):
+            raise self.error(
+                node.start,
+                "an INTERVAL can only be added to or subtracted from a date or"
+                " timestamp",
+            )
+        var count = Int(span.extra)
+        var shift = interval_text(span.text, -count if op == "-" else count)
+        if shift == "":
+            raise self.error(
+                span.start, "there is no INTERVAL unit " + span.text.upper()
+            )
+        var shifted = value.expr.copy()
+        if dtype.is_date():
+            shifted = shifted.cast(DataType.datetime("us"))
+        shifted = shifted.dt().offset_by(shift)
+        var columns = List[Int]()
+        self.find_columns(other, scope, columns)
+        if len(columns) > 0 or scope.clause == "":
+            return _Bound(shifted^)
+        # A constant is computed now, so that filters on it stay simple.
+        var moment = lit(scope.empty.select(shifted.alias("v")).item())
+        var day = moment.cast(DataType.DATE)
+        var same = scope.empty.select(
+            (day.cast(DataType.datetime("us")) == moment).alias("v")
+        ).item()
+        if dtype.is_date() and same.bool():
+            return _Bound(moment^, _MIDNIGHT, "")
+        return _Bound(moment^)
+
     def may_be_temporal(self, expr: Int, scope: _Scope) raises -> Bool:
         """Whether `expr` reads a date or time anywhere, which is cheaper to
         rule out than its type is to compute."""
@@ -1843,6 +2910,8 @@ struct _Binder(Movable):
         if node.kind == DATE_LITERAL or node.kind == TIMESTAMP_LITERAL:
             return True
         if node.kind == CAST or node.kind == CALL:
+            return True
+        if node.kind == INTERVAL_LITERAL:
             return True
         if node.kind == COLUMN:
             var at = self.find_column(node, scope)
