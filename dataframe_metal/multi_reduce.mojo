@@ -87,27 +87,41 @@ def _run[
         for segment in segments:
             total_parts += _chunk_partials(segment[0].rows, frame.height())
         var size = checked_mul(total_parts, nf)
-        var bin_words = checked_mul(size, BIN_COUNT) if precise else 1
-        var special_words = checked_mul(size, 6) if precise else 1
-        var bytes = checked_add(
-            checked_mul(size, 28), checked_mul(bin_words, 8)
-        )
+        var integer_sums = False
+        var wide_sums = False
+        var float_sums = False
+        for field in bundle.fields:
+            if field.needs_sum:
+                integer_sums = integer_sums or field.dtype != DataType.FLOAT32
+                wide_sums = wide_sums or field.dtype == DataType.INT64
+                float_sums = float_sums or field.dtype == DataType.FLOAT32
+        var high_words = size if integer_sums else 1
+        var low_words = size if wide_sums else 1
+        var float_words = size if not precise and float_sums else 1
+        var bin_rows = checked_mul(total_parts, float_fields) if precise else 0
+        var bin_words = checked_mul(bin_rows, BIN_COUNT) if precise else 1
+        var special_words = checked_mul(bin_rows, 6) if precise else 1
+        var bytes = checked_mul(size, 4)
+        for words in [high_words, low_words, float_words, bin_words]:
+            bytes = checked_add(bytes, checked_mul(words, 8))
         bytes = checked_add(bytes, checked_mul(special_words, 4))
         var scratch = _NativeReservation(scope, bytes)
-        var high = ctx.enqueue_create_buffer[DType.int64](size)
-        var low = ctx.enqueue_create_buffer[DType.uint64](size)
-        var sums = ctx.enqueue_create_buffer[DType.float32](size)
-        var compensation = ctx.enqueue_create_buffer[DType.float32](size)
+        var high = ctx.enqueue_create_buffer[DType.int64](high_words)
+        var low = ctx.enqueue_create_buffer[DType.uint64](low_words)
+        var sums = ctx.enqueue_create_buffer[DType.float32](float_words)
+        var compensation = ctx.enqueue_create_buffer[DType.float32](float_words)
         var counts = ctx.enqueue_create_buffer[DType.uint32](size)
         var bins = ctx.enqueue_create_buffer[DType.int64](bin_words)
         var specials = ctx.enqueue_create_buffer[DType.uint32](special_words)
-        var hp = List[Int64](length=size, fill=0)
-        var lp = List[UInt64](length=size, fill=0)
-        var sp = List[Float32](length=size, fill=0)
-        var cp = List[Float32](length=size, fill=0)
+        var hp = List[Int64](length=size if integer_sums else 0, fill=0)
+        var lp = List[UInt64](length=size if wide_sums else 0, fill=0)
+        var sp = List[Float32](
+            length=size if not precise and float_sums else 0, fill=0
+        )
+        var cp = List[Float32](length=len(sp), fill=0)
         var np = List[UInt32](length=size, fill=0)
-        var bp = List[Int64](length=size * BIN_COUNT if precise else 0, fill=0)
-        var xp = List[UInt32](length=size * 6 if precise else 0, fill=0)
+        var bp = List[Int64](length=bin_words if precise else 0, fill=0)
+        var xp = List[UInt32](length=special_words if precise else 0, fill=0)
         try:
             ctx.enqueue_memset(counts, UInt32.max)
             comptime if precise:
@@ -187,10 +201,14 @@ def _run[
                 )
                 scope.record_launches(1)
                 output_offset += partials
-            scope.enqueue_download(ctx, high, hp.unsafe_ptr())
-            scope.enqueue_download(ctx, low, lp.unsafe_ptr())
-            scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
-            scope.enqueue_download(ctx, compensation, cp.unsafe_ptr())
+            if integer_sums:
+                scope.enqueue_download(ctx, high, hp.unsafe_ptr())
+            if wide_sums:
+                scope.enqueue_download(ctx, low, lp.unsafe_ptr())
+            if not precise and float_sums:
+                scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
+            if not precise and float_sums:
+                scope.enqueue_download(ctx, compensation, cp.unsafe_ptr())
             scope.enqueue_download(ctx, counts, np.unsafe_ptr())
             comptime if precise:
                 scope.enqueue_download(ctx, bins, bp.unsafe_ptr())
@@ -225,19 +243,22 @@ def _run[
             for part in range(total_parts):
                 var i = part * nf + field
                 counts_out[field] += Int(np[i])
+                if not bundle.fields[field].needs_sum:
+                    continue
                 if bundle.fields[field].dtype == DataType.FLOAT32:
                     comptime if precise:
-                        if xp[i * 6 + 5]:
+                        var fi = part * float_fields + field
+                        if xp[fi * 6 + 5]:
                             raise Error("Metal exact bins need wide scan")
                         for bin in range(BIN_COUNT):
                             exact[bin + FIRST_BIN] += Int128(
-                                bp[i * BIN_COUNT + bin]
+                                bp[fi * BIN_COUNT + bin]
                             )
-                        nan = nan or xp[i * 6] != 0
-                        positive = positive or xp[i * 6 + 1] != 0
-                        negative = negative or xp[i * 6 + 2] != 0
-                        least = min(least, Int(xp[i * 6 + 3]))
-                        greatest = max(greatest, Int(xp[i * 6 + 4]))
+                        nan = nan or xp[fi * 6] != 0
+                        positive = positive or xp[fi * 6 + 1] != 0
+                        negative = negative or xp[fi * 6 + 2] != 0
+                        least = min(least, Int(xp[fi * 6 + 3]))
+                        greatest = max(greatest, Int(xp[fi * 6 + 4]))
                     else:
                         if not isfinite(sp[i]) or not isfinite(cp[i]):
                             raise data_fault(
@@ -249,7 +270,10 @@ def _run[
                 else:
                     integers[field] += Int128(hp[i])
             comptime if precise:
-                if bundle.fields[field].dtype == DataType.FLOAT32:
+                if (
+                    bundle.fields[field].needs_sum
+                    and bundle.fields[field].dtype == DataType.FLOAT32
+                ):
                     floating[field] = finish_float_bins(
                         exact, nan, positive, negative
                     )
@@ -292,13 +316,13 @@ def _by_arity[
     else:
         var floats = 0
         for field in bundle.fields:
-            floats += Int(field.dtype == DataType.FLOAT32)
+            floats += Int(field.dtype == DataType.FLOAT32 and field.needs_sum)
         comptime for n in range(1, arity + 1):
             if floats == n:
                 return _run[True, wide, arity, n](
                     bundle, frame, scope, zero_copy, timings
                 )
-        raise Error("Metal exact-bin fields are not a nonempty float prefix")
+        raise Error("Metal exact-bin sums are not a nonempty float prefix")
 
 
 def _dispatch[

@@ -201,26 +201,28 @@ def precise_partials[
     comptime for field in range(arity):
         var h = Int64(0)
         var l = UInt64(0)
-        var s = Float32(0)
-        var c = Float32(0)
         comptime if field >= float_fields:
             h = block.sum[block_size=BLOCK_SIZE, broadcast=False](hi[field])
             l = block.sum[block_size=BLOCK_SIZE, broadcast=False](lo[field])
         var n = block.sum[block_size=BLOCK_SIZE, broadcast=False](nc[field])
         var output = (Int(partial_offset) + block_idx.x) * Int(fields) + field
         if thread_idx.x == 0 and field < Int(fields):
-            high[unsafe_offset=output] = h
-            low[unsafe_offset=output] = l
-            sums[unsafe_offset=output] = s
-            compensations[unsafe_offset=output] = c
             counts[unsafe_offset=output] = n
+            if (sum_flags >> UInt32(field)) & 1:
+                if tags[field] != 2:
+                    high[unsafe_offset=output] = h
+                    if tags[field] == 1:
+                        low[unsafe_offset=output] = l
         comptime if field < float_fields:
+            var float_output = (
+                Int(partial_offset) + block_idx.x
+            ) * float_fields + field
             comptime for bin in range(BIN_COUNT):
                 var b = block.sum[block_size=BLOCK_SIZE, broadcast=False](
                     exact[field * BIN_STRIDE + bin]
                 )
                 if thread_idx.x == 0 and field < Int(fields):
-                    bins[unsafe_offset=output * BIN_COUNT + bin] = b
+                    bins[unsafe_offset=float_output * BIN_COUNT + bin] = b
             var nn = block.sum[block_size=BLOCK_SIZE, broadcast=False](
                 nan[field]
             )
@@ -240,9 +242,9 @@ def precise_partials[
                 block_size=BLOCK_SIZE, broadcast=False
             ](outside[field])
             if thread_idx.x == 0 and field < Int(fields):
-                specials[unsafe_offset=output * 6 + 5] = window_fault
-                specials[unsafe_offset=output * 6] = nn
-                specials[unsafe_offset=output * 6 + 1] = pp
-                specials[unsafe_offset=output * 6 + 2] = mm
-                specials[unsafe_offset=output * 6 + 3] = least
-                specials[unsafe_offset=output * 6 + 4] = greatest
+                specials[unsafe_offset=float_output * 6 + 5] = window_fault
+                specials[unsafe_offset=float_output * 6] = nn
+                specials[unsafe_offset=float_output * 6 + 1] = pp
+                specials[unsafe_offset=float_output * 6 + 2] = mm
+                specials[unsafe_offset=float_output * 6 + 3] = least
+                specials[unsafe_offset=float_output * 6 + 4] = greatest

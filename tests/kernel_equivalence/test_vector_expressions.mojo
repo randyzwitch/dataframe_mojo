@@ -13,6 +13,7 @@ from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, DataType, Expr, Series, StringColumn
 from dataframe import col, concat_str, lit, when
 from dataframe.categorical import decode_contiguous
+from dataframe.checked import OVERFLOW
 from dataframe.dtype import CategoricalDictionary
 from dataframe.storage.buffer import _Buffer
 from dataframe.storage.string import StringCodes
@@ -591,10 +592,10 @@ def test_narrow_integer_arithmetic_computes_in_lanes_and_checks_range() raises:
         (col("w") * col("w")).alias("d"),
     ]
     var messages: List[String] = [
-        "int16 multiplication overflow",
-        "uint8 addition overflow",
-        "uint8 subtraction overflow",
-        "int32 multiplication overflow",
+        "int16 multiplication",
+        "uint8 addition",
+        "uint8 subtraction",
+        "int32 multiplication",
     ]
     for i in range(len(past)):
         var compiled = VectorExpression(past[i], schema)
@@ -605,13 +606,13 @@ def test_narrow_integer_arithmetic_computes_in_lanes_and_checks_range() raises:
             compiled.write(chunk, arena, out, 0)
         except e:
             message = String(e)
-        assert_equal(message, messages[i])
+        assert_equal(message, messages[i] + OVERFLOW)
         var eager = String()
         try:
             _ = source.select_exprs([past[i].copy()])
         except e:
             eager = String(e)
-        assert_equal(eager, messages[i])
+        assert_equal(eager, messages[i] + OVERFLOW)
 
 
 def test_adaptive_conjunctions_keep_the_eager_rows() raises:
