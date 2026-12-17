@@ -121,7 +121,10 @@ def _ewm[
     var nulls = column.null_count() > 0
     for p in range(len(starts) - 1):
         var seen = 0
+        # The mean is `mean + carry`: its rounding error is carried along, as
+        # values large against their spread would lose the spread to it.
         var mean = T(0)
+        var carry = T(0)
         var weight = T(0)
         var cov = T(0)
         var weights = T(0)
@@ -158,13 +161,21 @@ def _ewm[
                     seen += 1
                     var grown = weight + fresh
                     var share = fresh / grown
-                    var next_mean = mean + _product[D](x - mean, share)
-                    if kind != EWM_KIND_MEAN:
-                        cov = (
-                            weight
-                            * (cov + (mean - next_mean) * (mean - next_mean))
-                            + fresh * (x - next_mean) * (x - next_mean)
-                        ) / grown
+                    var next_mean: T
+                    if kind == EWM_KIND_MEAN:
+                        next_mean = mean + _product[D](x - mean, share)
+                    else:
+                        var apart = (x - mean) - carry
+                        var step = share * apart + carry
+                        next_mean = mean + step
+                        # The last term is 0, or NaN once a value is not
+                        # finite: there is no spread around such a mean.
+                        cov = weight / grown * (cov + share * apart * apart) + (
+                            next_mean - next_mean
+                        )
+                        # What rounding left out of the sum, exactly.
+                        var added = next_mean - mean
+                        carry = (mean - (next_mean - added)) + (step - added)
                         weights += fresh
                         squares += fresh * fresh
                         if not adjust:

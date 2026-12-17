@@ -867,7 +867,12 @@ def _eval[
             return math_unary[width](
                 node.op, _logical(left, bound.dtypes[node.left]), node.floating
             )
-        return _unary_op[width](node.op, left, node.integer, mask)
+        return _unary_op[width](
+            node.op,
+            _logical(left, bound.dtypes[node.left]),
+            node.integer,
+            mask,
+        )
     var right = _eval[width](
         bound, columns, aggregates, node.right, offset, length, grouped, mask
     )

@@ -202,3 +202,52 @@ def test_ewm_rejects_bad_options() raises:
         _ = frame.lazy().select_exprs([col("x").ewm_std(span=0.5)]).collect()
     with assert_raises(contains="half_life"):
         _ = frame.select_exprs([col("x").ewm_mean_by("t", "1mo")])
+
+
+def test_ewm_deviation_of_large_close_values() raises:
+    """The deviation does not depend on where the values lie: values near
+    1.8e19 that differ by thousands give what the differences alone give."""
+    var steps: List[Float64] = [0, 30, 7, 45, 3, 3, 60, 12, 0, 51]
+    var near = List[Float64]()
+    var far = List[Float64]()
+    for step in steps:
+        # Multiples of 2048, the gap between doubles there: sums are exact.
+        near.append(step * 2048)
+        far.append(Float64(1 << 60) * 15.5 + step * 2048)
+    var frame = DataFrame(
+        [
+            Series("near", Column[Float64](near^)),
+            Series("far", Column[Float64](far^)),
+        ]
+    )
+    for alpha in [0.1, 0.5, 0.9]:
+        for adjust in [False, True]:
+            var result = frame.select_exprs(
+                [
+                    col("near")
+                    .ewm_std(alpha=alpha, adjust=adjust)
+                    .alias("near"),
+                    col("far").ewm_std(alpha=alpha, adjust=adjust).alias("far"),
+                ]
+            )
+            for row in range(1, len(steps)):
+                var expected = result.item(row, "near").float64()
+                var actual = result.item(row, "far").float64()
+                assert_true(
+                    abs(actual - expected) <= 1e-12 * expected,
+                    String(actual) + " != " + String(expected),
+                )
+
+
+def test_ewm_variance_after_a_value_that_is_not_finite() raises:
+    """No spread is defined around a mean that is not finite: NaN from the
+    second value on."""
+    var inf = Float64(1) / Float64(0)
+    var examples: List[List[Float64]] = [[1, inf, 2, 3], [inf, 1, 2, 3]]
+    for values in examples:
+        var result = Series("x", Column[Float64](values.copy())).ewm_var(
+            alpha=0.5, bias=True
+        )
+        assert_equal(result.get(0).float64(), 0)
+        for row in range(1, 4):
+            assert_true(isnan(result.get(row).float64()))

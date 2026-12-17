@@ -150,9 +150,12 @@ def arithmetic_partials(
     fault = block.max[block_size=BLOCK_SIZE, broadcast=False](fault)
     if thread_idx.x == 0:
         var output = Int(output_offset) + block_idx.x
-        high[unsafe_offset=output] = h
-        low[unsafe_offset=output] = l
-        sums[unsafe_offset=output] = s
-        compensation[unsafe_offset=output] = c
+        if tag == 2:
+            sums[unsafe_offset=output] = s
+            compensation[unsafe_offset=output] = c
+        else:
+            high[unsafe_offset=output] = h
+            if tag == 1:
+                low[unsafe_offset=output] = l
         counts[unsafe_offset=output] = n
         faults[unsafe_offset=output] = fault

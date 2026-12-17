@@ -31,8 +31,10 @@ import sys
 import time
 import traceback
 import warnings
+from fractions import Fraction
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 import pyarrow as pa
 import pyarrow.feather as feather
@@ -60,8 +62,10 @@ VALIDATION_ERROR = "join keys did not fulfill"
 ATOL = 1e-8
 
 # Our errors that are documented choices rather than bugs: integer
-# arithmetic raises on overflow where Polars wraps.
-ALLOWED_ERRORS = ["overflow"]
+# arithmetic raises on overflow where Polars wraps. And one limit still to be
+# lifted: update() fills a column's nulls, which list and struct columns do not
+# support yet (#1780).
+ALLOWED_ERRORS = ["overflow", "fill_null does not support list or struct"]
 
 # ---------------------------------------------------------------------------
 # Types. A dtype is a short spec string shared by the generator, the driver
@@ -453,6 +457,84 @@ def weighted_rolling_var(values, window, min_samples, center, weights, std):
     return out
 
 
+def ewm_var(values, T, alpha, adjust, bias, min_samples, ignore_nulls, std):
+    """Polars' exponentially weighted variance, with the squared differences
+    from the mean kept as rationals of 200 bits. Polars updates them from a
+    rounded mean, which is off by up to 3% for large values close together
+    (1e5 apart near 1.8e19; #1793). The unbiased correction is computed in
+    the column's type T, as both engines do: after a run of nulls it can
+    cancel to 0, which makes the row null."""
+
+    def cut(x):
+        if x == 0:
+            return x
+        shift = 200 - (x.numerator.bit_length() - x.denominator.bit_length())
+        scale = Fraction(2) ** shift
+        return Fraction(round(x * scale)) / scale
+
+    exact_alpha = Fraction(alpha)
+    exact_fresh = Fraction(1) if adjust else exact_alpha
+    keep, fresh = T(1) - T(alpha), T(1) if adjust else T(alpha)
+    out, seen, finite = [], 0, True
+    mean = cov = Fraction(0)
+    weight = Fraction(1)
+    grown_weight = weights = squares = T(1)
+    for x in values:
+        if seen and (x is not None or not ignore_nulls):
+            weight = cut(weight * (1 - exact_alpha))
+            grown_weight *= keep
+            weights *= keep
+            squares *= keep * keep
+        if x is None:
+            out.append(None)
+            continue
+        seen += 1
+        if seen == 1:
+            finite = math.isfinite(x)
+            mean = Fraction(x) if finite else mean
+        else:
+            finite = finite and math.isfinite(x)
+            grown = weight + exact_fresh
+            if finite:
+                step = Fraction(x) - mean
+                share = exact_fresh / grown
+                cov = cut(weight / grown * (cov + share * step * step))
+                mean = cut(mean + step * share)
+            weight = cut(grown) if adjust else Fraction(1)
+            total = grown_weight + fresh
+            weights += fresh
+            squares += fresh * fresh
+            if not adjust:
+                weights /= total
+                squares /= total * total
+            grown_weight = total if adjust else T(1)
+        result = float(cov) if finite or seen == 1 else math.nan
+        if not bias:
+            square = weights * weights
+            rest = square - squares
+            result = result * float(square / rest) if rest > 0 else None
+        if seen < max(min_samples, 1) or result is None:
+            out.append(None)
+        else:
+            out.append(math.sqrt(result) if std else result)
+    return out
+
+
+def pl_ewm_var(expr, alpha, adjust, bias, min_samples, ignore_nulls, std):
+    """ewm_var or ewm_std as a Polars expression, computed by ewm_var."""
+
+    def run(s):
+        dtype = pl.Float32 if s.dtype == pl.Float32 else pl.Float64
+        return pl.Series(
+            ewm_var(s.cast(pl.Float64).to_list(),
+                    np.float32 if dtype == pl.Float32 else np.float64, alpha, adjust, bias,
+                    min_samples, ignore_nulls, std),
+            dtype=pl.Float64,
+        ).cast(dtype)
+
+    return expr.map_batches(run)
+
+
 def pl_weighted_rolling_var(expr, window, min_samples, center, weights, std):
     """The weighted rolling var/std as a Polars expression, computed by
     weighted_rolling_var. Float32 input gives Float32, as in Polars."""
@@ -814,6 +896,7 @@ def to_pl_expr(e, types):
             kw["adjust"] = e[4]
         if e[2] in ("var", "std"):
             kw["bias"] = e[5]
+            return pl_ewm_var(E(1), std=e[2] == "std", **kw)
         return getattr(E(1), "ewm_" + e[2])(**kw)
     if op == "ewm_by":
         # (ewm_by EXPR BY FN HALF_LIFE)
@@ -1169,6 +1252,14 @@ def pandas_corr(df, method):
     return pl.DataFrame(out, schema={n: pl.Float64 for n in names})
 
 
+def settled(windows):
+    """A time window's result, computed before the steps after it are planned.
+    Polars' in-memory engine plans them as if the time column were sorted over
+    the whole result, where with group keys it is sorted only within each key,
+    and a later filter or window on it reads the wrong rows (#1796)."""
+    return windows.collect(engine=ORACLE_ENGINE).lazy()
+
+
 def to_pl_plan(p, srcs):
     """Translate a plan tree into a Polars LazyFrame. srcs are the input
     frames as Polars read them."""
@@ -1311,17 +1402,17 @@ def to_pl_plan(p, srcs):
         ).lazy()
     if op == "rolling":
         # (rolling P INDEX PERIOD OFFSET CLOSED (list KEYS) (list AGGS))
-        return lf.rolling(
+        return settled(lf.rolling(
             p[2],
             period=p[3],
             offset=p[4] or None,
             closed=p[5],
             group_by=list(p[6][1:]) or None,
-        ).agg([X(e) for e in p[7][1:]])
+        ).agg([X(e) for e in p[7][1:]]))
     if op == "dynamic":
         # (dynamic P INDEX EVERY PERIOD OFFSET CLOSED LABEL (list KEYS)
         #  (list AGGS))
-        return lf.group_by_dynamic(
+        return settled(lf.group_by_dynamic(
             p[2],
             every=p[3],
             period=p[4] or None,
@@ -1329,7 +1420,7 @@ def to_pl_plan(p, srcs):
             closed=p[6],
             label=p[7],
             group_by=list(p[8][1:]) or None,
-        ).agg([X(e) for e in p[9][1:]])
+        ).agg([X(e) for e in p[9][1:]]))
     raise ValueError("unknown plan op " + op)
 
 
@@ -1780,6 +1871,9 @@ class Gen:
             fns += ["nan_max", "nan_min"]
         if t in INTS or t == "float64":
             fns += ["entropy"]
+        if is_float(t) and reads_any(base, self.noisy):
+            # Equal values that differ in their last bits are distinct.
+            fns.remove("n_unique")
         if t in INTS or t == "string":
             fns += ["hash_distinct"]
         if t in INTS:
@@ -2832,6 +2926,29 @@ def join_rows(p, srcs):
     return (total or 0) + n + m
 
 
+def reads_any(e, names):
+    """Whether expression `e` reads one of the columns `names`."""
+    return isinstance(e, tuple) and bool(e) and (
+        (e[0] == "col" and e[1] in names) or any(reads_any(x, names) for x in e[1:])
+    )
+
+
+def from_count(plan, name, counts):
+    """Whether column `name` of `plan` reads one of the columns `counts`,
+    through an expression or a join's "_right" name."""
+    if name in counts or name.removesuffix("_right") in counts:
+        return True
+
+    def defined(e):
+        if not isinstance(e, tuple):
+            return False
+        if len(e) == 3 and e[0] == "alias" and e[2] == name:
+            return reads_any(e[1], counts)
+        return any(defined(x) for x in e[1:])
+
+    return defined(plan)
+
+
 def gen_case(rng):
     """A random case: tables, formats and a validated plan."""
     ntables = rng.choice([1, 1, 2, 2, 3])
@@ -2863,6 +2980,7 @@ def gen_case(rng):
     srcs = oracle_sources(case, None)
     pg = PlanGen(rng, tables)
     plan, schema, ordered = pg.source(0)
+    untyped = set()
     nsteps = rng.choice([1, 2, 2, 3, 3, 4, 5, 6])
     for depth in range(nsteps):
         for _attempt in range(6):
@@ -2886,8 +3004,9 @@ def gen_case(rng):
             # choice); expressions on them would mix types, so leave
             # them untyped.
             for k, v in result.schema.items():
-                if v == pl.UInt32 and k[0] in "ai":
+                if v == pl.UInt32 and (k[0] in "ai" or from_count(new_plan, k, untyped)):
                     new_schema[k] = None
+                    untyped.add(k)
             plan, schema, ordered = new_plan, new_schema, new_ordered
             pg.index_unique = (
                 "i_ri" not in result.columns
@@ -3698,6 +3817,9 @@ def process(job):
     crng = random.Random(seed)
     try:
         case = gen_case(crng)
+    except (AttributeError, IndexError, KeyError, NameError):
+        # The generator's own bug, not a plan Polars refuses.
+        raise
     except ORACLE_FAILURES:
         return n, seed, "skipped", None
     failures, expected = evaluate(case, work, args.threads)

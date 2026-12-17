@@ -9,7 +9,17 @@ expectations use exact Int128 references, never floating-point range checks.
 from std.math import abs, isnan, isinf, sqrt
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true, assert_raises
-from dataframe import Column, DataFrame, DataType, Series, Expr, col, lit, when
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    col,
+    concat,
+    lit,
+    when,
+)
 from tests.support.numeric_model import (
     INTEGER_DTYPES,
     FLOAT_DTYPES,
@@ -941,6 +951,97 @@ def _float_transforms[D: DType]() raises:
 def test_float_unary_math_clip_and_half_away_rounding() raises:
     comptime for index in range(len(FLOAT_DTYPES)):
         _float_transforms[FLOAT_DTYPES[index]]()
+
+
+def _decimals(
+    values: List[String], precision: Int, scale: Int, width: Int
+) raises -> DataFrame:
+    """Decimal text, with "" for null, as one column `d` of that width."""
+    var valid = List[Bool]()
+    for value in values:
+        valid.append(value != "")
+    var text = DataFrame([Series("d", Column[String](values.copy(), valid))])
+    return text.select(col("d").cast(DataType.decimal(precision, scale, width)))
+
+
+def _assert_decimals(actual: Series, expected: List[String]) raises:
+    var text = actual.cast(DataType.STRING)
+    for row in range(len(expected)):
+        var cell = text.get(row)
+        assert_equal(
+            "" if cell.is_null() else cell.string(),
+            expected[row],
+            "row " + String(row),
+        )
+
+
+def test_decimal_rounding_is_exact_at_every_width() raises:
+    """round goes half away from zero, floor down and ceil up, and nulls
+    stay null. The result keeps only the decimals asked for, which leaves
+    room for a carry into a new digit."""
+    var values: List[String] = ["12.34", "-0.05", "", "99.95", "2.50", "-2.50"]
+    for width in [32, 64, 128]:
+        var frame = _decimals(values, 4, 2, width)
+        var whole = frame.select(col("d").round()).column("d")
+        _assert_decimals(whole, ["12", "0", "", "100", "3", "-3"])
+        assert_true(whole.dtype() == DataType.decimal(4, 0, width))
+        var tenths = frame.select(col("d").round(1)).column("d")
+        _assert_decimals(tenths, ["12.3", "-0.1", "", "100.0", "2.5", "-2.5"])
+        assert_true(tenths.dtype() == DataType.decimal(4, 1, width))
+        _assert_decimals(
+            frame.select(col("d").floor()).column("d"),
+            ["12", "-1", "", "99", "2", "-3"],
+        )
+        _assert_decimals(
+            frame.select(col("d").ceil()).column("d"),
+            ["13", "0", "", "100", "3", "-2"],
+        )
+        _assert_decimals(
+            frame.select(col("d").round(-1)).column("d"),
+            ["10", "0", "", "100", "0", "0"],
+        )
+        _assert_decimals(
+            frame.select(col("d").round(-40)).column("d"),
+            ["0", "0", "", "0", "0", "0"],
+        )
+        _assert_decimals(frame.select(col("d").round(5)).column("d"), values)
+
+
+def test_wide_decimals_round_in_expressions_and_groups() raises:
+    """Values past 64 bits, the result of arithmetic, chunked input and
+    grouped input all round the same way."""
+    var big: List[String] = [
+        "123456789012345678901234567.895",
+        "-123456789012345678901234567.895",
+    ]
+    var frame = _decimals(big, 38, 3, 128)
+    _assert_decimals(
+        frame.select(col("d").round(2)).column("d"),
+        [
+            "123456789012345678901234567.90",
+            "-123456789012345678901234567.90",
+        ],
+    )
+    _assert_decimals(
+        frame.select(col("d").floor()).column("d"),
+        ["123456789012345678901234567", "-123456789012345678901234568"],
+    )
+    var small = _decimals(["1.25", "2.35", "", "-1.25"], 10, 2, 64)
+    _assert_decimals(
+        small.select((col("d") + col("d")).round().alias("x")).column("x"),
+        ["3", "5", "", "-3"],
+    )
+    var chunked = concat([small.copy(), small.copy()])
+    _assert_decimals(
+        chunked.select(col("d").round(1)).column("d"),
+        ["1.3", "2.4", "", "-1.3", "1.3", "2.4", "", "-1.3"],
+    )
+    var grouped = (
+        small.with_columns([lit(Int64(1)).alias("k")])
+        .group_by(["k"])
+        .agg([col("d").round().sum().alias("x")])
+    )
+    _assert_decimals(grouped.column("x"), ["2"])
 
 
 def test_numeric_binding_promotes_mixed_widths_and_rejects_other_types() raises:

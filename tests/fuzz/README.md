@@ -2,10 +2,11 @@
 
 Checks the engine against Polars on random inputs and random operation
 chains, outside the fixed benchmark queries and contract tests. CI runs 300
-cases nightly with the date as the seed (`.github/workflows/fuzz.yml`), and 60
-on pull requests that change the fuzzer. A run with failures fails the job;
-the shrunk cases are uploaded as the `fuzz-failures` artifact, and replay
-locally as described under Running. Run it by hand with
+cases nightly with the date as the seed (`.github/workflows/fuzz.yml`), and the
+same 200 on every pull request that changes the engine or the fuzzer. A run
+with failures fails the job; the shrunk cases are uploaded as the
+`fuzz-failures` artifact, and replay locally as described under Running. Run
+it by hand with
 `gh workflow run fuzz.yml -f seed=N -f cases=N`.
 
 ## How it works
@@ -182,6 +183,14 @@ the oracle is adjusted, or the error is allowed:
   every key. The expected rows are the stable sort of the two inputs.
 - `rolling_map` is fuzzed with one function, the window's largest value,
   which both engines compute exactly.
+- `ewm_var` and `ewm_std` are checked against Polars' definition with the
+  squared differences computed exactly (`ewm_var`). Polars takes them from a
+  rounded mean, which is off by up to 3% for large values close together
+  (1e5 apart near 1.8e19; #1793).
+- The steps after a `rolling` or `group_by_dynamic` run on its collected
+  result (`settled`). Planned together, Polars' in-memory engine reads the
+  time column as sorted over the whole result, where with group keys it is
+  sorted only within each key, and gives wrong rows (#1796).
 - Float columns made by a reduction, window or interpolation (`sum`,
   `mean`, `median`, `std`, `var`, `quantile`, `cum_sum`, `rolling_*`,
   `ewm*`, `interpolate*`, list sums and the like; `noisy_floats`) are not
