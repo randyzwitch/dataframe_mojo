@@ -2,13 +2,18 @@ name: Fuzz
 
 # The differential fuzzer (tests/fuzz/README.md) checks random plans against
 # Polars. It runs nightly with a new seed each night, and on pull requests that
-# change the fuzzer itself.
+# change the engine or the fuzzer. A pull request always gets the same seed, so
+# a rerun checks the same cases and a failure comes from the change.
 
 on:
   schedule:
     - cron: "0 9 * * *"
   pull_request:
     paths:
+      - "dataframe/**"
+      - "dataframe_provider/**"
+      - "providers/cpu/**"
+      - "pixi.lock"
       - "tests/fuzz/**"
       - ".github/workflows/fuzz.yml"
   workflow_dispatch:
@@ -39,8 +44,8 @@ jobs:
           pixi run -e oracle fuzz-build
       - name: Run cases
         env:
-          SEED: ${{ inputs.seed }}
-          CASES: ${{ inputs.cases || (github.event_name == 'pull_request' && '60') || '300' }}
+          SEED: ${{ inputs.seed || (github.event_name == 'pull_request' && '1856') || '' }}
+          CASES: ${{ inputs.cases || (github.event_name == 'pull_request' && '200') || '300' }}
           # The runner is disposable, and it has no systemd user manager for
           # the per-case memory scope.
           FUZZ_MEMORY_MAX: ""
