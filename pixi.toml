@@ -50,6 +50,7 @@ test = "bash tests/run_tests.sh"
 # The same suite built with the CPU-only provider: no GPU code is compiled.
 test-cpu = "bash tests/run_tests.sh --provider cpu"
 test-interchange-oracles = "mojo run -I . tests/tooling/interchange_oracles.mojo build/contract-tests"
+test-sql-answers = "python3 tests/sql/check_answers.py"
 check-version = "python3 scripts/check_version.py"
 example = "mojo run -I . examples/sales.mojo && mojo run -I . examples/expressions.mojo && mojo run -I . examples/read_csv.mojo"
 format = "mblack --target-version mojo --line-length 80 dataframe dataframe_metal dataframe_provider providers tests examples benchmarks"

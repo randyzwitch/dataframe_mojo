@@ -94,6 +94,7 @@ from .expr import (
 )
 from .row_expressions import len, int_range
 from .column_shorthands import sum, mean, min, max, median
+from .sql.binder import sql
 from .constructors import new_series, from_dict, from_dicts
 from .column_helpers import (
     generate_temporary_column_name,

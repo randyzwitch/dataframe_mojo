@@ -435,8 +435,10 @@ def aggregation_frame_members():
 
 
 # Files allowed to hold a dtype name string, one entry per file with the
-# reason. Empty: a scan of every library subpackage found no violations.
-DTYPE_LITERAL_ALLOW = {}
+# reason.
+DTYPE_LITERAL_ALLOW = {
+    "dataframe/sql/functions.mojo": "SQL type names, which only look like ours",
+}
 
 
 def dtype_literals():
