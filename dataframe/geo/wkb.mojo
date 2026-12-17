@@ -85,7 +85,7 @@ struct _WKBInfo(Copyable, Movable):
 
 
 def _wkb_float(
-    data: Span[UInt8, ImmutAnyOrigin], mut pos: Int, little: Bool
+    data: Span[UInt8, ImmAnyOrigin], mut pos: Int, little: Bool
 ) -> Float64:
     # The caller bounds-checks the complete coordinate sequence first.
     var bytes = data[pos : pos + 8]
@@ -96,7 +96,7 @@ def _wkb_float(
 
 
 def _wkb_uint(
-    data: Span[UInt8, ImmutAnyOrigin], mut pos: Int, little: Bool
+    data: Span[UInt8, ImmAnyOrigin], mut pos: Int, little: Bool
 ) raises -> Int:
     if len(data) - pos < 4:
         raise Error("Truncated WKB integer")
@@ -108,7 +108,7 @@ def _wkb_uint(
 
 
 def _wkb_coords(
-    data: Span[UInt8, ImmutAnyOrigin],
+    data: Span[UInt8, ImmAnyOrigin],
     mut pos: Int,
     count: Int,
     dims: Int,
@@ -153,7 +153,7 @@ def _wkb_coords(
 
 
 def _wkb_scan(
-    data: Span[UInt8, ImmutAnyOrigin],
+    data: Span[UInt8, ImmAnyOrigin],
     mut pos: Int,
     mut info: _WKBInfo,
     analyze: Bool = False,
@@ -230,7 +230,7 @@ def _wkb_scan(
 
 
 def validate_wkb(
-    data: Span[UInt8, ImmutAnyOrigin], *, allow_m: Bool = True
+    data: Span[UInt8, ImmAnyOrigin], *, allow_m: Bool = True
 ) raises:
     """Check ISO WKB framing, sizes, dimensions and child types.
 
@@ -245,7 +245,7 @@ def validate_wkb(
 
 
 def _wkb_info(
-    data: Span[UInt8, ImmutAnyOrigin],
+    data: Span[UInt8, ImmAnyOrigin],
     *,
     allow_m: Bool = True,
     analyze: Bool = True,
@@ -258,7 +258,7 @@ def _wkb_info(
     return result^
 
 
-def _wkb_display(data: Span[UInt8, ImmutAnyOrigin]) -> String:
+def _wkb_display(data: Span[UInt8, ImmAnyOrigin]) -> String:
     try:
         var info = _wkb_info(data)
         return (

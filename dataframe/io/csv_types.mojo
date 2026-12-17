@@ -278,13 +278,16 @@ struct _Mapping(Movable):
         if self.address != 0:
             _ = external_call["munmap", Int32](self.address, self.length)
 
-    def span(self) -> Span[UInt8, ImmutAnyOrigin]:
-        return Span[UInt8, ImmutAnyOrigin](
+    def span(self) -> Span[UInt8, ImmAnyOrigin]:
+        """The file's bytes; none when it could not be mapped."""
+        if self.address == 0:
+            return Span[UInt8, ImmAnyOrigin]()
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=Pointer[UInt8, MutAnyOrigin](
                 unsafe_from_address=self.address
             )
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=self.length,
         )
 

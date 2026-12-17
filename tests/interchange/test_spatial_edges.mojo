@@ -175,7 +175,7 @@ def test_shapefile_dbf_supported_explicit_encodings_and_utf8_default_decode_exac
         file.write("1252\n")
     # The public signature documents explicit encoding and UTF-8 by default;
     # a sidecar does not silently replace the caller's selected decoder.
-    with assert_raises(contains="not valid UTF-8"):
+    with assert_raises(contains="invalid UTF-8"):
         _ = read_shapefile(stem + ".shp")
     assert_equal(
         read_shapefile(stem + ".shp", encoding="windows-1252")

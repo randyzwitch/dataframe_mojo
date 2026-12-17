@@ -45,8 +45,8 @@ def _regex_names(pattern: String, names: List[String]) raises -> List[String]:
     var matcher = Matcher(Regex(pattern))
     var result = List[String]()
     for name in names:
-        var bytes = Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=name.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+        var bytes = Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=name.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
             length=name.byte_length(),
         )
         if matcher.is_match(bytes):

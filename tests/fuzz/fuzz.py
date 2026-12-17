@@ -1644,6 +1644,8 @@ class Gen:
             return (r.choice(ops), ("col", c), lit)
         if choice == 2:
             cs = self.cols(lambda s: True)
+            if not cs:
+                return None
             return (r.choice(["is_null", "is_not_null"]), ("col", r.choice(cs)))
         if choice == 3:
             n = self.numeric(depth + 1)

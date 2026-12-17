@@ -288,13 +288,13 @@ def map_selection_owner[
         try:
             ctx.enqueue_copy(
                 values,
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=address),
             )
             if bit_length:
                 bits = ctx.enqueue_create_buffer[DType.uint8](bit_length)
                 ctx.enqueue_copy(
                     bits,
-                    Pointer[UInt8, ImmutAnyOrigin](
+                    Pointer[UInt8, ImmAnyOrigin](
                         unsafe_from_address=Int(column.unsafe_validity())
                     ),
                 )
@@ -338,7 +338,8 @@ def map_selection_owner[
     var bits = empty.copy()
     if bit_length:
         bits = ctx.wrap_host_memory[DType.uint8](
-            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bit_base), bit_size
+            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bit_base),
+            bit_size,
         )
     return NumericView(
         mapped.create_sub_buffer[DType.uint8](address - base, count),

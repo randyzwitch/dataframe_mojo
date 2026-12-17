@@ -4012,7 +4012,7 @@ A window onto shared UTF-8 bytes, Int64 offsets, and validity.
   Whether every row holds one value, or every row is null, kept as that value (`_repeated`).
 - `def constant_valid(self) -> Bool`
   Whether a constant column's rows are valid; only when `is_constant()`.
-- `def constant_bytes(self) -> Span[UInt8, ImmutAnyOrigin]`
+- `def constant_bytes(self) -> Span[UInt8, ImmAnyOrigin]`
   A constant column's value (empty when its rows are null); only when `is_constant()`.
 - `def __len__(self) -> Int`
 - `def to_large_utf8(self) -> Self`
@@ -4020,7 +4020,7 @@ A window onto shared UTF-8 bytes, Int64 offsets, and validity.
 - `def to_list(self) -> List[String]`
   Owned copies of this window's rows (nulls read as "").
 - `def is_null(self, index: Int) -> Bool`
-- `def unsafe_bytes(self) -> Pointer[UInt8, ImmutAnyOrigin]`
+- `def unsafe_bytes(self) -> Pointer[UInt8, ImmAnyOrigin]`
   Arrow large_utf8 payload; call ``to_large_utf8`` for native views.
 - `def unsafe_offsets(self) -> Pointer[Int64, MutAnyOrigin]`
   Arrow's Int64 offset buffer. Row i occupies bytes `offsets[validity_offset() + i]` up to the next entry, so it is not shifted to row 0. Shared and read-only.

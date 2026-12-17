@@ -128,7 +128,7 @@ def test_metal_equijoin_pair_kernels() raises:
 
 
 # requires: metal
-def test_metal_equijoin_emitter_checks_null_ticket_against_raw_match_count() raises:
+def test_metal_equijoin_emitter_rejects_null_ticket_in_an_inner_join() raises:
     from std.testing import assert_raises
     from dataframe_metal.equijoin import _emit
 
@@ -137,13 +137,12 @@ def test_metal_equijoin_emitter_checks_null_ticket_against_raw_match_count() rai
     var starts = ctx.enqueue_create_buffer[DType.uint32](1)
     var ends = ctx.enqueue_create_buffer[DType.uint32](1)
     var order = ctx.enqueue_create_buffer[DType.uint32](1)
+    # An unmatched range start with a counted match: the kernel emits a null
+    # build ticket, which only an outer join may hold.
+    ctx.enqueue_memset(starts, UInt32.max)
+    ctx.enqueue_memset(ends, UInt32(1))
     ctx.enqueue_memset(order, UInt32(0))
-    for count in [UInt32(0), UInt32(1)]:
-        # Inject an inconsistent range start. The emitter will return a
-        # valid build ticket for no matches, or a null ticket for one match.
-        ctx.enqueue_memset(starts, UInt32(0) if count == 0 else UInt32.max)
-        var lengths: List[UInt32] = [count]
-        with assert_raises(contains="Invalid null equijoin ticket"):
-            _ = _emit(ctx, scope, starts, ends, order, lengths, 1, True)
-        assert_equal(scope.info()[0], 0)
+    with assert_raises(contains="Invalid null equijoin ticket"):
+        _ = _emit(ctx, scope, starts, ends, order, 1, 1, 1, False, False)
+    assert_equal(scope.info()[0], 0)
     scope.mark_success()

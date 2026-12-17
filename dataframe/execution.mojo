@@ -2091,14 +2091,15 @@ struct ReduceRounds(Movable, Rounds):
         height: Int,
         batch_size: Int,
     ) raises:
-        self.bound = bound^
         # A categorical is reduced by its strings, as the evaluator reads
         # it.
-        self.columns = columns.copy()
-        for c in range(len(self.columns)):
-            if self.columns[c].dtype().is_categorical():
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var read = columns.copy()
+        for c in range(len(read)):
+            if read[c].dtype().is_categorical():
                 var used = False
-                for b in self.bound:
+                for b in bound:
                     for i in range(len(b.expr._nodes)):
                         used = used or (
                             b.expr._nodes[i].op == COL
@@ -2106,7 +2107,9 @@ struct ReduceRounds(Movable, Rounds):
                             and not _reads_codes_only(b, i)
                         )
                 if used:
-                    self.columns[c] = decode(self.columns[c])
+                    read[c] = decode(read[c])
+        self.bound = bound^
+        self.columns = read^
         self.height = height
         self.batch_size = batch_size
         self.bounds = partitions(

@@ -50,6 +50,7 @@ A string longer than twelve bytes is compared through the address of its
 bytes in the input, which outlives the aggregation; the input is never
 copied.
 """
+from dataframe.storage.address import optional_pointer
 from std.atomic import Atomic
 from std.bit import count_trailing_zeros
 from std.collections import Optional
@@ -473,8 +474,8 @@ def _same(
             return False
         if (
             unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(stored)),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(mine)),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(stored)),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(mine)),
                 length,
             )
             != 0
@@ -503,8 +504,8 @@ def _same_rows(x_at: Int, y_at: Int, addressed: List[Bool]) -> Bool:
             return False
         if (
             unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(u)),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(v)),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(u)),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(v)),
                 length,
             )
             != 0
@@ -1065,7 +1066,7 @@ def _fixed_key[
     var sel = key.format.sel
     var validity = key.format.validity
     var mask = key.mask
-    var map = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=key.map)
+    var map = optional_pointer[UInt32](key.map)
     var mapped = key.map != 0
     for k in range(count):
         var i: Int
@@ -1093,7 +1094,9 @@ def _fixed_key[
                             raise Error(
                                 "Categorical code exceeds its dictionary"
                             )
-                        hash_key = UInt64(map[unsafe_offset=Int(value)])
+                        hash_key = UInt64(
+                            map.unsafe_value()[unsafe_offset=Int(value)]
+                        )
                 hash_key &= mask
             else:
                 hash_key = bitcast[DType.uint64](Int64(value)) & mask
@@ -1158,8 +1161,8 @@ def _string_key[
                     hash_key = _short_hash(prefix | (rest << 32), length)
                 else:
                     hash_key = _hash_bytes(
-                        Span[UInt8, ImmutAnyOrigin](
-                            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                        Span[UInt8, ImmAnyOrigin](
+                            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=format.data + 16 * i + 4
                             ),
                             length=length,
@@ -1171,8 +1174,8 @@ def _string_key[
                 )
                 second[unsafe_offset=k] = s.rest
                 hash_key = _hash_bytes(
-                    Span[UInt8, ImmutAnyOrigin](
-                        unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                    Span[UInt8, ImmAnyOrigin](
+                        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(s.rest)
                         ),
                         length=length,
@@ -1212,7 +1215,7 @@ struct _DictionaryKeys(Movable):
         `dictionary`: its entries, reset when it is a new one."""
         if dictionary == self.identity:
             return
-        ref entries = Pointer[CategoricalDictionary, ImmutAnyOrigin](
+        ref entries = Pointer[CategoricalDictionary, ImmAnyOrigin](
             unsafe_from_address=dictionary
         )[]
         self.identity = dictionary
@@ -1228,7 +1231,7 @@ struct _DictionaryKeys(Movable):
     def _entry(mut self, code: Int):
         """Entry `code`'s hash key and words: as `_vector_key` gives
         them for the same string."""
-        var offsets = Pointer[Int64, ImmutAnyOrigin](
+        var offsets = Pointer[Int64, ImmAnyOrigin](
             unsafe_from_address=self.offsets
         )
         var start = Int(offsets[unsafe_offset=code])
@@ -1237,8 +1240,8 @@ struct _DictionaryKeys(Movable):
             unsafe_from_address=self.bytes + start
         )
         self.keys[code] = _hash_bytes(
-            Span[UInt8, ImmutAnyOrigin](
-                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            Span[UInt8, ImmAnyOrigin](
+                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=self.bytes + start
                 ),
                 length=length,
@@ -2433,12 +2436,10 @@ struct AggregateSink(Movable):
         into `groups` and, when `offsets` is not 0, the entry it probed to
         there while lookups are not skipped."""
         var hash_ptr = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=hashes)
-        var offset_at = Pointer[UInt64, MutAnyOrigin](
-            unsafe_from_address=offsets
-        )
+        var offset_at = optional_pointer[UInt64](offsets)
         var null_ptr = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=nulls)
         var group_at = Pointer[Int, MutAnyOrigin](unsafe_from_address=groups)
-        var row_at = Pointer[Int, MutAnyOrigin](unsafe_from_address=rows)
+        var row_at = optional_pointer[Int](rows)
         self._ensure_table()
         if 3 * (self.live + count) >= 2 * self.capacity:
             self._full(count)
@@ -2447,7 +2448,7 @@ struct AggregateSink(Movable):
             for k in range(count):
                 var source = row + k
                 comptime if listed:
-                    source = row_at[unsafe_offset=k]
+                    source = row_at.unsafe_value()[unsafe_offset=k]
                 group_at[unsafe_offset=k] = self.parts.append(
                     hash_ptr[unsafe_offset=k],
                     null_ptr[unsafe_offset=k],
@@ -2476,7 +2477,7 @@ struct AggregateSink(Movable):
                 if entry == 0:
                     var source = row + k
                     comptime if listed:
-                        source = row_at[unsafe_offset=k]
+                        source = row_at.unsafe_value()[unsafe_offset=k]
                     var at = self.parts.append(hash, null, word_ptrs, k, source)
                     table[unsafe_offset=slot] = _entry(hash, at)
                     # The sketch sees only new groups: a row whose group
@@ -2487,7 +2488,7 @@ struct AggregateSink(Movable):
                     self.made += 1
                     group_at[unsafe_offset=k] = at
                     if offsets != 0:
-                        offset_at[unsafe_offset=k] = UInt64(slot)
+                        offset_at.unsafe_value()[unsafe_offset=k] = UInt64(slot)
                     break
                 if (entry & ~_ID_MASK) == salt:
                     var at = Int(entry & _ID_MASK)
@@ -2496,7 +2497,9 @@ struct AggregateSink(Movable):
                     ):
                         group_at[unsafe_offset=k] = at
                         if offsets != 0:
-                            offset_at[unsafe_offset=k] = UInt64(slot)
+                            offset_at.unsafe_value()[unsafe_offset=k] = UInt64(
+                                slot
+                            )
                         break
                 slot = (slot + _stride(hash)) & mask
 
@@ -2566,9 +2569,9 @@ struct AggregateSink(Movable):
                                 # A long string's bytes, not where they are.
                                 part = _hash_combine(
                                     _hash_bytes(
-                                        Span[UInt8, ImmutAnyOrigin](
+                                        Span[UInt8, ImmAnyOrigin](
                                             unsafe_ptr=Pointer[
-                                                UInt8, ImmutAnyOrigin
+                                                UInt8, ImmAnyOrigin
                                             ](unsafe_from_address=Int(second)),
                                             length=length,
                                         )
@@ -2674,8 +2677,8 @@ struct AggregateSink(Movable):
                             12
                         ) else Int(second)
                         part = _hash_bytes(
-                            Span[UInt8, ImmutAnyOrigin](
-                                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                            Span[UInt8, ImmAnyOrigin](
+                                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                                     unsafe_from_address=at
                                 ),
                                 length=length,
@@ -3036,7 +3039,7 @@ struct _FinishJob(Job):
                         dest=Pointer[UInt8, MutAnyOrigin](
                             unsafe_from_address=final.at(final.n)
                         ),
-                        src=Pointer[UInt8, ImmutAnyOrigin](
+                        src=Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=spans[k]
                         ),
                         count=8 * sizes[k] * stride,
@@ -3447,7 +3450,7 @@ struct _PerfectScanJob(Job):
                         dest=Pointer[UInt8, MutAnyOrigin](
                             unsafe_from_address=into
                         ),
-                        src=Pointer[UInt8, ImmutAnyOrigin](
+                        src=Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=other
                         ),
                         count=bytes,

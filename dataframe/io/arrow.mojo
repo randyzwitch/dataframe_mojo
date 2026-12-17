@@ -173,7 +173,7 @@ def _read_c_string(address: Int) -> String:
     if address == 0:
         return ""
     return String(
-        unsafe_from_utf8_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        unsafe_from_utf8_ptr=Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=address
         )
     )

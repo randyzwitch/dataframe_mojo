@@ -1232,12 +1232,12 @@ struct _Collector(Movable):
                 for l in range(len(result.row_lists)):
                     if len(result.row_lists[l]) == len(listed) and (
                         unsafe_memcmp(
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=Int(
                                     result.row_lists[l].unsafe_ptr()
                                 )
                             ),
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=Int(listed.unsafe_ptr())
                             ),
                             4 * len(listed),

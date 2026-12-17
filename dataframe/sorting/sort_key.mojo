@@ -414,7 +414,7 @@ def _encode_half(x: Float16) -> UInt16:
 
 
 @always_inline
-def _blob_length(bytes: Span[UInt8, ImmutAnyOrigin]) -> Int:
+def _blob_length(bytes: Span[UInt8, ImmAnyOrigin]) -> Int:
     """The encoded length of a binary value: one extra byte per escaped 0 or 1
     byte, plus the delimiter."""
     var escaped = 0
@@ -426,7 +426,7 @@ def _blob_length(bytes: Span[UInt8, ImmutAnyOrigin]) -> Int:
 
 @always_inline
 def _encode_varchar(
-    address: Int, bytes: Span[UInt8, ImmutAnyOrigin], flip: Bool
+    address: Int, bytes: Span[UInt8, ImmAnyOrigin], flip: Bool
 ) -> Int:
     """Every byte plus one, a word at a time, then the zero delimiter; returns
     the bytes written. UTF-8 never contains byte 255, so adding one never
@@ -460,7 +460,7 @@ def _encode_varchar(
 
 @always_inline
 def _encode_blob(
-    address: Int, bytes: Span[UInt8, ImmutAnyOrigin], flip: Bool
+    address: Int, bytes: Span[UInt8, ImmAnyOrigin], flip: Bool
 ) -> Int:
     """Bytes 0 and 1 escaped with a 1, then a zero delimiter: the delimiter then
     sorts below any byte of a longer value."""
@@ -783,12 +783,12 @@ def _vector_row(first: Int, rows: Int, i: Int) -> Int:
 @always_inline
 def _vector_string(
     format: UnifiedVectorFormat, index: Int
-) -> Span[UInt8, ImmutAnyOrigin]:
+) -> Span[UInt8, ImmAnyOrigin]:
     """The bytes of the string_t at `index`."""
     var entry = format.data + 16 * index
     var s = Pointer[StringT, MutAnyOrigin](unsafe_from_address=entry)[]
-    return Span[UInt8, ImmutAnyOrigin](
-        unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+    return Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=string_data(entry)
         ),
         length=Int(s.length),

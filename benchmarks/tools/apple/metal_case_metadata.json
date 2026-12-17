@@ -6,8 +6,8 @@
       "execution_boundary": "hybrid",
       "audit_reason": "After the explicit ssales collect, DataFrame.select(mean).item executes an eager CPU aggregate before the final LazyFrame collect. Applies to both data variants, including empty outputs.",
       "source_path": "benchmarks/suites/tpcds.mojo",
-      "source_sha256": "b859fa697323046c2439428081c421439cdaaede4f5f6c95f8b72ddf43a03761",
-      "metal_derived_source_sha256": "b80d6e9fe59b0b56b3f5c93ae3791c00b85e809206f4160686451f3bf26fd24c"
+      "source_sha256": "f52a123ac112120e9e6f5ff3555374fd048ed2f124d15fa4fd5f8b13d5982da4",
+      "metal_derived_source_sha256": "1845afcadd567eba48b5147187a1c791473b8e39586cac858bca9254846a1f16"
     },
     "h2o_groupby/q1": {
       "workload_kind": "canonical",

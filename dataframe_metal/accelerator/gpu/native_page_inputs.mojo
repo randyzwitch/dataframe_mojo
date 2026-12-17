@@ -39,7 +39,8 @@ struct NativePageInputs(Movable):
         if index < 0:
             var reservation = _NativeReservation(scope, length)
             var mapped = scope.context().wrap_host_memory[DType.uint8](
-                Pointer[UInt8, MutAnyOrigin](unsafe_from_address=base), length
+                Pointer[UInt8, MutAnyOrigin](unsafe_from_address=base),
+                length,
             )
             index = len(self.buffers)
             self.buffers.append(mapped^)

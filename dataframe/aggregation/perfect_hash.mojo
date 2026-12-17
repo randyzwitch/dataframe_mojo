@@ -11,6 +11,7 @@ per key. Categorical codes use their dictionary bounds; 8- and 16-bit
 integers without statistics can use the physical type's limits. The slot
 limit bounds memory even when many possible key combinations never occur.
 """
+from dataframe.storage.address import optional_pointer
 from std.bit import bit_width
 from std.memory import Pointer, bitcast
 from std.sys import size_of
@@ -187,7 +188,7 @@ def _locations[
     var sel = format.sel
     var validity = format.validity
     var nulls = not validity.all_valid()
-    var codes = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=map)
+    var codes = optional_pointer[UInt32](map)
     var by = UInt64(shift)
     var base = UInt64(1) - low
     var start = 0
@@ -228,7 +229,7 @@ def _locations[
                 if map != 0:
                     if Int(word) >= map_length:
                         raise Error("Categorical code exceeds its dictionary")
-                    word = UInt64(codes[unsafe_offset=Int(word)])
+                    word = UInt64(codes.unsafe_value()[unsafe_offset=Int(word)])
         else:
             word = bitcast[DType.uint64](Int64(data[unsafe_offset=i]))
         locations[unsafe_offset=k] += (word + base) << by

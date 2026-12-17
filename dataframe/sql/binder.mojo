@@ -1415,7 +1415,7 @@ struct _Binder(Movable):
                 options = self.text_of(node.args[3], "the options")
             for option in options.codepoint_slices():
                 if option == "i":
-                    pattern = "(?i)" + pattern
+                    pattern = "(?i)" + pattern.copy()
                 elif option != "g":
                     raise self.unsupported(
                         self.start(node.args[3]),

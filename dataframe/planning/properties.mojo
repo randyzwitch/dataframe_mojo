@@ -668,7 +668,7 @@ def _merge_copy_needs(
     that read the shared subplan."""
     var whole = False
     var read = False
-    var union = List[String]()
+    var united = List[String]()
     for i in range(len(copy_of)):
         if copy_of[i] != head:
             continue
@@ -676,15 +676,15 @@ def _merge_copy_needs(
         if needed[i]:
             read = True
             for name in needed[i].value():
-                if name not in union:
-                    union.append(name)
+                if name not in united:
+                    united.append(name)
     if not whole and not read:
         return
     for i in range(len(copy_of)):
         if copy_of[i] != head:
             continue
         all_needed[i] = whole
-        needed[i] = union.copy()
+        needed[i] = united.copy()
 
 
 def _is_scan(kind: Int) -> Bool:

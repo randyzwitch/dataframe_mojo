@@ -120,7 +120,7 @@ def test_a_constant_tag_prunes_union_inputs() raises:
     var b = sales(5)
     var c = sales(7)
     for checked in [False, True]:
-        var union = (
+        var united = (
             channel(a, "s", checked)
             .concat(channel(b, "w", checked))
             .concat(channel(c, "c", checked))
@@ -131,10 +131,10 @@ def test_a_constant_tag_prunes_union_inputs() raises:
                     col("kind") == tag
                 )
                 assert_same(
-                    union.filter(keep & (col("dyear") >= lit(Int64(2001))))
+                    united.filter(keep & (col("dyear") >= lit(Int64(2001))))
                 )
         # Only total branches may be skipped when their tag does not match.
-        var grouped = rows_into(union.filter(col("kind") == "w"), "GROUP_BY")
+        var grouped = rows_into(united.filter(col("kind") == "w"), "GROUP_BY")
         var read = 0
         for rows in grouped:
             read += rows
@@ -142,7 +142,7 @@ def test_a_constant_tag_prunes_union_inputs() raises:
 
 
 def test_readers_of_one_subplan_keep_their_own_filters() raises:
-    var union = channel(sales(3), "s").concat(channel(sales(5), "w"))
+    var united = channel(sales(3), "s").concat(channel(sales(5), "w"))
     var readers = List[LazyFrame]()
     for tag in ["s", "w"]:
         for year in [2001, 2002]:
@@ -151,7 +151,7 @@ def test_readers_of_one_subplan_keep_their_own_filters() raises:
                 # Over the aggregate: a null total fails it.
                 keep = keep & (col("total") > lit(Int64(0)))
             readers.append(
-                union.filter(keep).select_exprs(
+                united.filter(keep).select_exprs(
                     [
                         col("id").alias("id_" + tag + String(year)),
                         col("total").alias("total_" + tag + String(year)),
@@ -186,7 +186,7 @@ def test_readers_of_one_subplan_keep_their_own_filters() raises:
 
 
 def test_constant_predicates_fold_under_three_valued_logic() raises:
-    var union = channel(sales(3), "s").concat(channel(sales(5), "w"))
+    var united = channel(sales(3), "s").concat(channel(sales(5), "w"))
     var predicates: List[Expr] = [
         (col("kind") == "s") | (col("total") > lit(Int64(2))),
         ~(col("kind") == "s") & (col("total") > lit(Int64(0))),
@@ -196,7 +196,7 @@ def test_constant_predicates_fold_under_three_valued_logic() raises:
         (col("kind") == null(DataType.STRING)) | (col("kind") == "s"),
     ]
     for predicate in predicates:
-        assert_same(union.filter(predicate))
+        assert_same(united.filter(predicate))
 
 
 def year_rows(salt: Int, year: Int) raises -> Int:

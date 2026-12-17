@@ -180,15 +180,15 @@ struct CategoricalDictionary(Movable, Sized):
     def __len__(self) -> Int:
         return len(self.offsets) - 1
 
-    def get(self, code: Int) -> StringSpan[ImmutAnyOrigin]:
+    def get(self, code: Int) -> StringSpan[ImmAnyOrigin]:
         """The value with this code (unchecked)."""
         var start = Int(self.offsets[code])
-        return StringSpan[ImmutAnyOrigin](
-            unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+        return StringSpan[ImmAnyOrigin](
+            unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self.bytes.unsafe_ptr()
                 .unsafe_offset(start)
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin](),
+                .unsafe_origin_cast[ImmAnyOrigin](),
                 length=Int(self.offsets[code + 1]) - start,
             )
         )

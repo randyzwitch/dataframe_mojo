@@ -172,9 +172,9 @@ struct _Readers(Movable):
         if node.bits == 0:
             return True
         var at = node.bit + row
-        var byte = Pointer[UInt8, ImmutAnyOrigin](
-            unsafe_from_address=node.bits
-        )[unsafe_offset=at >> 3]
+        var byte = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=node.bits)[
+            unsafe_offset=at >> 3
+        ]
         return (byte >> UInt8(at & 7)) & 1 != 0
 
     def slot(self, n: Int, row: Int, mut out: List[UInt8]) raises:
@@ -216,7 +216,7 @@ struct _Readers(Movable):
                 )
         elif node.kind == _BOOL:
             var at = node.value_bit + row
-            var byte = Pointer[UInt8, ImmutAnyOrigin](
+            var byte = Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=node.values
             )[unsafe_offset=at >> 3]
             out.append((byte >> UInt8(at & 7)) & 1)
@@ -226,9 +226,9 @@ struct _Readers(Movable):
             out.extend(bytes)
         elif node.kind == _CATEGORICAL:
             var code = Int(
-                Pointer[UInt32, ImmutAnyOrigin](
-                    unsafe_from_address=node.values
-                )[unsafe_offset=row]
+                Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=node.values)[
+                    unsafe_offset=row
+                ]
             )
             ref dictionary = self.dictionaries[node.value_bit][]
             if code >= len(dictionary):
@@ -237,7 +237,7 @@ struct _Readers(Movable):
             _append_word(out, UInt64(len(label)), 4)
             out.extend(label)
         elif node.kind == _LIST:
-            var offsets = Pointer[Int64, ImmutAnyOrigin](
+            var offsets = Pointer[Int64, ImmAnyOrigin](
                 unsafe_from_address=node.values
             )
             var start = Int(offsets[unsafe_offset=row])
@@ -262,7 +262,7 @@ def _append_word(mut out: List[UInt8], word: UInt64, bytes: Int):
 def _canonical[D: DType](values: Int, row: Int) -> Scalar[D]:
     """Value `row` of the floats at address `values`, as one float for each
     class of equal keys: 0.0 for -0.0, one NaN for every NaN."""
-    var x = Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=values)[
+    var x = Pointer[Scalar[D], ImmAnyOrigin](unsafe_from_address=values)[
         unsafe_offset=row
     ]
     if x != x:
@@ -437,7 +437,7 @@ struct _Builders(Movable):
 
     def slot(mut self, n: Int, data: Int, at: Int) raises -> Int:
         """A slot read at `data + at` into level `n`; where it ends."""
-        var flag = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=data)[
+        var flag = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=data)[
             unsafe_offset=at
         ]
         if flag == 0:
@@ -448,7 +448,7 @@ struct _Builders(Movable):
     def value(mut self, n: Int, data: Int, at: Int) raises -> Int:
         """A valid value read at `data + at` into level `n`; where it
         ends."""
-        var bytes = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=data)
+        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=data)
         self.nodes[n].valid.append(True)
         var kind = self.nodes[n].kind
         if kind == _FIXED:
@@ -462,7 +462,7 @@ struct _Builders(Movable):
         var length = Int(_read_word(data + at))
         if kind == _CATEGORICAL:
             var label = String(
-                unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+                unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=bytes.unsafe_offset(at + 4), length=length
                 )
             )
@@ -477,7 +477,7 @@ struct _Builders(Movable):
             # The bytes as they were: a binary value need not be UTF-8.
             ref strings = self.nodes[n].strings
             strings._bytes.extend(
-                Span[UInt8, ImmutAnyOrigin](
+                Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=bytes.unsafe_offset(at + 4), length=length
                 )
             )
@@ -582,7 +582,7 @@ def _fixed_column[
 
 @always_inline
 def _read_word(address: Int) -> UInt32:
-    var bytes = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address)
+    var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=address)
     var word = UInt32(0)
     for b in range(4):
         word |= UInt32(bytes[unsafe_offset=b]) << UInt32(8 * b)

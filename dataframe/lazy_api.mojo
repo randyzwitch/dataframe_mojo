@@ -5265,7 +5265,7 @@ def _hidden_key_name(base: String, mut taken: Dict[String, Bool]) -> String:
     key has the name."""
     var name = base
     while name in taken:
-        name = "_" + name
+        name = "_" + name.copy()
     taken[name] = True
     return name
 

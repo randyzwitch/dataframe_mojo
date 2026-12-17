@@ -52,8 +52,8 @@ def _stack_value[
     b5: Bytes,
     b6: Bytes,
     b7: Bytes,
-    predicate: Bytes = Bytes(unsafe_from_address=0),
-    predicate_bits: Bytes = Bytes(unsafe_from_address=0),
+    predicate: Bytes = Bytes.unsafe_dangling(),
+    predicate_bits: Bytes = Bytes.unsafe_dangling(),
 ) -> Tuple[UInt64, Bool, UInt32]:
     var need_float = want_value
     comptime if cases:
@@ -739,8 +739,8 @@ def expression_value[
     b5: Bytes,
     b6: Bytes,
     b7: Bytes,
-    predicate: Bytes = Bytes(unsafe_from_address=0),
-    predicate_bits: Bytes = Bytes(unsafe_from_address=0),
+    predicate: Bytes = Bytes.unsafe_dangling(),
+    predicate_bits: Bytes = Bytes.unsafe_dangling(),
 ) -> Tuple[UInt64, Bool, UInt32]:
     comptime if cases and not simple_cases:
         if program[unsafe_offset=0] == UInt64(TYPED_HEADER) and program[

@@ -46,9 +46,7 @@ struct ScratchPool(Movable):
                 for index in range(len(self.int64_buffers)):
                     if len(self.int64_buffers[index]) == length:
                         if (
-                            self.int64_buffers[index]
-                            .context()
-                            .into_unknown_target()
+                            self.int64_buffers[index].context_unknown()
                             != context.into_unknown_target()
                         ):
                             raise Error(
@@ -64,9 +62,7 @@ struct ScratchPool(Movable):
                 for index in range(len(self.uint32_buffers)):
                     if len(self.uint32_buffers[index]) == length:
                         if (
-                            self.uint32_buffers[index]
-                            .context()
-                            .into_unknown_target()
+                            self.uint32_buffers[index].context_unknown()
                             != context.into_unknown_target()
                         ):
                             raise Error(
@@ -89,10 +85,7 @@ struct ScratchPool(Movable):
         ):
             # Buffer contexts use the SDK's default static target. Pool
             # ownership compares runtime handles, independent of that target.
-            if (
-                buffer.context().into_unknown_target()
-                != context.into_unknown_target()
-            ):
+            if buffer.context_unknown() != context.into_unknown_target():
                 raise Error("Mojo GPU scratch pool context mismatch")
             var length = len(buffer)
             if length > Int.max // size_of[Scalar[dtype]]():

@@ -20,6 +20,7 @@ keys once per chain and emits at most one chunk per call to next. Null
 keys never match. Right/full joins record matched build rows for a later
 scan; build-side semi/anti joins emit flagged/unflagged rows respectively.
 """
+from dataframe.storage.address import optional_pointer
 from std.bit import next_power_of_two
 from std.collections import Optional
 from std.memory import (
@@ -321,7 +322,7 @@ def _write_native[
     stride`, its validity ANDed into the byte at `valid + i *
     valid_stride`. A null row's field is left undefined. With `selected`,
     row i is the one the UInt32 selection at `selection` holds at i."""
-    var rows = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=selection)
+    var rows = optional_pointer[UInt32](selection)
     var bits = _validity(key)
     if bits[0] != 0:
         var bitmap = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bits[0])
@@ -448,8 +449,8 @@ def _same_bytes(a: Int, b: Int, count: Int) -> Bool:
     return (
         count == 0
         or unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=a),
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=b),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=a),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=b),
             count,
         )
         == 0
@@ -479,10 +480,10 @@ def _same_text(a: Int, b: Int) -> Bool:
         return (_load64(a + 8) ^ _load64(b + 8)) & mask == 0
     return (
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(_load64(a + 8))
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(_load64(b + 8))
             ),
             n,
@@ -920,7 +921,7 @@ struct JoinBuildSink(Sink):
         """Widen key `k`'s least and greatest value by `key`'s valid
         values."""
         var valid = _validity(key)
-        var bitmap = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=valid[0])
+        var bitmap = optional_pointer[UInt8](valid[0])
         var least = self.least[k]
         var most = self.most[k]
         var seen = self.seen[k]
@@ -932,7 +933,7 @@ struct JoinBuildSink(Sink):
                     var values = key._data[Column[Scalar[D]]]._ptr()
                     for i in range(len(key)):
                         if valid[0] != 0 and not _validity_at(
-                            bitmap, valid[1] + i
+                            bitmap.unsafe_value(), valid[1] + i
                         ):
                             continue
                         var value = values[unsafe_offset=i]
@@ -1466,9 +1467,9 @@ def _perfect_heads[
     base`: the key's offset in the build range is its slot, so there is no
     hashing and no key comparison. With `selected`, probe row i reads the
     key at the row the UInt32 selection at `selection` holds at i."""
-    var rows = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=selection)
+    var rows = optional_pointer[UInt32](selection)
     var valid = _validity(key)
-    var bitmap = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=valid[0])
+    var bitmap = optional_pointer[UInt8](valid[0])
     var set = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=slot_bits)
     var out = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=heads)
     var limit = UInt64(span)
@@ -1482,7 +1483,9 @@ def _perfect_heads[
                     var at = _word[D](values[unsafe_offset=r]) - base
                     if at > limit:
                         continue
-                    if valid[0] != 0 and not _validity_at(bitmap, valid[1] + r):
+                    if valid[0] != 0 and not _validity_at(
+                        bitmap.unsafe_value(), valid[1] + r
+                    ):
                         continue
                     var slot = Int(at)
                     if (set[unsafe_offset=slot >> 3] >> UInt8(slot & 7)) & 1:
@@ -1665,9 +1668,11 @@ struct JoinHashTable(Copyable, Movable):
         var invalid = 0
         var count = 0
         var strings = List[_Buffer[UInt8]]()
-        self.least = List[Int64](length=fields, fill=Int64.max)
-        self.most = List[Int64](length=fields, fill=Int64.min)
-        self.bounded = shape.bounded.copy()
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var least = List[Int64](length=fields, fill=Int64.max)
+        var most = List[Int64](length=fields, fill=Int64.min)
+        var bounded = shape.bounded.copy()
         var seen = List[Bool](length=fields, fill=False)
         for w in range(len(sinks)):
             invalid += sinks[w].invalid
@@ -1676,13 +1681,16 @@ struct JoinHashTable(Copyable, Movable):
             for buffer in sinks[w].strings:
                 strings.append(buffer.copy())
             for k in range(fields):
-                self.bounded[k] = self.bounded[k] and sinks[w].exact[k]
+                bounded[k] = bounded[k] and sinks[w].exact[k]
                 if sinks[w].seen[k]:
                     seen[k] = True
-                    self.least[k] = min(self.least[k], sinks[w].least[k])
-                    self.most[k] = max(self.most[k], sinks[w].most[k])
+                    least[k] = min(least[k], sinks[w].least[k])
+                    most[k] = max(most[k], sinks[w].most[k])
         for k in range(fields):
-            self.bounded[k] = self.bounded[k] and seen[k]
+            bounded[k] = bounded[k] and seen[k]
+        self.least = least^
+        self.most = most^
+        self.bounded = bounded^
         if shape.numbered and count > Int(Int32.max):
             # Its rows hold 32-bit build row numbers.
             raise Error("A join build exceeds 2^31 - 1 rows")

@@ -482,8 +482,8 @@ def _execute_bound_ordered[
                 )
                 raise error^
             _ = (scratch^, metadata^, words^)
-            var mapped = Span[UInt32, ImmutAnyOrigin](
-                unsafe_ptr=Pointer[UInt32, ImmutAnyOrigin](
+            var mapped = Span[UInt32, ImmAnyOrigin](
+                unsafe_ptr=Pointer[UInt32, ImmAnyOrigin](
                     unsafe_from_address=pages.address
                 ),
                 length=scratch_words if compact else 0,

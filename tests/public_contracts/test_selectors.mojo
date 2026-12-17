@@ -141,11 +141,11 @@ def test_selectors_pick_each_kind_of_dtype() raises:
 def test_selectors_combine_as_sets_in_schema_order() raises:
     var frame = _every_dtype(2)
     var numeric: List[String] = ["i8", "i64", "u32", "f32", "f64", "dec"]
-    var union = numeric.copy()
-    union.append("s")
-    assert_equal(_picks(frame, cs.numeric() | cs.string()), union)
+    var united = numeric.copy()
+    united.append("s")
+    assert_equal(_picks(frame, cs.numeric() | cs.string()), united)
     # Schema order, whatever order the operands come in.
-    assert_equal(_picks(frame, cs.string() | cs.numeric()), union)
+    assert_equal(_picks(frame, cs.string() | cs.numeric()), united)
     assert_equal(_picks(frame, cs.numeric() & cs.matches("^i")), ["i8", "i64"])
     assert_equal(
         _picks(frame, cs.numeric() - cs.matches("^f")),

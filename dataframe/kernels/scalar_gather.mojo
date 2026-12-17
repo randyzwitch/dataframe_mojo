@@ -48,12 +48,12 @@ def gather_compact_scalars[
 def _row[compact: Bool](address: Int, offset: Int) -> Int:
     comptime if compact:
         return Int(
-            Pointer[UInt32, ImmutAnyOrigin](unsafe_from_address=address)[
+            Pointer[UInt32, ImmAnyOrigin](unsafe_from_address=address)[
                 unsafe_offset=offset
             ]
         )
     else:
-        return Pointer[Int, ImmutAnyOrigin](unsafe_from_address=address)[
+        return Pointer[Int, ImmAnyOrigin](unsafe_from_address=address)[
             unsafe_offset=offset
         ]
 

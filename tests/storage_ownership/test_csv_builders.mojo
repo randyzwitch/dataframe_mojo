@@ -11,11 +11,11 @@ def _append(
     mut builder: _CsvColumnBuffer, text: String, escaped: Bool = False
 ) raises:
     builder.add(
-        Span[UInt8, ImmutAnyOrigin](
+        Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=text.as_bytes()
             .unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=text.byte_length(),
         ),
         escaped,

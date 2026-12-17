@@ -153,9 +153,9 @@ def test_strings_decode_to_string_t_at_the_rows_read() raises:
         var s = Pointer[StringT, MutAnyOrigin](unsafe_from_address=entry)[]
         assert_equal(Int(s.length), expected.byte_length())
         assert_equal(s.is_inlined(), expected.byte_length() <= 12)
-        var text = StringSpan[ImmutAnyOrigin](
-            unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
-                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        var text = StringSpan[ImmAnyOrigin](
+            unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
+                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=string_data(entry)
                 ),
                 length=Int(s.length),

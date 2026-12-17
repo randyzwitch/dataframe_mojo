@@ -6,6 +6,7 @@ between chunks. Filters write row selections rather than copying values;
 conditional branches evaluate only the rows that observe them, preserving
 null behavior and checked-expression errors.
 """
+from dataframe.storage.address import optional_pointer
 from std.bit import count_trailing_zeros, pop_count
 from std.math import ceil, floor
 from std.memory import (
@@ -1632,13 +1633,17 @@ struct VectorExpression(Copyable, Movable):
             var target = Pointer[UInt8, MutAnyOrigin](
                 unsafe_from_address=Int(self._u8(index))
             )
-            var lp = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=la)
-            var rp = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=ra)
+            var lp = optional_pointer[UInt32](la)
+            var rp = optional_pointer[UInt32](ra)
             var ld = self.formats[left].data
             var rd = self.formats[right].data
             for k in range(count):
-                var a = ld + 16 * (k if la == 0 else Int(lp[unsafe_offset=k]))
-                var b = rd + 16 * (k if ra == 0 else Int(rp[unsafe_offset=k]))
+                var a = ld + 16 * (
+                    k if la == 0 else Int(lp.unsafe_value()[unsafe_offset=k])
+                )
+                var b = rd + 16 * (
+                    k if ra == 0 else Int(rp.unsafe_value()[unsafe_offset=k])
+                )
                 var result: Bool
                 if op == EQ:
                     result = string_equals(a, b)
@@ -2244,11 +2249,11 @@ struct VectorExpression(Copyable, Movable):
             var source = Pointer[StringT, MutAnyOrigin](
                 unsafe_from_address=data
             )
-            var from_at = Pointer[UInt32, MutAnyOrigin](
-                unsafe_from_address=entries
-            )
+            var from_at = optional_pointer[UInt32](entries)
             for j in range(count):
-                var e = j if entries == 0 else Int(from_at[unsafe_offset=j])
+                var e = j if entries == 0 else Int(
+                    from_at.unsafe_value()[unsafe_offset=j]
+                )
                 o[unsafe_offset=Int(at[unsafe_offset=j])] = source[
                     unsafe_offset=e
                 ]
@@ -2310,7 +2315,7 @@ struct VectorExpression(Copyable, Movable):
             for k in range(count):
                 o[unsafe_offset=k] = a[unsafe_offset=k]
         var entries = self._entries(left, rows, count, 0)
-        var at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=entries)
+        var at = optional_pointer[UInt32](entries)
         var data = self.formats[left].data
         var n = needle.byte_length()
         var probe = Int(needle.unsafe_ptr())
@@ -2319,7 +2324,7 @@ struct VectorExpression(Copyable, Movable):
             segments = _like_segments(needle).value().copy()
         for k in range(count):
             var entry = data + 16 * (
-                k if entries == 0 else Int(at[unsafe_offset=k])
+                k if entries == 0 else Int(at.unsafe_value()[unsafe_offset=k])
             )
             var length = Int(
                 Pointer[StringT, MutAnyOrigin](
@@ -2335,10 +2340,10 @@ struct VectorExpression(Copyable, Movable):
                     found = (
                         n == 0
                         or unsafe_memcmp(
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=bytes
                             ),
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=probe
                             ),
                             n,
@@ -2349,10 +2354,10 @@ struct VectorExpression(Copyable, Movable):
                     found = (
                         n == 0
                         or unsafe_memcmp(
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=bytes + length - n
                             ),
-                            Pointer[UInt8, ImmutAnyOrigin](
+                            Pointer[UInt8, ImmAnyOrigin](
                                 unsafe_from_address=probe
                             ),
                             n,
@@ -2362,14 +2367,14 @@ struct VectorExpression(Copyable, Movable):
                 else:
                     found = (
                         _find_bytes(
-                            Span[UInt8, ImmutAnyOrigin](
-                                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                            Span[UInt8, ImmAnyOrigin](
+                                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                                     unsafe_from_address=bytes
                                 ),
                                 length=length,
                             ),
-                            Span[UInt8, ImmutAnyOrigin](
-                                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                            Span[UInt8, ImmAnyOrigin](
+                                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                                     unsafe_from_address=probe
                                 ),
                                 length=n,
@@ -2430,14 +2435,14 @@ struct VectorExpression(Copyable, Movable):
                 target[unsafe_offset=k] = found
             return
         var entries = self._entries(left, rows, count, 0)
-        var at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=entries)
+        var at = optional_pointer[UInt32](entries)
         var data = self.formats[left].data
         var members = Int(self.member_strings[index].unsafe_ptr())
         var n = len(self.member_strings[index])
         for k in range(count):
             var found = UInt8(0)
             var entry = data + 16 * (
-                k if entries == 0 else Int(at[unsafe_offset=k])
+                k if entries == 0 else Int(at.unsafe_value()[unsafe_offset=k])
             )
             for j in range(n):
                 if string_equals(entry, members + 16 * j):
@@ -2633,7 +2638,7 @@ struct VectorExpression(Copyable, Movable):
         var offset = Int(self.bound.expr._nodes[index].integer)
         var length = self.bound.expr._nodes[index].min_count
         var entries = self._entries(left, rows, count)
-        var at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=entries)
+        var at = optional_pointer[UInt32](entries)
         var data = self.formats[left].data
         var out = self.lane_strings[index].unsafe_ptr()
         var flags = self.valid[left].unsafe_ptr()
@@ -2643,7 +2648,7 @@ struct VectorExpression(Copyable, Movable):
                 out[unsafe_offset=k] = StringT(0, 0, 0)
                 continue
             var entry = data + 16 * (
-                k if entries == 0 else Int(at[unsafe_offset=k])
+                k if entries == 0 else Int(at.unsafe_value()[unsafe_offset=k])
             )
             var size = Int(
                 Pointer[StringT, MutAnyOrigin](
@@ -2652,8 +2657,8 @@ struct VectorExpression(Copyable, Movable):
             )
             var bytes = string_data(entry)
             var text = StringSpan(
-                unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
-                    unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
+                    unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                         unsafe_from_address=bytes
                     ),
                     length=size,
@@ -2688,8 +2693,8 @@ struct VectorExpression(Copyable, Movable):
         var gap_at = Int(separator.unsafe_ptr())
         var a_entries = self._entries(left, rows, count, 0)
         var b_entries = self._entries(right, rows, count, 1)
-        var a_at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=a_entries)
-        var b_at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=b_entries)
+        var a_at = optional_pointer[UInt32](a_entries)
+        var b_at = optional_pointer[UInt32](b_entries)
         var a_data = self.formats[left].data
         var b_data = self.formats[right].data
         var a_whole = self.whole[left]
@@ -2701,10 +2706,12 @@ struct VectorExpression(Copyable, Movable):
         var total = 0
         for k in range(count):
             var a = a_data + 16 * (
-                k if a_entries == 0 else Int(a_at[unsafe_offset=k])
+                k if a_entries
+                == 0 else Int(a_at.unsafe_value()[unsafe_offset=k])
             )
             var b = b_data + 16 * (
-                k if b_entries == 0 else Int(b_at[unsafe_offset=k])
+                k if b_entries
+                == 0 else Int(b_at.unsafe_value()[unsafe_offset=k])
             )
             total += _length_at(a) + gap + _length_at(b)
         if len(self.heaps[index]) < total:
@@ -2716,10 +2723,12 @@ struct VectorExpression(Copyable, Movable):
         var whole = True
         for k in range(count):
             var a = a_data + 16 * (
-                k if a_entries == 0 else Int(a_at[unsafe_offset=k])
+                k if a_entries
+                == 0 else Int(a_at.unsafe_value()[unsafe_offset=k])
             )
             var b = b_data + 16 * (
-                k if b_entries == 0 else Int(b_at[unsafe_offset=k])
+                k if b_entries
+                == 0 else Int(b_at.unsafe_value()[unsafe_offset=k])
             )
             var x = a_whole or a_valid[unsafe_offset=k] != 0
             var y = b_whole or b_valid[unsafe_offset=k] != 0
@@ -3316,17 +3325,15 @@ struct VectorExpression(Copyable, Movable):
         var validity = v.validity
         var whole = validity.all_valid()
         var out = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=target.data)
-        var other = Pointer[UInt32, MutAnyOrigin](
-            unsafe_from_address=false_target
-        )
-        var from_rows = Pointer[UInt32, MutAnyOrigin](
-            unsafe_from_address=rows.data
-        )
+        var other = optional_pointer[UInt32](false_target)
+        var from_rows = optional_pointer[UInt32](rows.data)
         var through_rows = rows.is_set()
         var kept = 0
         var dropped = 0
         for k in range(count):
-            var row = Int(from_rows[unsafe_offset=k]) if through_rows else k
+            var row = Int(
+                from_rows.unsafe_value()[unsafe_offset=k]
+            ) if through_rows else k
             var entry = v.sel.get_index_unsafe(row) if through_sel else row
             # A null row's code is unspecified: it reads the null answer.
             var slot = size
@@ -3336,7 +3343,7 @@ struct VectorExpression(Copyable, Movable):
             out[unsafe_offset=kept] = UInt32(row)
             kept += keep
             if false_target != 0:
-                other[unsafe_offset=dropped] = UInt32(row)
+                other.unsafe_value()[unsafe_offset=dropped] = UInt32(row)
                 dropped += 1 - keep
         return kept
 
@@ -3363,9 +3370,7 @@ struct VectorExpression(Copyable, Movable):
         var through_sel = v.vector_type == DICTIONARY_VECTOR
         var validity = v.validity
         var all_valid = validity.all_valid()
-        var from_rows = Pointer[UInt32, MutAnyOrigin](
-            unsafe_from_address=rows.data
-        )
+        var from_rows = optional_pointer[UInt32](rows.data)
         var through_rows = rows.is_set()
         var flags = self.valid[index].unsafe_ptr()
         var nulls = UInt8(0)
@@ -3375,7 +3380,9 @@ struct VectorExpression(Copyable, Movable):
         var string_out = self.lane_strings[index].unsafe_ptr()
         var string_answers = self.coded_strings[index].unsafe_ptr()
         for k in range(count):
-            var row = Int(from_rows[unsafe_offset=k]) if through_rows else k
+            var row = Int(
+                from_rows.unsafe_value()[unsafe_offset=k]
+            ) if through_rows else k
             var entry = v.sel.get_index_unsafe(row) if through_sel else row
             # A null row's code is unspecified: it reads the null answer.
             var slot = size
@@ -3689,31 +3696,29 @@ struct VectorExpression(Copyable, Movable):
         var flags = self.valid[index].unsafe_ptr()
         var whole = self.whole[index]
         var out = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=target.data)
-        var from_rows = Pointer[UInt32, MutAnyOrigin](
-            unsafe_from_address=rows.data
-        )
+        var from_rows = optional_pointer[UInt32](rows.data)
         var through = rows.is_set()
         if false_target == 0:
             for k in range(count):
                 var keep = values[unsafe_offset=k]
                 if not whole:
                     keep &= flags[unsafe_offset=k]
-                out[unsafe_offset=kept] = from_rows[
+                out[unsafe_offset=kept] = from_rows.unsafe_value()[
                     unsafe_offset=k
                 ] if through else UInt32(k)
                 kept += Int(keep)
             return kept
-        var other = Pointer[UInt32, MutAnyOrigin](
-            unsafe_from_address=false_target
-        )
+        var other = optional_pointer[UInt32](false_target)
         var dropped = 0
         for k in range(count):
             var keep = values[unsafe_offset=k]
             if not whole:
                 keep &= flags[unsafe_offset=k]
-            var row = from_rows[unsafe_offset=k] if through else UInt32(k)
+            var row = from_rows.unsafe_value()[
+                unsafe_offset=k
+            ] if through else UInt32(k)
             out[unsafe_offset=kept] = row
-            other[unsafe_offset=dropped] = row
+            other.unsafe_value()[unsafe_offset=dropped] = row
             kept += Int(keep)
             dropped += 1 - Int(keep)
         return kept
@@ -3888,8 +3893,8 @@ def _like_match(data: Int, length: Int, segments: List[String]) -> Bool:
         return head == length and (
             head == 0
             or unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=data),
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=data),
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(segments[0].unsafe_ptr())
                 ),
                 head,
@@ -3901,8 +3906,8 @@ def _like_match(data: Int, length: Int, segments: List[String]) -> Bool:
         return False
     if head > 0 and (
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=data),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=data),
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(segments[0].unsafe_ptr())
             ),
             head,
@@ -3912,10 +3917,10 @@ def _like_match(data: Int, length: Int, segments: List[String]) -> Bool:
         return False
     if tail > 0 and (
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=data + length - tail
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(segments[n - 1].unsafe_ptr())
             ),
             tail,
@@ -3932,8 +3937,8 @@ def _like_match(data: Int, length: Int, segments: List[String]) -> Bool:
         if at + size > end:
             return False
         var found = _find_bytes(
-            Span[UInt8, ImmutAnyOrigin](
-                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            Span[UInt8, ImmAnyOrigin](
+                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=data
                 ),
                 length=end,
@@ -3966,20 +3971,22 @@ def _blend_values[
     from `other` (0 when there is none: the row is null)."""
     comptime W = 8
     var a = Pointer[Scalar[T], MutAnyOrigin](unsafe_from_address=then)
-    var b = Pointer[Scalar[T], MutAnyOrigin](unsafe_from_address=other)
+    var b = optional_pointer[Scalar[T]](other)
     var o = Pointer[Scalar[T], MutAnyOrigin](unsafe_from_address=target)
     var k = 0
     while k + W <= count:
         var x = a.unsafe_offset(k).unsafe_load[width=W]()
         var y = SIMD[T, W](0)
         if other != 0:
-            y = b.unsafe_offset(k).unsafe_load[width=W]()
+            y = b.unsafe_value().unsafe_offset(k).unsafe_load[width=W]()
         o.unsafe_offset(k).unsafe_store(
             _picks[W](take, take_valid, k).select(x, y)
         )
         k += W
     while k < count:
-        var y = b[unsafe_offset=k] if other != 0 else Scalar[T](0)
+        var y = b.unsafe_value()[unsafe_offset=k] if other != 0 else Scalar[T](
+            0
+        )
         o[unsafe_offset=k] = a[unsafe_offset=k] if _picks[1](
             take, take_valid, k
         )[0] else y
@@ -3999,23 +4006,24 @@ def _blend_validity(
     -1 when there is no otherwise, which is null); whether every row is
     valid."""
     comptime W = 8
-    var tv = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=then_valid)
-    var ov = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=other_valid)
+    var tv = optional_pointer[UInt8](then_valid)
+    var ov = optional_pointer[UInt8](other_valid)
     var o = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=target)
     var one = SIMD[DType.uint8, W](1)
     var zero = SIMD[DType.uint8, W](0)
     var nulls = SIMD[DType.uint8, W](0)
     var k = 0
     while k + W <= count:
-        var x = one if then_valid == 0 else tv.unsafe_offset(k).unsafe_load[
-            width=W
-        ]().ne(0).select(one, zero)
+        var x = one if then_valid == 0 else tv.unsafe_value().unsafe_offset(
+            k
+        ).unsafe_load[width=W]().ne(0).select(one, zero)
         var y = zero
         if other_valid == 0:
             y = one
         elif other_valid > 0:
             y = (
-                ov.unsafe_offset(k)
+                ov.unsafe_value()
+                .unsafe_offset(k)
                 .unsafe_load[width=W]()
                 .ne(0)
                 .select(one, zero)
@@ -4027,13 +4035,13 @@ def _blend_validity(
     var whole = nulls.reduce_or() == 0
     while k < count:
         var x = UInt8(1) if then_valid == 0 else UInt8(
-            Int(tv[unsafe_offset=k] != 0)
+            Int(tv.unsafe_value()[unsafe_offset=k] != 0)
         )
         var y = UInt8(0)
         if other_valid == 0:
             y = 1
         elif other_valid > 0:
-            y = UInt8(Int(ov[unsafe_offset=k] != 0))
+            y = UInt8(Int(ov.unsafe_value()[unsafe_offset=k] != 0))
         var v = x if _picks[1](take, take_valid, k)[0] else y
         o[unsafe_offset=k] = v
         whole = whole and v != 0
@@ -4251,11 +4259,11 @@ def _compare_pair_op[
                 ).cast[DType.uint8]()
             )
             k += W
-    var p = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=a_entries)
-    var q = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=b_entries)
+    var p = optional_pointer[UInt32](a_entries)
+    var q = optional_pointer[UInt32](b_entries)
     while k < count:
-        var i = k if a_entries == 0 else Int(p[unsafe_offset=k])
-        var j = k if b_entries == 0 else Int(q[unsafe_offset=k])
+        var i = k if a_entries == 0 else Int(p.unsafe_value()[unsafe_offset=k])
+        var j = k if b_entries == 0 else Int(q.unsafe_value()[unsafe_offset=k])
         o[unsafe_offset=k] = _holds2[D, OP, 1](
             SIMD[D, 1](x[unsafe_offset=i]), SIMD[D, 1](y[unsafe_offset=j])
         ).cast[DType.uint8]()[0]
@@ -4329,18 +4337,16 @@ def _select_compare_op[
     the set bits written out as rows."""
     var data = Pointer[Scalar[D], MutAnyOrigin](unsafe_from_address=format.data)
     var out = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=target.data)
-    var sel = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=format.sel.data)
-    var from_rows = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=rows.data)
+    var sel = optional_pointer[UInt32](format.sel.data)
+    var from_rows = optional_pointer[UInt32](rows.data)
     var through_rows = rows.is_set()
     var through_sel = format.sel.is_set()
     var contiguous = not through_rows and not through_sel
-    var bits = Pointer[UInt8, MutAnyOrigin](
-        unsafe_from_address=format.validity.bits
-    )
+    var bits = optional_pointer[UInt8](format.validity.bits)
     var nullable = not format.validity.all_valid()
     var offset = format.validity.offset
     var weights = SIMD[DType.uint8, 8](1, 2, 4, 8, 16, 32, 64, 128)
-    var other = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=false_target)
+    var other = optional_pointer[UInt32](false_target)
     var kept = 0
     var dropped = 0
     var k = 0
@@ -4359,9 +4365,9 @@ def _select_compare_op[
                 if b & 7 == 0:
                     var v = UInt64(0)
                     comptime for g in range(8):
-                        v |= UInt64(bits[unsafe_offset=(b >> 3) + g]) << UInt64(
-                            8 * g
-                        )
+                        v |= UInt64(
+                            bits.unsafe_value()[unsafe_offset=(b >> 3) + g]
+                        ) << UInt64(8 * g)
                     mask &= v
                 else:
                     for j in range(64):
@@ -4370,7 +4376,12 @@ def _select_compare_op[
                             UInt64(
                                 1
                                 - (
-                                    (bits[unsafe_offset=c >> 3] >> UInt8(c & 7))
+                                    (
+                                        bits.unsafe_value()[
+                                            unsafe_offset=c >> 3
+                                        ]
+                                        >> UInt8(c & 7)
+                                    )
                                     & 1
                                 )
                             )
@@ -4385,18 +4396,19 @@ def _select_compare_op[
                     var j = 8 * g + l
                     var row = (
                         Int(
-                            from_rows[unsafe_offset=k + j]
+                            from_rows.unsafe_value()[unsafe_offset=k + j]
                         ) if through_rows else k
                         + j
                     )
                     var entry = Int(
-                        sel[unsafe_offset=row]
+                        sel.unsafe_value()[unsafe_offset=row]
                     ) if through_sel else row
                     x[l] = data[unsafe_offset=entry]
                     if nullable:
                         var c = offset + entry
                         valid[l] = (
-                            bits[unsafe_offset=c >> 3] >> UInt8(c & 7)
+                            bits.unsafe_value()[unsafe_offset=c >> 3]
+                            >> UInt8(c & 7)
                         ) & 1
                 var byte = (
                     (_test[D, OP, OP2, 8](x, value, value2) & valid) * weights
@@ -4405,10 +4417,14 @@ def _select_compare_op[
         else:
             for j in range(n):
                 var row = (
-                    Int(from_rows[unsafe_offset=k + j]) if through_rows else k
+                    Int(
+                        from_rows.unsafe_value()[unsafe_offset=k + j]
+                    ) if through_rows else k
                     + j
                 )
-                var entry = Int(sel[unsafe_offset=row]) if through_sel else row
+                var entry = Int(
+                    sel.unsafe_value()[unsafe_offset=row]
+                ) if through_sel else row
                 # Bitwise, not `and`: a short-circuit is a branch on the
                 # comparison, which a filter's data makes unpredictable.
                 var keep = UInt64(
@@ -4419,7 +4435,11 @@ def _select_compare_op[
                 if nullable:
                     var c = offset + entry
                     keep &= UInt64(
-                        (bits[unsafe_offset=c >> 3] >> UInt8(c & 7)) & 1
+                        (
+                            bits.unsafe_value()[unsafe_offset=c >> 3]
+                            >> UInt8(c & 7)
+                        )
+                        & 1
                     )
                 mask |= keep << UInt64(j)
         if false_target == 0:
@@ -4429,12 +4449,12 @@ def _select_compare_op[
             # rows read (an AND narrows its rows in place, an OR its false
             # rows), and every row is read before either writes over it.
             for j in range(n):
-                var row = from_rows[
+                var row = from_rows.unsafe_value()[
                     unsafe_offset=k + j
                 ] if through_rows else UInt32(k + j)
                 var keep = Int((mask >> UInt64(j)) & 1)
                 out[unsafe_offset=kept] = row
-                other[unsafe_offset=dropped] = row
+                other.unsafe_value()[unsafe_offset=dropped] = row
                 kept += keep
                 dropped += 1 - keep
         k += 64
@@ -4454,11 +4474,11 @@ def _emit(
     appended to `dest` from `start`; where the next one goes. A dense mask
     writes every row branch-free, a sparse one walks its set bits."""
     var at = start
-    var from_rows = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=rows.data)
+    var from_rows = optional_pointer[UInt32](rows.data)
     var through = rows.is_set()
     if pop_count(mask) >= 16:
         for j in range(n):
-            dest[unsafe_offset=at] = from_rows[
+            dest[unsafe_offset=at] = from_rows.unsafe_value()[
                 unsafe_offset=k + j
             ] if through else UInt32(k + j)
             at += Int((mask >> UInt64(j)) & 1)
@@ -4466,7 +4486,7 @@ def _emit(
     var m = mask
     while m != 0:
         var j = Int(count_trailing_zeros(m))
-        dest[unsafe_offset=at] = from_rows[
+        dest[unsafe_offset=at] = from_rows.unsafe_value()[
             unsafe_offset=k + j
         ] if through else UInt32(k + j)
         at += 1
@@ -4482,9 +4502,7 @@ def select_true(format: UnifiedVectorFormat, count: Int, target: Int) -> Int:
     var flags = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=format.data)
     var out = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=target)
     var nullable = not format.validity.all_valid()
-    var bits = Pointer[UInt8, MutAnyOrigin](
-        unsafe_from_address=format.validity.bits
-    )
+    var bits = optional_pointer[UInt8](format.validity.bits)
     var offset = format.validity.offset
     var kept = 0
     if format.sel.is_set():
@@ -4495,7 +4513,12 @@ def select_true(format: UnifiedVectorFormat, count: Int, target: Int) -> Int:
                 var c = offset + r
                 keep = (
                     keep
-                    and (bits[unsafe_offset=c >> 3] >> UInt8(c & 7)) & 1 != 0
+                    and (
+                        bits.unsafe_value()[unsafe_offset=c >> 3]
+                        >> UInt8(c & 7)
+                    )
+                    & 1
+                    != 0
                 )
             out[unsafe_offset=kept] = UInt32(k)
             kept += Int(keep)
@@ -4520,9 +4543,9 @@ def select_true(format: UnifiedVectorFormat, count: Int, target: Int) -> Int:
             if b & 7 == 0 and n == 64:
                 var v = UInt64(0)
                 comptime for g in range(8):
-                    v |= UInt64(bits[unsafe_offset=(b >> 3) + g]) << UInt64(
-                        8 * g
-                    )
+                    v |= UInt64(
+                        bits.unsafe_value()[unsafe_offset=(b >> 3) + g]
+                    ) << UInt64(8 * g)
                 mask &= v
             else:
                 for j in range(n):
@@ -4530,7 +4553,13 @@ def select_true(format: UnifiedVectorFormat, count: Int, target: Int) -> Int:
                     mask &= ~(
                         UInt64(
                             1
-                            - ((bits[unsafe_offset=c >> 3] >> UInt8(c & 7)) & 1)
+                            - (
+                                (
+                                    bits.unsafe_value()[unsafe_offset=c >> 3]
+                                    >> UInt8(c & 7)
+                                )
+                                & 1
+                            )
                         )
                         << UInt64(j)
                     )
@@ -4662,7 +4691,7 @@ def _convert[
     by `divisor` unless it is 1."""
     var source = Pointer[Scalar[D], MutAnyOrigin](unsafe_from_address=data)
     var out = Pointer[Scalar[T], MutAnyOrigin](unsafe_from_address=target)
-    var at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=entries)
+    var at = optional_pointer[UInt32](entries)
     var d = divisor.cast[T]()
     if divisor == 1:
         if entries == 0:
@@ -4671,7 +4700,7 @@ def _convert[
         else:
             for k in range(count):
                 out[unsafe_offset=k] = source[
-                    unsafe_offset=Int(at[unsafe_offset=k])
+                    unsafe_offset=Int(at.unsafe_value()[unsafe_offset=k])
                 ].cast[T]()
         return
     if entries == 0:
@@ -4680,7 +4709,10 @@ def _convert[
     else:
         for k in range(count):
             out[unsafe_offset=k] = (
-                source[unsafe_offset=Int(at[unsafe_offset=k])].cast[T]() / d
+                source[
+                    unsafe_offset=Int(at.unsafe_value()[unsafe_offset=k])
+                ].cast[T]()
+                / d
             )
 
 

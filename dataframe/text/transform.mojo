@@ -6,7 +6,7 @@ from unicode_mojo.utf8 import count_codepoints
 from unicode_mojo.transform import CodepointTrimSet, reverse_codepoints_into
 from dataframe.storage.string import StringColumn, StringBuilder
 
-comptime _Row = Span[UInt8, ImmutAnyOrigin]
+comptime _Row = Span[UInt8, ImmAnyOrigin]
 
 
 @always_inline

@@ -84,13 +84,13 @@ def _combine_dictionary_stripes(
 
 
 @always_inline
-def _read_sum(state: Span[UInt32, ImmutAnyOrigin], at: Int) -> Int128:
+def _read_sum(state: Span[UInt32, ImmAnyOrigin], at: Int) -> Int128:
     var low = UInt64(state[at]) | (UInt64(state[at + 1]) << 32)
     return (Int128(bitcast[DType.int32](state[at + 2])) << 64) + Int128(low)
 
 
 def _read_dictionary_extremum(
-    state: Span[UInt32, ImmutAnyOrigin], at: Int, wide: Bool, minimum: Bool
+    state: Span[UInt32, ImmAnyOrigin], at: Int, wide: Bool, minimum: Bool
 ) -> Int64:
     var mask = UInt32.max if minimum else UInt32(0)
     var high = state[at] ^ mask ^ UInt32(0x80000000)
@@ -158,7 +158,7 @@ def _finish_dictionary[
     left_labels: Int,
     right_labels: Int,
     slots: Int,
-    state: Span[UInt32, ImmutAnyOrigin],
+    state: Span[UInt32, ImmAnyOrigin],
     stride: Int,
     projection: Optional[DictionaryProjection],
 ) raises -> DataFrame:
@@ -826,8 +826,8 @@ def execute_dictionary_sum[
             raise error^
         _ = (state^, segments^, owners^, mappings^)
         timings.kernel_ns = Int(perf_counter_ns()) - started
-        var result_words = Span[UInt32, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[UInt32, ImmutAnyOrigin](
+        var result_words = Span[UInt32, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt32, ImmAnyOrigin](
                 unsafe_from_address=address
             ),
             length=words,

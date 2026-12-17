@@ -827,7 +827,7 @@ def decode_json(input: Series, dtype: DataType) raises -> Series:
     var empty = String("")
     var reader = JsonReader(
         JsonBytes(
-            unsafe_ptr=empty.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+            unsafe_ptr=empty.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
             length=0,
         )
     )

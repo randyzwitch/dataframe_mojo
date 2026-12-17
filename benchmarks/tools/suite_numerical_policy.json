@@ -7,7 +7,7 @@
   "source_sha256": {
     "benchmarks/suites/h2o.mojo": "3c3c689c0f378f191efc582719f13058bf19ac0764708e4b63482c9100be5274",
     "benchmarks/suites/pdsh.mojo": "a9c6a08bc5902fa616d26f2036045ce1312b3cb6ffd0bddbf7e3c273fd0aa5fb",
-    "benchmarks/suites/tpcds.mojo": "b859fa697323046c2439428081c421439cdaaede4f5f6c95f8b72ddf43a03761"
+    "benchmarks/suites/tpcds.mojo": "f52a123ac112120e9e6f5ff3555374fd048ed2f124d15fa4fd5f8b13d5982da4"
   },
   "cases": {
     "h2o_groupby/q3": [

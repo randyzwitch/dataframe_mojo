@@ -13,8 +13,8 @@ def _address(regex: Regex) -> Int:
 
 def _matches(regex: Regex, text: String) -> Bool:
     var matcher = Matcher(regex)
-    var span = Span[UInt8, ImmutAnyOrigin](
-        unsafe_ptr=text.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+    var span = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=text.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
         length=text.byte_length(),
     )
     var matched = matcher.is_match(span)

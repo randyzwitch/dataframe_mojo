@@ -182,7 +182,7 @@ def _string_vector(
         return stats
     var views = window._is_view_storage()
     var byte_count = 0 if views else len(window._bytes[])
-    var low = Span[UInt8, ImmutAnyOrigin](unsafe_ptr=window._base(), length=0)
+    var low = Span[UInt8, ImmAnyOrigin](unsafe_ptr=window._base(), length=0)
     var high = low
     var found = False
     var unicode = False

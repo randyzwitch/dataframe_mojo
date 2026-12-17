@@ -418,7 +418,7 @@ def _key_name(
         return hidden[signature]
     var name = prefix + String(len(exprs))
     while name in taken:
-        name = "_" + name
+        name = "_" + name.copy()
     taken[name] = True
     hidden[signature] = name
     exprs.append(expr.alias(name))

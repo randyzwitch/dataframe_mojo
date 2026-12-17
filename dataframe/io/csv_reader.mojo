@@ -92,13 +92,15 @@ struct _DecodeJob(Job):
         return job^
 
     def run(mut self) raises:
-        var address = Int(self.owned.unsafe_ptr()) if len(
-            self.owned
-        ) else self.address
-        var bytes = Span[UInt8, ImmutAnyOrigin](
+        # A job over mapped bytes has their address; any other owns its bytes,
+        # which may be empty.
+        var address = self.address
+        if address == 0:
+            address = Int(self.owned.unsafe_ptr())
+        var bytes = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=address)
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=self.length,
         )
         var selected = False
@@ -149,7 +151,7 @@ struct _DecodeJob(Job):
 
 
 def _count_csv_chunk(
-    bytes: Span[UInt8, ImmutAnyOrigin], options: CsvOptions
+    bytes: Span[UInt8, ImmAnyOrigin], options: CsvOptions
 ) raises -> DataFrame:
     """Count projected-away records without constructing typed columns.
 
@@ -171,7 +173,7 @@ def _count_csv_chunk(
 
 
 def _line_end(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, options: CsvOptions
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, options: CsvOptions
 ) -> Int:
     """Header/prelude record boundary using the same field iterator."""
     var quoted = options.quote_char.byte_length() != 0
@@ -188,7 +190,7 @@ def _line_end(
 
 
 def _comment_at(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, prefix: String
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, prefix: String
 ) -> Bool:
     """Check for a comment line at a record boundary."""
     var value = prefix.as_bytes()
@@ -201,7 +203,7 @@ def _comment_at(
 
 
 def _empty_record(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, end: Int
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, end: Int
 ) -> Bool:
     """Whether a line is empty for prelude skipping: an empty line or a single
     CR line."""
@@ -214,7 +216,7 @@ def _empty_record(
 
 
 def _before_header(
-    bytes: Span[UInt8, ImmutAnyOrigin], options: CsvOptions, has_header: Bool
+    bytes: Span[UInt8, ImmAnyOrigin], options: CsvOptions, has_header: Bool
 ) -> Tuple[Int, Int]:
     """Return the record boundary immediately before the optional header."""
     var start = 0
@@ -253,7 +255,7 @@ def _before_header(
 
 
 def _prelude(
-    bytes: Span[UInt8, ImmutAnyOrigin], options: CsvOptions, has_header: Bool
+    bytes: Span[UInt8, ImmAnyOrigin], options: CsvOptions, has_header: Bool
 ) -> Tuple[Int, Int]:
     """Skip the prelude: leading empty lines (with a header), ``skip_rows``
     records, then the header.
@@ -273,7 +275,7 @@ def _prelude(
 
 
 def _validate_explicit_header(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     schema: CsvSchema,
     options: CsvOptions,
     has_header: Bool,
@@ -328,10 +330,10 @@ def _decode_unmapped(
     The bytes remain alive for the synchronous borrowed decode. This path is
     intentionally serial; mmap range jobs remain the parallel fast path.
     """
-    var bytes = Span[UInt8, ImmutAnyOrigin](
+    var bytes = Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=input.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=len(input),
     )
     _validate_explicit_header(bytes, schema, options, has_header)
@@ -570,10 +572,10 @@ def read_csv_inferred(
         )
     with open(path, "r") as file:
         var input = file.read_bytes()
-        var bytes = Span[UInt8, ImmutAnyOrigin](
+        var bytes = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=input.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(input),
         )
         var inferred = infer_csv_schema(
@@ -726,7 +728,7 @@ def read_csv_buffer_inferred(
 
 
 def _decode_buffer_body(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     schema: CsvSchema,
     options: CsvOptions,
     keep: List[Bool],

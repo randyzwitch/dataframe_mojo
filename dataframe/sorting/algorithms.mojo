@@ -96,8 +96,8 @@ struct SortKeys[W: Int, VAR: Bool](ImplicitlyCopyable, Movable):
                 return a[1] < b[1]
             var n = min(a[1], b[1])
             var c = unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(a[2])),
-                Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=Int(b[2])),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(a[2])),
+                Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=Int(b[2])),
                 Int(n),
             )
             return c < 0 or (c == 0 and a[1] < b[1])

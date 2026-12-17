@@ -27,7 +27,7 @@ comptime _Number = def(Int, Int) thin -> String
 
 
 def _number[D: DType](address: Int, row: Int) -> String:
-    var value = Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=address)[
+    var value = Pointer[Scalar[D], ImmAnyOrigin](unsafe_from_address=address)[
         unsafe_offset=row
     ]
     comptime if D.is_floating_point():
@@ -107,9 +107,9 @@ struct JsonNode(Movable):
         if self.bits == 0:
             return True
         var at = self.offset + row
-        var byte = Pointer[UInt8, ImmutAnyOrigin](
-            unsafe_from_address=self.bits
-        )[unsafe_offset=at // 8]
+        var byte = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=self.bits)[
+            unsafe_offset=at // 8
+        ]
         return (byte & (UInt8(1) << UInt8(at % 8))) != 0
 
 
@@ -211,7 +211,7 @@ def emit_json(
         out.extend(text.as_bytes())
     elif kind == 1:
         var at = nodes[index].offset + row
-        var byte = Pointer[UInt8, ImmutAnyOrigin](
+        var byte = Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=nodes[index].values
         )[unsafe_offset=at // 8]
         out.extend(
@@ -226,7 +226,7 @@ def emit_json(
         encode_bytes(nodes[index].strings.value().get(row), False, out)
         out.append(34)
     elif kind == 3:
-        var offsets = Pointer[Int64, ImmutAnyOrigin](
+        var offsets = Pointer[Int64, ImmAnyOrigin](
             unsafe_from_address=nodes[index].values
         )
         var at = nodes[index].offset + row
@@ -247,7 +247,7 @@ def emit_json(
             emit_json(nodes, nodes[index].children[i], row, out)
         out.append(125)
     elif kind == 9:
-        var code = Pointer[UInt32, ImmutAnyOrigin](
+        var code = Pointer[UInt32, ImmAnyOrigin](
             unsafe_from_address=nodes[index].values
         )[unsafe_offset=row]
         out.extend(nodes[index].names[Int(code)].as_bytes())
@@ -256,24 +256,24 @@ def emit_json(
         if kind == 6:
             var value = Int128(0)
             if nodes[index].dtype.decimal_width() == 128:
-                value = Pointer[Int128, ImmutAnyOrigin](
+                value = Pointer[Int128, ImmAnyOrigin](
                     unsafe_from_address=nodes[index].values
                 )[unsafe_offset=row]
             elif nodes[index].dtype.decimal_width() == 64:
                 value = Int128(
-                    Pointer[Int64, ImmutAnyOrigin](
+                    Pointer[Int64, ImmAnyOrigin](
                         unsafe_from_address=nodes[index].values
                     )[unsafe_offset=row]
                 )
             else:
                 value = Int128(
-                    Pointer[Int32, ImmutAnyOrigin](
+                    Pointer[Int32, ImmAnyOrigin](
                         unsafe_from_address=nodes[index].values
                     )[unsafe_offset=row]
                 )
             text = format_decimal(value, nodes[index].dtype.scale())
         else:
-            var value = Pointer[Int64, ImmutAnyOrigin](
+            var value = Pointer[Int64, ImmAnyOrigin](
                 unsafe_from_address=nodes[index].values
             )[unsafe_offset=row]
             text = duration_text(
@@ -290,7 +290,7 @@ def emit_json(
                 and text.as_bytes()[0] != 45
                 and text.find("-").or_else(-1) > 4
             ):
-                text = "+" + text
+                text = "+" + text.copy()
         _quote(text.as_bytes(), out)
 
 

@@ -341,16 +341,15 @@ def _values_push(
     """A value onto the chain whose newest segment, oldest segment and
     value count are the three words at `state` (all 0 for none)."""
     var tail = Int(state[])
+    if tail == 0:
+        tail = arena[].segment(_VALUES_FIRST, 0)
+        state[] = UInt64(tail)
+        state[unsafe_offset=1] = UInt64(tail)
     var head = _words_at(tail)
-    if tail == 0 or head[unsafe_offset=1] == head[unsafe_offset=2]:
-        var capacity = _VALUES_FIRST
-        if tail != 0:
-            capacity = min(2 * Int(head[unsafe_offset=2]), _VALUES_LAST)
-        var fresh = arena[].segment(capacity, tail)
-        if tail == 0:
-            state[unsafe_offset=1] = UInt64(fresh)
-        state[] = UInt64(fresh)
-        tail = fresh
+    if head[unsafe_offset=1] == head[unsafe_offset=2]:
+        var capacity = min(2 * Int(head[unsafe_offset=2]), _VALUES_LAST)
+        tail = arena[].segment(capacity, tail)
+        state[] = UInt64(tail)
         head = _words_at(tail)
     var fill = Int(head[unsafe_offset=1])
     head[unsafe_offset=_SEGMENT_HEAD + fill] = bitcast[DType.uint64](value)
@@ -388,7 +387,7 @@ def _values_gather(
             dest=Pointer[UInt8, MutAnyOrigin](
                 unsafe_from_address=Int(into) + 8 * end
             ),
-            src=Pointer[UInt8, ImmutAnyOrigin](
+            src=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=at + 8 * _SEGMENT_HEAD
             ),
             count=8 * fill,
@@ -583,7 +582,7 @@ struct _Groups(Movable):
         var g = self.n
         unsafe_memcpy(
             dest=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=self.at(g)),
-            src=Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address),
+            src=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=address),
             count=8 * self.stride,
         )
         self.n += 1
@@ -860,8 +859,8 @@ def _format_nulls(format: UnifiedVectorFormat, start: Int, count: Int) -> Bool:
         return False
     if format.sel.is_set():
         return True
-    var bits = Span[UInt8, ImmutAnyOrigin](
-        unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+    var bits = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=validity.bits
         ),
         length=(validity.offset + start + count + 7) // 8,
@@ -903,8 +902,8 @@ def _string_order(at: Int, length: Int, state: Int) -> Int:
     var bytes = state + 4 if size <= 12 else Int(held[unsafe_offset=1])
     var c = Int(
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=at),
-            Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bytes),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=at),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bytes),
             min(length, size),
         )
     )
@@ -3399,8 +3398,8 @@ struct _ValueColumn(Movable):
                 b = self.spill_at
                 offset = len(self.spill)
                 self.spill.extend(
-                    Span[UInt8, ImmutAnyOrigin](
-                        unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                    Span[UInt8, ImmAnyOrigin](
+                        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(tail)
                         ),
                         length=length,

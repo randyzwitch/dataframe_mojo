@@ -328,7 +328,7 @@ def _scan(
                 )
             scope.synchronize()
             if shared_output:
-                var header = Pointer[UInt32, ImmutAnyOrigin](
+                var header = Pointer[UInt32, ImmAnyOrigin](
                     unsafe_from_address=pages.address
                 )
                 for i in range(len(control)):

@@ -1,4 +1,5 @@
 """Runtime-tagged, named columns without per-element type erasure."""
+from dataframe.storage.address import optional_pointer
 from dataframe.kernels.scalar_gather import gather_scalars
 from dataframe.storage.allocation import check_memory
 from dataframe.storage.buffer import _Buffer
@@ -4104,7 +4105,7 @@ struct _MergeScalarsJob[D: DType](Job):
         var out = Pointer[Scalar[Self.D], MutAnyOrigin](
             unsafe_from_address=self.values
         )
-        var bytes = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=self.bits)
+        var bytes = optional_pointer[UInt8](self.bits)
         for p in range(len(self.parts)):
             ref part = self.parts[p]
             var first = self.starts[p]
@@ -4122,7 +4123,9 @@ struct _MergeScalarsJob[D: DType](Job):
             var all_valid = len(part._bits[]) == 0
             for r in range(a, b):
                 if all_valid or part._valid(r - first):
-                    bytes.unsafe_offset(r >> 3)[] |= UInt8(1) << UInt8(r & 7)
+                    bytes.unsafe_value().unsafe_offset(r >> 3)[] |= UInt8(
+                        1
+                    ) << UInt8(r & 7)
 
 
 struct ChunkMerge(Movable):
