@@ -27,6 +27,7 @@ A top-level null is a null string, not a slot: it takes the key's null
 bit, as a flat key's null does.
 """
 from std.collections import Dict
+from std.math import nan
 from std.memory import ArcPointer, Pointer, bitcast, unsafe_memcpy
 from std.sys import size_of
 
@@ -44,17 +45,18 @@ comptime _STRING = 2
 comptime _LIST = 3
 comptime _STRUCT = 4
 comptime _CATEGORICAL = 5
+comptime _FLOAT = 6
 
 
 @fieldwise_init
 struct _Reader(Copyable, Movable):
     """One level of a nested column, read through raw addresses: its kind,
     its validity bitmap (0 for none) and the bit of its row 0, and its
-    values: a fixed value's row 0 and width (a float's width negated), a
-    Boolean's bitmap and bit of row 0, a list's offsets from row 0, or a
-    string column's place in `_Readers.strings`, or a categorical's codes
-    from row 0 and its dictionary's place in `_Readers.dictionaries`. A
-    list's child and a struct's fields are other readers."""
+    values: a number's row 0 and width, a Boolean's bitmap and bit of row
+    0, a list's offsets from row 0, a string column's place in
+    `_Readers.strings`, or a categorical's codes from row 0 and its
+    dictionary's place in `_Readers.dictionaries`. A list's child and a
+    struct's fields are other readers."""
 
     var kind: Int
     var bits: Int
@@ -152,7 +154,7 @@ struct _Readers(Movable):
                     node.values = Int(column.unsafe_values())
                     node.width = size_of[Scalar[D]]()
                     comptime if D.is_floating_point():
-                        node.width = -node.width
+                        node.kind = _FLOAT
                     found = True
             if not found:
                 raise Error(
@@ -188,26 +190,29 @@ struct _Readers(Movable):
         ref node = self.nodes[n]
         if node.kind == _FIXED:
             var width = node.width
-            if width == -8:
-                var x = Pointer[Float64, ImmutAnyOrigin](
-                    unsafe_from_address=node.values
-                )[unsafe_offset=row]
-                _append_word(out, bitcast[DType.uint64](_canonical(x)), 8)
-            elif width == -4:
-                var x = Pointer[Float32, ImmutAnyOrigin](
-                    unsafe_from_address=node.values
-                )[unsafe_offset=row]
-                _append_word(
-                    out, UInt64(bitcast[DType.uint32](_canonical(x))), 4
-                )
+            if width <= 0:
+                raise Error("nested keys: a value without a width")
+            var at = node.values + width * row
+            var start = len(out)
+            out.resize(start + width, 0)
+            unsafe_memcpy(
+                dest=out.unsafe_ptr().unsafe_offset(start),
+                src=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=at),
+                count=width,
+            )
+        elif node.kind == _FLOAT:
+            if node.width == 8:
+                var x = _canonical[DType.float64](node.values, row)
+                _append_word(out, bitcast[DType.uint64](x), 8)
+            elif node.width == 4:
+                var x = _canonical[DType.float32](node.values, row)
+                _append_word(out, UInt64(bitcast[DType.uint32](x)), 4)
+            elif node.width == 2:
+                var x = _canonical[DType.float16](node.values, row)
+                _append_word(out, UInt64(bitcast[DType.uint16](x)), 2)
             else:
-                var at = node.values + width * row
-                var start = len(out)
-                out.resize(start + width, 0)
-                unsafe_memcpy(
-                    dest=out.unsafe_ptr().unsafe_offset(start),
-                    src=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=at),
-                    count=width,
+                raise Error(
+                    "nested keys: no float of " + String(node.width) + " bytes"
                 )
         elif node.kind == _BOOL:
             var at = node.value_bit + row
@@ -254,12 +259,14 @@ def _append_word(mut out: List[UInt8], word: UInt64, bytes: Int):
 
 
 @always_inline
-def _canonical[D: DType](x: Scalar[D]) -> Scalar[D]:
-    """One float for each class of equal keys: 0.0 for -0.0, one NaN for
-    every NaN."""
+def _canonical[D: DType](values: Int, row: Int) -> Scalar[D]:
+    """Value `row` of the floats at address `values`, as one float for each
+    class of equal keys: 0.0 for -0.0, one NaN for every NaN."""
+    var x = Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=values)[
+        unsafe_offset=row
+    ]
     if x != x:
-        var zero = Scalar[D](0)
-        return zero / zero
+        return nan[D]()
     if x == 0:
         return 0
     return x
@@ -402,10 +409,11 @@ struct _Builders(Movable):
         # A leaf's storage, as an empty column of its type reads it.
         var readers = _Readers(Series.full_null("", dtype, 0))
         ref leaf = readers.nodes[0]
-        var kind = leaf.kind
+        # A float's bytes are copied back as any number's are.
+        var kind = _FIXED if leaf.kind == _FLOAT else leaf.kind
         var width = leaf.width
         _ = readers^
-        self.nodes.append(_Builder(dtype, kind, abs(width)))
+        self.nodes.append(_Builder(dtype, kind, width))
         return at
 
     def null(mut self, n: Int):

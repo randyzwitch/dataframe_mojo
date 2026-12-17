@@ -118,8 +118,9 @@ the oracle is adjusted, or the error is allowed:
   Polars `maintain_order=True` and `maintain_order="left_right"`. The
   `update` step writes no list, array or struct column (#1780). `extend` is
   checked against a vertical concat.
-- `hash_rows(seed)` is checked like `hash`, through the number of distinct
-  row hashes, on integer, string, bool and temporal columns. `corr` is
+- `hash_rows(seed)` must give as many distinct hashes as there are distinct
+  rows. Polars counts the rows themselves, not their hashes; columns of every
+  type take part except noisy floats. `corr` is
   checked against pandas, pair by pair over the rows where neither column is
   null; a NaN among them gives NaN here (pandas drops it), so the oracle
   gives NaN there too. Its output columns count as noisy floats.

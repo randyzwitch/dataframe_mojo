@@ -96,13 +96,16 @@ def rolling_ranges(
     states: Words,
     output: Words,
     rows: UInt32,
+    first: UInt32,
+    length: UInt32,
     before: UInt32,
     after: UInt32,
     needed: UInt32,
 ):
-    var i = global_idx.x
-    if i >= Int(rows):
+    var local = global_idx.x
+    if local >= Int(length):
         return
+    var i = Int(first) + local
     var p = states.unsafe_bitcast[State]()
     var lo = max(0, i - Int(before))
     var hi = min(Int(rows), i + Int(after))
@@ -119,6 +122,6 @@ def rolling_ranges(
     # out-of-range source value faults even if every frame is below minimum.
     var flags = p[unsafe_offset=Int(rows) - 1][3] & HIGH_INPUT
     var valid_count = count if count >= needed else UInt32(0)
-    output.unsafe_bitcast[State]()[unsafe_offset=i] = State(
+    output.unsafe_bitcast[State]()[unsafe_offset=local] = State(
         UInt32(low), UInt32(low >> 32), high, valid_count | flags
     )
