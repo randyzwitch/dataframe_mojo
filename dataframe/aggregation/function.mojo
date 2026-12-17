@@ -24,6 +24,7 @@ from std.memory import (
     unsafe_memcmp,
     unsafe_memcpy,
 )
+from std.sys import size_of
 
 from dataframe.aggregation.reducer import (
     Reducer,
@@ -85,6 +86,7 @@ from dataframe.expr import (
     SUM,
     VAR,
 )
+from dataframe.aggregation.scalar_states import CoMomentState
 from dataframe.aggregation.selected_rows import _canonical_int
 from dataframe.sequence import extreme_rows
 from dataframe.storage.allocation import huge_uninit, reserve_memory
@@ -235,10 +237,9 @@ comptime _K_TOP_ROWS = 10
 # A median or quantile: three words, the newest and the oldest segment of
 # the group's chain of valid values and how many it holds; all 0 when empty.
 comptime _K_VALUES = 11
-# A correlation or covariance of two columns: pairs counted, the two
-# means, the co-moment and the two
-# second moments (Welford's update, merged pairwise). The second column is
-# an input after the reductions' own (`AggregateFunction.k` is its index).
+# A correlation or covariance of two columns: a `CoMomentState`. The second
+# column is an input after the reductions' own (`AggregateFunction.k` is its
+# index).
 comptime _K_COMOMENT = 12
 # A string's minimum or maximum: the value
 # as a string_t (its length and first four bytes, then up to eight more
@@ -445,7 +446,7 @@ struct AggregateFunction(Copyable, Movable):
         if self.kind == _K_TOP_ROWS:
             return 1 + 2 * self.k
         if self.kind == _K_COMOMENT:
-            return 6
+            return CoMomentState.WORDS
         if self.kind == _K_FIRST or self.kind == _K_LAST:
             return self.width + 2
         if self.kind == _K_LOGIC:
@@ -1454,6 +1455,12 @@ def _load_floats(
     raise Error("aggregate table: unsupported pair input")
 
 
+def _comoment_at(address: Int) -> Pointer[CoMomentState, MutAnyOrigin]:
+    """The co-moment state in a group's row at `address`."""
+    comptime assert size_of[CoMomentState]() == 8 * CoMomentState.WORDS
+    return Pointer[CoMomentState, MutAnyOrigin](unsafe_from_address=address)
+
+
 def _update_comoment(
     x: UnifiedVectorFormat,
     y: UnifiedVectorFormat,
@@ -1482,28 +1489,8 @@ def _update_comoment(
     for k in range(count):
         if not (xv[unsafe_offset=k] and yv[unsafe_offset=k]):
             continue
-        var at = _words_at(rows[unsafe_offset=k] + base)
-        var n = at[unsafe_offset=0] + 1
-        var mean_x = bitcast[DType.float64](at[unsafe_offset=1])
-        var mean_y = bitcast[DType.float64](at[unsafe_offset=2])
-        var dx = xs[unsafe_offset=k] - mean_x
-        mean_x += dx / Float64(n)
-        var dy = ys[unsafe_offset=k] - mean_y
-        mean_y += dy / Float64(n)
-        at[unsafe_offset=0] = n
-        at[unsafe_offset=1] = bitcast[DType.uint64](mean_x)
-        at[unsafe_offset=2] = bitcast[DType.uint64](mean_y)
-        at[unsafe_offset=3] = bitcast[DType.uint64](
-            bitcast[DType.float64](at[unsafe_offset=3])
-            + dx * (ys[unsafe_offset=k] - mean_y)
-        )
-        at[unsafe_offset=4] = bitcast[DType.uint64](
-            bitcast[DType.float64](at[unsafe_offset=4])
-            + dx * (xs[unsafe_offset=k] - mean_x)
-        )
-        at[unsafe_offset=5] = bitcast[DType.uint64](
-            bitcast[DType.float64](at[unsafe_offset=5])
-            + dy * (ys[unsafe_offset=k] - mean_y)
+        _comoment_at(rows[unsafe_offset=k] + base)[].add(
+            xs[unsafe_offset=k], ys[unsafe_offset=k]
         )
 
 
@@ -1809,48 +1796,7 @@ def combine(slots: List[AggregateFunction], into: Int, other: Int) raises:
                     b[unsafe_offset=w + 2 + 2 * p],
                 )
         elif kind == _K_COMOMENT:
-            var m = b[unsafe_offset=w]
-            if m == 0:
-                continue
-            var n = a[unsafe_offset=w]
-            if n == 0:
-                for i in range(6):
-                    a[unsafe_offset=w + i] = b[unsafe_offset=w + i]
-                continue
-            var wa = Float64(n)
-            var wb = Float64(m)
-            var total = wa + wb
-            var dx = bitcast[DType.float64](b[unsafe_offset=w + 1]) - bitcast[
-                DType.float64
-            ](a[unsafe_offset=w + 1])
-            var dy = bitcast[DType.float64](b[unsafe_offset=w + 2]) - bitcast[
-                DType.float64
-            ](a[unsafe_offset=w + 2])
-            var cxy = (
-                bitcast[DType.float64](a[unsafe_offset=w + 3])
-                + bitcast[DType.float64](b[unsafe_offset=w + 3])
-                + dx * dy * wa * wb / total
-            )
-            var m2x = (
-                bitcast[DType.float64](a[unsafe_offset=w + 4])
-                + bitcast[DType.float64](b[unsafe_offset=w + 4])
-                + dx * dx * wa * wb / total
-            )
-            var m2y = (
-                bitcast[DType.float64](a[unsafe_offset=w + 5])
-                + bitcast[DType.float64](b[unsafe_offset=w + 5])
-                + dy * dy * wa * wb / total
-            )
-            a[unsafe_offset=w + 1] = bitcast[DType.uint64](
-                bitcast[DType.float64](a[unsafe_offset=w + 1]) + dx * wb / total
-            )
-            a[unsafe_offset=w + 2] = bitcast[DType.uint64](
-                bitcast[DType.float64](a[unsafe_offset=w + 2]) + dy * wb / total
-            )
-            a[unsafe_offset=w + 3] = bitcast[DType.uint64](cxy)
-            a[unsafe_offset=w + 4] = bitcast[DType.uint64](m2x)
-            a[unsafe_offset=w + 5] = bitcast[DType.uint64](m2y)
-            a[unsafe_offset=w] = n + m
+            _comoment_at(into + 8 * w)[].merge(_comoment_at(other + 8 * w)[])
         elif kind == _K_VALUES:
             _values_append(
                 Pointer[UInt64, MutAnyOrigin](unsafe_from_address=into + 8 * w),
@@ -2007,24 +1953,7 @@ def _unload(
                 at[unsafe_offset=w + 1]
             )
         elif kind == _K_COMOMENT:
-            reducer.comoments[g].count = bitcast[DType.int64](
-                at[unsafe_offset=w]
-            )
-            reducer.comoments[g].mean_x = bitcast[DType.float64](
-                at[unsafe_offset=w + 1]
-            )
-            reducer.comoments[g].mean_y = bitcast[DType.float64](
-                at[unsafe_offset=w + 2]
-            )
-            reducer.comoments[g].cxy = bitcast[DType.float64](
-                at[unsafe_offset=w + 3]
-            )
-            reducer.comoments[g].m2x = bitcast[DType.float64](
-                at[unsafe_offset=w + 4]
-            )
-            reducer.comoments[g].m2y = bitcast[DType.float64](
-                at[unsafe_offset=w + 5]
-            )
+            reducer.comoments[g] = _comoment_at(Int(at) + 8 * w)[].copy()
         elif kind == _K_MOMENTS:
             reducer.moments[g].count = bitcast[DType.int64](at[unsafe_offset=w])
             reducer.moments[g].mean = bitcast[DType.float64](

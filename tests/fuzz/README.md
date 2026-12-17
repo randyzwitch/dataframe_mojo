@@ -124,6 +124,10 @@ the oracle is adjusted, or the error is allowed:
   checked against pandas, pair by pair over the rows where neither column is
   null; a NaN among them gives NaN here (pandas drops it), so the oracle
   gives NaN there too. Its output columns count as noisy floats.
+- `rolling_corr` over a window where one input is constant is NaN here.
+  Polars can give infinity, a rounding error over a zero deviation (#1792).
+  A correlation lies between -1 and 1, so the oracle reads an infinite one
+  as NaN.
 - Hashes differ from Polars' by design, so `hash(seed)` is checked through
   `hash(seed).n_unique()`: equal values must hash equal and distinct ones
   apart.
