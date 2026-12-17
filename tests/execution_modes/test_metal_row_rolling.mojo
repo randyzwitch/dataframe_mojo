@@ -268,3 +268,28 @@ def test_metal_row_rolling_scan_projection_and_failure() raises:
     _assert_device(q, expected, True)
     q._plan._nodes[0].source_failure = "failed test source"
     assert_false(Bool(plan_row_rolling(q)))
+
+
+# requires: metal
+def test_metal_row_rolling_budgets_only_a_tile_of_result_staging() raises:
+    comptime if METAL_TARGET:
+        var rows = 4_103
+        var source = DataFrame([_part(0, rows)])
+        var query = source.lazy().select_exprs(
+            [
+                col("x").rolling_sum(259, 3).alias("sum"),
+                col("x").rolling_mean(261, 11, center=True).alias("mean"),
+            ]
+        )
+        var expected = query.collect(engine="cpu")
+        var stats = ArcPointer(DeviceObservation())
+        query._plan._device_observation = stats
+        # Prefix levels need rows + 33 + 1 states. After the copied input,
+        # its validity and the dummy binding, leave exactly 257 result rows.
+        var prefix = (rows + 33 + 1) * 16
+        var input = rows * 8 + (rows + 1 + 7) // 8
+        query._plan._device_memory_limit = prefix + input + 1 + 257 * 16
+        var actual, _ = execute_row_rolling(query, False)
+        assert_true(actual.equals(expected))
+        assert_equal(stats[].download_bytes.load(), Int64(rows * 16 * 2))
+        assert_true(stats[].completed_launches.load() > 2)

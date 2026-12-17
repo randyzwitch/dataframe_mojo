@@ -32,13 +32,19 @@ from .row_rolling_plan import (
 )
 
 
-def _finish_integer_window[
+# Keep each device output and its matching host readback at or below 1 MiB.
+comptime _RESULT_TILE_ROWS = 65_536
+
+
+def _append_integer_windows[
     D: DType, mean: Bool
-](o: RowWindow, words: List[UInt32]) raises -> Series:
+](
+    words: List[UInt32],
+    rows: Int,
+    mut values: List[Scalar[DType.float64 if mean else D]],
+    mut valid: List[Bool],
+) raises -> Bool:
     comptime R = DType.float64 if mean else D
-    var rows = len(words) // 4
-    var values = List[Scalar[R]](capacity=rows)
-    var valid = List[Bool](capacity=rows)
     var nulls = False
     for row in range(rows):
         var i = row * 4
@@ -75,6 +81,56 @@ def _finish_integer_window[
                         DataType.of(D).name() + " window sum overflow"
                     )
             values.append(total.cast[R]())
+    return nulls
+
+
+def _rolling_output[
+    D: DType, mean: Bool
+](
+    o: RowWindow,
+    scope: Scope,
+    prefix: DeviceBuffer[DType.uint32],
+    output: DeviceBuffer[DType.uint32],
+    mut host: List[UInt32],
+    rows: Int,
+    tile_rows: Int,
+    mut times: HandoffTimings,
+) raises -> Series:
+    comptime R = DType.float64 if mean else D
+    var values = List[Scalar[R]](capacity=rows)
+    var valid = List[Bool](capacity=rows)
+    var nulls = False
+    var after = (o.size + 1) // 2 if o.center else 1
+    var ctx = scope.context()
+    for first in range(0, rows, tile_rows):
+        var length = min(tile_rows, rows - first)
+        var started = Int(perf_counter_ns())
+        ctx.enqueue_function[rolling_ranges](
+            prefix,
+            output,
+            UInt32(rows),
+            UInt32(first),
+            UInt32(length),
+            UInt32(o.size - after),
+            UInt32(after),
+            UInt32(o.needed),
+            grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+            block_dim=ROW_BLOCK,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(
+            host.unsafe_ptr(),
+            output.create_sub_buffer[DType.uint32](0, length * 4),
+        )
+        scope.record_download(length * 16)
+        scope.synchronize()
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        nulls = (
+            _append_integer_windows[D, mean](host, length, values, valid)
+            or nulls
+        )
+        times.finish_ns += Int(perf_counter_ns()) - started
     if nulls:
         return Series(o.name.copy(), Column[Scalar[R]](values^, valid))
     return Series(o.name.copy(), Column[Scalar[R]](values^))
@@ -99,7 +155,7 @@ def _scan_field[
         sizes.append(count)
         if count == 1:
             break
-    var words = checked_mul(rows, 4)  # one reusable range-result buffer
+    var words = 0
     for count in sizes:
         words = checked_add(words, checked_mul(count, 4))
     var reservation = _NativeReservation(
@@ -109,12 +165,18 @@ def _scan_field[
     var ctx = scope.context()
     var src = frame.column(plan.fields[field])
     var chunks = _place_chunks[D](scope, src, zero_copy, coalesce=True)
+    # Size the reusable tile after charging the prefix and native inputs.
+    var tile_rows = min(rows, _RESULT_TILE_ROWS)
+    var memory = scope.info()
+    if memory[2] >= 0:
+        tile_rows = min(tile_rows, max(1, (memory[2] - memory[0]) // 16))
+    var staging = _NativeReservation(scope, checked_mul(tile_rows, 16))
     var levels = List[DeviceBuffer[DType.uint32]]()
     for count in sizes:
         levels.append(ctx.enqueue_create_buffer[DType.uint32](count * 4))
-    var output = ctx.enqueue_create_buffer[DType.uint32](rows * 4)
+    var output = ctx.enqueue_create_buffer[DType.uint32](tile_rows * 4)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-    var host = List[UInt32](unsafe_uninit_length=rows * 4)
+    var host = List[UInt32](unsafe_uninit_length=tile_rows * 4)
     times.upload_ns += Int(perf_counter_ns()) - started
     try:
         started = Int(perf_counter_ns())
@@ -161,42 +223,37 @@ def _scan_field[
                 block_dim=ROW_BLOCK,
             )
             scope.record_launches(1)
+        times.kernel_ns += Int(perf_counter_ns()) - started
         for i in range(len(plan.outputs)):
             ref o = plan.outputs[i]
             if o.field != field:
                 continue
-            var after = (o.size + 1) // 2 if o.center else 1
-            ctx.enqueue_function[rolling_ranges](
-                levels[0],
-                output,
-                UInt32(rows),
-                UInt32(o.size - after),
-                UInt32(after),
-                UInt32(o.needed),
-                grid_dim=sizes[1],
-                block_dim=ROW_BLOCK,
-            )
-            scope.record_launches(1)
-            ctx.enqueue_copy(host.unsafe_ptr(), output)
-            scope.record_download(rows * 16)
-            scope.synchronize()
-            times.kernel_ns += Int(perf_counter_ns()) - started
-            started = Int(perf_counter_ns())
             if o.mean:
-                results[i] = _finish_integer_window[DType.int64, True](o, host)
+                results[i] = _rolling_output[DType.int64, True](
+                    o, scope, levels[0], output, host, rows, tile_rows, times
+                )
             else:
                 comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
-                results[i] = _finish_integer_window[R, False](o, host)
-            times.finish_ns += Int(perf_counter_ns()) - started
-            started = Int(perf_counter_ns())
+                results[i] = _rolling_output[R, False](
+                    o, scope, levels[0], output, host, rows, tile_rows, times
+                )
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (host^, levels^, chunks^, output^, empty^, src^, reservation^)
+        _ = (
+            host^,
+            levels^,
+            chunks^,
+            output^,
+            empty^,
+            src^,
+            reservation^,
+            staging^,
+        )
         raise error^
-    _ = (host^, levels^, chunks^, output^, empty^, src^, reservation^)
+    _ = (host^, levels^, chunks^, output^, empty^, src^, reservation^, staging^)
 
 
 def execute_row_rolling(
