@@ -58,6 +58,7 @@ format-check = "mblack --check --target-version mojo --line-length 80 dataframe 
 build = "python3 scripts/native_build.py examples"
 bench-csv = "mojo run -I . benchmarks/micro/bench_csv.mojo"
 package = "python3 scripts/build_package.py --output dist"
+metal-calibrate = "python3 benchmarks/tools/apple/calibrate_local.py"
 test-metal-cpu-compile = "mkdir -p build && mojo build --target-accelerator=unknown -I . tests/tooling/mojo_gpu_cpu_compile.mojo -o build/cpu-compile && build/cpu-compile"
 check-parquet-abi = "mojo run -I . tests/tooling/check_parquet_abi.mojo"
 package-smoke = "bash tests/tooling/package_smoke.sh"

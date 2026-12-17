@@ -40,6 +40,7 @@ metal_tests=(
   tests/support/metal_outcomes.mojo         # Metal-vs-CPU result helpers
   tests/tooling/accelerator_package_consumer.mojo  # packaged provider hooks
   tests/tooling/metal_available.mojo        # device probe
+  tests/tooling/metal_release_validation.mojo  # direct hardware contracts for the receipt
   tests/tooling/mojo_gpu_cpu_compile.mojo   # CPU-target build of the backend
 )
 

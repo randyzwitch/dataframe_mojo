@@ -1,8 +1,7 @@
 """Stable row-ticket compaction and final materialization of selected rows."""
 from max.gpu.host import DeviceBuffer, DeviceContext
-from dataframe import DataFrame, Series
-from dataframe.kernels.gather import take_parallel, take_sorted_chunked
-from dataframe.parallel import configured_workers, worker_count
+from dataframe import DataFrame
+from dataframe.kernels.compact_gather import take_compact
 from .accelerator.gpu.query_scope import Scope, checked_mul
 from .accelerator.gpu.row_selection import (
     TICKET_BLOCK,
@@ -33,7 +32,6 @@ def gather_row_tickets(
                     "Metal output row ticket is outside its bounds or order"
                 )
         return frame.copy()
-    var indices = List[Int](capacity=len(tickets))
     var previous = -1
     for ticket in tickets:
         var row = Int(ticket)
@@ -41,26 +39,8 @@ def gather_row_tickets(
             raise Error(
                 "Metal output row ticket is outside its bounds or order"
             )
-        indices.append(row)
         previous = row
-    if not ordered:
-        var workers = worker_count(len(indices))
-        # Dense results can amortize rechunking across their output rows.
-        # Sparse tickets still select from the original chunk owners.
-        if workers > 1 and len(indices) >= frame.height():
-            var columns = take_parallel(frame._columns, indices^, workers)
-            return DataFrame(columns^, height=len(tickets))
-        var ranked = List[Series](capacity=frame.width())
-        for column in frame._columns:
-            if column.is_chunked() and not column.is_constant():
-                # Take within each owner, then permute only the selected rows.
-                ranked.append(column._take_from_chunks(indices))
-            else:
-                ranked.append(column.take(indices))
-        return DataFrame(ranked^, height=len(tickets))
-    var columns = take_sorted_chunked(
-        frame._columns, indices^, configured_workers()
-    )
+    var columns = take_compact(frame._columns, tickets, ordered)
     return DataFrame(columns^, height=len(tickets))
 
 
