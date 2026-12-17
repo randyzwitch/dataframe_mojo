@@ -170,6 +170,66 @@ def test_metal_row_tickets_restore_arbitrary_output_order_and_validate_bounds() 
         _ = gather_row_tickets(frame, [UInt32(3)], False)
 
 
+def test_metal_row_tickets_gather_chunked_and_nullable_payloads() raises:
+    from tests.support.group_strategy_reference import ScopedEnvironment
+
+    var workers = ScopedEnvironment("DATAFRAME_THREADS", "4")
+    var numbers = List[Int64]()
+    var valid = List[Bool]()
+    var labels = List[String]()
+    var bits = List[Bool]()
+    var ranked = List[UInt32]()
+    var expected = List[Int]()
+    var rows = 70_003
+    for i in range(rows):
+        numbers.append(Int64(i))
+        valid.append(i % 11 != 0)
+        labels.append("row-" + String(i % 19))
+        bits.append(i % 2 != 0)
+        var row = (rows - 1 - i) // 2
+        ranked.append(UInt32(row))
+        expected.append(row)
+    var n = Series("n", Column[Int64](numbers^, valid))
+    var s = Series("s", Column[String](labels^, valid))
+    var b = Series("b", Column[Bool](bits^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [n.slice(0, 19517), n.slice(19517, rows - 19517)]
+            ),
+            Series._from_chunks([s.slice(0, 23), s.slice(23, rows - 23)]),
+            b^,
+        ]
+    )
+    assert_true(
+        gather_row_tickets(frame, ranked, False).equals(frame.take(expected))
+    )
+    var sparse: List[UInt32] = [UInt32(rows - 1), 24, 0, 24]
+    assert_true(
+        gather_row_tickets(frame, sparse, False).equals(
+            frame.take([rows - 1, 24, 0, 24])
+        )
+    )
+    var ordered = List[UInt32]()
+    var kept = List[Int]()
+    for row in range(19521):
+        ordered.append(UInt32(row))
+        kept.append(row)
+    var selected = gather_row_tickets(frame, ordered, True)
+    assert_true(selected.equals(frame.take(kept)))
+    assert_true(
+        selected.column("n").chunks()[0]._same_view_as(n.slice(0, 19517))
+    )
+    assert_equal(gather_row_tickets(frame, List[UInt32](), True).height(), 0)
+    var no_columns = DataFrame(List[Series](), height=5)
+    assert_equal(
+        gather_row_tickets(no_columns, [UInt32(3), 1], False).height(), 2
+    )
+    with assert_raises(contains="bounds or order"):
+        _ = gather_row_tickets(frame, [UInt32(1), 1], True)
+    _ = workers^
+
+
 # requires: metal
 def test_metal_row_filter_preserves_tickets_across_nullable_windows() raises:
     from tests.support.metal_outcomes import require_metal

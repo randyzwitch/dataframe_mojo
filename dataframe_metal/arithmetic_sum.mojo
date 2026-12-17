@@ -78,17 +78,30 @@ def _run(
             consumed += length
         timings.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        var scratch = _NativeReservation(scope, checked_mul(total_parts, 32))
-        var high = ctx.enqueue_create_buffer[DType.int64](total_parts)
-        var low = ctx.enqueue_create_buffer[DType.uint64](total_parts)
-        var sums = ctx.enqueue_create_buffer[DType.float32](total_parts)
-        var comp = ctx.enqueue_create_buffer[DType.float32](total_parts)
+        var floating_sum = plan.predicate.dtype == DataType.FLOAT32
+        var wide_integer = plan.predicate.dtype == DataType.INT64
+        var high_words = 1 if floating_sum else total_parts
+        var low_words = total_parts if wide_integer else 1
+        var float_words = total_parts if floating_sum else 1
+        var bytes = checked_mul(total_parts, 8)
+        bytes += 8 * (high_words + low_words + float_words)
+        var scratch = _NativeReservation(scope, bytes)
+        var high = ctx.enqueue_create_buffer[DType.int64](high_words)
+        var low = ctx.enqueue_create_buffer[DType.uint64](low_words)
+        var sums = ctx.enqueue_create_buffer[DType.float32](float_words)
+        var comp = ctx.enqueue_create_buffer[DType.float32](float_words)
         var counts = ctx.enqueue_create_buffer[DType.uint32](total_parts)
         var faults = ctx.enqueue_create_buffer[DType.uint32](total_parts)
-        var hp = List[Int64](length=total_parts, fill=0)
-        var lp = List[UInt64](length=total_parts, fill=0)
-        var sp = List[Float32](length=total_parts, fill=0)
-        var cp = List[Float32](length=total_parts, fill=0)
+        var hp = List[Int64](
+            length=total_parts if not floating_sum else 0, fill=0
+        )
+        var lp = List[UInt64](length=total_parts if wide_integer else 0, fill=0)
+        var sp = List[Float32](
+            length=total_parts if floating_sum else 0, fill=0
+        )
+        var cp = List[Float32](
+            length=total_parts if floating_sum else 0, fill=0
+        )
         var np = List[UInt32](length=total_parts, fill=0)
         var fp = List[UInt32](length=total_parts, fill=0)
         try:
@@ -141,10 +154,14 @@ def _run(
                 )
                 scope.record_launches(1)
                 output += parts
-            scope.enqueue_download(ctx, high, hp.unsafe_ptr())
-            scope.enqueue_download(ctx, low, lp.unsafe_ptr())
-            scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
-            scope.enqueue_download(ctx, comp, cp.unsafe_ptr())
+            if not floating_sum:
+                scope.enqueue_download(ctx, high, hp.unsafe_ptr())
+            if wide_integer:
+                scope.enqueue_download(ctx, low, lp.unsafe_ptr())
+            if floating_sum:
+                scope.enqueue_download(ctx, sums, sp.unsafe_ptr())
+            if floating_sum:
+                scope.enqueue_download(ctx, comp, cp.unsafe_ptr())
             scope.enqueue_download(ctx, counts, np.unsafe_ptr())
             scope.enqueue_download(ctx, faults, fp.unsafe_ptr())
             scope.synchronize()

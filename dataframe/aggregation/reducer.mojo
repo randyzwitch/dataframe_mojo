@@ -9,7 +9,7 @@ median/quantile keep every valid value of a group.
 from std.bit import bit_width
 from std.collections import Dict, Optional
 from std.sys import size_of
-from std.math import ceil, floor, isnan, log, sqrt
+from std.math import ceil, floor, isfinite, isnan, log, sqrt
 from std.memory import ArcPointer, Pointer, bitcast
 from dataframe.kernels.tdigest import TDigest
 from dataframe.kernels.approx_distinct import CardinalitySketch, update_sketches
@@ -1382,7 +1382,8 @@ struct Reducer(Movable):
     var bit_values: List[UInt64]
     var bit_seen: List[Bool]
     # nan_max and nan_min: each group's extreme of its non-NaN values and
-    # whether a NaN was seen (`counts` holds its valid values). entropy:
+    # whether a NaN was seen (`counts` holds its valid values, and for
+    # entropy those that are not 0). entropy:
     # each group's sum of values and of `x * log(x)` over its nonzero
     # values (also with `counts`).
     var value_first: List[Float64]
@@ -1940,7 +1941,7 @@ struct Reducer(Movable):
                 continue
             var g = _group(grouped, groups, offset + i)
             var x = column._get(i)
-            self.counts[g] += 1
+            self.counts[g] += Int64(Int(self.op != ENTROPY or x != 0))
             if self.op == ENTROPY:
                 self.value_first[g] += x
                 if x != 0:
@@ -2002,7 +2003,11 @@ struct Reducer(Movable):
                 var terms = self.value_second[g]
                 var normalize = self.integer != 0
                 var h: Float64
-                if not seen or (normalize and total == 0 and terms == 0):
+                if not seen:
+                    h = 0
+                elif normalize and self.counts[g] == 1 and isfinite(total):
+                    # One value is the whole total: its share is 1, whose log
+                    # is 0, which the sums below reach only to a rounding.
                     h = 0
                 elif normalize:
                     # -sum(x/S * log(x/S)) = log(S) - sum(x log x) / S.

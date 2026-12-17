@@ -355,9 +355,11 @@ def _profile(
     if engine not in ["auto", "metal"]:
         raise Error("Unknown profiling engine")
     for rep in range(repetitions):
+        var start = Int(perf_counter_ns())
         var result = plan.profile(engine="auto") if engine == "auto" else (
             plan.profile(accelerator=MetalRuntime())
         )
+        var elapsed = Int(perf_counter_ns()) - start
         _check(result[0], expected)
         ref profile = result[1]
         var operators = List[String]()
@@ -392,7 +394,9 @@ def _profile(
         print(
             '{"rep":'
             + String(rep)
-            + ',"verified":true,"operators":['
+            + ',"verified":true,"ns":'
+            + String(elapsed)
+            + ',"operators":['
             + String(",").join(operators)
             + "]}"
         )
@@ -445,6 +449,11 @@ def main() raises:
                     )
             else:
                 _profile(plan, expected, engine, repetitions)
+                print(
+                    '{"calibration_status":'
+                    + json_quote(calibration_status())
+                    + "}"
+                )
             # Hardware and power introspection runs after all timed collects.
             print('{"identity":' + identity_json() + "}")
         return
