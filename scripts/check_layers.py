@@ -207,6 +207,18 @@ LAYERS = {
                            "dataframe.io.", *PROVIDER]),
         ],
     ),
+    "sql": dict(
+        roots=("dataframe/sql",),
+        cycles=True,
+        forbid=[
+            # SQL is another way to write a lazy query: it goes through the
+            # same API as hand-written ones.
+            forbid("bypasses the lazy API",
+                   exact=["dataframe"],
+                   prefix=["dataframe.planning", "dataframe.optimizer",
+                           *HIGHER_QUERY]),
+        ],
+    ),
     "storage": dict(
         roots=("dataframe/storage",),
         cycles=True,
