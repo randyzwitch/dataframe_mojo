@@ -50,6 +50,16 @@ def _mix(value: UInt64) -> UInt64:
     return x
 
 
+@always_inline
+def _fold(value: UInt64) -> UInt64:
+    """The two halves of `value` times an odd constant, combined. A product's
+    low half alone carries a bit only upwards, so a change in the top bits
+    of one word would stay there and a change in the next word could undo
+    it; the high half brings those bits back down."""
+    var product = UInt128(value) * UInt128(_MULTIPLIER)
+    return UInt64(product & UInt128(UInt64.max)) ^ UInt64(product >> 64)
+
+
 def _hash_bytes(bytes: Span[UInt8, _]) -> UInt64:
     """Hash bytes as little-endian 8-byte words, zero-padding the last
     partial word."""
@@ -60,28 +70,27 @@ def _hash_bytes(bytes: Span[UInt8, _]) -> UInt64:
         var word = UInt64(0)
         for b in range(8):
             word |= UInt64(bytes[at + b]) << UInt64(8 * b)
-        h ^= word
-        h *= _MULTIPLIER
+        h = _fold(h ^ word)
         at += 8
     if at < n:
         var word = UInt64(0)
         for b in range(n - at):
             word |= UInt64(bytes[at + b]) << UInt64(8 * b)
-        h ^= word
-        h *= _MULTIPLIER
+        h = _fold(h ^ word)
     return _mix(h)
 
 
 @always_inline
 def _hash_value[D: DType](value: Scalar[D]) -> UInt64:
     """Hash one fixed-width value: 32-bit and narrower values through
-    `uint32`, 64-bit values directly, and 128-bit values by mixing each
-    half. Treat -0.0 as 0.0 and all NaNs as one value."""
+    `uint32`, 64-bit values directly, and 128-bit values by mixing the high
+    half into the low one (apart from it, equal halves would cancel and 0
+    and -1 hash alike). Treat -0.0 as 0.0 and all NaNs as one value."""
     comptime if is_wide(D):
         var wide = value.cast[DType.uint128]()
         var low = UInt64(wide & UInt128(0xFFFFFFFFFFFFFFFF))
         var high = UInt64(wide >> 64)
-        return _mix(low) ^ _mix(high)
+        return _mix(low ^ _mix(high + UInt64(0x9E3779B97F4A7C15)))
     elif D.is_floating_point():
         # -0.0 hashes as 0.0 and every NaN as the quiet NaN.
         var x = value
