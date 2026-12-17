@@ -1269,7 +1269,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def floor(self) -> Self`
 - `def ceil(self) -> Self`
 - `def round(self, decimals: Int = Int(0)) -> Self`
-  Round half away from zero to `decimals` places.
+  Round half away from zero to `decimals` places. A decimal's scale becomes `decimals` if that is smaller.
 - `def clip(self, *, lower_bound: Self) -> Self`
   Raise values below `lower_bound` to it; no upper bound.
 - `def clip(self, *, upper_bound: Self) -> Self`

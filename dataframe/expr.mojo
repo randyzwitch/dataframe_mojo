@@ -1586,7 +1586,8 @@ struct Expr(Copyable):
         return self._unary(CEIL)
 
     def round(self, decimals: Int = 0) -> Self:
-        """Round half away from zero to `decimals` places."""
+        """Round half away from zero to `decimals` places. A decimal's scale
+        becomes `decimals` if that is smaller."""
         return self._unary(ROUND, Int64(decimals))
 
     def clip(self, lower_bound: Self, upper_bound: Self) -> Self:

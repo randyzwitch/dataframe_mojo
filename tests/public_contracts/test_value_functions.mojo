@@ -299,3 +299,30 @@ def test_value_reductions_merge_across_workers() raises:
         var b = _floats(eager.column(name))
         for k in range(5):
             assert_almost_equal(a[k], b[k], rtol=1e-12)
+
+
+def test_entropy_of_one_value_is_exactly_zero() raises:
+    """A group's one nonzero value is its whole total, whose share is 1."""
+    var keys = List[Int64]()
+    var values = List[Float64]()
+    for g in range(200):
+        for value in [0.0, Float64(g) * 3.7 + 1, 0.0]:
+            keys.append(Int64(g))
+            values.append(value)
+    var frame = DataFrame(
+        [
+            Series("g", Column[Int64](keys^)),
+            Series("x", Column[Float64](values^)),
+        ]
+    )
+    var grouped = (
+        frame.lazy()
+        .group_by(["g"])
+        .agg([col("x").entropy().alias("h")])
+        .collect()
+    )
+    assert_equal(grouped.height(), 200)
+    for row in range(200):
+        assert_equal(grouped.item(row, "h").float64(), 0)
+    var one = frame.head(3).select_exprs([col("x").entropy().alias("h")])
+    assert_equal(one.item(0, "h").float64(), 0)
