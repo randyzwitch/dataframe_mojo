@@ -102,12 +102,6 @@ def _group(grouped: Bool, groups: List[Int], row: Int) -> Int:
     return groups[row] if grouped else 0
 
 
-def _wide_hash(value: Int128) -> UInt64:
-    var low = UInt64(UInt128(value) & UInt128(0xFFFFFFFFFFFFFFFF))
-    var high = UInt64(UInt128(value) >> 64)
-    return _mix(low ^ _mix(high + UInt64(0x9E3779B97F4A7C15)))
-
-
 def update_sketches(
     mut sketches: List[CardinalitySketch],
     input: Series,
@@ -132,14 +126,6 @@ def update_sketches(
                 ) if column._valid(row) else NULL_HASH
                 sketches[_group(grouped, groups, offset + row)].insert(hash)
             return
-    if input._data.isa[Column[Int128]]():
-        ref column = input._data[Column[Int128]]
-        for row in range(len(input)):
-            var hash = _mix(
-                _wide_hash(column._get(row)) ^ VALUE_SALT
-            ) if column._valid(row) else NULL_HASH
-            sketches[_group(grouped, groups, offset + row)].insert(hash)
-        return
     if input._data.isa[StringColumn]():
         ref column = input._data[StringColumn]
         for row in range(len(input)):
