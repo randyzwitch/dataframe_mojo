@@ -5,9 +5,14 @@
 # Metal changes are validated here, on Apple silicon, before a pull request.
 #
 # usage: scripts/test_metal_local.sh [contract-runner arguments]
+#        scripts/test_metal_local.sh --receipt OUTPUT
 # For example: --compiler /absolute/path/to/mojo-wrapper
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == --receipt ]]; then
+  shift
+  exec pixi run --locked python scripts/metal_validation_receipt.py "$@"
+fi
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
   echo "Metal contracts need an Apple silicon Mac." >&2
   exit 1
