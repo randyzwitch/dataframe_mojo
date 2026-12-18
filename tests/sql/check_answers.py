@@ -3,7 +3,7 @@
 
     pixi run -e oracle test-sql-answers [--clickbench] [--reps N]
 
-Runs the queries in queries.sql over a small table with nulls, dates and
+Runs the queries in queries.sql over small tables with nulls, dates and
 decimals. With --clickbench it runs ClickBench's 43 queries, as the benchmark
 publishes them, over the first million rows of its `hits` table (downloaded
 on first use). Values must be equal, floats to nine digits; integer widths may
@@ -23,7 +23,7 @@ import duckdb
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-TABLE = """
+TABLES = {"t": """
 select * from (values
  (1::int, 10::bigint, 1.5::double, 12.34::decimal(10,2), 'abc', date '2024-01-31', timestamp '2024-01-31 10:20:30', true, 'x', -3::tinyint),
  (2, -20, 2.5, -0.05, 'Abd', date '2024-02-29', timestamp '2024-02-29 23:59:59', false, 'x', 100),
@@ -32,7 +32,17 @@ select * from (values
  (2, 5, 0.5, 1.00, 'a%c_d', date '2013-07-14', timestamp '2013-07-14 12:00:00.5', false, null, 2),
  (7, 5, 3.5, 0.50, 'Ünï wörld', date '1969-12-31', timestamp '1969-12-31 23:00:00', null, null, 1)
  ) v(i,j,f,d,s,dt,ts,b,g,"Mixed Name")
-"""
+""", "u": """
+select * from (values
+ (1::bigint, 'x', 100::int, 1.5::double, date '2024-01-31'),
+ (2, 'x', 200, 2.5, date '2024-02-29'),
+ (2, 'y', null, 0.5, null),
+ (null, null, 400, null, date '2013-07-01'),
+ (9, 'z', 5, 3.5, date '2013-07-02')
+ ) v(i, g, k, f, "Day")
+""", "w": """
+select * from (values (1::int, 'one'), (2, 'two'), (5, 'five')) v(k, name)
+"""}
 
 
 def plain(value):
@@ -98,18 +108,19 @@ def main():
             import datagen
             from engines import CLICKBENCH_SQL as queries
 
-            name, path = "hits", datagen.clickbench(1)
+            files = {"hits": datagen.clickbench(1)}
         else:
             lines = (HERE / "queries.sql").read_text().splitlines()
             queries = [line for line in lines if not line.startswith("--")]
-            name, path = "t", scratch / "t.parquet"
-            connection.execute(f"COPY ({TABLE}) TO '{path}' (FORMAT parquet)")
+            files = {name: scratch / f"{name}.parquet" for name in TABLES}
+            for name, path in files.items():
+                connection.execute(f"COPY ({TABLES[name]}) TO '{path}' (FORMAT parquet)")
         for number, query in enumerate(queries):
             (scratch / f"q{number:02}.sql").write_text(query)
-        connection.execute(f"CREATE VIEW {name} AS SELECT * FROM '{path}'")
-        subprocess.run(
-            [runner, scratch, scratch, str(args.reps), f"{name}={path}"], check=True
-        )
+        for name, path in files.items():
+            connection.execute(f"CREATE VIEW {name} AS SELECT * FROM '{path}'")
+        named = [f"{name}={path}" for name, path in files.items()]
+        subprocess.run([runner, scratch, scratch, str(args.reps), *named], check=True)
         wrong = 0
         for number, query in enumerate(queries):
             answer = scratch / f"q{number:02}.parquet"

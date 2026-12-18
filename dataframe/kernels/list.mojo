@@ -5,7 +5,7 @@ from std.math import isnan
 from std.collections.string import atol
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column, _append_validity
-from dataframe.checked import wide_add
+from dataframe.checked import OVERFLOW, wide_add
 from dataframe.dtype import DataType, NUMERIC_DTYPES, is_wide
 from dataframe.expr import (
     ARR_TO_LIST,
@@ -398,7 +398,7 @@ def _reduce(lists: ListColumn, op: Int) raises -> Series:
                                 var added = wide_add(total, column._get(r))
                                 if added[1]:
                                     raise Error(
-                                        String(D) + " list sum overflow"
+                                        String(D) + " list sum" + OVERFLOW
                                     )
                                 total = added[0]
                         valid.append(lists._valid(i))

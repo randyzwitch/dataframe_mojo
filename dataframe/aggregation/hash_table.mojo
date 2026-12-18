@@ -79,6 +79,9 @@ from dataframe.aggregation.function import (
     _Finalizer,
     _Groups,
     _HEAD,
+    null_bit,
+    null_word_at,
+    null_words,
     _HeldBuffers,
     _KeyColumn,
     _K_COMOMENT,
@@ -740,6 +743,8 @@ struct AggregateLayout(Copyable, Movable):
         if self.distinct_flagged(d):
             keys.append(Series("", BoolColumn(List[Bool]())))
             addressed.append(False)
+        for _ in range(null_words(len(keys))):
+            addressed.append(False)
         return AggregateLayout(
             List[AggregateFunction](),
             List[ReducerSpec](),
@@ -765,7 +770,6 @@ def aggregate_layout(
     """The layout of a table grouping columns like `keys` and reducing
     columns like `inputs` (only their types are read). Every reduction
     has a state here, inline or by address (`table_states_supported`)."""
-    var width = 0
     var addressed = List[Bool]()
     for key in keys:
         var part = key.chunks()[0].copy() if key.is_chunked() else key.copy()
@@ -773,12 +777,8 @@ def aggregate_layout(
         if _width(key) == 2:
             addressed.append(False)
             addressed.append(strings)
-            width += 2
         else:
             addressed.append(False)
-            width += 1
-    if width > 64:
-        raise Error("aggregate table: more than 64 key words")
     var slots = List[AggregateFunction](capacity=len(templates))
     var state_words = 0
     for s in range(len(templates)):
@@ -859,12 +859,12 @@ def aggregate_layout(
             words.append(
                 part._data.isa[StringColumn]() or part.dtype().is_nested()
             )
-        if len(words) > 64:
-            raise Error("aggregate table: more than 64 key words")
         distinct.append(s)
         distinct_keys.append(columns^)
         distinct_addressed.append(words^)
         distinct_radix.append(ArcPointer(_SinkBits()))
+    for _ in range(null_words(len(keys))):
+        addressed.append(False)
     return AggregateLayout(
         slots^,
         templates.copy(),
@@ -1792,6 +1792,16 @@ struct AggregateSink(Movable):
             word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
         return word_ptrs^
 
+    def _null_ptrs(self, columns: Int) -> List[Int]:
+        """The batch buffers of this table's null words, for a key of
+        `columns` columns: column c's bit is in buffer c // 64."""
+        var null_ptrs: List[Int] = [Int(self.nulls.unsafe_ptr())]
+        for w in range(
+            len(self.word_rows) - null_words(columns), len(self.word_rows)
+        ):
+            null_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
+        return null_ptrs^
+
     def sink_vectors(
         mut self,
         keys: List[KeyVector],
@@ -2268,8 +2278,17 @@ struct AggregateSink(Movable):
         var hash_ptr = self.hashes.unsafe_ptr()
         for k in range(count):
             nulls[unsafe_offset=k] = 0
+        # Columns past the 64th set their null bits in the last word buffers.
+        var first_extra = len(word_ptrs) - null_words(len(keys))
+        for e in range(first_extra, len(word_ptrs)):
+            var extra = _words_at(word_ptrs[e])
+            for k in range(count):
+                extra[unsafe_offset=k] = 0
         var w = 0
         for c in range(len(keys)):
+            var null_at = (
+                Int(nulls) if c < 64 else word_ptrs[first_extra + c // 64 - 1]
+            )
             var second = w + 1 if keys[c].width() == 2 else w
             if keys[c].codes != 0:
                 self.dictionaries[c].use(keys[c].dictionary)
@@ -2279,8 +2298,8 @@ struct AggregateSink(Movable):
                     Int(hash_ptr),
                     word_ptrs[w],
                     word_ptrs[second],
-                    Int(nulls),
-                    UInt64(1) << UInt64(c),
+                    null_at,
+                    null_bit(c),
                     c == 0,
                 )
             else:
@@ -2290,8 +2309,8 @@ struct AggregateSink(Movable):
                     Int(hash_ptr),
                     word_ptrs[w],
                     word_ptrs[second],
-                    Int(nulls),
-                    UInt64(1) << UInt64(c),
+                    null_at,
+                    null_bit(c),
                     c == 0,
                 )
             w = second + 1
@@ -2522,10 +2541,9 @@ struct AggregateSink(Movable):
         for c in range(len(widths)):
             starts.append(at)
             at += widths[c]
-        var width = len(self.addressed)
-        var word_ptrs = List[Int](capacity=width)
-        for w in range(width):
-            word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
+        var source_words = at
+        var word_ptrs = self._word_ptrs()
+        var null_ptrs = self._null_ptrs(len(columns))
         var sources = List[Int](length=_BATCH, fill=0)
         var firsts = List[Int](length=_BATCH, fill=0)
         var source_at = sources.unsafe_ptr()
@@ -2539,7 +2557,8 @@ struct AggregateSink(Movable):
                     var address = base + 8 * r * stride
                     var row = _words_at(address)
                     var hash = UInt64(0)
-                    var null = UInt64(0)
+                    for n in null_ptrs:
+                        _words_at(n)[unsafe_offset=count] = 0
                     var to = 0
                     if len(columns) == 0:
                         _words_at(word_ptrs[0])[unsafe_offset=count] = 0
@@ -2550,8 +2569,14 @@ struct AggregateSink(Movable):
                         var part: UInt64
                         var first = row[unsafe_offset=from_word]
                         _words_at(word_ptrs[to])[unsafe_offset=count] = first
-                        if (row[unsafe_offset=1] >> UInt64(c)) & 1 != 0:
-                            null |= UInt64(1) << UInt64(j)
+                        if (
+                            row[unsafe_offset=null_word_at(c, source_words)]
+                            & null_bit(c)
+                            != 0
+                        ):
+                            _words_at(null_ptrs[j // 64])[
+                                unsafe_offset=count
+                            ] |= null_bit(j)
                             part = _NULL_KEY
                         else:
                             part = first
@@ -2585,7 +2610,6 @@ struct AggregateSink(Movable):
                             hash, part
                         )
                     self.hashes[count] = hash
-                    self.nulls[count] = null
                     source_at[unsafe_offset=count] = address
                     first_at[unsafe_offset=count] = Int(row[unsafe_offset=2])
                     count += 1
@@ -2629,11 +2653,13 @@ struct AggregateSink(Movable):
         """
         self.in_order = False
         var keys = len(widths) - 1 - Int(flagged)
-        var width = len(self.addressed)
-        var word_ptrs = List[Int](capacity=width)
-        for w in range(width):
-            word_ptrs.append(Int(self.word_rows[w].unsafe_ptr()))
-        var value_null = UInt64(1) << UInt64(keys)
+        var word_ptrs = self._word_ptrs()
+        var null_ptrs = self._null_ptrs(keys)
+        var source_words = 0
+        for width in widths:
+            source_words += width
+        var value_null = null_bit(keys)
+        var value_null_at = null_word_at(keys, source_words)
         var base = 8 * (self.parts.states_at + self.slots[self.only].offset)
         var firsts = List[Int](length=_BATCH, fill=0)
         var adds = List[UInt64](length=_BATCH, fill=0)
@@ -2643,7 +2669,10 @@ struct AggregateSink(Movable):
         for g in range(groups.count()):
             var address = groups.at(g)
             var row = _words_at(address)
-            var adds_one = nulls_count or row[unsafe_offset=1] & value_null == 0
+            var adds_one = (
+                nulls_count
+                or row[unsafe_offset=value_null_at] & value_null == 0
+            )
             if flagged:
                 # A kept row's Boolean key word is 1 (2 is false, and a
                 # null answer keeps nothing either).
@@ -2653,21 +2682,34 @@ struct AggregateSink(Movable):
                     w_flag += widths[c]
                 adds_one = (
                     adds_one
-                    and (row[unsafe_offset=1] >> UInt64(flag)) & 1 == 0
+                    and row[unsafe_offset=null_word_at(flag, source_words)]
+                    & null_bit(flag)
+                    == 0
                     and row[unsafe_offset=_HEAD + w_flag] == 1
                 )
             add_at[unsafe_offset=count] = UInt64(1) if adds_one else 0
             first_at[unsafe_offset=count] = Int(row[unsafe_offset=2])
             var hash = UInt64(0)
+            for n in null_ptrs:
+                _words_at(n)[unsafe_offset=count] = 0
             var w = 0
             for c in range(keys):
                 var first = row[unsafe_offset=_HEAD + w]
                 var part: UInt64
+                var null = (
+                    row[unsafe_offset=null_word_at(c, source_words)]
+                    & null_bit(c)
+                    != 0
+                )
+                if null:
+                    _words_at(null_ptrs[c // 64])[
+                        unsafe_offset=count
+                    ] |= null_bit(c)
                 _words_at(word_ptrs[w])[unsafe_offset=count] = first
                 if widths[c] == 2:
                     var second = row[unsafe_offset=_HEAD + w + 1]
                     _words_at(word_ptrs[w + 1])[unsafe_offset=count] = second
-                    if (row[unsafe_offset=1] >> UInt64(c)) & 1 != 0:
+                    if null:
                         part = _NULL_KEY
                     elif groups.addressed[w + 1]:
                         # A string: its bytes inline in the two words
@@ -2687,14 +2729,13 @@ struct AggregateSink(Movable):
                     else:
                         # A 128-bit value.
                         part = first ^ second
-                elif (row[unsafe_offset=1] >> UInt64(c)) & 1 != 0:
+                elif null:
                     part = _NULL_KEY
                 else:
                     part = first
                 w += widths[c]
                 hash = _mix(part) if c == 0 else _hash_combine(hash, part)
             self.hashes[count] = hash
-            self.nulls[count] = row[unsafe_offset=1] & (value_null - 1)
             count += 1
             if count == _BATCH:
                 self._count_batch(count, word_ptrs, base, firsts, adds)
@@ -3206,12 +3247,18 @@ struct _FinishJob(Job):
         )
 
 
-def _restore_zeros(mut final: _Groups, rows: List[Int], w: Int, bit: UInt64):
+def _restore_zeros(
+    mut final: _Groups, rows: List[Int], w: Int, bit: UInt64, null_at: Int
+):
     """-0.0 in key word `w` of the groups whose key is zero and whose first
-    row is in `rows` (ascending). `bit` is the key's null bit."""
+    row is in `rows` (ascending). `bit` is the key's null bit, in row word
+    `null_at`."""
     for g in range(final.count()):
         var row = _words_at(final.at(g))
-        if row[unsafe_offset=_HEAD + w] != 0 or row[unsafe_offset=1] & bit != 0:
+        if (
+            row[unsafe_offset=_HEAD + w] != 0
+            or row[unsafe_offset=null_at] & bit != 0
+        ):
             continue
         var first = final.first(g)
         var lo = 0
@@ -3285,16 +3332,19 @@ def _scan_groups(
         outputs.append(_Finalizer(slots[s], templates[s], count, held))
     var key_columns = List[_KeyColumn](capacity=len(key_templates))
     var w = 0
+    var words = final.width() - null_words(len(key_templates))
     for c in range(len(key_templates)):
+        var null_at = null_word_at(c, words)
         if c < len(held.negative_zeros) and len(held.negative_zeros[c]) > 0:
             _restore_zeros(
-                final, held.negative_zeros[c], w, UInt64(1) << UInt64(c)
+                final, held.negative_zeros[c], w, null_bit(c), null_at
             )
         key_columns.append(
             _KeyColumn(
                 key_templates[c],
                 w,
-                UInt64(1) << UInt64(c),
+                null_bit(c),
+                null_at,
                 count,
                 held,
             )

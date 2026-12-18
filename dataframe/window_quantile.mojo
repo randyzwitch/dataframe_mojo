@@ -372,15 +372,12 @@ def frame_quantiles(
     needed: Int,
     quantile: Float64,
     method: String,
-    keep_equal: Bool = False,
 ) raises -> Series:
     """The quantile of `input` over each frame [begins, ends), positions of
     `input`. The rows form partitions at `starts` (row ranges), and frames
     [frame_starts[p], frame_starts[p + 1]) lie in partition p. Fewer than
     `needed` valid values, or none, give null. Float32 and decimals keep
-    their type; other numbers give Float64. With `keep_equal`, a quantile
-    between two equal values is that value (two infinities give infinity,
-    not NaN), as for a whole group; a rolling window interpolates them."""
+    their type; other numbers give Float64."""
     var column = input.rechunk()
     var code = _method_code(method)
     var n = len(column)
@@ -407,7 +404,6 @@ def frame_quantiles(
             needed,
             quantile,
             code,
-            keep_equal,
         ).with_dtype(column.dtype())
     var floats = column.cast(DataType.FLOAT64)
     ref stored = floats._data[Column[Float64]]
@@ -429,7 +425,6 @@ def frame_quantiles(
             needed,
             quantile,
             code,
-            keep_equal,
         ).cast(DataType.FLOAT32)
     return _frame_quantiles[DType.float64](
         sorted,
@@ -441,7 +436,6 @@ def frame_quantiles(
         needed,
         quantile,
         code,
-        keep_equal,
     )
 
 
@@ -479,7 +473,6 @@ def _frame_quantiles[
     needed: Int,
     quantile: Float64,
     method: Int,
-    keep_equal: Bool,
 ) raises -> Series:
     """`frame_quantiles` over values laid out by rank (Float64, or a
     decimal's unscaled Int128, which interpolates as Float64 and truncates
@@ -568,9 +561,6 @@ def _frame_quantiles[
                 op[unsafe_offset=j] = low
                 continue
             var high = values[unsafe_offset=lo + frame.after(low_rank, at[0])]
-            if keep_equal and high == low:
-                op[unsafe_offset=j] = low
-                continue
             op[unsafe_offset=j] = _join[D, narrow](low, high, at[2], method)
     _ = bits^
     _ = blocks^
@@ -830,7 +820,11 @@ def _join[
 ](low: Scalar[D], high: Scalar[D], weight: Float64, method: Int) -> Scalar[D]:
     """The value between `low` and `high` a linear or midpoint quantile
     takes: Float32 values in Float32 arithmetic; a decimal's unscaled
-    integers in Float64, truncated toward zero."""
+    integers in Float64, truncated toward zero. Two equal values give that
+    value: interpolating between two equal infinities would compute inf - inf,
+    which is NaN."""
+    if low == high:
+        return low
     comptime if narrow:
         var lf = rebind[Float64](low).cast[DType.float32]()
         var hf = rebind[Float64](high).cast[DType.float32]()

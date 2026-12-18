@@ -12,6 +12,7 @@ and raises none for null rows."""
 # contract-group: expr.vectors
 from std.testing import assert_equal, assert_true
 
+from dataframe.checked import OVERFLOW
 from dataframe import Column, DataFrame, DataType, Expr, Series
 from dataframe import col, lit, null
 from dataframe.vector.data_chunk import (
@@ -350,14 +351,16 @@ def test_arithmetic_over_columns_read_in_place_keeps_overflow_errors() raises:
             (col("x") + lit(Int64(1))).alias("p"), source, keep_every
         )
         # Row 517 is odd: a selection of every second row drops it.
-        assert_equal(add, "Int64 sum overflow" if keep_every == 1 else String())
+        assert_equal(
+            add, "Int64 sum" + OVERFLOW if keep_every == 1 else String()
+        )
         assert_equal(
             _raised((col("x") * col("y")).alias("p"), source, 1),
-            "Int64 multiplication overflow",
+            "Int64 multiplication" + OVERFLOW,
         )
         assert_equal(
             _raised((col("x") - lit(Int64.min)).alias("p"), source, 1),
-            "Int64 subtraction overflow",
+            "Int64 subtraction" + OVERFLOW,
         )
     # The null row of y holds a value that would overflow: no error.
     var big = List[Int64]()
