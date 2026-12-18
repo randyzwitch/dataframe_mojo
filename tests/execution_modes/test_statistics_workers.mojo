@@ -171,6 +171,45 @@ def test_parallel_moments_and_pair_statistics_match_exact_scaled_models_across_w
     _matrix[DType.float64]()
 
 
+def test_workers_that_saw_different_magnitudes_agree_on_a_correlation() raises:
+    """The first third of x is 1e-200 times small numbers and the rest 1e200
+    times them, so workers' partial states hold them at different scales.
+    Beside the large values the small ones are zero."""
+    var model = List[ScaledPairs](length=6, fill=ScaledPairs())
+    var xs = List[Float64]()
+    var ys = List[Float64]()
+    var groups = List[Int64]()
+    for row in range(ROWS):
+        var x = row % 31 - 15
+        var y = (row * 7) % 23 - 2 * x
+        var is_small = row < ROWS // 3
+        xs.append(Float64(x) * (1e-200 if is_small else 1e200))
+        ys.append(Float64(y) * 1e-180)
+        groups.append(Int64(row % 5))
+        for target in [row % 5, 5]:
+            model[target].add(0 if is_small else x, y)
+    var source = DataFrame(
+        [
+            Series("x", Column[Float64](xs^)),
+            Series("y", Column[Float64](ys^)),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+    var pair = corr(col("x"), col("y")).alias("r")
+    for frame in [source.copy(), chunk_layout(source)]:
+        for workers in [1, 2, 4]:
+            var setting = WorkerSetting(workers)
+            var whole = frame.select(pair)
+            _near(whole.item(0, "r").float64(), model[5].correlation())
+            var grouped = frame.group_by("g", maintain_order=True).agg(pair)
+            for g in range(5):
+                _near(
+                    grouped.item(g, "r").float64(),
+                    model[Int(grouped.item(g, "g").int64())].correlation(),
+                )
+            _ = setting^
+
+
 def test_scaled_pair_reference_has_literal_variance_covariance_and_correlation_anchors() raises:
     var model = ScaledPairs()
     model.add(4, 8)

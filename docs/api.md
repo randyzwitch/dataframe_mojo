@@ -1590,7 +1590,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def bin_intervals(self, intervals: List[Float64], *, labels: List[String], right_closed: Bool = False) -> Self`
   Assign each number to a bin, as an Enum of `labels`.
 - `def hist(self, *, bin_count: Int = Int(10), include_breakpoint: Bool = False) -> Self`
-  `hist` over `bin_count` equal-width bins from the smallest value to the largest (a unit-wide range around a single value, [0, 1] with no values); NaN is skipped.
+  `hist` over `bin_count` equal-width bins from the smallest finite value to the largest (a unit-wide range around a single value, [0, 1] with no values). NaN and the infinities are not counted.
 - `def hist(self, bins: List[Float64], *, include_breakpoint: Bool = False) -> Self`
   Count the values in each bin, keeping empty bins: one UInt32 `count` row per bin, or a struct of `breakpoint` (the bin's upper edge, Float64) and `count` with `include_breakpoint`.
 - `def qcut(self, quantiles: List[Float64], labels: List[String] = List(), left_closed: Bool = False, include_breaks: Bool = False, allow_duplicates: Bool = False) -> Self`

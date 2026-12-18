@@ -64,9 +64,11 @@ def _appendable(column: Series) raises -> Series:
     if column._data.isa[StringColumn]():
         ref strings = column._data[StringColumn]
         if strings._is_view_storage():
-            return Series(column.name(), strings.to_large_utf8()).with_dtype(
-                column.dtype()
-            )
+            var grown = Series(
+                column.name(), strings.to_large_utf8()
+            ).with_dtype(column.dtype())
+            grown._field_metadata = column._field_metadata
+            return grown^
     return column.copy()
 
 
@@ -336,9 +338,13 @@ struct TopNSink(Sink):
             self._settle[3, False]()
 
     def _append(mut self, columns: List[Series]) raises:
-        """The entering rows onto the payload."""
+        """The entering rows onto the payload. They are the schema's fields:
+        a column copied out of vectors carries no Arrow metadata, so it takes
+        its field's."""
         for c in range(len(self.payload)):
-            self.payload[c]._append_series(_appendable(columns[c]))
+            var rows = _appendable(columns[c])
+            rows._field_metadata = self.schema._columns[c]._field_metadata
+            self.payload[c]._append_series(rows)
 
     def _enter[
         W: Int, VAR: Bool
