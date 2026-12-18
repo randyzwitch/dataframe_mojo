@@ -3802,9 +3802,9 @@ struct Expr(Copyable):
     def hist(
         self, *, bin_count: Int = 10, include_breakpoint: Bool = False
     ) -> Self:
-        """`hist` over `bin_count` equal-width bins from the smallest value
-        to the largest (a unit-wide range around a single value, [0, 1]
-        with no values); NaN is skipped."""
+        """`hist` over `bin_count` equal-width bins from the smallest finite
+        value to the largest (a unit-wide range around a single value,
+        [0, 1] with no values). NaN and the infinities are not counted."""
         return self._hist("", Int64(bin_count), Int(include_breakpoint))
 
     def _hist(self, edges: String, bin_count: Int64, flags: Int) -> Self:

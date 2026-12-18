@@ -175,10 +175,9 @@ the oracle is adjusted, or the error is allowed:
   declares; with rows they follow the schema. For a result with no rows,
   a type matching Polars' declared schema (`collect_schema()`) is
   accepted (#1701).
-- `hist(bin_count=...)` over an infinite value differs from Polars (#1791),
-  so float inputs to it are clipped to finite values. NaN is skipped when
-  finding the range, so all-NaN input gives the bins of no values ([0, 1])
-  where Polars gives NaN edges; NaN is filled with 0 first.
+- `hist(bin_count=...)` spans the finite values here and counts no others;
+  Polars gives NaN or infinite edges when the column holds infinity or only
+  NaN (#1791). The oracle gives Polars the finite values alone.
 - Polars' `merge_sorted` mixes the two inputs' rows among null keys, even
   with `maintain_order=True`; here the left input's rows come first for
   every key. The expected rows are the stable sort of the two inputs.
