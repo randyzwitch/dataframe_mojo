@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Check this library's SQL answers against DuckDB's, for the same query text.
 
-    pixi run -e oracle test-sql-answers [--clickbench] [--reps N]
+    pixi run -e oracle test-sql-answers [--clickbench | --tpch SCALE] [--reps N]
 
 Runs the queries in queries.sql over small tables with nulls, dates and
 decimals. With --clickbench it runs ClickBench's 43 queries, as the benchmark
 publishes them, over the first million rows of its `hits` table (downloaded
-on first use). Values must be equal, floats to nine digits; integer widths may
+on first use). With --tpch it runs TPC-H's 22 queries. Values must be equal, floats to nine digits; integer widths may
 differ. When rows tie at a LIMIT, any of the tied rows is correct.
 """
 import argparse
@@ -91,6 +91,7 @@ def agree(connection, query, ours, theirs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clickbench", action="store_true")
+    parser.add_argument("--tpch", type=float, metavar="SCALE")
     parser.add_argument("--reps", type=int, default=1)
     args = parser.parse_args()
     runner = ROOT / "build/run_queries"
@@ -103,8 +104,16 @@ def main():
     connection = duckdb.connect()
     with tempfile.TemporaryDirectory(dir=ROOT / "build") as scratch:
         scratch = Path(scratch)
-        if args.clickbench:
-            sys.path.insert(0, str(ROOT / "benchmarks/suites"))
+        sys.path.insert(0, str(ROOT / "benchmarks/suites"))
+        if args.tpch:
+            import datagen
+
+            tables = datagen.pdsh(args.tpch, decimal=True)
+            files = {table: tables / f"{table}.parquet" for table in datagen.PDSH_TABLES}
+            connection.execute("INSTALL tpch; LOAD tpch")
+            queries = connection.execute("SELECT query FROM tpch_queries()").fetchall()
+            queries = [query for (query,) in queries]
+        elif args.clickbench:
             import datagen
             from engines import CLICKBENCH_SQL as queries
 
