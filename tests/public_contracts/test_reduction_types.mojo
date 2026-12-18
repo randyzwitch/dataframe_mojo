@@ -564,16 +564,47 @@ def test_median_and_quantiles_between_equal_infinities_keep_them() raises:
                 .collect() if lazy else frame.select_exprs(listed)
             )
             _same(lists.item(0, "m").float64(), medians[k], what + " list")
-    # A rolling window interpolates its two values, so two infinities give
-    # NaN there.
-    var pair = DataFrame(
-        [
-            Series("t", Column[Int64]([0, 3600000])).with_dtype(
-                DataType.datetime("ms")
-            ),
-            Series("k", Column[Float64]([inf, inf])),
-        ]
-    )
-    var rolled = pair.rolling("t", "2h").agg([col("k").median().alias("m")])
-    _same(rolled.item(0, "m").float64(), inf, "rolling first")
-    _same(rolled.item(1, "m").float64(), nan, "rolling second")
+    # A rolling window does the same, whatever the column's type and the form
+    # of the window.
+    for dtype in [DataType.FLOAT64, DataType.FLOAT32]:
+        var pairs = DataFrame(
+            [
+                Series("t", Column[Int64]([0, 1, 2, 3])).with_dtype(
+                    DataType.datetime("ms")
+                ),
+                Series("k", Column[Float64]([inf, inf, -inf, -inf])).cast(
+                    dtype
+                ),
+            ]
+        )
+        var windows: List[Float64] = [inf, inf, nan, -inf]
+        for lazy in [False, True]:
+            var exprs: List[Expr] = [
+                col("k").median().alias("m"),
+                col("k").quantile(0.5, "midpoint").alias("p"),
+            ]
+            var rolled = (
+                pairs.lazy()
+                .rolling("t", "2ms")
+                .agg(exprs)
+                .collect() if lazy else pairs.rolling("t", "2ms")
+                .agg(exprs)
+            )
+            var fixed: List[Expr] = [
+                col("k").rolling_median(2, min_samples=1).alias("m"),
+                col("k").rolling_median_by("t", "2ms").alias("p"),
+            ]
+            var columns = (
+                pairs.lazy()
+                .select_exprs(fixed)
+                .collect() if lazy else pairs.select_exprs(fixed)
+            )
+            for frame in [rolled^, columns^]:
+                for name in ["m", "p"]:
+                    var values = frame.column(name).cast(DataType.FLOAT64)
+                    for row in range(4):
+                        _same(
+                            values.get(row).float64(),
+                            windows[row],
+                            dtype.name() + " rolling row " + String(row),
+                        )

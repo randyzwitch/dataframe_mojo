@@ -502,6 +502,29 @@ struct AggregateFunction(Copyable, Movable):
 comptime _HEAD = 3
 
 
+# A group row's null bits: one per key column. The row's second word holds
+# the first 64 columns'; a wider key's follow its key words, 64 columns to
+# a word, as key words of their own, so comparing and copying rows need not
+# know about them.
+def null_words(columns: Int) -> Int:
+    """The words after a key's own that hold the null bits of columns past
+    the 64th."""
+    return max(columns - 1, 0) // 64
+
+
+@always_inline
+def null_word_at(column: Int, words: Int) -> Int:
+    """The row word holding key column `column`'s null bit, in a row whose
+    key columns take `words` words."""
+    return 1 if column < 64 else _HEAD + words + column // 64 - 1
+
+
+@always_inline
+def null_bit(column: Int) -> UInt64:
+    """Key column `column`'s bit in its null word."""
+    return UInt64(1) << UInt64(column & 63)
+
+
 struct _Groups(Movable):
     """A partition's final groups in rows of 64-bit words: each group's
     hash, null bits and first row, key words (two per string or 128-bit
@@ -3384,7 +3407,9 @@ struct _KeyColumn(Movable):
 
     var values: _ValueColumn
     var w: Int
+    # Its null bit, and the row word holding it.
     var bit: UInt64
+    var null_at: Int
     # The key's source field metadata, which its groups' column keeps.
     var metadata: Optional[ArcPointer[List[UInt8]]]
     # A list or struct key, as no rows of its column: its words are its
@@ -3397,6 +3422,7 @@ struct _KeyColumn(Movable):
         template: Series,
         w: Int,
         bit: UInt64,
+        null_at: Int,
         n: Int,
         held: _HeldBuffers,
     ) raises:
@@ -3416,6 +3442,7 @@ struct _KeyColumn(Movable):
             )
         self.w = w
         self.bit = bit
+        self.null_at = null_at
         self.metadata = template._field_metadata
 
     def scan(mut self, groups: _Groups, lo: Int, hi: Int, held: _HeldBuffers):
@@ -3425,7 +3452,7 @@ struct _KeyColumn(Movable):
         var valid = self.values.valid.unsafe_ptr()
         for g in range(lo, hi):
             valid[unsafe_offset=g] = (
-                at[unsafe_offset=g * stride + 1] & (self.bit) == 0
+                at[unsafe_offset=g * stride + self.null_at] & self.bit == 0
             )
         self.values.write(at, stride, _HEAD + self.w, lo, hi, held)
 

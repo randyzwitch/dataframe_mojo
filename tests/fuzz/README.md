@@ -167,6 +167,10 @@ the oracle is adjusted, or the error is allowed:
   engine (null without the call, and null for `ddof=1`). It is null here
   and in DuckDB (`stddev_pop` of only nulls is NULL); the oracle wraps
   such a `std`/`var` in `when(x.count() > 0)`.
+- A rolling median or quantile between two equal values is that value here,
+  as every other median is. Polars' rolling kernels interpolate, so a window
+  of two equal infinities gives NaN (#1782); the oracle takes the value when
+  the `lower` and `higher` quantiles are equal (`between_equals`).
 - Polars types a `map_batches` result over zero rows as Null whatever its
   `return_dtype`; the declared type is kept here. An expected Null dtype is
   allowed when the result has no rows.
