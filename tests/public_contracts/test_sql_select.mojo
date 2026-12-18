@@ -353,6 +353,68 @@ def test_joins() raises:
     )
 
 
+def test_subqueries_in_expressions() raises:
+    """EXISTS, IN and subqueries used as values, alone or comparing each row
+    with their own."""
+    _gives(
+        "SELECT i FROM t WHERE i IN (SELECT i FROM t WHERE j > 5) ORDER BY i",
+        "i / 1",
+    )
+    # A null among the values leaves no value surely absent.
+    _gives("SELECT i FROM t WHERE i NOT IN (SELECT i FROM t WHERE j > 5)", "i")
+    _gives(
+        "SELECT i FROM t WHERE i NOT IN (SELECT i FROM t WHERE j = 5)"
+        " ORDER BY i",
+        "i / 1 / 4",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE EXISTS"
+        " (SELECT * FROM t b WHERE b.i = a.i AND b.j > a.j)",
+        "i,j / 2,-20",
+    )
+    _gives(
+        "SELECT i, (SELECT count(*) FROM t b WHERE b.i = a.i) n,"
+        " (SELECT max(j) FROM t) m FROM t a ORDER BY i, j",
+        "i,n,m / 1,1,30 / 2,2,30 / 2,2,30 / 4,1,30 / 7,1,30 / ,0,30",
+    )
+    var raised = String()
+    try:
+        _ = sql("SELECT (SELECT i FROM t) x FROM t", _frames()).collect()
+    except error:
+        raised = String(error)
+    assert_true("more than one" in raised or "one element" in raised, raised)
+
+
+def test_set_operations_and_values() raises:
+    """Columns pair by position, nulls count as equal, and ORDER BY applies
+    to the combined rows."""
+    _gives(
+        "SELECT i FROM t UNION SELECT j FROM t ORDER BY i",
+        "i / -20 / 1 / 2 / 4 / 5 / 7 / 10 / 30 / ",
+    )
+    _gives(
+        "SELECT i FROM t INTERSECT SELECT * FROM (VALUES (2), (9), (NULL)) v"
+        " ORDER BY 1",
+        "i / 2 / ",
+    )
+    _gives(
+        "SELECT i FROM t EXCEPT VALUES (1), (2), (NULL) ORDER BY i", "i / 4 / 7"
+    )
+    _gives("VALUES (1, 'b'), (2, 'a') ORDER BY col1", "col0,col1 / 2,a / 1,b")
+    _gives(
+        "SELECT DISTINCT ON (i) i, j FROM t ORDER BY i, j DESC",
+        "i,j / 1,10 / 2,5 / 4, / 7,5 / ,30",
+    )
+
+
+def test_date_arithmetic() raises:
+    _gives(
+        "SELECT day + 1 a, day - DATE '2024-01-01' b FROM t"
+        " WHERE day >= DATE '2024-03-31' - INTERVAL 1 MONTH",
+        "a,b / 2024-03-01,59",
+    )
+
+
 def test_integer_division() raises:
     """`//` and `%` round toward zero, and dividing by zero is an error unless
     a CASE or an earlier condition leaves the row out."""
@@ -419,9 +481,20 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT i FROM t JOIN t u ON t.i = u.i", 8, "both 't.i' and 'u.i'")
     _fails("SELECT t.i FROM t JOIN t ON true", 19, "give one an alias")
     _fails("SELECT i FROM t JOIN t u USING (k)", 17, "a column 'k' on both")
-    _fails("SELECT i FROM t UNION SELECT j FROM t", 1, "UNION")
+    _fails("SELECT i FROM t EXCEPT ALL SELECT i FROM t", 1, "EXCEPT ALL")
+    _fails("SELECT i FROM t UNION SELECT i, j FROM t", 23, "got 1 and 2")
+    _fails("SELECT i FROM t UNION SELECT s FROM t", 23, "CAST one of them")
     _fails("SELECT sum(i) OVER () FROM t", 8, "window functions")
-    _fails("SELECT i FROM t WHERE i = (SELECT 1)", 27, "subqueries")
+    _fails(
+        "SELECT i FROM t WHERE j < (SELECT sum(j) FROM t u WHERE u.i > t.i)",
+        57,
+        "other than by =",
+    )
+    _fails("SELECT i FROM t WHERE i = (SELECT i, j FROM t)", 27, "one column")
+    _fails(
+        "SELECT i FROM t WHERE i > ALL (SELECT j FROM t)", 23, "a subquery in"
+    )
     _fails("SELECT f // 2 FROM t", 8, "// divides integers, not")
-    _fails("SELECT day + 1 FROM t", 8, "dates and times")
+    _fails("SELECT day * 2 FROM t", 8, "cannot compute date * ")
+    _fails("SELECT i + INTERVAL 1 DAY FROM t", 8, "a date or timestamp")
     _fails("SELECT g FROM t GROUP BY ROLLUP (g)", 1, "ROLLUP")
