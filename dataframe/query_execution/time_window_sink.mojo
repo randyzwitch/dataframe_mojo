@@ -846,9 +846,6 @@ struct TimeWindowSink(Movable, Rounds):
             1,
             top.floating,
             top.text,
-            # A calendar window reduces its rows as a group does; a rolling
-            # one interpolates as a rolling quantile does.
-            keep_equal=self.node.kind != ROLLING,
         ).rename(self.bound[e].expr._name)
 
     def _rolling(mut self, p: Int) raises:

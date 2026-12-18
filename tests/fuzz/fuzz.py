@@ -593,6 +593,42 @@ def pl_weighted_rolling_quantile(expr, q, method, window, min_samples, center,
     )
 
 
+# Whether the expression being translated reduces the rows of a rolling
+# window: Polars runs those through its rolling kernels.
+_ROLLING = [False]
+
+
+def in_rolling(translate):
+    """translate(), its medians and quantiles being a rolling window's."""
+    before, _ROLLING[0] = _ROLLING[0], True
+    try:
+        return translate()
+    finally:
+        _ROLLING[0] = before
+
+
+def between_equals(low, high, value):
+    """A rolling quantile that is the value itself when the two values it
+    falls between are equal. Polars interpolates those too, so a window of
+    two equal infinities gives inf - inf, NaN (#1782); its other quantiles,
+    and all of ours, give the infinity."""
+    return pl.when(low == high).then(low).otherwise(value)
+
+
+def pl_quantile(a, q, method):
+    value = a.quantile(q, method)
+    if not _ROLLING[0] or method not in ("linear", "midpoint"):
+        return value
+    return between_equals(a.quantile(q, "lower"), a.quantile(q, "higher"), value)
+
+
+def pl_rolling_quantile(quantile, method):
+    """quantile(method), a rolling quantile, through between_equals."""
+    if method not in ("linear", "midpoint"):
+        return quantile(method)
+    return between_equals(quantile("lower"), quantile("higher"), quantile(method))
+
+
 def to_pl_expr(e, types):
     """Translate an expression tree. types maps column names to specs."""
     if isinstance(e, bool):
@@ -684,7 +720,7 @@ def to_pl_expr(e, types):
         "mean": lambda a: a.mean(),
         "min": lambda a: a.min(),
         "max": lambda a: a.max(),
-        "median": lambda a: a.median(),
+        "median": lambda a: pl_quantile(a, 0.5, "linear"),
         "count": lambda a: a.count(),
         "null_count": lambda a: a.null_count(),
         "n_unique": lambda a: a.n_unique(),
@@ -799,7 +835,7 @@ def to_pl_expr(e, types):
             out = pl.when(E(1).count() > 0).then(out)
         return out
     if op == "quantile":
-        return E(1).quantile(e[2], e[3])
+        return pl_quantile(E(1), e[2], e[3])
     if op in ("cum_sum", "cum_max", "cum_min", "cum_count"):
         return getattr(E(1), op)(reverse=e[2])
     if op == "shift":
@@ -903,8 +939,11 @@ def to_pl_expr(e, types):
             return pl_weighted_rolling_quantile(
                 E(1), e[2], e[3], e[4], ms, e[6], ws
             )
-        return E(1).rolling_quantile(
-            e[2], e[3], e[4], ws, min_samples=ms, center=e[6]
+        return pl_rolling_quantile(
+            lambda m: E(1).rolling_quantile(
+                e[2], m, e[4], min_samples=ms, center=e[6]
+            ),
+            e[3],
         )
     if op == "rolling_median":
         ms = None if e[3] < 0 else e[3]
@@ -913,7 +952,12 @@ def to_pl_expr(e, types):
             return pl_weighted_rolling_quantile(
                 E(1), 0.5, "linear", e[2], ms, e[4], ws
             )
-        return E(1).rolling_median(e[2], ws, min_samples=ms, center=e[4])
+        return pl_rolling_quantile(
+            lambda m: E(1).rolling_quantile(
+                0.5, m, e[2], min_samples=ms, center=e[4]
+            ),
+            "linear",
+        )
     if op == "ewm":
         # (ewm EXPR FN ALPHA ADJUST BIAS MIN_SAMPLES IGNORE_NULLS)
         kw = dict(alpha=e[3], min_samples=e[6], ignore_nulls=e[7])
@@ -928,7 +972,7 @@ def to_pl_expr(e, types):
         return getattr(E(1), "ewm_" + e[3] + "_by")(E(2), half_life=e[4])
     if op == "rolling_window":
         # (rolling_window AGG INDEX PERIOD OFFSET CLOSED)
-        return E(1).rolling(E(2), period=e[3], offset=e[4], closed=e[5])
+        return in_rolling(lambda: E(1)).rolling(E(2), period=e[3], offset=e[4], closed=e[5])
     if op == "rolling_agg_by":
         # (rolling_agg_by EXPR BY FN PERIOD CLOSED MIN_SAMPLES)
         return getattr(E(1), "rolling_" + e[3] + "_by")(
@@ -938,8 +982,11 @@ def to_pl_expr(e, types):
         # (rolling_pair FN A B WINDOW MIN_SAMPLES DDOF)
         ms = None if e[5] < 0 else e[5]
         if e[1] == "corr":
-            return pl.rolling_corr(E(2), E(3), window_size=e[4],
-                                   min_samples=ms)
+            # A window where one input is constant has no correlation: NaN.
+            # Polars' running sums can leave a rounding error over a zero
+            # deviation there, which is infinite (#1792).
+            r = pl.rolling_corr(E(2), E(3), window_size=e[4], min_samples=ms)
+            return pl.when(r.is_infinite()).then(r - r).otherwise(r)
         return pl.rolling_cov(E(2), E(3), window_size=e[4], min_samples=ms,
                               ddof=e[6])
     if op == "rolling_map":
@@ -957,7 +1004,11 @@ def to_pl_expr(e, types):
         edges = list(e[2][1:])
         if edges:
             return E(1).hist(edges, include_breakpoint=e[4])
-        return E(1).hist(bin_count=e[3], include_breakpoint=e[4])
+        # Equal-width bins span the finite values, and the others are not
+        # counted; Polars has no edges for them (#1791).
+        x = E(1)
+        return x.filter(x.is_finite()).hist(
+            bin_count=e[3], include_breakpoint=e[4])
     if op == "rolling_rank":
         # (rolling_rank EXPR WINDOW METHOD MIN_SAMPLES CENTER)
         ms = None if e[4] < 0 else e[4]
@@ -968,9 +1019,12 @@ def to_pl_expr(e, types):
                                     min_samples=e[6])
     if op == "rolling_quantile_by":
         # (rolling_quantile_by EXPR BY PERIOD Q METHOD CLOSED MIN_SAMPLES)
-        return E(1).rolling_quantile_by(
-            E(2), e[3], quantile=e[4], interpolation=e[5], closed=e[6],
-            min_samples=e[7],
+        return pl_rolling_quantile(
+            lambda m: E(1).rolling_quantile_by(
+                E(2), e[3], quantile=e[4], interpolation=m, closed=e[6],
+                min_samples=e[7],
+            ),
+            e[5],
         )
     if op == "list.get":
         return E(1).list.get(e[2], null_on_oob=True)
@@ -1431,7 +1485,7 @@ def to_pl_plan(p, srcs):
             offset=p[4] or None,
             closed=p[5],
             group_by=list(p[6][1:]) or None,
-        ).agg([X(e) for e in p[7][1:]]))
+        ).agg(in_rolling(lambda: [X(e) for e in p[7][1:]])))
     if op == "dynamic":
         # (dynamic P INDEX EVERY PERIOD OFFSET CLOSED LABEL (list KEYS)
         #  (list AGGS))
@@ -2153,12 +2207,6 @@ class PlanGen:
             if r.random() < 0.5 and len(edges) >= 2:
                 e = ("hist", c, ("list",) + tuple(edges), 0)
             else:
-                if is_float(schema[name]):
-                    # Equal-width bins over an infinite range are not
-                    # defined (#1791); keep the values finite. All-NaN
-                    # input has no range here (bins over [0, 1]) where
-                    # Polars gives NaN edges, so NaN becomes 0.
-                    c = ("clip", ("fill_nan", c, 0.0), -1e6, 1e6)
                 e = ("hist", c, ("list",), r.choice([1, 2, 3, 5, 10]))
             if r.random() < 0.3:
                 e = ("field", e + (True,), "breakpoint")

@@ -124,6 +124,10 @@ the oracle is adjusted, or the error is allowed:
   checked against pandas, pair by pair over the rows where neither column is
   null; a NaN among them gives NaN here (pandas drops it), so the oracle
   gives NaN there too. Its output columns count as noisy floats.
+- `rolling_corr` over a window where one input is constant is NaN here.
+  Polars can give infinity, a rounding error over a zero deviation (#1792).
+  A correlation lies between -1 and 1, so the oracle reads an infinite one
+  as NaN.
 - Hashes differ from Polars' by design, so `hash(seed)` is checked through
   `hash(seed).n_unique()`: equal values must hash equal and distinct ones
   apart.
@@ -163,6 +167,10 @@ the oracle is adjusted, or the error is allowed:
   engine (null without the call, and null for `ddof=1`). It is null here
   and in DuckDB (`stddev_pop` of only nulls is NULL); the oracle wraps
   such a `std`/`var` in `when(x.count() > 0)`.
+- A rolling median or quantile between two equal values is that value here,
+  as every other median is. Polars' rolling kernels interpolate, so a window
+  of two equal infinities gives NaN (#1782); the oracle takes the value when
+  the `lower` and `higher` quantiles are equal (`between_equals`).
 - Polars types a `map_batches` result over zero rows as Null whatever its
   `return_dtype`; the declared type is kept here. An expected Null dtype is
   allowed when the result has no rows.
@@ -171,10 +179,9 @@ the oracle is adjusted, or the error is allowed:
   declares; with rows they follow the schema. For a result with no rows,
   a type matching Polars' declared schema (`collect_schema()`) is
   accepted (#1701).
-- `hist(bin_count=...)` over an infinite value differs from Polars (#1791),
-  so float inputs to it are clipped to finite values. NaN is skipped when
-  finding the range, so all-NaN input gives the bins of no values ([0, 1])
-  where Polars gives NaN edges; NaN is filled with 0 first.
+- `hist(bin_count=...)` spans the finite values here and counts no others;
+  Polars gives NaN or infinite edges when the column holds infinity or only
+  NaN (#1791). The oracle gives Polars the finite values alone.
 - Polars' `merge_sorted` mixes the two inputs' rows among null keys, even
   with `maintain_order=True`; here the left input's rows come first for
   every key. The expected rows are the stable sort of the two inputs.

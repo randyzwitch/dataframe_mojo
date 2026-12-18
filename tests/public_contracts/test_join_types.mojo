@@ -310,6 +310,62 @@ def test_lazy_join_payloads_keep_field_metadata_from_a_gathered_build() raises:
             )
 
 
+def test_top_rows_of_a_join_keep_field_metadata() raises:
+    """The first rows of a sorted join keep every column's Arrow field
+    metadata, on both sides. Found by the differential fuzzer (tests/fuzz): a
+    full self-join on a decimal, sorted and cut to its first rows, failed with
+    conflicting field metadata."""
+    # Packed Arrow metadata: one entry, "tag" -> "raw".
+    var metadata: List[UInt8] = [1, 0, 0, 0, 3, 0, 0, 0, 116, 97, 103]
+    metadata += [3, 0, 0, 0, 114, 97, 119]
+    var tag = Optional(ArcPointer(metadata^))
+    var text = Series("c", StringColumn(["red", "a blue longer than inline"]))
+    var payloads: List[Series] = [
+        text.cast(DataType.CATEGORICAL),
+        text.copy(),
+        Series("c", Column[Int64]([5, 6])),
+    ]
+    var key = Series("x", Column[Int64]([21827, 11]))
+    var keys: List[Series] = [key.copy(), key.cast(DataType.decimal(10, 2))]
+    var by: List[String] = ["x", "c_right", "c"]
+    for payload in payloads:
+        for k in keys:
+            var labelled = payload.copy()
+            labelled._field_metadata = tag
+            var frame = DataFrame([labelled^, k.copy()])
+            for rows in [1, 2]:
+                for how in ["full", "inner", "left", "right"]:
+                    for ordered in [False, True]:
+                        var source = frame.head(rows)
+                        var expected = (
+                            source.join(source, on="x", how=how, coalesce=True)
+                            .sort(by, nulls_last=True)
+                            .head(10)
+                        )
+                        var actual = (
+                            source.lazy()
+                            .join(source.lazy(), on="x", how=how, coalesce=True)
+                            .sort(by, nulls_last=True, maintain_order=ordered)
+                            .head(10)
+                            .collect()
+                        )
+                        var what = how + " " + payload.dtype().name()
+                        assert_equal(actual.height(), rows, what)
+                        for name in expected.columns():
+                            var column = actual.column(name)
+                            assert_true(
+                                column.cast(DataType.STRING).equals(
+                                    expected.column(name).cast(DataType.STRING)
+                                ),
+                                what + " " + name,
+                            )
+                            if name != "x":
+                                assert_true(
+                                    _same_metadata(column, tag),
+                                    what + " metadata of " + name,
+                                )
+
+
 def test_unmatched_build_rows_keep_the_probe_side_field_metadata() raises:
     """An outer join emits the build rows nothing matched after the probe,
     with the probe side's columns null. Those null columns are the same

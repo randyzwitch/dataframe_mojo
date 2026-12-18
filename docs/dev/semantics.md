@@ -349,8 +349,13 @@ and direct table row operations retain categorical metadata.
 `rolling_rank` and `rolling_rank_by` give UInt32 ranks (Float64 for
 `method="average"`) whatever the row count. Polars declares the same types,
 but its eager result over zero rows takes the values' type.
-`hist(bin_count=n)` skips NaN when it finds the range, so a column of only
-NaN gets the bins of no values (over [0, 1]); Polars gives NaN edges.
+`hist(bin_count=n)` spans the finite values. Infinities lie outside the bins
+and NaN belongs to none, so neither is counted, and a column of only those
+gets the bins of no values (over [0, 1]). Polars gives NaN or infinite edges
+and no counts when there is an infinity, and NaN edges for only NaN. Over a
+range of few representable values, neighbouring edges can be equal; the bins
+between them are empty. A bin of more than 4,294,967,295 values raises, as
+its count is UInt32.
 
 ## Sorting
 

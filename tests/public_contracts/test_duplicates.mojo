@@ -1,7 +1,7 @@
 """Distinct row membership and multiplicity follow scalar key equality."""
 # contract-group: table.sets_reshape
-from std.testing import assert_equal, assert_raises
-from dataframe import DataFrame, col
+from std.testing import assert_equal, assert_raises, assert_true
+from dataframe import Column, DataFrame, Expr, Series, StringColumn, col
 from tests.support.reference_model import (
     generated_model,
     reference_groups,
@@ -11,6 +11,7 @@ from tests.support.reference_model import (
 from tests.support.reference_relations import distinct_indices, nonnull_indices
 from tests.support.coverage_generators import frame_from_model, chunk_layout
 from tests.support.coverage_compare import assert_model, assert_model_unordered
+from tests.support.group_strategy_reference import ScopedEnvironment
 
 
 def assert_distinct_contract(
@@ -120,3 +121,88 @@ def test_distinct_float_equality_and_invalid_subsets() raises:
             _ = source.unique(keep="invalid")
     with assert_raises():
         _ = frame.select(List[String]()).unique()
+
+
+def _wide(columns: Int, strings: Bool) raises -> DataFrame:
+    """Eight rows of `columns` key columns and a value. Rows 0 to 3 hold the
+    same values but for one column: row 1 is null in the last column, row 2 in
+    the first, and row 3 is row 0 again. Rows 4 to 7 repeat them."""
+    var out = List[Series](capacity=columns + 1)
+    for c in range(columns):
+        var valid = List[Bool](length=8, fill=True)
+        for r in range(8):
+            if (r % 4 == 1 and c == columns - 1) or (r % 4 == 2 and c == 0):
+                valid[r] = False
+        var name = "k" + String(c)
+        if strings:
+            # Longer than a view holds inline in every third column.
+            var text = String(c) + (" of a longer text" if c % 3 == 0 else "")
+            out.append(
+                Series(
+                    name, StringColumn(List[String](length=8, fill=text), valid)
+                )
+            )
+        elif c % 2 == 0:
+            # A null holds the same stored value as the rows that are 0.
+            out.append(
+                Series(
+                    name, Column[Int64](List[Int64](length=8, fill=0), valid)
+                )
+            )
+        else:
+            var zeros = List[Float64](length=8, fill=0.0)
+            out.append(Series(name, Column[Float64](zeros^, valid)))
+    out.append(Series("v", Column[Int64]([1, 2, 4, 8, 16, 32, 64, 128])))
+    return DataFrame(out^)
+
+
+def test_keys_of_any_number_of_columns() raises:
+    """A key's null bits are kept for every column, past the 64 one word
+    holds, so rows that differ only by a null in a late column stay apart."""
+    for threads in ["1", "8"]:
+        var workers = ScopedEnvironment("DATAFRAME_THREADS", threads)
+        for columns in [33, 63, 64, 65, 128, 129, 200]:
+            for strings in [False, True]:
+                var what = String(columns) + (" strings" if strings else "")
+                var frame = _wide(columns, strings)
+                var names = List[String]()
+                for c in range(columns):
+                    names.append("k" + String(c))
+                var keys = frame.select(names)
+                assert_equal(keys.n_unique(), 3, what)
+                var aggregates: List[Expr] = [
+                    col("v").sum().alias("total"),
+                    col("v").n_unique().alias("values"),
+                ]
+                for lazy in [False, True]:
+                    var distinct = (
+                        keys.lazy()
+                        .unique(maintain_order=True)
+                        .collect() if lazy else keys.unique(maintain_order=True)
+                    )
+                    assert_equal(distinct.height(), 3, what)
+                    assert_true(distinct.equals(keys.head(3)), what)
+                    var grouped = (
+                        frame.lazy()
+                        .group_by(names, maintain_order=True)
+                        .agg(aggregates)
+                        .collect() if lazy else frame.group_by(
+                            names, maintain_order=True
+                        )
+                        .agg(aggregates)
+                    )
+                    assert_true(
+                        grouped.select(names).equals(keys.head(3)), what
+                    )
+                    var totals: List[Int64] = [153, 34, 68]
+                    var values: List[Int64] = [4, 2, 2]
+                    for g in range(3):
+                        assert_equal(
+                            grouped.item(g, "total").int64(), totals[g], what
+                        )
+                        assert_equal(
+                            Int64(grouped.item(g, "values").int64()),
+                            values[g],
+                            what,
+                        )
+        _ = workers^
