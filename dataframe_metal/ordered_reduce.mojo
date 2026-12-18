@@ -482,13 +482,15 @@ def _execute_bound_ordered[
                 )
                 raise error^
             _ = (scratch^, metadata^, words^)
-            var mapped = Span[UInt32, ImmAnyOrigin](
-                unsafe_ptr=Pointer[UInt32, ImmAnyOrigin](
-                    unsafe_from_address=pages.address
-                ),
-                length=scratch_words if compact else 0,
-            )
+            # Without compact pages nothing is mapped and the view stays empty.
+            var mapped = Span[UInt32, ImmAnyOrigin]()
             if compact:
+                mapped = Span[UInt32, ImmAnyOrigin](
+                    unsafe_ptr=Pointer[UInt32, ImmAnyOrigin](
+                        unsafe_from_address=pages.address
+                    ),
+                    length=scratch_words,
+                )
                 for i in range(4):
                     control[i] = mapped[i]
                 rank_launches[0] = mapped[layout.rows_offset()]
