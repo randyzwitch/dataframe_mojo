@@ -70,6 +70,9 @@ struct SqlExpr(Copyable):
     var filter: Int
     var window: Int
     var query: Int
+    var column: Int
+    """For a column that `*` stands for, its position among the columns in
+    FROM; otherwise -1."""
     var depth: Int
 
     def __init__(
@@ -99,6 +102,7 @@ struct SqlExpr(Copyable):
         self.filter = -1
         self.window = -1
         self.query = query
+        self.column = -1
         self.depth = 1
 
 
