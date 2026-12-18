@@ -54,7 +54,7 @@ def _quote(options: CsvOptions) -> Tuple[UInt8, Bool]:
 
 
 def _record_end(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, options: CsvOptions
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, options: CsvOptions
 ) -> Int:
     """Find one source record using the same quote-parity rule as
     `SplitFields`."""
@@ -73,7 +73,7 @@ def _record_end(
 
 
 def _comment_at(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, prefix: String
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, prefix: String
 ) -> Bool:
     var marker = prefix.as_bytes()
     if len(marker) == 0 or start + len(marker) > len(bytes):
@@ -85,7 +85,7 @@ def _comment_at(
 
 
 def _empty_record(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, end: Int
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, end: Int
 ) -> Bool:
     var length = end - start
     if length > 0 and bytes[end - 1] == 10:
@@ -93,7 +93,7 @@ def _empty_record(
     return length == 0 or (length == 1 and bytes[start] == 13)
 
 
-def _trim_cr(bytes: Span[UInt8, ImmutAnyOrigin]) -> Span[UInt8, ImmutAnyOrigin]:
+def _trim_cr(bytes: Span[UInt8, ImmAnyOrigin]) -> Span[UInt8, ImmAnyOrigin]:
     # Inference reads a record without its line ending; our record ranges
     # include the LF and possibly a CR, so drop both.
     var end = len(bytes)
@@ -105,8 +105,8 @@ def _trim_cr(bytes: Span[UInt8, ImmutAnyOrigin]) -> Span[UInt8, ImmutAnyOrigin]:
 
 
 def _unwrapped(
-    raw: Span[UInt8, ImmutAnyOrigin], needs_escaping: Bool
-) -> Span[UInt8, ImmutAnyOrigin]:
+    raw: Span[UInt8, ImmAnyOrigin], needs_escaping: Bool
+) -> Span[UInt8, ImmAnyOrigin]:
     # Remove the quotes around a field for inference, but keep doubled quotes
     # rather than unescaping them: inference only needs the field's shape, and
     # header names keep the text as written.
@@ -121,7 +121,7 @@ def _ascii_lower(byte: UInt8) -> UInt8:
     return byte
 
 
-def _ascii_equal_ci(bytes: Span[UInt8, ImmutAnyOrigin], text: String) -> Bool:
+def _ascii_equal_ci(bytes: Span[UInt8, ImmAnyOrigin], text: String) -> Bool:
     var target = text.as_bytes()
     if len(bytes) != len(target):
         return False
@@ -131,7 +131,7 @@ def _ascii_equal_ci(bytes: Span[UInt8, ImmutAnyOrigin], text: String) -> Bool:
     return True
 
 
-def _ascii_equal(bytes: Span[UInt8, ImmutAnyOrigin], text: String) -> Bool:
+def _ascii_equal(bytes: Span[UInt8, ImmAnyOrigin], text: String) -> Bool:
     var target = text.as_bytes()
     if len(bytes) != len(target):
         return False
@@ -141,7 +141,7 @@ def _ascii_equal(bytes: Span[UInt8, ImmutAnyOrigin], text: String) -> Bool:
     return True
 
 
-def _digits(bytes: Span[UInt8, ImmutAnyOrigin], start: Int, end: Int) -> Bool:
+def _digits(bytes: Span[UInt8, ImmAnyOrigin], start: Int, end: Int) -> Bool:
     if start >= end:
         return False
     for i in range(start, end):
@@ -150,7 +150,7 @@ def _digits(bytes: Span[UInt8, ImmutAnyOrigin], start: Int, end: Int) -> Bool:
     return True
 
 
-def _float_regex(bytes: Span[UInt8, ImmutAnyOrigin]) -> Bool:
+def _float_regex(bytes: Span[UInt8, ImmAnyOrigin]) -> Bool:
     """Recognize the accepted floating-point token spellings.
 
     ``^[-+]?((\\d*\\.\\d+)([eE][-+]?\\d+)?|inf|NaN|(\\d+)[eE][-+]?\\d+|\\d+\\.)$``
@@ -200,7 +200,7 @@ def _float_regex(bytes: Span[UInt8, ImmutAnyOrigin]) -> Bool:
     return False
 
 
-def _infer_temporal(raw: Span[UInt8, ImmutAnyOrigin]) -> Int:
+def _infer_temporal(raw: Span[UInt8, ImmAnyOrigin]) -> Int:
     """Infer the supported ISO date/time subset after Boolean, Float, and
     Integer patterns have been checked.
     It tries Date, Time, then Datetime. The existing temporal parser supplies
@@ -225,9 +225,7 @@ def _infer_temporal(raw: Span[UInt8, ImmutAnyOrigin]) -> Int:
         return _STRING
 
 
-def _infer_field(
-    raw: Span[UInt8, ImmutAnyOrigin], try_parse_dates: Bool
-) -> Int:
+def _infer_field(raw: Span[UInt8, ImmAnyOrigin], try_parse_dates: Bool) -> Int:
     """Port infer_field_schema Boolean, Float, Integer, temporal ordering."""
     if _ascii_equal_ci(raw, "true") or _ascii_equal_ci(raw, "false"):
         return _BOOL
@@ -245,7 +243,7 @@ def _infer_field(
     return _STRING
 
 
-def _is_null(raw: Span[UInt8, ImmutAnyOrigin], options: CsvOptions) -> Bool:
+def _is_null(raw: Span[UInt8, ImmAnyOrigin], options: CsvOptions) -> Bool:
     for marker in options.null_values:
         var target = marker.as_bytes()
         if len(raw) != len(target):
@@ -261,7 +259,7 @@ def _is_null(raw: Span[UInt8, ImmutAnyOrigin], options: CsvOptions) -> Bool:
 
 
 def _header_names(
-    line: Span[UInt8, ImmutAnyOrigin], options: CsvOptions
+    line: Span[UInt8, ImmAnyOrigin], options: CsvOptions
 ) raises -> List[String]:
     var trimmed = _trim_cr(line)
     var quote = _quote(options)
@@ -313,7 +311,7 @@ def _apply_overrides(
 
 
 def infer_csv_schema(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     options: CsvOptions,
     *,
     has_header: Bool = True,
@@ -418,7 +416,7 @@ struct _CsvInferenceState(Movable):
         self.strings_only = infer_schema_length == 0
         self.try_parse_dates = try_parse_dates
 
-    def add(mut self, bytes: Span[UInt8, ImmutAnyOrigin], options: CsvOptions):
+    def add(mut self, bytes: Span[UInt8, ImmAnyOrigin], options: CsvOptions):
         var line = _trim_cr(bytes)
         var quote = _quote(options)
         var fields = CsvSplitFields(

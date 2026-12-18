@@ -121,7 +121,7 @@ struct _Utf8Buffer[categorical: Bool = False](Movable):
 
     def add(
         mut self,
-        raw: Span[UInt8, ImmutAnyOrigin],
+        raw: Span[UInt8, ImmAnyOrigin],
         needs_escaping: Bool,
         ignore_errors: Bool,
     ) raises:
@@ -153,10 +153,10 @@ struct _Utf8Buffer[categorical: Bool = False](Movable):
                     previous_quote = False
                     scratch_ptr.unsafe_offset(written)[] = byte
                     written += 1
-            bytes = Span[UInt8, ImmutAnyOrigin](
+            bytes = Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self.scratch.unsafe_ptr()
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin](),
+                .unsafe_origin_cast[ImmAnyOrigin](),
                 length=written,
             )
         if self.lossy or ignore_errors:
@@ -201,7 +201,7 @@ comptime _Buffers = Variant[
 
 
 def _ascii_equal(
-    bytes: Span[UInt8, ImmutAnyOrigin], expected: StringSpan
+    bytes: Span[UInt8, ImmAnyOrigin], expected: StringSpan
 ) -> Bool:
     var target = expected.as_bytes()
     if len(bytes) != len(target):
@@ -278,7 +278,7 @@ struct _CsvColumnBuffer(Movable):
 
     def add(
         mut self,
-        raw: Span[UInt8, ImmutAnyOrigin],
+        raw: Span[UInt8, ImmAnyOrigin],
         needs_escaping: Bool,
         ignore_errors: Bool,
     ) raises:
@@ -356,7 +356,7 @@ struct _CsvColumnBuffer(Movable):
 
     def add_many(
         mut self,
-        bytes: Span[UInt8, ImmutAnyOrigin],
+        bytes: Span[UInt8, ImmAnyOrigin],
         cells: List[CsvCell],
         count: Int,
         ignore_errors: Bool,
@@ -380,7 +380,7 @@ struct _CsvColumnBuffer(Movable):
                         if cell.start < 0:
                             self.storage[_NumericBuffer[D]].append(0, False)
                             continue
-                        var value = Span[UInt8, ImmutAnyOrigin](
+                        var value = Span[UInt8, ImmAnyOrigin](
                             unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(
                                 cell.start
                             ),
@@ -425,7 +425,7 @@ struct _CsvColumnBuffer(Movable):
             if cell.start < 0:
                 self.add_null()
                 continue
-            var value = Span[UInt8, ImmutAnyOrigin](
+            var value = Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(cell.start),
                 length=cell.length,
             )

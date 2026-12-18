@@ -17,7 +17,7 @@ from dataframe.storage.string_view import StringView
 
 @always_inline
 def _same_bytes(
-    a: Span[UInt8, ImmutAnyOrigin], b: Span[UInt8, ImmutAnyOrigin]
+    a: Span[UInt8, ImmAnyOrigin], b: Span[UInt8, ImmAnyOrigin]
 ) -> Bool:
     return len(a) == len(b) and (
         len(a) == 0
@@ -63,9 +63,9 @@ struct _Bytes(Copyable, Movable):
         return self.views != 0
 
     @always_inline
-    def get(self, i: Int) -> Span[UInt8, ImmutAnyOrigin]:
+    def get(self, i: Int) -> Span[UInt8, ImmAnyOrigin]:
         if self.views != 0:
-            var view = Pointer[StringView, ImmutAnyOrigin](
+            var view = Pointer[StringView, ImmAnyOrigin](
                 unsafe_from_address=self.views
             ).unsafe_offset(i)
             var length = Int(view[].length)
@@ -74,23 +74,21 @@ struct _Bytes(Copyable, Movable):
                 at = Int(view) + 4
             else:
                 at = Int(
-                    Pointer[_Buffer[UInt8], ImmutAnyOrigin](
+                    Pointer[_Buffer[UInt8], ImmAnyOrigin](
                         unsafe_from_address=self.buffers
                     )[unsafe_offset=Int(view[].buffer_index)][].unsafe_ptr()
                 ) + Int(view[].offset)
-            return Span[UInt8, ImmutAnyOrigin](
-                unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
-                    unsafe_from_address=at
-                ),
+            return Span[UInt8, ImmAnyOrigin](
+                unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=at),
                 length=length,
             )
-        var offsets = Pointer[Int64, ImmutAnyOrigin](
+        var offsets = Pointer[Int64, ImmAnyOrigin](
             unsafe_from_address=self.offsets
         )
         var start = Int(offsets.unsafe_offset(i)[])
         var end = Int(offsets.unsafe_offset(i + 1)[])
-        return Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        return Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=self.data + start
             ),
             length=end - start,
@@ -102,7 +100,7 @@ struct _Bytes(Copyable, Movable):
         past the end of a shorter value): equal strings have equal heads,
         so unequal heads settle most unequal pairs without their bytes."""
         if self.views != 0:
-            var word = Pointer[UInt64, ImmutAnyOrigin](
+            var word = Pointer[UInt64, ImmAnyOrigin](
                 unsafe_from_address=self.views
             )[unsafe_offset=2 * i]
             var length = Int(word & 0xFFFFFFFF)
@@ -133,7 +131,7 @@ struct _Bytes(Copyable, Movable):
 
 @always_inline
 def _order_bytes(
-    a: Span[UInt8, ImmutAnyOrigin], b: Span[UInt8, ImmutAnyOrigin]
+    a: Span[UInt8, ImmAnyOrigin], b: Span[UInt8, ImmAnyOrigin]
 ) -> Int:
     """Compare unsigned bytes, with the shorter span first on a prefix tie."""
     var n = min(len(a), len(b))
@@ -146,8 +144,8 @@ def _order_bytes(
 
 @always_inline
 def _find_bytes(
-    hay: Span[UInt8, ImmutAnyOrigin],
-    needle: Span[UInt8, ImmutAnyOrigin],
+    hay: Span[UInt8, ImmAnyOrigin],
+    needle: Span[UInt8, ImmAnyOrigin],
     start: Int,
 ) -> Int:
     """Find a literal in validated UTF-8 row bytes, returning a byte offset."""
@@ -161,9 +159,9 @@ def _find_bytes(
 
 
 def _match_at(
-    value: Span[UInt8, ImmutAnyOrigin],
+    value: Span[UInt8, ImmAnyOrigin],
     at: Int,
-    segment: Span[UInt8, ImmutAnyOrigin],
+    segment: Span[UInt8, ImmAnyOrigin],
 ) -> Int:
     """Where `segment` (a LIKE pattern piece without '%', in which '_'
     matches one code point) ends when matched at `at`, or -1."""
@@ -183,9 +181,9 @@ def _match_at(
 
 
 def _search(
-    value: Span[UInt8, ImmutAnyOrigin],
+    value: Span[UInt8, ImmAnyOrigin],
     at: Int,
-    segment: Span[UInt8, ImmutAnyOrigin],
+    segment: Span[UInt8, ImmAnyOrigin],
     wildcards: Bool,
 ) -> Tuple[Int, Int]:
     """The first match of `segment` at or after `at`: (start, end), or

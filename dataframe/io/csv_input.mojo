@@ -26,11 +26,11 @@ struct CsvBuffer(Copyable, Sized):
     def __len__(self) -> Int:
         return len(self._bytes[])
 
-    def _span(self) -> Span[UInt8, ImmutAnyOrigin]:
-        return Span[UInt8, ImmutAnyOrigin](
+    def _span(self) -> Span[UInt8, ImmAnyOrigin]:
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=self._bytes[]
             .unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(self),
         )

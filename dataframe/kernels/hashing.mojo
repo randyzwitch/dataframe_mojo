@@ -248,7 +248,7 @@ def _encode_string_rows(series: Series, nulls_equal: Bool) -> RowKeys:
     var ids = List[Int](capacity=len(series))
     var representatives = List[Int]()
     var inline = _InlineStringCodes()
-    var long_lookup = Dict[StringSpan[ImmutAnyOrigin], Int]()
+    var long_lookup = Dict[StringSpan[ImmAnyOrigin], Int]()
     var null_code = -1
     var row = 0
     for chunk in series.chunks():

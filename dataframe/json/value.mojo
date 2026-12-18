@@ -33,7 +33,9 @@ struct _JsonIndex(Movable):
     def __init__(out self, text: String) raises:
         var reader = JsonReader(json_bytes(text))
         reader.parse(json_bytes(text), max_depth=64, unique_keys=True)
-        self.objects = Dict[Int, _JsonObject]()
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var objects = Dict[Int, _JsonObject]()
         for index in range(len(reader.nodes)):
             if reader.nodes[index].kind != 123:
                 continue
@@ -44,7 +46,8 @@ struct _JsonIndex(Movable):
                 object.values[key] = child
                 object.keys.append(key^)
                 child = reader.nodes[child].after
-            self.objects[index] = object^
+            objects[index] = object^
+        self.objects = objects^
         self.nodes = List[JsonNode]()
         swap(self.nodes, reader.nodes)
 

@@ -48,7 +48,7 @@ def sales() raises -> DataFrame:
 
 
 def strings(values: List[String], nulls: List[Bool]) raises -> Series:
-    return Series("a", Column[String](values, nulls))
+    return Series("a", Column[String](values.copy(), nulls.copy()))
 
 
 def expected(

@@ -721,10 +721,10 @@ struct _BytesOrder(_Order):
         var y = self.rows.get(b)
         var common = min(len(x), len(y))
         var order = unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(x.unsafe_ptr())
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(y.unsafe_ptr())
             ),
             common,
@@ -737,10 +737,10 @@ struct _BytesOrder(_Order):
         var y = self.rows.get(b)
         return len(x) == len(y) and (
             unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(x.unsafe_ptr())
                 ),
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(y.unsafe_ptr())
                 ),
                 len(x),

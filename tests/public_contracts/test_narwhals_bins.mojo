@@ -78,21 +78,21 @@ def test_bin_intervals_numbers_and_labels() raises:
     )
     # Labels give an Enum in label order: lo mid mid hi hi null hi hi lo.
     var labels: List[String] = ["lo", "mid", "hi"]
-    var enum = DataType.enum(labels)
+    var label_type = DataType.enum(labels)
     var named = Series(
         "x",
         Column[String](
             ["lo", "mid", "mid", "hi", "hi", "", "hi", "hi", "lo"],
             valid.copy(),
         ),
-    ).cast(enum)
+    ).cast(label_type)
     _both(
         frame,
         [col("x").bin_intervals([1.0, 2.0], labels=labels)],
         DataFrame([named.copy()]),
     )
     var series = frame.column("x").bin_intervals([1.0, 2.0], labels=labels)
-    assert_true(series.dtype() == enum)
+    assert_true(series.dtype() == label_type)
     assert_frame(DataFrame([series^]), DataFrame([named^]))
     assert_frame(
         DataFrame([frame.column("x").bin_intervals([1.0, 2.0], labels=False)]),

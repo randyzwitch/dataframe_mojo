@@ -351,8 +351,10 @@ struct _RunsMerge(Movable):
             for k in range(taken):
                 sample.append(values[runs[r] + k * size // taken])
         sort(sample)
-        self.cuts = List[List[Int]](capacity=tasks + 1)
-        self.cuts.append(List[Int](runs[: len(runs) - 1]))
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var cuts = List[List[Int]](capacity=tasks + 1)
+        cuts.append(List[Int](runs[: len(runs) - 1]))
         for t in range(1, tasks):
             var least = sample[t * len(sample) // tasks]
             var cut = List[Int](capacity=len(runs) - 1)
@@ -366,8 +368,9 @@ struct _RunsMerge(Movable):
                     else:
                         hi = mid
                 cut.append(lo)
-            self.cuts.append(cut^)
-        self.cuts.append(List[Int](runs[1:]))
+            cuts.append(cut^)
+        cuts.append(List[Int](runs[1:]))
+        self.cuts = cuts^
         self.values = values^
 
     def run(mut self, task: Int):

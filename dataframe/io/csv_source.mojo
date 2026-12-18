@@ -67,7 +67,7 @@ def _read_input(
 
 
 def _csv_compression(
-    bytes: Span[UInt8, ImmutAnyOrigin], path: String = ""
+    bytes: Span[UInt8, ImmAnyOrigin], path: String = ""
 ) -> Int:
     """Content wins over extension, including a conflicting known extension."""
     if len(bytes) >= 2 and bytes[0] == 31 and bytes[1] == 139:
@@ -97,12 +97,12 @@ def _csv_compression(
     return 0
 
 
-def _csv_span(bytes: List[UInt8]) -> Span[UInt8, ImmutAnyOrigin]:
+def _csv_span(bytes: List[UInt8]) -> Span[UInt8, ImmAnyOrigin]:
     # The caller retains the byte owner for the borrowed synchronous operation.
-    return Span[UInt8, ImmutAnyOrigin](
+    return Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=bytes.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=len(bytes),
     )
 

@@ -753,7 +753,7 @@ def _radix_literal(value: Int128, base: Int) -> String:
     var text = String()
     while magnitude:
         var digit = Int(magnitude % Int128(base))
-        text = String(digits[byte=digit]) + text
+        text = String(digits[byte=digit]) + text.copy()
         magnitude //= Int128(base)
     if not text:
         text = "0"

@@ -104,11 +104,11 @@ def test_bare_integer_casts_keep_the_cast_errors() raises:
             .collect()
         )
     # Polars: an integer does not cast to an enum.
-    var enum = DataType.enum(["a", "b"])
+    var enum_type = DataType.enum(["a", "b"])
     with assert_raises(contains="categories"):
-        _ = frame.select(lit(15).cast(enum).alias("x"))
+        _ = frame.select(lit(15).cast(enum_type).alias("x"))
     with assert_raises(contains="categories"):
-        _ = frame.lazy().select(lit(15).cast(enum).alias("x")).collect()
+        _ = frame.lazy().select(lit(15).cast(enum_type).alias("x")).collect()
     with assert_raises(contains="lists and arrays"):
         _ = frame.select(lit(15).cast(DataType.list(DataType.INT64)))
 

@@ -121,7 +121,7 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
         `is_constant()`."""
         return len(self._bits[]) == 0 or self._bits.repeated() != 0
 
-    def constant_value(self) -> ref[ImmutAnyOrigin] Self.T:
+    def constant_value(self) -> ref[ImmAnyOrigin] Self.T:
         """A constant column's value (undefined when its rows are null);
         only when `is_constant()`."""
         return self._data.repeated()
@@ -145,7 +145,7 @@ struct Column[T: Copyable & Deinitable](Copyable, Sized):
     def __len__(self) -> Int:
         return self._length
 
-    def _get(self, i: Int) -> ref[ImmutAnyOrigin] Self.T:
+    def _get(self, i: Int) -> ref[ImmAnyOrigin] Self.T:
         """Unchecked read of row i; valid while this column is alive."""
         return self._data[][self._offset + i]
 

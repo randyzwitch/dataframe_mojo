@@ -111,7 +111,7 @@ def places(value: Int128, digits: Int) -> String:
         scale *= 10
     var fraction = String(magnitude % scale)
     while fraction.byte_length() < digits:
-        fraction = "0" + fraction
+        fraction = "0" + fraction.copy()
     return (
         ("-" if negative else "") + String(magnitude // scale) + "." + fraction
     )

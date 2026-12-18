@@ -43,7 +43,7 @@ struct CountLines:
         self.eol = eol
         self.quoting = quoting
 
-    def count(self, bytes: Span[UInt8, ImmutAnyOrigin]) -> CsvCount:
+    def count(self, bytes: Span[UInt8, ImmAnyOrigin]) -> CsvCount:
         """Count complete records and return the last valid LF offset."""
         var total = 0
         var rows = 0
@@ -85,7 +85,7 @@ struct CountLines:
         return CsvCount(rows, last)
 
     def take_rows(
-        self, bytes: Span[UInt8, ImmutAnyOrigin], limit: Int
+        self, bytes: Span[UInt8, ImmAnyOrigin], limit: Int
     ) -> CsvCount:
         """Find at most limit record endings, carrying quote parity in SIMD."""
         var offset = 0
@@ -131,7 +131,7 @@ struct CountLines:
         return CsvCount(rows, len(bytes) - 1)
 
     def find_next(
-        self, bytes: Span[UInt8, ImmutAnyOrigin], chunk_size: Int
+        self, bytes: Span[UInt8, ImmAnyOrigin], chunk_size: Int
     ) -> CsvFindNext:
         """Scan a chunk, doubling its hint until it contains an LF or EOF."""
         var hint = max(1, chunk_size)

@@ -25,7 +25,7 @@ def _write_lengths[
         if column._is_view_storage():
             ref storage = column._view_storage.value()
             var map = storage._row_map(column._offset)
-            var views = Pointer[UInt32, ImmutAnyOrigin](
+            var views = Pointer[UInt32, ImmAnyOrigin](
                 unsafe_from_address=map[0]
             )
             if map[1] == 0:
@@ -37,7 +37,7 @@ def _write_lengths[
                         views.unsafe_offset(4 * _mapped(map[1], map[2], i))[]
                     )
         else:
-            var offsets = Pointer[Int64, ImmutAnyOrigin](
+            var offsets = Pointer[Int64, ImmAnyOrigin](
                 unsafe_from_address=Int(column.unsafe_offsets())
                 + 8 * column._offset
             )

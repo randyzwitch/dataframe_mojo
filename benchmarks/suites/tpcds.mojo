@@ -6085,9 +6085,9 @@ def plan(q: String, t: Dict[String, DataFrame]) raises -> LazyFrame:
             "sr_return_amt",
         )
         # UNION: UNION ALL, then distinct rows.
-        var union = web.concat(catalog).concat(store).unique()
+        var united = web.concat(catalog).concat(store).unique()
         return ascending(
-            union,
+            united,
             ["channel", "return_rank", "currency_rank", "item"],
             nulls_first=True,
         ).head(100)

@@ -16,7 +16,7 @@ def duration_text(value: Int64, dtype: DataType) -> String:
             6 if per_second == 1000000 else 3
         )
         var digits = String(fraction)
-        digits = String("0") * (width - digits.byte_length()) + digits
+        digits = String("0") * (width - digits.byte_length()) + digits.copy()
         var end = digits.byte_length()
         while end > 0 and digits.as_bytes()[end - 1] == 48:
             end -= 1

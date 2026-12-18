@@ -518,10 +518,10 @@ struct _TextMatchJob(Job):
                 if len(row) == size and (
                     size == 0
                     or unsafe_memcmp(
-                        Pointer[UInt8, ImmutAnyOrigin](
+                        Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(row.unsafe_ptr())
                         ),
-                        Pointer[UInt8, ImmutAnyOrigin](
+                        Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(wanted.unsafe_ptr())
                         ),
                         size,

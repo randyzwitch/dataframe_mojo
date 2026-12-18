@@ -8,6 +8,7 @@ Distinct counts keep per-worker sets of observed values. Finalization
 unions those sets before counting, so a value seen by multiple workers is
 counted only once. Empty and null results follow each reduction's contract.
 """
+from dataframe.storage.address import optional_pointer
 from std.math import isnan
 from std.sys import size_of
 from std.memory import ArcPointer, Pointer, bitcast
@@ -1262,7 +1263,7 @@ def _block_sum[
     byte at `flags` is set when `flags` is not 0."""
     comptime W = 8
     var values = Pointer[Scalar[D], MutAnyOrigin](unsafe_from_address=data)
-    var bytes = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=flags)
+    var bytes = optional_pointer[UInt8](flags)
     var total = SIMD[A, W](0)
     var k = 0
     if flags == 0:
@@ -1272,12 +1273,17 @@ def _block_sum[
     else:
         while k + W <= count:
             var x = values.unsafe_offset(k).unsafe_load[width=W]().cast[A]()
-            var keep = bytes.unsafe_offset(k).unsafe_load[width=W]().ne(0)
+            var keep = (
+                bytes.unsafe_value()
+                .unsafe_offset(k)
+                .unsafe_load[width=W]()
+                .ne(0)
+            )
             total += keep.select(x, SIMD[A, W](0))
             k += W
     var result = total.reduce_add()
     while k < count:
-        if flags == 0 or bytes[unsafe_offset=k] != 0:
+        if flags == 0 or bytes.unsafe_value()[unsafe_offset=k] != 0:
             result += values[unsafe_offset=k].cast[A]()
         k += 1
     return result
@@ -1400,9 +1406,7 @@ def _numeric_update[
         comptime if D.is_floating_point():
             var best = bitcast[DType.float64](at[])
             var zero_row = at[unsafe_offset=2]
-            var rows = Pointer[UInt32, ImmutAnyOrigin](
-                unsafe_from_address=selected_rows
-            )
+            var rows = optional_pointer[UInt32](selected_rows)
             for i in range(count):
                 var r = sel.get_index(i)
                 if not all_valid and not validity.row_is_valid_unsafe(r):
@@ -1412,7 +1416,7 @@ def _numeric_update[
                     flags |= 2
                     continue
                 var position = UInt64(
-                    rows[unsafe_offset=i]
+                    rows.unsafe_value()[unsafe_offset=i]
                 ) if selected_rows else UInt64(i)
                 var row = UInt64(first) + position
                 if (

@@ -1292,13 +1292,13 @@ def _canonical_key(value: Int128, unsigned: Bool) -> Int64:
 @always_inline
 def _vector_string(
     format: UnifiedVectorFormat, i: Int
-) -> StringSpan[ImmutAnyOrigin]:
+) -> StringSpan[ImmAnyOrigin]:
     """Row i's string, read in place from its string_t."""
     var entry = format.data + 16 * format.sel.get_index(i)
     var s = Pointer[StringT, MutAnyOrigin](unsafe_from_address=entry)[]
-    return StringSpan[ImmutAnyOrigin](
-        unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+    return StringSpan[ImmAnyOrigin](
+        unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=string_data(entry)
             ),
             length=Int(s.length),

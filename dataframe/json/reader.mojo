@@ -13,16 +13,16 @@ from emberjson._deserialize._parser_helper import decode_codepoint
 from emberjson._serde.deserializer import EmberJsonCursor
 from unicode_mojo.utf8 import unsafe_append_codepoint
 
-comptime JsonBytes = Span[UInt8, ImmutAnyOrigin]
+comptime JsonBytes = Span[UInt8, ImmAnyOrigin]
 comptime _Options = ParseOptions(max_depth=1025)
-comptime _Cursor = EmberJsonCursor[ImmutAnyOrigin, _Options]
-comptime _Parser = Parser[ImmutAnyOrigin, _Options]
+comptime _Cursor = EmberJsonCursor[ImmAnyOrigin, _Options]
+comptime _Parser = Parser[ImmAnyOrigin, _Options]
 
 
 @always_inline
 def json_bytes(text: String) -> JsonBytes:
     return JsonBytes(
-        unsafe_ptr=text.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+        unsafe_ptr=text.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
         length=text.byte_length(),
     )
 
@@ -222,16 +222,16 @@ struct JsonReader(Movable):
     @always_inline
     def span(self) -> JsonBytes:
         return JsonBytes(
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=self.address
             ),
             length=self.size,
         )
 
-    def slice(self, start: Int, end: Int) -> StringSpan[ImmutAnyOrigin]:
+    def slice(self, start: Int, end: Int) -> StringSpan[ImmAnyOrigin]:
         return StringSpan(unsafe_from_utf8=self.span()[start:end])
 
-    def raw(self, index: Int) -> StringSpan[ImmutAnyOrigin]:
+    def raw(self, index: Int) -> StringSpan[ImmAnyOrigin]:
         return self.slice(self.nodes[index].start, self.nodes[index].end)
 
     def append_string(self, start: Int, mut out: List[UInt8]) raises:

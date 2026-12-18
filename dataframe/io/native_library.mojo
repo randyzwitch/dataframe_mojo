@@ -13,7 +13,7 @@ def _read_c_string(address: Int) -> String:
     if address == 0:
         return ""
     return String(
-        unsafe_from_utf8_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        unsafe_from_utf8_ptr=Pointer[UInt8, ImmAnyOrigin](
             unsafe_from_address=address
         )
     )
@@ -86,9 +86,7 @@ struct _Library(Copyable, Movable):
     @staticmethod
     def _symbol(handle: Int, name: String) raises -> Int:
         return Self._entry(
-            Pointer[OwnedDLHandle, ImmutAnyOrigin](
-                unsafe_from_address=handle
-            )[],
+            Pointer[OwnedDLHandle, ImmAnyOrigin](unsafe_from_address=handle)[],
             name,
         )
 

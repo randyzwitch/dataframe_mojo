@@ -3753,7 +3753,7 @@ struct Expr(Copyable):
         Float64, so integers beyond 2**53 in magnitude may land next to
         their bin. Repeated labels raise.
         """
-        var enum = DataType.enum(labels)
+        var label_type = DataType.enum(labels)
         return self._bins(
             CUT,
             intervals,
@@ -3762,7 +3762,7 @@ struct Expr(Copyable):
             False,
             False,
             BINS_INDEX | BINS_ENUM,
-        ).cast(enum)
+        ).cast(label_type)
 
     def bin_intervals(
         self,
@@ -4539,8 +4539,8 @@ def _replace_name(
     var template = Template(regex, value, not literal)
     var matcher = Matcher(regex)
     var out = List[UInt8]()
-    var bytes = Span[UInt8, ImmutAnyOrigin](
-        unsafe_ptr=name.unsafe_ptr().unsafe_origin_cast[ImmutAnyOrigin](),
+    var bytes = Span[UInt8, ImmAnyOrigin](
+        unsafe_ptr=name.unsafe_ptr().unsafe_origin_cast[ImmAnyOrigin](),
         length=name.byte_length(),
     )
     _ = matcher.replace(bytes, template, -1, out)
@@ -4557,7 +4557,7 @@ def apply_name_ops(ops: String, name: String) raises -> String:
     while at < len(items):
         var op = items[at]
         if op == _NAME_PREFIX:
-            result = items[at + 1] + result
+            result = items[at + 1] + result.copy()
             at += 2
         elif op == _NAME_SUFFIX:
             result = result + items[at + 1]

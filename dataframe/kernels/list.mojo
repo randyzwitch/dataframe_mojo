@@ -206,10 +206,10 @@ def _split(input: Series, by: String, inclusive: Bool) raises -> Series:
     var valid = List[Bool](capacity=n)
     var total = 0
     var rows = _Bytes(column)
-    var needle = Span[UInt8, ImmutAnyOrigin](
+    var needle = Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=by.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=by.byte_length(),
     )
     for i in range(n):
@@ -226,7 +226,7 @@ def _split(input: Series, by: String, inclusive: Bool) raises -> Series:
                 len(needle) if inclusive else 0
             )
             parts._bytes.extend(
-                Span[UInt8, ImmutAnyOrigin](
+                Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=row.unsafe_ptr().unsafe_offset(first),
                     length=last - first,
                 )

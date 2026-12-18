@@ -42,19 +42,19 @@ def test_grouped_reduction_over_a_union_matches_the_eager_steps() raises:
     var a = _part(0)
     var b = _part(7)
     var c = _part(11)
-    var union = (
+    var united = (
         _channel(a, "store")
         .concat(_channel(b, "web"))
         .concat(_channel(c, "catalog"))
     )
     var lazy = (
-        union.group_by(["channel", "label"])
+        united.group_by(["channel", "label"])
         .agg([col("v").sum().alias("total"), col("v").len().alias("n")])
         .sort(["channel", "label"])
         .collect()
     )
     var eager = (
-        union.collect()
+        united.collect()
         .group_by(["channel", "label"])
         .agg([col("v").sum().alias("total"), col("v").len().alias("n")])
         .sort(["channel", "label"])

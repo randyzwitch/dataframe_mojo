@@ -48,7 +48,7 @@ def _valid() -> List[Bool]:
 def _source(layout: Int, padding: String = "") raises -> DataFrame:
     var values = _values()
     for i in range(len(values)):
-        values[i] = padding + values[i]
+        values[i] = padding + values[i].copy()
     var valid = _valid()
     var groups: List[Int64] = [1, 1, 2, 2, 2, 3]
     if layout == 3:

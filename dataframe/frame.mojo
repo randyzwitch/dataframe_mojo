@@ -191,8 +191,8 @@ def _check_unique_names(columns: List[Series]) raises:
     var slots = List[Int32](length=capacity, fill=-1)
     for i in range(n):
         ref name = columns[i]._name
-        var bytes = Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        var bytes = Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(name.unsafe_ptr())
             ),
             length=name.byte_length(),
@@ -4243,7 +4243,7 @@ struct DataFrame(Copyable, Sized, Writable):
                     piece = column.take(rows)
                 var number = String(k)
                 while number.byte_length() < digits:
-                    number = "0" + number
+                    number = "0" + number.copy()
                 output.append(piece.rename(column.name() + "_" + number))
         return Self(output^, height=n_rows)
 
@@ -5727,7 +5727,7 @@ def _percent_label(q: Float64) -> String:
         return String(digits) + "%"
     var fraction = String(digits % factor)
     while fraction.byte_length() < decimals:
-        fraction = "0" + fraction
+        fraction = "0" + fraction.copy()
     return String(digits // factor) + "." + fraction + "%"
 
 

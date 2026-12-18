@@ -42,14 +42,14 @@ struct StringView(Copyable):
 
 
 @always_inline
-def _load_prefix_little_endian(bytes: Span[UInt8, ImmutAnyOrigin]) -> UInt32:
+def _load_prefix_little_endian(bytes: Span[UInt8, ImmAnyOrigin]) -> UInt32:
     """A long value's first four bytes as one unaligned load; the caller
     guarantees more than 12 bytes, so the load stays in bounds."""
     return bitcast[DType.uint32, 1](bytes.unsafe_ptr().unsafe_load[width=4]())
 
 
 @always_inline
-def _inline_view(bytes: Span[UInt8, ImmutAnyOrigin]) -> StringView:
+def _inline_view(bytes: Span[UInt8, ImmAnyOrigin]) -> StringView:
     """A view holding a short value's bytes inline, the unused tail zeroed so
     two equal values have equal views."""
     var length = len(bytes)
@@ -67,7 +67,7 @@ def _inline_view(bytes: Span[UInt8, ImmutAnyOrigin]) -> StringView:
 
 @always_inline
 def _external_view(
-    bytes: Span[UInt8, ImmutAnyOrigin], buffer_index: UInt32, offset: UInt32
+    bytes: Span[UInt8, ImmAnyOrigin], buffer_index: UInt32, offset: UInt32
 ) -> StringView:
     """A view of a long value: its length, prefix, and where its bytes are in
     the buffers."""
@@ -86,7 +86,7 @@ def _mapped(rows: Int, shift: Int, i: Int) -> Int:
     if rows == 0:
         return i
     return (
-        Pointer[Int, ImmutAnyOrigin](unsafe_from_address=rows)[unsafe_offset=i]
+        Pointer[Int, ImmAnyOrigin](unsafe_from_address=rows)[unsafe_offset=i]
         + shift
     )
 
@@ -284,7 +284,7 @@ struct StringViewStorage(Copyable, Sized):
         return self._length - _count_valid(self._bits[], 0, self._length)
 
     @always_inline
-    def _get_unchecked(self, row: Int) -> StringSpan[ImmutAnyOrigin]:
+    def _get_unchecked(self, row: Int) -> StringSpan[ImmAnyOrigin]:
         """Borrow row bytes without a bounds check or payload copy."""
         var at = self._descriptor(row)
         var view = self._views[].unsafe_ptr()[unsafe_offset=at].copy()
@@ -294,29 +294,29 @@ struct StringViewStorage(Copyable, Sized):
             # the last three words exactly as Arrow's repr(C) View does.
             var start = self._views[].unsafe_ptr().unsafe_offset(at)
             var bytes = start.unsafe_bitcast[UInt8]().unsafe_offset(4)
-            return StringSpan[ImmutAnyOrigin](
-                unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+            return StringSpan[ImmAnyOrigin](
+                unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=bytes.unsafe_mut_cast[
                         False
-                    ]().unsafe_origin_cast[ImmutAnyOrigin](),
+                    ]().unsafe_origin_cast[ImmAnyOrigin](),
                     length=length,
                 )
             )
         # The storage already owns this immutable block. Borrowing avoids
         # an atomic Arc retain/release on every long-string read.
         ref buffer = self._buffers[][Int(view.buffer_index)]
-        return StringSpan[ImmutAnyOrigin](
-            unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+        return StringSpan[ImmAnyOrigin](
+            unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=buffer[]
                 .unsafe_ptr()
                 .unsafe_offset(Int(view.offset))
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin](),
+                .unsafe_origin_cast[ImmAnyOrigin](),
                 length=length,
             )
         )
 
-    def get(self, row: Int) raises -> StringSpan[ImmutAnyOrigin]:
+    def get(self, row: Int) raises -> StringSpan[ImmAnyOrigin]:
         if row < 0 or row >= self._length:
             raise Error("string view row index out of bounds")
         return self._get_unchecked(row)
@@ -651,7 +651,7 @@ struct StringViewBuilder(Movable):
         self._in_progress = List[UInt8](capacity=capacity)
 
     def _push_value_into_buffer(
-        mut self, bytes: Span[UInt8, ImmutAnyOrigin]
+        mut self, bytes: Span[UInt8, ImmAnyOrigin]
     ) -> StringView:
         assert len(bytes) <= Int(UInt32.max)
         if len(bytes) <= STRING_VIEW_INLINE_BYTES:
@@ -671,10 +671,10 @@ struct StringViewBuilder(Movable):
 
     def append(mut self, text: StringSpan):
         var input = text.as_bytes()
-        var bytes = Span[UInt8, ImmutAnyOrigin](
+        var bytes = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=input.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=len(input),
         )
         _append_validity_bit(

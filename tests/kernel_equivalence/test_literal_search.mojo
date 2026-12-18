@@ -26,11 +26,11 @@ def _naive(hay: List[UInt8], needle: List[UInt8], start: Int) -> Int:
     return -1
 
 
-def _span(values: List[UInt8]) -> Span[UInt8, ImmutAnyOrigin]:
-    return Span[UInt8, ImmutAnyOrigin](
+def _span(values: List[UInt8]) -> Span[UInt8, ImmAnyOrigin]:
+    return Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=values.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=len(values),
     )
 

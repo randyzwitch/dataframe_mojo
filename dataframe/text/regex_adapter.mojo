@@ -72,7 +72,7 @@ struct _Output(Movable):
         self.valid = List[Bool]()
         self.counts = List[Int]()
 
-    def push(mut self, part: Span[UInt8, ImmutAnyOrigin], start: Int, end: Int):
+    def push(mut self, part: Span[UInt8, ImmAnyOrigin], start: Int, end: Int):
         var p = part.unsafe_ptr()
         for i in range(start, end):
             self.bytes.append(p[unsafe_offset=i])
@@ -187,9 +187,7 @@ struct _RegexJob[mode: Int](Job):
                 else:
                     self._parts(matcher, text)
 
-    def _parts(
-        mut self, mut matcher: Matcher, text: Span[UInt8, ImmutAnyOrigin]
-    ):
+    def _parts(mut self, mut matcher: Matcher, text: Span[UInt8, ImmAnyOrigin]):
         """One row's list: every match (extract_all), or the text between
         matches (split), or each piece through its match (inclusive split)."""
         var parts = 0

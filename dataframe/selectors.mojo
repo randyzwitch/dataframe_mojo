@@ -64,7 +64,7 @@ def categorical() -> Expr:
     return _kind("categorical")
 
 
-def enum() -> Expr:
+def `enum`() -> Expr:
     """Enum columns."""
     return _kind("enum")
 

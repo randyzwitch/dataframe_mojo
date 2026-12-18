@@ -16,6 +16,7 @@ their input order, so first-occurrence order within a bucket is preserved.
 Every parallel encode scatters first to make each partition contiguous;
 no sample chooses whether it pays.
 """
+from dataframe.storage.address import optional_pointer
 from dataframe.hash_bits import _splitmix64 as _mix
 from std.memory import Pointer, bitcast
 from std.sys import size_of
@@ -60,7 +61,7 @@ def _short_hash(word: UInt64, length: Int) -> UInt64:
     return (word & mask) ^ (UInt64(length) << 56) ^ UInt64(0xCBF29CE484222325)
 
 
-def _hash_bytes(bytes: Span[UInt8, ImmutAnyOrigin]) -> UInt64:
+def _hash_bytes(bytes: Span[UInt8, ImmAnyOrigin]) -> UInt64:
     """Hash short strings by one packed word, longer strings in eight-byte blocks.
 
     Block mixing uses a 128-bit intermediate to mix eight-byte blocks.
@@ -96,11 +97,11 @@ def _hash_bytes(bytes: Span[UInt8, ImmutAnyOrigin]) -> UInt64:
 @always_inline
 def _row_at[
     selected: Bool
-](rows: Pointer[UInt32, MutAnyOrigin], start: Int, i: Int) -> Int:
+](rows: Optional[Pointer[UInt32, MutAnyOrigin]], start: Int, i: Int) -> Int:
     """Where position `i` of a run starting at `start` reads its column:
     `start + i`, or the row a selection names for it."""
     comptime if selected:
-        return Int(rows[unsafe_offset=i])
+        return Int(rows.unsafe_value()[unsafe_offset=i])
     else:
         return start + i
 
@@ -122,7 +123,7 @@ def _hash_column[
     With `selected`, position i of the run reads the column at the row
     the UInt32 selection at `selection` holds for it (entry `i - start`),
     so a column filtered upstream is hashed where it is, with no copy."""
-    var rows = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=selection)
+    var rows = optional_pointer[UInt32](selection)
     if series.dtype().is_nested():
         raise Error(
             "list and struct columns cannot be keys yet: " + series.name()
@@ -258,10 +259,10 @@ def _hash_column[
                 write(
                     i,
                     _hash_bytes(
-                        Span[UInt8, ImmutAnyOrigin](
+                        Span[UInt8, ImmAnyOrigin](
                             unsafe_ptr=base.unsafe_offset(byte_start)
                             .unsafe_mut_cast[False]()
-                            .unsafe_origin_cast[ImmutAnyOrigin](),
+                            .unsafe_origin_cast[ImmAnyOrigin](),
                             length=length,
                         )
                     ),
@@ -276,7 +277,7 @@ def _hash_column[
     # Row i's descriptor: i past the window's start, or the row a
     # selection names.
     var map = storage._row_map(strings._offset)
-    var views = Pointer[StringView, ImmutAnyOrigin](unsafe_from_address=map[0])
+    var views = Pointer[StringView, ImmAnyOrigin](unsafe_from_address=map[0])
     var buffers = storage._buffers[].unsafe_ptr()
     var nulls = len(strings._bits[]) != 0
     for i in range(start, end):
@@ -298,12 +299,12 @@ def _hash_column[
                 .unsafe_ptr()
                 .unsafe_offset(Int(view[].offset))
                 .unsafe_mut_cast[False]()
-                .unsafe_origin_cast[ImmutAnyOrigin]()
+                .unsafe_origin_cast[ImmAnyOrigin]()
             )
         write(
             i,
             _hash_bytes(
-                Span[UInt8, ImmutAnyOrigin](unsafe_ptr=at, length=length)
+                Span[UInt8, ImmAnyOrigin](unsafe_ptr=at, length=length)
             ),
         )
 
@@ -381,13 +382,9 @@ struct _ScatterJob(Job):
     def run(mut self) raises:
         var h = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=self.hashes)
         var o = Pointer[Int, MutAnyOrigin](unsafe_from_address=self.order)
-        var oh = Pointer[UInt64, MutAnyOrigin](
-            unsafe_from_address=self.ordered_hashes
-        )
-        var w = Pointer[UInt64, MutAnyOrigin](unsafe_from_address=self.words)
-        var ow = Pointer[UInt64, MutAnyOrigin](
-            unsafe_from_address=self.ordered_words
-        )
+        var oh = optional_pointer[UInt64](self.ordered_hashes)
+        var w = optional_pointer[UInt64](self.words)
+        var ow = optional_pointer[UInt64](self.ordered_words)
         for i in range(self.start, self.end):
             var hash = h.unsafe_offset(i)[]
             var slot = Int(hash >> UInt64(_SLOT_SHIFT))
@@ -395,9 +392,11 @@ struct _ScatterJob(Job):
             var at = self.next[bucket]
             o.unsafe_offset(at)[] = i
             if self.ordered_hashes != 0:
-                oh.unsafe_offset(at)[] = hash
+                oh.unsafe_value().unsafe_offset(at)[] = hash
             if self.words != 0:
-                ow.unsafe_offset(at)[] = w.unsafe_offset(i)[]
+                ow.unsafe_value().unsafe_offset(
+                    at
+                )[] = w.unsafe_value().unsafe_offset(i)[]
             self.next[bucket] = at + 1
 
 
@@ -1008,8 +1007,8 @@ def encode_bucket(
         ref strings = keys[0]._data[StringColumn]
         offsets_at = Int(strings._offsets[].unsafe_ptr()) + 8 * strings._offset
         bytes_at = Int(strings._bytes[].unsafe_ptr())
-    var offsets = Pointer[Int64, MutAnyOrigin](unsafe_from_address=offsets_at)
-    var bytes = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bytes_at)
+    var offsets = optional_pointer[Int64](offsets_at)
+    var bytes = optional_pointer[UInt8](bytes_at)
     # Every offsets-backed string key, for prefetching its rows ahead.
     var fetch_offsets = List[Int]()
     var fetch_bytes = List[Int]()
@@ -1067,28 +1066,38 @@ def encode_bucket(
                     same = True
                 elif direct:
                     var other = first_rows[unsafe_offset=g]
-                    var a = Int(offsets.unsafe_offset(row)[])
-                    var length = Int(offsets.unsafe_offset(row + 1)[]) - a
-                    var b = Int(offsets.unsafe_offset(other)[])
-                    same = length == Int(offsets.unsafe_offset(other + 1)[]) - b
+                    var a = Int(offsets.unsafe_value().unsafe_offset(row)[])
+                    var length = (
+                        Int(offsets.unsafe_value().unsafe_offset(row + 1)[]) - a
+                    )
+                    var b = Int(offsets.unsafe_value().unsafe_offset(other)[])
+                    same = (
+                        length
+                        == Int(
+                            offsets.unsafe_value().unsafe_offset(other + 1)[]
+                        )
+                        - b
+                    )
                     # Eight bytes at a time: comparing long strings (URLs
                     # average about 70 bytes) a byte at a time takes eight times
                     # the loop iterations.
                     var i = 0
                     while same and i + 8 <= length:
                         same = (
-                            bytes.unsafe_offset(a + i)
+                            bytes.unsafe_value()
+                            .unsafe_offset(a + i)
                             .unsafe_bitcast[UInt64]()
                             .unsafe_load()
-                            == bytes.unsafe_offset(b + i)
+                            == bytes.unsafe_value()
+                            .unsafe_offset(b + i)
                             .unsafe_bitcast[UInt64]()
                             .unsafe_load()
                         )
                         i += 8
                     while same and i < length:
                         same = (
-                            bytes.unsafe_offset(a + i)[]
-                            == bytes.unsafe_offset(b + i)[]
+                            bytes.unsafe_value().unsafe_offset(a + i)[]
+                            == bytes.unsafe_value().unsafe_offset(b + i)[]
                         )
                         i += 1
                 else:

@@ -9,6 +9,7 @@ Nested output is assembled in buffers for each level, then exposed through
 an at-rest column that the chunk's vector can read. String views retain
 the collection's owners so referenced bytes outlive the output vectors.
 """
+from dataframe.storage.address import optional_pointer
 from std.collections import Dict
 from std.memory import ArcPointer, Pointer, unsafe_memcpy, unsafe_memset
 from std.sys import size_of
@@ -104,7 +105,9 @@ def _bytes(address: Int) -> Pointer[UInt8, MutAnyOrigin]:
 @always_inline
 def _fill_ones(address: Int, count: Int):
     unsafe_memset(
-        Pointer[UInt8, MutAnyOrigin](unsafe_from_address=address), 255, count
+        Pointer[UInt8, MutAnyOrigin](unsafe_from_address=address),
+        255,
+        count,
     )
 
 
@@ -525,7 +528,7 @@ def _scatter_strings(
     fixed one-byte string "\\x80", inlined, so it needs no heap. `heaps` 0:
     the source's bytes outlive the rows, which point at them."""
     var targets = _ints(rows)
-    var heap_at = _ints(heaps)
+    var heap_at = optional_pointer[Int](heaps)
     var entry = col >> 3
     var bit = UInt8(col & 7)
     for i in range(append_count):
@@ -543,10 +546,10 @@ def _scatter_strings(
         if length <= STRING_INLINE_BYTES or heaps == 0:
             _store[DType.uint64](target + 8, _load[DType.uint64](value + 8))
         else:
-            var heap = heap_at[unsafe_offset=i]
+            var heap = heap_at.unsafe_value()[unsafe_offset=i]
             _copy_string(heap, Int(_load[DType.uint64](value + 8)), length)
             _store[DType.uint64](target + 8, UInt64(heap))
-            heap_at[unsafe_offset=i] = heap + length
+            heap_at.unsafe_value()[unsafe_offset=i] = heap + length
 
 
 def _scatter_struct(
@@ -931,11 +934,11 @@ def _views_at(
     """`_views_over_heaps` for the `count` entries at the positions
     `slots` lists (0: the first `count`) of `size` views."""
     var at = Int(views.unsafe_ptr())
-    var slot_at = Pointer[UInt32, MutAnyOrigin](unsafe_from_address=slots)
+    var slot_at = optional_pointer[UInt32](slots)
     var hint = 0
     for i in range(count):
         var entry = at + 16 * (
-            Int(slot_at[unsafe_offset=i]) if slots != 0 else i
+            Int(slot_at.unsafe_value()[unsafe_offset=i]) if slots != 0 else i
         )
         if _load[DType.uint32](entry) > UInt32(STRING_INLINE_BYTES):
             var address = Int(_load[DType.uint64](entry + 8))
@@ -1805,9 +1808,9 @@ def _node_series(
             var entry = values + 16 * i
             var size = Int(_load[DType.uint32](entry))
             builder.append(
-                StringSpan[ImmutAnyOrigin](
-                    unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
-                        unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+                StringSpan[ImmAnyOrigin](
+                    unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
+                        unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=string_data(entry)
                         ),
                         length=size,

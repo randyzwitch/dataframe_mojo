@@ -305,10 +305,10 @@ def string_equals(a: Int, b: Int) -> Bool:
     var length = Int(left.length)
     return (
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(left.rest) + STRING_PREFIX_BYTES
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(right.rest) + STRING_PREFIX_BYTES
             ),
             length - STRING_PREFIX_BYTES,
@@ -333,10 +333,10 @@ def string_compare(a: Int, b: Int) -> Int:
     var shared = min(left_length, right_length)
     if shared > STRING_PREFIX_BYTES:
         var compared = unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=string_data(a) + STRING_PREFIX_BYTES
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=string_data(b) + STRING_PREFIX_BYTES
             ),
             shared - STRING_PREFIX_BYTES,

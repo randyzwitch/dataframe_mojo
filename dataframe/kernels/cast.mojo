@@ -534,7 +534,7 @@ struct _ChunkParseJob[D: DType](Job):
             if not span[].column._valid(local) or (masked and not mask[row]):
                 valid.unsafe_offset(row)[] = False
                 continue
-            var text = StringSpan[ImmutAnyOrigin](
+            var text = StringSpan[ImmAnyOrigin](
                 unsafe_from_utf8=span[].get(local)
             )
             try:
@@ -606,7 +606,7 @@ def _chunk_parse_strings[
                 var base = 0
                 for span in spans[]:
                     if row < base + len(span.column):
-                        var text = StringSpan[ImmutAnyOrigin](
+                        var text = StringSpan[ImmAnyOrigin](
                             unsafe_from_utf8=span.get(row - base)
                         )
                         _chunk_string_error(
@@ -633,7 +633,7 @@ def _chunk_parse_bools(
             var row = base + local
             if not span.column._valid(local) or (masked and not mask[row]):
                 continue
-            var text = StringSpan[ImmutAnyOrigin](
+            var text = StringSpan[ImmAnyOrigin](
                 unsafe_from_utf8=span.get(local)
             )
             try:
@@ -790,16 +790,16 @@ struct _ParseJob[D: DType](Job):
             ):
                 valid.unsafe_offset(i)[] = False
                 continue
-            var text: StringSpan[ImmutAnyOrigin]
+            var text: StringSpan[ImmAnyOrigin]
             if views:
                 text = self.column._get(i)
             else:
                 var start = Int(offsets.unsafe_offset(i)[])
-                text = StringSpan[ImmutAnyOrigin](
-                    unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+                text = StringSpan[ImmAnyOrigin](
+                    unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                         unsafe_ptr=data.unsafe_offset(start)
                         .unsafe_mut_cast[False]()
-                        .unsafe_origin_cast[ImmutAnyOrigin](),
+                        .unsafe_origin_cast[ImmAnyOrigin](),
                         length=Int(offsets.unsafe_offset(i + 1)[]) - start,
                     )
                 )
@@ -1704,27 +1704,27 @@ comptime _DecimalFloatReader = def(Int, Int) thin -> Float64
 
 
 def _decimal_read_integer[D: DType](address: Int, row: Int) -> Int128:
-    return Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=address)[
+    return Pointer[Scalar[D], ImmAnyOrigin](unsafe_from_address=address)[
         unsafe_offset=row
     ].cast[DType.int128]()
 
 
 def _decimal_read_text[D: DType](address: Int, row: Int) -> String:
     return String(
-        Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=address)[
+        Pointer[Scalar[D], ImmAnyOrigin](unsafe_from_address=address)[
             unsafe_offset=row
         ]
     )
 
 
 def _decimal_read_float[D: DType](address: Int, row: Int) -> Float64:
-    return Pointer[Scalar[D], ImmutAnyOrigin](unsafe_from_address=address)[
+    return Pointer[Scalar[D], ImmAnyOrigin](unsafe_from_address=address)[
         unsafe_offset=row
     ].cast[DType.float64]()
 
 
 def _decimal_read_bool(address: Int, row: Int) -> Int128:
-    var bytes = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=address)
+    var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=address)
     return Int128((bytes[unsafe_offset=row // 8] >> UInt8(row % 8)) & 1)
 
 
@@ -1808,9 +1808,7 @@ struct _DecimalCastWindow(Movable):
         if self.bits == 0:
             return True
         var bit = self.offset + row
-        var bytes = Pointer[UInt8, ImmutAnyOrigin](
-            unsafe_from_address=self.bits
-        )
+        var bytes = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=self.bits)
         return (bytes[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1 != 0
 
     @always_inline
