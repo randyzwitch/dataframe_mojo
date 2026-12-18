@@ -13,6 +13,7 @@ workers preserves input order. Boolean reductions track true, false and
 null flags. Quantiles retain value chains. Reductions requiring input order
 buffer values and sequence numbers, then sort before finalizing.
 """
+from dataframe.checked import OVERFLOW
 from dataframe.storage.buffer import _Buffer, _BufferData
 from dataframe.storage.memory_limit import charge, uncharge
 from std.collections import Optional
@@ -2923,7 +2924,7 @@ struct _Finalizer(Movable):
                         wide > Int64.max.cast[DType.int128]()
                         or wide < Int64.min.cast[DType.int128]()
                     ):
-                        raise Error("Int64 expression sum overflow")
+                        raise Error("Int64 expression sum" + OVERFLOW)
                     total = wide.cast[DType.int64]()
                 var ok = count >= self.min_count
                 valid[unsafe_offset=g] = ok
@@ -3044,7 +3045,9 @@ def _sum_typed(
                         or total.cast[DType.int128]()
                         < Scalar[D].min.cast[DType.int128]()
                     ):
-                        raise Error(target.name() + " expression sum overflow")
+                        raise Error(
+                            target.name() + " expression sum" + OVERFLOW
+                        )
                     at[unsafe_offset=g] = total.cast[D]()
                 return Series("", Column[Scalar[D]](values=output^, bits=bits^))
     raise Error("Unsupported sum type " + target.name())

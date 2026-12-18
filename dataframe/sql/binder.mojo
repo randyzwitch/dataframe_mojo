@@ -15,6 +15,8 @@ from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
 from dataframe.expr import (
     Expr,
+    QUOTIENT,
+    REMAINDER,
     coalesce,
     col,
     concat_str,
@@ -1034,10 +1036,10 @@ struct _Binder(Movable):
         var values = self.bind_all(node.args, scope)
         if op == "||":
             return self.concatenated(values, scope, False)
-        if op == "+" or op == "-" or op == "*" or op == "/":
+        if op == "+" or op == "-" or op == "*":
             return self.arithmetic(node, op, values, scope)
-        if op == "//" or op == "%":
-            raise self.unsupported(node.start, "the operators // and % are")
+        if op == "/" or op == "//" or op == "%":
+            return self.arithmetic(node, op, values, scope)
         if op == "similar to" or op == "not similar to" or "~" in op:
             return self.regex_match(node, op, values)
         var sides = self.matched(values, node.args, scope)
@@ -1089,6 +1091,24 @@ struct _Binder(Movable):
             return _Bound(left - right)
         if op == "*":
             return _Bound(left * right)
+        if op == "%":
+            return _Bound(left._binary(right, REMAINDER))
+        var types = [self.dtype(values[0], scope), self.dtype(values[1], scope)]
+        if op == "//":
+            for i in range(2):
+                if not types[i].is_integer() and values[i].kind != _NULL:
+                    raise self.error(
+                        node.start,
+                        "// divides integers, not "
+                        + String(types[i])
+                        + "; use / or cast",
+                    )
+            return _Bound(left._binary(right, QUOTIENT))
+        # A quotient is a float, and x / 0 is infinite or NaN.
+        if types[0].is_decimal():
+            left = left.cast(DataType.FLOAT64)
+        if types[1].is_decimal():
+            right = right.cast(DataType.FLOAT64)
         return _Bound(left / right)
 
     def may_be_temporal(self, expr: Int, scope: _Scope) raises -> Bool:
@@ -1331,6 +1351,9 @@ struct _Binder(Movable):
                     self.start(node.args[1]), "negative digits in ROUND are"
                 )
             return _Bound(values[0].expr.round(digits))
+        if name == "mod":
+            self.argument_count(node, 2)
+            return self.arithmetic(node, "%", values, scope)
         if name == "power" or name == "pow":
             self.argument_count(node, 2)
             return _Bound(
@@ -1586,6 +1609,8 @@ struct _Binder(Movable):
                 or node.text == "-"
                 or node.text == "*"
                 or node.text == "/"
+                or node.text == "//"
+                or node.text == "%"
                 or node.text == "||"
             )
         return (

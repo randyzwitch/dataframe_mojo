@@ -325,6 +325,49 @@ def test_lazy_frames_and_overflow() raises:
     assert_true(raised)
 
 
+def test_integer_division() raises:
+    """`//` and `%` round toward zero, and dividing by zero is an error unless
+    a CASE or an earlier condition leaves the row out."""
+    _gives(
+        "SELECT -7 // 2 a, -7 % 3 b, 7 % -3 c, mod(7, 2) d, 7 // NULL e,"
+        " (-7.5)::DOUBLE % 2 f, 7.5 % 2 g FROM t LIMIT 1",
+        "a,b,c,d,e,f,g / -3,-1,1,1,,-1.5,1.5",
+    )
+    _gives(
+        "SELECT j // 3 a, j % 3 b, j % i c FROM t",
+        "a,b,c / 3,1,0 / -6,-2,0 / 10,0, / ,, / 1,2,1 / 1,2,5",
+    )
+    _gives(
+        "SELECT CASE WHEN i <> 2 THEN 12 // (i - 2) END a FROM t",
+        "a / -12 /  /  / 6 /  / 2",
+    )
+    _gives("SELECT i FROM t WHERE i <> 2 AND 12 % (i - 2) = 2", "i / 7")
+    for query in [
+        "SELECT i // 0 FROM t",
+        "SELECT 5 % (i - 2) FROM t",
+        "SELECT 1.5 % 0 FROM t",
+    ]:
+        var message = String()
+        try:
+            _ = sql(query, _frames()).collect()
+        except error:
+            message = String(error)
+        assert_true("division by zero" in message, query + ": " + message)
+
+
+def test_overflow_suggests_a_cast() raises:
+    for query in [
+        'SELECT "Mixed Name" * 100 FROM t',
+        "SELECT sum(j + 9223372036854775000) FROM t",
+    ]:
+        var message = String()
+        try:
+            _ = sql(query, _frames()).collect()
+        except error:
+            message = String(error)
+        assert_true("cast the input to a wider type" in message, message)
+
+
 def test_errors_name_the_place() raises:
     _fails("SELECT nope FROM t", 8, "no column named 'nope'")
     _fails("SELECT i FROM u", 15, "no table named 'u'; the tables are t")
@@ -346,6 +389,6 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT i FROM t UNION SELECT j FROM t", 1, "UNION")
     _fails("SELECT sum(i) OVER () FROM t", 8, "window functions")
     _fails("SELECT i FROM t WHERE i = (SELECT 1)", 27, "subqueries")
-    _fails("SELECT i % 2 FROM t", 8, "// and %")
+    _fails("SELECT f // 2 FROM t", 8, "// divides integers, not")
     _fails("SELECT day + 1 FROM t", 8, "dates and times")
     _fails("SELECT g FROM t GROUP BY ROLLUP (g)", 1, "ROLLUP")

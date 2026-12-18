@@ -3,6 +3,7 @@ from dataframe._native import SHARED_ENGINE
 from std.memory import Pointer
 from dataframe.expr import ROUND
 from dataframe.checked import (
+    OVERFLOW,
     wide_add,
     wide_mul,
     wide_sub,
@@ -67,6 +68,7 @@ from dataframe.expr import (
     DIV,
     FLOORDIV,
     MOD,
+    REMAINDER,
     POW,
     CLIP_LOW,
     CLIP_HIGH,
@@ -120,15 +122,15 @@ comptime INT64_MAX = Int64(9223372036854775807)
 
 def checked_add(a: Int64, b: Int64) raises -> Int64:
     """Raise before signed 64-bit overflow; never silently promote to float."""
-    return _int64_add["Int64 sum overflow"](a, b)
+    return _int64_add["Int64 sum" + OVERFLOW](a, b)
 
 
 def _checked_sub(a: Int64, b: Int64) raises -> Int64:
-    return _int64_sub["Int64 subtraction overflow"](a, b)
+    return _int64_sub["Int64 subtraction" + OVERFLOW](a, b)
 
 
 def _checked_mul(a: Int64, b: Int64) raises -> Int64:
-    return _int64_mul["Int64 multiplication overflow"](a, b)
+    return _int64_mul["Int64 multiplication" + OVERFLOW](a, b)
 
 
 def _checked_pow(base: Int64, exponent: Int64) raises -> Int64:
@@ -225,6 +227,13 @@ def _float_scalar[op: Int, D: DType](x: Scalar[D], y: Scalar[D]) -> Scalar[D]:
         if x != x or y != y:
             return x
         return y if x > y else x
+
+
+def float_remainder(x: Float64, y: Float64) -> Float64:
+    """What is left of `x` after taking `y` a whole number of times, with the
+    sign of `x`, and NaN for a zero `y`."""
+    var size = _float_scalar[MOD, DType.float64](abs(x), abs(y))
+    return -size if x < 0 else size
 
 
 def _lanes[
@@ -426,7 +435,7 @@ def _narrow[
     D: DType, W: DType
 ](value: Scalar[W], what: String) raises -> Scalar[D]:
     if value > Scalar[D].max.cast[W]() or value < Scalar[D].min.cast[W]():
-        raise Error(String(D) + " " + what + " overflow")
+        raise Error(String(D) + " " + what + OVERFLOW)
     return value.cast[D]()
 
 
@@ -467,7 +476,7 @@ def _int_binary[
         elif op == SUB:
             comptime if not D.is_signed():
                 if b > a:
-                    raise Error(String(D) + " subtraction overflow")
+                    raise Error(String(D) + " subtraction" + OVERFLOW)
             return _narrow[D, W](a - b, "subtraction")
         elif op == MUL:
             return _narrow[D, W](a * b, "multiplication")
@@ -902,7 +911,7 @@ def _decimal_result(
         return decimal_mul_type(left, right)
     if op == DIV or op == FLOORDIV:
         return DataType.FLOAT64
-    if op == MOD:
+    if op == MOD or op == REMAINDER:
         return decimal_mod_type(left, right)
     raise Error("decimal operation is not supported")
 
@@ -990,7 +999,8 @@ def _decimal_floor_mod[
 ](left: Series, right: Series, mask: List[Bool]) raises -> Series:
     """Floored quotient (`//`, as Float64) or remainder (`%`) of two decimal
     columns of 128-bit storage, null where the divisor is zero or either
-    side is null, as for integers.
+    side is null, as for integers. A REMAINDER has the dividend's sign, and
+    raises for a zero divisor.
 
     Both operands are first brought to their common (larger) scale, where
     they are exact integers x and y. Then x // y is the floored quotient of
@@ -1030,6 +1040,8 @@ def _decimal_floor_mod[
         var raw_x = a._get(ai)
         var raw_y = b._get(bi)
         if raw_y == 0:
+            comptime if op == REMAINDER:
+                raise Error("division by zero")
             continue
         valid[i] = True
         var x = wide_mul(raw_x, left_factor)
@@ -1040,6 +1052,8 @@ def _decimal_floor_mod[
             var fy = Float64(raw_y) / right_unit
             comptime if op == FLOORDIV:
                 floats[i] = floor(fx / fy)
+            elif op == REMAINDER:
+                floats[i] = float_remainder(fx, fy)
             else:
                 floats[i] = _float_scalar[MOD, DType.float64](fx, fy)
             continue
@@ -1047,6 +1061,10 @@ def _decimal_floor_mod[
             floats[i] = Float64(x[0] // y[0])
         else:
             var remainder = x[0] % y[0]
+            comptime if op == REMAINDER:
+                # `%` takes the divisor's sign; this one the dividend's.
+                if remainder != 0 and (x[0] < 0) != (y[0] < 0):
+                    remainder -= y[0]
             if decimal_result:
                 exact[i] = check_limit(remainder, limit, result_dtype)
             else:

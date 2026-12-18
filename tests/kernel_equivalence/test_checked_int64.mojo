@@ -1,6 +1,7 @@
 """Arithmetic boundary results and error messages share an Int128 oracle."""
 # contract-group: expr.arithmetic
 from std.testing import assert_equal
+from dataframe.checked import OVERFLOW
 from dataframe.kernels.binary import checked_add, _checked_sub, _checked_mul
 from dataframe.time.temporal import (
     checked_add as temporal_add,
@@ -28,9 +29,9 @@ def test_checked_int64_operations_keep_numeric_and_temporal_error_policies() rai
         Int64.max,
     ]
     var messages: List[String] = [
-        "Int64 sum overflow",
-        "Int64 subtraction overflow",
-        "Int64 multiplication overflow",
+        "Int64 sum" + OVERFLOW,
+        "Int64 subtraction" + OVERFLOW,
+        "Int64 multiplication" + OVERFLOW,
     ]
     for a in values:
         for b in values:

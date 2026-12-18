@@ -19,6 +19,7 @@ from unicode_mojo.transform import codepoint_slice_bounds
 
 from std.sys import stderr
 from std.os import getenv
+from dataframe.checked import OVERFLOW
 from dataframe.binding import BoundExpr, bind, op_name
 from dataframe.decimal import divide_half_even, pow10, precision_limit
 from dataframe.dtype import CategoricalDictionary, DataType
@@ -2834,7 +2835,7 @@ struct VectorExpression(Copyable, Movable):
             )
             what = "multiplication"
         if overflow:
-            raise Error(dtype.name() + " " + what + " overflow")
+            raise Error(dtype.name() + " " + what + OVERFLOW)
 
     def _compute(mut self, index: Int, count: Int) raises:
         """Arithmetic or a cast over the computed rows, in lanes."""
@@ -3001,7 +3002,7 @@ struct VectorExpression(Copyable, Movable):
                     overflow |= keep and ((a ^ value) & (b ^ value)) < 0
                     out[unsafe_offset=k] = value if keep else 0
                 if overflow:
-                    raise Error("Int64 sum overflow")
+                    raise Error("Int64 sum" + OVERFLOW)
             elif node.op == SUB:
                 for k in range(count):
                     var a = x[unsafe_offset=k]
@@ -3011,7 +3012,7 @@ struct VectorExpression(Copyable, Movable):
                     overflow |= keep and ((a ^ b) & (a ^ value)) < 0
                     out[unsafe_offset=k] = value if keep else 0
                 if overflow:
-                    raise Error("Int64 subtraction overflow")
+                    raise Error("Int64 subtraction" + OVERFLOW)
             else:
                 for k in range(count):
                     var wide = Int128(x[unsafe_offset=k]) * Int128(
@@ -3022,7 +3023,7 @@ struct VectorExpression(Copyable, Movable):
                     overflow |= keep and Int128(value) != wide
                     out[unsafe_offset=k] = value if keep else 0
                 if overflow:
-                    raise Error("Int64 multiplication overflow")
+                    raise Error("Int64 multiplication" + OVERFLOW)
             return
         # Decimals, as `_decimal_dense` computes them: products at the
         # operands' own scales, rounded to the result's; sums and

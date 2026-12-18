@@ -1,6 +1,9 @@
 """Shared signed Int64 arithmetic; callers supply their error vocabulary."""
 from std.sys.intrinsics import llvm_intrinsic, _RegisterPackType
 
+# Ends the message of a sum, difference or product out of its type's range.
+comptime OVERFLOW = " overflow; cast the input to a wider type first"
+
 
 @always_inline
 def add[message: StaticString](a: Int64, b: Int64) raises -> Int64:

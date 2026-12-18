@@ -40,6 +40,7 @@ parts:
 from std.collections import Dict, Optional
 from std.math import isnan, sqrt
 
+from dataframe.checked import OVERFLOW
 from dataframe.aggregation.expressions import _bind_all
 from dataframe.aggregation.keys import _expand_struct_keys
 from dataframe.binding import AGGREGATE, ROWS, BoundExpr
@@ -1274,7 +1275,7 @@ struct TimeWindowSink(Movable, Rounds):
                                 or total < Scalar[D].min.cast[DType.int128]()
                             ):
                                 raise Error(
-                                    dtype.name() + " expression sum overflow"
+                                    dtype.name() + " expression sum" + OVERFLOW
                                 )
                             out[w] = total.cast[D]()
                         return Series(name, Column[Scalar[D]](out^, valid))
