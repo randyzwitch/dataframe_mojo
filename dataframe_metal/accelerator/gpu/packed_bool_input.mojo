@@ -55,7 +55,8 @@ def _map_bitmap(
     _ = scope.check(length)
     return (
         scope.context().wrap_host_memory[DType.uint8](
-            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=base), length
+            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=base),
+            length,
         ),
         address - base,
     )

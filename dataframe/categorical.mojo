@@ -142,12 +142,12 @@ def _decode[
     for code in range(entries):
         var start = Int(dictionary[].offsets[code])
         var end = Int(dictionary[].offsets[code + 1])
-        var text = Span[UInt8, ImmutAnyOrigin](
+        var text = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=buffer[]
             .unsafe_ptr()
             .unsafe_offset(start)
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=end - start,
         )
         if end - start <= STRING_VIEW_INLINE_BYTES:

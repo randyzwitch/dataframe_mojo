@@ -249,9 +249,9 @@ struct PlanNodes(Copyable, Movable, Sized):
             )
         )[]
 
-    def list(self) -> ref[ImmutAnyOrigin] List[PlanNode]:
+    def list(self) -> ref[ImmAnyOrigin] List[PlanNode]:
         """Every node, to read."""
-        return Pointer[List[PlanNode], ImmutAnyOrigin](
+        return Pointer[List[PlanNode], ImmAnyOrigin](
             unsafe_from_address=Int(Pointer(to=self._shared[].nodes))
         )[]
 

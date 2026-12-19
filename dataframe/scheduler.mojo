@@ -382,7 +382,9 @@ struct _Executor[P: SchedulablePipeline](Movable):
         self.pipelines = Int(Pointer(to=pipelines))
         self.stage = List[Int](capacity=len(stages))
         self.pipeline = List[Int](capacity=len(stages))
-        self.parents = List[List[Int]](capacity=len(stages))
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var parents = List[List[Int]](capacity=len(stages))
         self.total_dependencies = List[Int](capacity=len(stages))
         self.total_tasks = List[Int](capacity=len(stages))
         self.max_execute = List[Int](capacity=len(pipelines))
@@ -392,7 +394,7 @@ struct _Executor[P: SchedulablePipeline](Movable):
         for s in stages:
             self.stage.append(s.type)
             self.pipeline.append(s.pipeline)
-            self.parents.append(List[Int]())
+            parents.append(List[Int]())
             self.total_dependencies.append(len(s.dependencies))
             # The execute event learns its count when it schedules, a
             # finish event its finalize rounds' as they come. Initialize,
@@ -410,7 +412,8 @@ struct _Executor[P: SchedulablePipeline](Movable):
         # Each dependency learns its parent, to notify it on finishing.
         for e in range(len(stages)):
             for d in stages[e].dependencies:
-                self.parents[d].append(e)
+                parents[d].append(e)
+        self.parents = parents^
         self.finished_dependencies = List[Int64](length=len(stages), fill=0)
         self.finished_tasks = List[Int64](length=len(stages), fill=0)
         self.records = List[Int64](length=capacity, fill=0)

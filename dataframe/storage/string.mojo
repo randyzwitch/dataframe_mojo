@@ -201,7 +201,7 @@ struct StringColumn(Copyable, Sized):
 
     @staticmethod
     def _repeated(
-        text: Span[UInt8, ImmutAnyOrigin], length: Int, valid: Bool
+        text: Span[UInt8, ImmAnyOrigin], length: Int, valid: Bool
     ) -> Self:
         """`length` rows that all hold `text` (or are all null), kept as one
         value: a constant column (see `Column._repeated`). A valid value is
@@ -254,28 +254,28 @@ struct StringColumn(Copyable, Sized):
         `is_constant()`."""
         return len(self._bits[]) == 0 or self._bits.repeated() != 0
 
-    def constant_bytes(self) -> Span[UInt8, ImmutAnyOrigin]:
+    def constant_bytes(self) -> Span[UInt8, ImmAnyOrigin]:
         """A constant column's value (empty when its rows are null); only
         when `is_constant()`."""
         if not self._is_view_storage():
-            return Span[UInt8, ImmutAnyOrigin]()
+            return Span[UInt8, ImmAnyOrigin]()
         ref storage = self._view_storage.value()
         ref view = storage._views.repeated()
         var length = Int(view.length)
         if view.is_inline():
-            return Span[UInt8, ImmutAnyOrigin](
+            return Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=Pointer(to=view)
                 .unsafe_bitcast[UInt8]()
                 .unsafe_offset(4)
-                .unsafe_origin_cast[ImmutAnyOrigin](),
+                .unsafe_origin_cast[ImmAnyOrigin](),
                 length=length,
             )
         ref buffer = storage._buffers[][Int(view.buffer_index)]
-        return Span[UInt8, ImmutAnyOrigin](
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=buffer.unsafe_ptr()
             .unsafe_offset(Int(view.offset))
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_origin_cast[ImmAnyOrigin](),
             length=length,
         )
 
@@ -398,19 +398,19 @@ struct StringColumn(Copyable, Sized):
             )
         return self._end(i) - self._start(i)
 
-    def _get(self, i: Int) -> StringSpan[ImmutAnyOrigin]:
+    def _get(self, i: Int) -> StringSpan[ImmAnyOrigin]:
         """Unchecked borrowed read of a conventional or native view row."""
         if self._is_view_storage():
             return self._view_storage.value()._get_unchecked(self._offset + i)
         var start = self._start(i)
-        return StringSpan[ImmutAnyOrigin](
-            unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+        return StringSpan[ImmAnyOrigin](
+            unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self._base().unsafe_offset(start),
                 length=self._end(i) - start,
             )
         )
 
-    def _row_bytes(self, i: Int) -> Span[UInt8, ImmutAnyOrigin]:
+    def _row_bytes(self, i: Int) -> Span[UInt8, ImmAnyOrigin]:
         """Unchecked borrowed read of a row's raw bytes (text or binary)."""
         return self._get(i).as_bytes()
 
@@ -435,13 +435,13 @@ struct StringColumn(Copyable, Sized):
                 return False
         return True
 
-    def _base(self) -> Pointer[UInt8, ImmutAnyOrigin]:
+    def _base(self) -> Pointer[UInt8, ImmAnyOrigin]:
         assert not self._is_view_storage()
         return (
             self._bytes[]
             .unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
+            .unsafe_origin_cast[ImmAnyOrigin]()
         )
 
     def to_large_utf8(self) -> Self:
@@ -497,7 +497,7 @@ struct StringColumn(Copyable, Sized):
         self._check_index(index)
         return not self._valid(index)
 
-    def unsafe_bytes(self) -> Pointer[UInt8, ImmutAnyOrigin]:
+    def unsafe_bytes(self) -> Pointer[UInt8, ImmAnyOrigin]:
         """Arrow large_utf8 payload; call ``to_large_utf8`` for native views."""
         assert not self._is_view_storage()
         return self._base()
@@ -909,7 +909,7 @@ struct StringColumn(Copyable, Sized):
         var total = self._value_bytes()
         var bytes = List[UInt8](capacity=total)
         bytes.extend(
-            Span[UInt8, ImmutAnyOrigin](
+            Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=self._base().unsafe_offset(first), length=total
             )
         )
@@ -1010,7 +1010,7 @@ struct StringColumn(Copyable, Sized):
             bytes.reserve(max(len(bytes) + total, 2 * bytes.capacity()))
         var shift = Int64(len(bytes) - first)
         bytes.extend(
-            Span[UInt8, ImmutAnyOrigin](
+            Span[UInt8, ImmAnyOrigin](
                 unsafe_ptr=other._base().unsafe_offset(first), length=total
             )
         )

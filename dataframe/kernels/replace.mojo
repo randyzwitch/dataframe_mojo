@@ -17,6 +17,7 @@ from std.bit import next_power_of_two
 from std.collections import Optional
 from std.memory import ArcPointer, Pointer, bitcast
 
+from dataframe.storage.address import optional_pointer
 from dataframe.storage.boolean import BoolColumn
 from dataframe.kernels.cast import cast_series
 from dataframe.categorical import decode
@@ -545,7 +546,7 @@ struct _ProbeJob(Job):
 @always_inline
 def _valid_at(bits: Tuple[Int, Int], i: Int) -> Bool:
     return _validity_at(
-        Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=bits[0]),
+        Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=bits[0]),
         bits[1] + i,
     )
 
@@ -607,7 +608,7 @@ struct _WriteJob[D: DType](Job):
         self.nulls = 0
 
     def run(mut self) raises:
-        var rows = Pointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.rows)
+        var rows = Pointer[Int32, ImmAnyOrigin](unsafe_from_address=self.rows)
         var out = Pointer[Scalar[Self.D], MutAnyOrigin](
             unsafe_from_address=self.values
         )
@@ -620,13 +621,11 @@ struct _WriteJob[D: DType](Job):
         if count > 0:
             address = Int(self.fallback._data[Column[Scalar[Self.D]]]._ptr())
             fallback_bits = _bitmap(self.fallback)
-        var from_rows = Pointer[Scalar[Self.D], ImmutAnyOrigin](
-            unsafe_from_address=address
-        )
+        var from_rows = optional_pointer[Scalar[Self.D]](address)
         var fallback = Scalar[Self.D](0)
         var fallback_ok = False
         if count == 1:
-            fallback = from_rows[unsafe_offset=0]
+            fallback = from_rows.unsafe_value()[unsafe_offset=0]
             fallback_ok = fallback_bits[0] == 0 or _valid_at(fallback_bits, 0)
         var nulls = 0
         var i = self.start
@@ -642,7 +641,7 @@ struct _WriteJob[D: DType](Job):
                     value = new[unsafe_offset=j]
                     ok = new_bits[0] == 0 or _valid_at(new_bits, j)
                 elif count > 1:
-                    value = from_rows[unsafe_offset=row]
+                    value = from_rows.unsafe_value()[unsafe_offset=row]
                     ok = fallback_bits[0] == 0 or _valid_at(fallback_bits, row)
                 elif count == 1:
                     value = fallback
@@ -700,7 +699,7 @@ struct _ViewJob(Job):
         self.nulls = 0
 
     def run(mut self) raises:
-        var rows = Pointer[Int32, ImmutAnyOrigin](unsafe_from_address=self.rows)
+        var rows = Pointer[Int32, ImmAnyOrigin](unsafe_from_address=self.rows)
         var out = Pointer[StringView, MutAnyOrigin](
             unsafe_from_address=self.views
         )
@@ -736,18 +735,18 @@ struct _ViewJob(Job):
     @always_inline
     def _fallback_view(self, text: _Bytes, row: Int) -> StringView:
         if text.is_views():
-            var view = Pointer[StringView, ImmutAnyOrigin](
+            var view = Pointer[StringView, ImmAnyOrigin](
                 unsafe_from_address=text.views
             )[unsafe_offset=row].copy()
             if not view.is_inline():
                 view.buffer_index += self.shift
             return view^
-        var offsets = Pointer[Int64, ImmutAnyOrigin](
+        var offsets = Pointer[Int64, ImmAnyOrigin](
             unsafe_from_address=text.offsets
         )
         var start = Int(offsets[unsafe_offset=row])
-        var bytes = Span[UInt8, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+        var bytes = Span[UInt8, ImmAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=text.data + start
             ),
             length=Int(offsets[unsafe_offset=row + 1]) - start,

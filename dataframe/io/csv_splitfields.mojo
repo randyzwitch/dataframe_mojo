@@ -32,21 +32,21 @@ struct CsvFieldSpan(Copyable):
     var terminator: UInt8
 
     def bytes(
-        self, input: Span[UInt8, ImmutAnyOrigin]
-    ) -> Span[UInt8, ImmutAnyOrigin]:
+        self, input: Span[UInt8, ImmAnyOrigin]
+    ) -> Span[UInt8, ImmAnyOrigin]:
         return input[self.start : self.end]
 
     @always_inline
     def _unsafe_bytes(
-        self, input: Span[UInt8, ImmutAnyOrigin]
-    ) -> Span[UInt8, ImmutAnyOrigin]:
+        self, input: Span[UInt8, ImmAnyOrigin]
+    ) -> Span[UInt8, ImmAnyOrigin]:
         """Borrow an iterator-produced field without rechecking its range.
 
         `CsvSplitFields.next` establishes `0 <= start <= end <= len(input)`
         before it returns a span. Keep `bytes` above as the checked API for
         independently constructed spans.
         """
-        return Span[UInt8, ImmutAnyOrigin](
+        return Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=input.unsafe_ptr().unsafe_offset(self.start),
             length=self.end - self.start,
         )
@@ -105,9 +105,7 @@ struct CsvSplitFields:
         return self.position
 
     @always_inline
-    def _plain_end(
-        mut self, input: Span[UInt8, ImmutAnyOrigin]
-    ) -> CsvFieldSpan:
+    def _plain_end(mut self, input: Span[UInt8, ImmAnyOrigin]) -> CsvFieldSpan:
         var n = len(input)
         var i = self.position
         while i + _SIMD_WIDTH < n:
@@ -142,9 +140,7 @@ struct CsvSplitFields:
         self.position = n
         return result^
 
-    def _quoted_end(
-        mut self, input: Span[UInt8, ImmutAnyOrigin]
-    ) -> CsvFieldSpan:
+    def _quoted_end(mut self, input: Span[UInt8, ImmAnyOrigin]) -> CsvFieldSpan:
         var n = len(input)
         var i = self.position
         var inside = False
@@ -202,7 +198,7 @@ struct CsvSplitFields:
 
     @always_inline
     def next(
-        mut self, input: Span[UInt8, ImmutAnyOrigin]
+        mut self, input: Span[UInt8, ImmAnyOrigin]
     ) -> Optional[CsvFieldSpan]:
         if self.finished:
             return None

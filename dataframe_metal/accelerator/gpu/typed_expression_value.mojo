@@ -58,8 +58,8 @@ def typed_expression_value(
     b6: Bytes,
     b7: Bytes,
     fallback_tag: UInt32 = 0,
-    predicate: Bytes = Bytes(unsafe_from_address=0),
-    predicate_bits: Bytes = Bytes(unsafe_from_address=0),
+    predicate: Bytes = Bytes.unsafe_dangling(),
+    predicate_bits: Bytes = Bytes.unsafe_dangling(),
 ) -> Tuple[UInt64, Bool, UInt32]:
     var values = SIMD[DType.uint64, 8](0)
     var validity = SIMD[DType.uint32, 8](0)

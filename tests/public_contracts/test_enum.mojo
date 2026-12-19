@@ -342,7 +342,7 @@ def test_enum_arrow_round_trip_keeps_labels_and_codes() raises:
 
 def _format_of(schema: ArrowSchema) -> String:
     """The first byte of a schema's format string."""
-    var at = Pointer[UInt8, ImmutAnyOrigin](unsafe_from_address=schema.format)
+    var at = Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=schema.format)
     return chr(Int(at[]))
 
 

@@ -1203,11 +1203,13 @@ def readback_native[
     if not validity:
         _ = error_codes^
         return Column[Scalar[dtype]](values^)
-    var bits = validity_bytes^
     if needs_repacked_validity:
-        bits = _copy_bits(bits, column.validity_bit_offset, column.length)
+        var packed = _copy_bits(
+            validity_bytes, column.validity_bit_offset, column.length
+        )
+        validity_bytes = packed^
     _ = error_codes^
-    return Column[Scalar[dtype]](values=values^, bits=bits^)
+    return Column[Scalar[dtype]](values=values^, bits=validity_bytes^)
 
 
 def _readback_series[

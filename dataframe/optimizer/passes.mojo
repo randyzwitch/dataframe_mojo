@@ -376,7 +376,7 @@ def plan_lower_whole_input_filters(mut self: QueryContext) raises:
         var names = plan_columns_of(self, left)
         var name = String("__window_filter")
         while name in names:
-            name = "_" + name
+            name = "_" + name.copy()
         var predicate = self._nodes[i].exprs[0].alias(name)
         self._nodes.append(_with_columns_node(left=left, exprs=[predicate^]))
         self._nodes.append(
@@ -413,7 +413,7 @@ def _hidden_name(
     var name = prefix + String(hidden)
     hidden += 1
     while name in taken:
-        name = "_" + name
+        name = "_" + name.copy()
     return name^
 
 
@@ -574,7 +574,7 @@ def plan_lower_reductions(mut self: QueryContext) raises:
             for j in places[e]:
                 var name = "__reduced_" + String(len(reduced))
                 while name in taken:
-                    name = "_" + name
+                    name = "_" + name.copy()
                 reduced.append(subtree(exprs[e], j).alias(name))
                 replaced[j] = col(name)._nodes[0].copy()
             var out = List[Node]()
@@ -698,7 +698,7 @@ def plan_split_windows(mut self: QueryContext) raises:
                 var name = "__window_" + String(hidden)
                 hidden += 1
                 while name in taken:
-                    name = "_" + name
+                    name = "_" + name.copy()
                 var j = places[e][k]
                 computed[set_of[e][k] + 1].append(
                     subtree(exprs[e], j).alias(name)
@@ -2068,27 +2068,27 @@ def plan_align_union_inputs(
 
 def _align_union(
     mut self: QueryContext,
-    union: Int,
+    united: Int,
     columns: List[String],
     parents: List[Int],
 ) raises -> Bool:
     """Align one union's inputs (`plan_align_union_inputs`). True when a
     node was added."""
     # Inputs that already agree are left as they are.
-    if plan_columns_of(self, self._nodes[union].left) == plan_columns_of(
-        self, self._nodes[union].right
+    if plan_columns_of(self, self._nodes[united].left) == plan_columns_of(
+        self, self._nodes[united].right
     ):
         return False
     # In its first input's order: the union's own schema would stack the
     # inputs as they are, which is what fails.
     var keep = List[String]()
-    for c in plan_columns_of(self, self._nodes[union].left):
+    for c in plan_columns_of(self, self._nodes[united].left):
         if c in columns and c not in keep:
             keep.append(c)
     var added = False
     for side in range(2):
-        var child = self._nodes[union].right if side == 1 else (
-            self._nodes[union].left
+        var child = self._nodes[united].right if side == 1 else (
+            self._nodes[united].left
         )
         if plan_columns_of(self, child) == keep:
             continue
@@ -2097,10 +2097,10 @@ def _align_union(
             exprs.append(col(name))
         self._nodes.append(_select_node(left=child, exprs=exprs))
         if side == 1:
-            self._nodes[union].right = len(self._nodes) - 1
+            self._nodes[united].right = len(self._nodes) - 1
         else:
-            self._nodes[union].left = len(self._nodes) - 1
-        plan_forget_schemas_above(self, union, parents)
+            self._nodes[united].left = len(self._nodes) - 1
+        plan_forget_schemas_above(self, united, parents)
         added = True
     return added
 

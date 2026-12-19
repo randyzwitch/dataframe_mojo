@@ -5,6 +5,7 @@ partition and peer boundaries. Stable ordering keeps input order among
 equal keys, which makes positional window functions deterministic. The
 result maps computed values back to the original row positions.
 """
+from dataframe.storage.address import optional_pointer
 from std.collections import Optional
 from std.memory import ArcPointer, Pointer, unsafe_memcmp, unsafe_memcpy
 from std.sys import size_of
@@ -157,10 +158,10 @@ def _string_changes(
                 var y = views._get_unchecked(base + row).as_bytes()
                 differs = (
                     unsafe_memcmp(
-                        Pointer[UInt8, ImmutAnyOrigin](
+                        Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(x.unsafe_ptr())
                         ),
-                        Pointer[UInt8, ImmutAnyOrigin](
+                        Pointer[UInt8, ImmAnyOrigin](
                             unsafe_from_address=Int(y.unsafe_ptr())
                         ),
                         len(x),
@@ -185,10 +186,10 @@ def _string_changes(
         var b1 = Int(offsets[unsafe_offset=row + 1])
         var differs = a1 - a0 != b1 - b0 or (
             unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(data.unsafe_offset(a0))
                 ),
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(data.unsafe_offset(b0))
                 ),
                 a1 - a0,
@@ -254,10 +255,10 @@ def _strings_equal(strings: StringColumn, a: Int, b: Int) -> Bool:
         var q = views._get_unchecked(strings._offset + b).as_bytes()
         return (
             unsafe_memcmp(
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(p.unsafe_ptr())
                 ),
-                Pointer[UInt8, ImmutAnyOrigin](
+                Pointer[UInt8, ImmAnyOrigin](
                     unsafe_from_address=Int(q.unsafe_ptr())
                 ),
                 len(p),
@@ -268,10 +269,10 @@ def _strings_equal(strings: StringColumn, a: Int, b: Int) -> Bool:
     var q = strings._row_bytes(b)
     return len(p) == len(q) and (
         unsafe_memcmp(
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(p.unsafe_ptr())
             ),
-            Pointer[UInt8, ImmutAnyOrigin](
+            Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=Int(q.unsafe_ptr())
             ),
             len(p),
@@ -540,9 +541,7 @@ struct _ScatterJob[I: DType](Job):
     def _scatter[
         D: DType, GENERIC: Bool, NULLS: Bool
     ](mut self, column: Column[Scalar[D]]):
-        var hashes = Pointer[UInt64, MutAnyOrigin](
-            unsafe_from_address=self.hashes
-        )
+        var hashes = optional_pointer[UInt64](self.hashes)
         var values = column._ptr()
         var rows = Pointer[Scalar[Self.I], MutAnyOrigin](
             unsafe_from_address=self.entry_rows
@@ -567,7 +566,9 @@ struct _ScatterJob[I: DType](Job):
             at[unsafe_offset=p] = to + 1
             rows[unsafe_offset=to] = Scalar[Self.I](row)
             comptime if GENERIC:
-                words[unsafe_offset=to] = hashes[unsafe_offset=row]
+                words[unsafe_offset=to] = hashes.unsafe_value()[
+                    unsafe_offset=row
+                ]
             else:
                 words[unsafe_offset=to] = values[unsafe_offset=row].cast[
                     DType.uint64
@@ -1762,9 +1763,7 @@ struct _RankScanJob(Job):
         var floats = Pointer[Float64, MutAnyOrigin](
             unsafe_from_address=self.floats
         )
-        var out_valid = Pointer[Bool, MutAnyOrigin](
-            unsafe_from_address=self.out_valid
-        )
+        var out_valid = optional_pointer[Bool](self.out_valid)
         var method = self.method
         var base = self.base
         var peer = self.peer
@@ -1792,7 +1791,9 @@ struct _RankScanJob(Job):
             var end = e if e < self.hi else self.next_start
             if self.out_valid != 0:
                 for j in range(k, e):
-                    out_valid[unsafe_offset=order[unsafe_offset=j]] = present
+                    out_valid.unsafe_value()[
+                        unsafe_offset=order[unsafe_offset=j]
+                    ] = present
             if not present:
                 k = e
                 continue

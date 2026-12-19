@@ -60,7 +60,7 @@ struct _DecodeJob(Job):
 
     def span(self, offset: Int, length: Int) -> JsonBytes:
         return JsonBytes(
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=self.address + offset
             ),
             length=length,

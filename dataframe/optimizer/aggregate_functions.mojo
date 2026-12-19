@@ -113,7 +113,7 @@ def _split_calls(
             for j in _outer_calls(e):
                 var name = _CALL_PREFIX + String(len(calls))
                 while name in taken:
-                    name = "_" + name
+                    name = "_" + name.copy()
                 var call = subtree(e, j)
                 for k in range(len(call._nodes)):
                     # A function under a selector sees its input named as

@@ -37,7 +37,7 @@ struct JsonInput(Movable):
 
     def span(self) -> JsonBytes:
         return JsonBytes(
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=self.address
             ),
             length=self.size,
@@ -75,7 +75,7 @@ struct JsonLines(Movable):
 
     def span(self) -> JsonBytes:
         return JsonBytes(
-            unsafe_ptr=Pointer[UInt8, ImmutAnyOrigin](
+            unsafe_ptr=Pointer[UInt8, ImmAnyOrigin](
                 unsafe_from_address=self.address
             ),
             length=self.size,

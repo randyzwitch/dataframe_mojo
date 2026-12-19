@@ -59,7 +59,7 @@ from dataframe.text.unicode.normalization import normalize_series
 from unicode_mojo.casing import AlphabeticTitleCaser
 from unicode_mojo.utf8 import unsafe_codepoint_width, count_codepoints
 
-comptime _Row = Span[UInt8, ImmutAnyOrigin]
+comptime _Row = Span[UInt8, ImmAnyOrigin]
 
 
 def text_function(
@@ -141,7 +141,7 @@ def _literal(text: String) -> _Row:
     return _Row(
         unsafe_ptr=text.unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=text.byte_length(),
     )
 
@@ -274,13 +274,11 @@ def _views_fit(column: StringColumn) -> Bool:
 def _origin(rows: _Bytes, i: Int) -> Tuple[UInt64, Int]:
     """The buffer holding row i and the row's first byte in it."""
     if rows.views != 0:
-        ref view = Pointer[StringView, ImmutAnyOrigin](
+        ref view = Pointer[StringView, ImmAnyOrigin](
             unsafe_from_address=rows.views
         ).unsafe_offset(i)[]
         return (UInt64(view.buffer_index), Int(view.offset))
-    var offsets = Pointer[Int64, ImmutAnyOrigin](
-        unsafe_from_address=rows.offsets
-    )
+    var offsets = Pointer[Int64, ImmAnyOrigin](unsafe_from_address=rows.offsets)
     return (UInt64(0), Int(offsets.unsafe_offset(i)[]))
 
 
@@ -494,22 +492,26 @@ struct _Automaton(Movable):
     ) raises:
         self.fold = fold
         self.leftmost = leftmost
-        self.patterns = List[String](capacity=len(patterns))
+        # Local until filled: Mojo 1.3.0 destroys a constructor's unset fields
+        # when a nested loop touches `self`.
+        var kept = List[String](capacity=len(patterns))
         self.longest = 0
         for pattern in patterns:
-            self.patterns.append(_fold_ascii(pattern) if fold else pattern)
+            kept.append(_fold_ascii(pattern) if fold else pattern)
             self.longest = max(self.longest, pattern.byte_length())
         # Byte classes: 0 for bytes in no pattern.
-        self.classes = List[Int32](length=256, fill=0)
+        var classes = List[Int32](length=256, fill=0)
         var width = 1
-        for pattern in self.patterns:
+        for pattern in kept:
             for byte in pattern.as_bytes():
-                if self.classes[Int(byte)] == 0:
-                    self.classes[Int(byte)] = Int32(width)
+                if classes[Int(byte)] == 0:
+                    classes[Int(byte)] = Int32(width)
                     width += 1
         if fold:
             for byte in range(65, 91):
-                self.classes[byte] = self.classes[byte + 32]
+                classes[byte] = classes[byte + 32]
+        self.patterns = kept^
+        self.classes = classes^
         self.width = width
         # The trie; -1 marks a missing edge until the failure pass.
         self.next = List[Int32](length=width, fill=-1)

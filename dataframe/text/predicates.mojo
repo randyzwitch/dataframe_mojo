@@ -48,12 +48,12 @@ comptime _WILDCARDS = 4
 @always_inline
 def _span(
     bytes: List[UInt8], start: Int, end: Int
-) -> Span[UInt8, ImmutAnyOrigin]:
-    return Span[UInt8, ImmutAnyOrigin](
+) -> Span[UInt8, ImmAnyOrigin]:
+    return Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=bytes.unsafe_ptr()
         .unsafe_offset(start)
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmutAnyOrigin](),
+        .unsafe_origin_cast[ImmAnyOrigin](),
         length=end - start,
     )
 
@@ -87,11 +87,11 @@ struct _Literals(Copyable, Movable):
                 self.slots[slot] = Int32(k)
 
     @always_inline
-    def get(self, k: Int) -> Span[UInt8, ImmutAnyOrigin]:
+    def get(self, k: Int) -> Span[UInt8, ImmAnyOrigin]:
         return _span(self.bytes, self.starts[k], self.starts[k + 1])
 
     @always_inline
-    def contains(self, value: Span[UInt8, ImmutAnyOrigin]) -> Bool:
+    def contains(self, value: Span[UInt8, ImmAnyOrigin]) -> Bool:
         if len(self.slots) == 0:
             for k in range(len(self.starts) - 1):
                 if _same_bytes(value, self.get(k)):
@@ -169,14 +169,14 @@ struct _PredicateJob[op: Int](Job):
                     hit = self.literals.contains(value)
                 elif Self.op == STARTS_WITH:
                     hit = len(value) >= len(literal) and _same_bytes(
-                        Span[UInt8, ImmutAnyOrigin](
+                        Span[UInt8, ImmAnyOrigin](
                             unsafe_ptr=value.unsafe_ptr(), length=len(literal)
                         ),
                         literal,
                     )
                 elif Self.op == ENDS_WITH:
                     hit = len(value) >= len(literal) and _same_bytes(
-                        Span[UInt8, ImmutAnyOrigin](
+                        Span[UInt8, ImmAnyOrigin](
                             unsafe_ptr=value.unsafe_ptr().unsafe_offset(
                                 len(value) - len(literal)
                             ),
@@ -206,7 +206,7 @@ struct _PredicateJob[op: Int](Job):
             row = end
 
 
-def _like(value: Span[UInt8, ImmutAnyOrigin], pattern: _Literals) -> Bool:
+def _like(value: Span[UInt8, ImmAnyOrigin], pattern: _Literals) -> Bool:
     """SQL LIKE: the pattern's pieces between '%' (the literals) matched left
     to right, each at its earliest position, which is exact for '%'; a
     piece anchored at the end is matched only where it ends the value."""
@@ -240,7 +240,7 @@ def _like(value: Span[UInt8, ImmutAnyOrigin], pattern: _Literals) -> Bool:
         if not wildcards:
             var start = len(value) - len(tail)
             return start >= at and _same_bytes(
-                Span[UInt8, ImmutAnyOrigin](
+                Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=value.unsafe_ptr().unsafe_offset(start),
                     length=len(tail),
                 ),
@@ -248,7 +248,7 @@ def _like(value: Span[UInt8, ImmutAnyOrigin], pattern: _Literals) -> Bool:
             )
         for p in range(at, len(value) + 1):
             if _match_whole(
-                Span[UInt8, ImmutAnyOrigin](
+                Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=value.unsafe_ptr().unsafe_offset(p),
                     length=len(value) - p,
                 ),
@@ -261,8 +261,8 @@ def _like(value: Span[UInt8, ImmutAnyOrigin], pattern: _Literals) -> Bool:
 
 
 def _match_whole(
-    value: Span[UInt8, ImmutAnyOrigin],
-    piece: Span[UInt8, ImmutAnyOrigin],
+    value: Span[UInt8, ImmAnyOrigin],
+    piece: Span[UInt8, ImmAnyOrigin],
     wildcards: Bool,
 ) -> Bool:
     if not wildcards:
@@ -384,7 +384,7 @@ struct _ChunkPredicateJob[op: Int](Job):
                         hit = _order_bytes(value, literal) >= 0
                     elif Self.op == STARTS_WITH:
                         hit = len(value) >= len(literal) and _same_bytes(
-                            Span[UInt8, ImmutAnyOrigin](
+                            Span[UInt8, ImmAnyOrigin](
                                 unsafe_ptr=value.unsafe_ptr(),
                                 length=len(literal),
                             ),
@@ -392,7 +392,7 @@ struct _ChunkPredicateJob[op: Int](Job):
                         )
                     elif Self.op == ENDS_WITH:
                         hit = len(value) >= len(literal) and _same_bytes(
-                            Span[UInt8, ImmutAnyOrigin](
+                            Span[UInt8, ImmAnyOrigin](
                                 unsafe_ptr=value.unsafe_ptr().unsafe_offset(
                                     len(value) - len(literal)
                                 ),
@@ -586,11 +586,11 @@ def decode_values(text: String) raises -> List[String]:
         at += 1
         values.append(
             String(
-                unsafe_from_utf8=Span[UInt8, ImmutAnyOrigin](
+                unsafe_from_utf8=Span[UInt8, ImmAnyOrigin](
                     unsafe_ptr=bytes.unsafe_ptr()
                     .unsafe_offset(at)
                     .unsafe_mut_cast[False]()
-                    .unsafe_origin_cast[ImmutAnyOrigin](),
+                    .unsafe_origin_cast[ImmAnyOrigin](),
                     length=length,
                 )
             )

@@ -393,12 +393,10 @@ use Brian Grenier's
 under Apache-2.0. Their license texts remain in the upstream repositories
 and are retained in the forks.
 
-The Pixi manifest pins the [EmberJSON fork](https://github.com/randyzwitch/EmberJson/tree/e1d2fb7cf9bf788afa4c25657a063ae2cc99e908),
-which pins the [EmberSerde fork](https://github.com/randyzwitch/EmberSerde/tree/630ec1be21661fd24decef208f10daeb69b7271a).
-They build with the November 24 Mojo nightly. EmberJSON also carries parser
-and borrowed-reference changes for the dataframe integration. The forks
-preserve the upstream package names and carry notices on modified library
-sources. Their upstream bases are [EmberJSON `e7feca8`](https://github.com/bgreni/EmberJson/commit/e7feca8ebbdf2a338f586fed737bf8d01e6cad05)
-and [EmberSerde `8a5cde9`](https://github.com/bgreni/EmberSerde/commit/8a5cde9bb7e838cf1e8e6b753c5594ed612f2aa9).
-Once upstream builds with the workspace compiler and passes the dataframe
-integration tests, switch the EmberJSON Git dependency back to upstream.
+The Pixi manifest pins an [EmberJSON fork](https://github.com/randyzwitch/EmberJson/tree/dcb2019b46c7f66079bfad31e63c8f92c486c245),
+which pins an [EmberSerde fork](https://github.com/randyzwitch/EmberSerde/tree/ced3e130ea6a76ce837c81f3fc22847769059291).
+Their library sources are unmodified: the forks only change the Mojo version
+in `pixi.toml` and `pixi.lock`, because upstream pins a release candidate.
+They are based on [EmberJSON `e37bf79`](https://github.com/bgreni/EmberJson/commit/e37bf79c)
+and [EmberSerde `065afa7`](https://github.com/bgreni/EmberSerde/commit/065afa7ddf94a6d64814a57f44ed9d4b1ffbe549).
+Once upstream pins Mojo 1.3.0, switch the EmberJSON Git dependency back to it.

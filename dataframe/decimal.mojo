@@ -308,7 +308,7 @@ def format_decimal(value: Int128, scale: Int) -> String:
     if scale == 0:
         return ("-" if negative else "") + digits
     while digits.byte_length() <= scale:
-        digits = "0" + digits
+        digits = "0" + digits.copy()
     var split = digits.byte_length() - scale
     return (
         ("-" if negative else "")

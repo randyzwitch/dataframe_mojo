@@ -424,7 +424,7 @@ def test_metal_conditional_constants_limits_and_ninth_predicate_binding() raises
     )
     var deep = col("v0")
     for _ in range(7):
-        deep = col("v1") + deep
+        deep = col("v1") + deep.copy()
     assert_true(
         Bool(
             compile_conditional(
@@ -432,7 +432,7 @@ def test_metal_conditional_constants_limits_and_ninth_predicate_binding() raises
             )
         )
     )
-    deep = col("v1") + deep
+    deep = col("v1") + deep.copy()
     assert_false(
         Bool(
             compile_conditional(

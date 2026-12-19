@@ -95,7 +95,7 @@ struct AnyValue(Copyable, Deinitable, Equatable, Movable, Writable):
         out.extend(self._binary_span())
         return out^
 
-    def _binary_span(self) -> Span[UInt8, ImmutAnyOrigin]:
+    def _binary_span(self) -> Span[UInt8, ImmAnyOrigin]:
         return self._nested.value()[].get()._data[StringColumn]._row_bytes(0)
 
     def list(self) raises -> Series:

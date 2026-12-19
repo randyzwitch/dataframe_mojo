@@ -525,7 +525,7 @@ def _emit_shared(
         if text.value() not in names:
             var name = "__cse_" + String(len(shared))
             while name in taken:
-                name = "_" + name
+                name = "_" + name.copy()
             names[text.value()] = name
             shared.append(subtree(expr, i).alias(name))
         out.append(col(names[text.value()])._nodes[0].copy())

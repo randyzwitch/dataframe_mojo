@@ -277,14 +277,14 @@ struct _BufferData[T: Copyable & Deinitable](Movable, Sized):
             unsafe_from_address=Int(self.values.unsafe_ptr())
         )
 
-    def __getitem__(self, index: Int) -> ref[ImmutAnyOrigin] Self.T:
-        return Pointer[Self.T, ImmutAnyOrigin](
+    def __getitem__(self, index: Int) -> ref[ImmAnyOrigin] Self.T:
+        return Pointer[Self.T, ImmAnyOrigin](
             unsafe_from_address=Int(self.unsafe_ptr())
         )[unsafe_offset=index]
 
-    def span(self) -> Span[Self.T, ImmutAnyOrigin]:
-        return Span[Self.T, ImmutAnyOrigin](
-            unsafe_ptr=Pointer[Self.T, ImmutAnyOrigin](
+    def span(self) -> Span[Self.T, ImmAnyOrigin]:
+        return Span[Self.T, ImmAnyOrigin](
+            unsafe_ptr=Pointer[Self.T, ImmAnyOrigin](
                 unsafe_from_address=Int(self.unsafe_ptr())
             ),
             length=len(self),
@@ -461,9 +461,9 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         """Whether every element is one value (`repeating`)."""
         return Bool(self[].repeat)
 
-    def repeated(self) -> ref[ImmutAnyOrigin] Self.T:
+    def repeated(self) -> ref[ImmAnyOrigin] Self.T:
         """The value every element holds; only when `repeats()`."""
-        return Pointer[Self.T, ImmutAnyOrigin](
+        return Pointer[Self.T, ImmAnyOrigin](
             unsafe_from_address=Int(Pointer(to=self[].repeat.value()[].value))
         )[]
 
@@ -483,15 +483,15 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         if residence:
             _ = residence.value()[].host_address()
 
-    def __getitem__(self) -> ref[ImmutAnyOrigin] _BufferData[Self.T]:
-        return Pointer[_BufferBlock[Self.T], ImmutAnyOrigin](
+    def __getitem__(self) -> ref[ImmAnyOrigin] _BufferData[Self.T]:
+        return Pointer[_BufferBlock[Self.T], ImmAnyOrigin](
             unsafe_from_address=self._address
         )[].data
 
     def __len__(self) -> Int:
         return len(self[])
 
-    def __getitem__(self, index: Int) -> ref[ImmutAnyOrigin] Self.T:
+    def __getitem__(self, index: Int) -> ref[ImmAnyOrigin] Self.T:
         return self[][index]
 
     def unsafe_ptr(self) -> Pointer[Self.T, MutAnyOrigin]:
@@ -569,7 +569,7 @@ struct _Buffer[T: Copyable & Deinitable](Copyable, Sized):
         var count = self._block().count.load()
         return count == 1 or count == _STATIC
 
-    def ptr(self) -> Pointer[_BufferData[Self.T], ImmutAnyOrigin]:
+    def ptr(self) -> Pointer[_BufferData[Self.T], ImmAnyOrigin]:
         return Pointer(to=self[])
 
     def take_values(mut self) -> List[Self.T]:

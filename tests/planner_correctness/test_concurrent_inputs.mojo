@@ -62,14 +62,14 @@ def test_union_inputs_stack_in_order() raises:
     var inputs = List[LazyFrame]()
     for shift in range(3):
         inputs.append(part(frame, shift))
-    var union = inputs[0].concat(inputs[1]).concat(inputs[2])
+    var united = inputs[0].concat(inputs[1]).concat(inputs[2])
     var nested = inputs[0].concat(inputs[1].concat(inputs[2]))
     var expected = concat(
         [inputs[0].collect(), inputs[1].collect(), inputs[2].collect()]
     )
-    assert_frame(union.collect(), expected)
+    assert_frame(united.collect(), expected)
     assert_frame(nested.collect(), expected)
-    assert_equal(union.collect().height(), 997)
+    assert_equal(united.collect().height(), 997)
 
 
 def test_an_error_in_either_input_reaches_the_caller() raises:

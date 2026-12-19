@@ -40,8 +40,7 @@ def test_mojo_gpu_scratch_reuse_checks_runtime_context_identity() raises:
             assert_true(Bool(reused))
             assert_equal(len(reused.value()), 8)
             assert_true(
-                reused.value().context().into_unknown_target()
-                == owner.into_unknown_target()
+                reused.value().context_unknown() == owner.into_unknown_target()
             )
             assert_equal(pool.idle_entries, 0)
             assert_equal(pool.idle_bytes, 0)

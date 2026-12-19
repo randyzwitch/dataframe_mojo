@@ -56,8 +56,8 @@ def group_value[
     b5: Bytes,
     b6: Bytes,
     b7: Bytes,
-    predicate: Bytes = Bytes(unsafe_from_address=0),
-    predicate_bits: Bytes = Bytes(unsafe_from_address=0),
+    predicate: Bytes = Bytes.unsafe_dangling(),
+    predicate_bits: Bytes = Bytes.unsafe_dangling(),
 ) -> Tuple[UInt64, Bool, UInt32]:
     var descriptor = metadata.unsafe_offset(16 + field * 8)
     var op = UInt32(descriptor[unsafe_offset=0])
@@ -196,8 +196,8 @@ def update_int64_ticket[
     b5: Bytes,
     b6: Bytes,
     b7: Bytes,
-    predicate: Bytes = Bytes(unsafe_from_address=0),
-    predicate_bits: Bytes = Bytes(unsafe_from_address=0),
+    predicate: Bytes = Bytes.unsafe_dangling(),
+    predicate_bits: Bytes = Bytes.unsafe_dangling(),
 ):
     var expected = Atomic[UInt32].load(ticket)
     while True:

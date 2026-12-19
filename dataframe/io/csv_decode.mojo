@@ -21,7 +21,7 @@ comptime _STAGED_ROWS = 256
 
 
 def _skip_projected_tail(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, quote: UInt8, quoting: Bool
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, quote: UInt8, quoting: Bool
 ) -> Int:
     """Skip unprojected fields after the final projected input."""
     var in_quotes = False
@@ -37,7 +37,7 @@ def _skip_projected_tail(
 
 
 def _comment_at(
-    bytes: Span[UInt8, ImmutAnyOrigin], start: Int, prefix: String
+    bytes: Span[UInt8, ImmAnyOrigin], start: Int, prefix: String
 ) -> Bool:
     var prefix_bytes = prefix.as_bytes()
     if len(prefix_bytes) == 0 or start + len(prefix_bytes) > len(bytes):
@@ -50,7 +50,7 @@ def _comment_at(
 
 @always_inline
 def _append_cell(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     mut buffers: List[_CsvColumnBuffer],
     mut staged: List[List[CsvCell]],
     mut staged_counts: List[Int],
@@ -71,7 +71,7 @@ def _append_cell(
     if cell.start < 0:
         buffers.unsafe_ptr().unsafe_offset(index)[].add_null()
         return
-    var raw = Span[UInt8, ImmutAnyOrigin](
+    var raw = Span[UInt8, ImmAnyOrigin](
         unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(cell.start),
         length=cell.length,
     )
@@ -91,7 +91,7 @@ def _append_cell(
 
 
 def _flush_staged(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     mut buffers: List[_CsvColumnBuffer],
     mut staged: List[List[CsvCell]],
     mut staged_counts: List[Int],
@@ -128,7 +128,7 @@ def _flush_staged(
 
 
 def decode_chunk(
-    bytes: Span[UInt8, ImmutAnyOrigin],
+    bytes: Span[UInt8, ImmAnyOrigin],
     schema: CsvSchema,
     options: CsvOptions,
     keep: List[Bool],
@@ -250,7 +250,7 @@ def decode_chunk(
                                 and bytes[field_end - 1] == 13
                             ):
                                 field_end -= 1
-                            var raw = Span[UInt8, ImmutAnyOrigin](
+                            var raw = Span[UInt8, ImmAnyOrigin](
                                 unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(
                                     field_start
                                 ),
@@ -334,7 +334,7 @@ def decode_chunk(
         # fields.consumed()`, where SplitFields proves consumed <= len(input).
         # So the cursor advances without a bounds check, rather than with a
         # checked slice reconstruction for every record.
-        var input = Span[UInt8, ImmutAnyOrigin](
+        var input = Span[UInt8, ImmAnyOrigin](
             unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(record_offset),
             length=len(bytes) - record_offset,
         )

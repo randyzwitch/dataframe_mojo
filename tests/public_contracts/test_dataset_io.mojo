@@ -113,16 +113,16 @@ def test_public_union_and_missing_extra_rules() raises:
     var a = _csv("union/a.csv", "id,left\n1,10\n")
     var b = _csv("union/b.csv", "id,right\n2,20\n")
     var paths: List[String] = [b, a]
-    var union = DataFrame(
+    var united = DataFrame(
         [
             Series("id", Column[Int64]([1, 2])),
             Series("left", Column[Int64]([10, 0], [True, False])),
             Series("right", Column[Int64]([0, 20], [False, True])),
         ]
     )
-    assert_frame(read_csv(paths, union_by_name=True), union)
-    _modes(scan_csv(paths, union_by_name=True), union)
-    var reference = union.select([String("id"), "left"])
+    assert_frame(read_csv(paths, union_by_name=True), united)
+    _modes(scan_csv(paths, union_by_name=True), united)
+    var reference = united.select([String("id"), "left"])
     assert_frame(
         read_csv(paths, missing_columns="insert", extra_columns="ignore"),
         reference,
