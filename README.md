@@ -7,12 +7,12 @@ familiar. The query runs in your Mojo program without a Python runtime.
 
 ## Try it
 
-Start with the [v0.4.0 release](https://github.com/randyzwitch/dataframe_mojo/releases/tag/v0.4.0).
-Its lockfile installs Mojo 1.3.0.dev2026112405 and the matching MAX SDK. The examples below
+Start with the [v0.5.0 release](https://github.com/randyzwitch/dataframe_mojo/releases/tag/v0.5.0).
+Its lockfile installs Mojo 1.3.0 and the matching MAX SDK. The examples below
 run from a release checkout using [Pixi](https://pixi.sh/).
 
 ```bash
-git clone --branch v0.4.0 --depth 1 https://github.com/randyzwitch/dataframe_mojo.git
+git clone --branch v0.5.0 --depth 1 https://github.com/randyzwitch/dataframe_mojo.git
 cd dataframe_mojo
 pixi install --locked
 ```
@@ -104,22 +104,22 @@ Add this repository as a Git dependency in a fresh Pixi workspace with the
 `conda-forge` and `https://prefix.dev/pixi-build-backends` channels.
 
 ```bash
-pixi add --git https://github.com/randyzwitch/dataframe_mojo.git --tag v0.4.0 dataframe_mojo
+pixi add --git https://github.com/randyzwitch/dataframe_mojo.git --tag v0.5.0 dataframe_mojo
 pixi run mojo run sales.mojo
 ```
 
-Use `--branch main` instead of `--tag v0.4.0` for the development version.
+Use `--branch main` instead of `--tag v0.5.0` for the development version.
 
 The package installs the CPU provider on Linux and the Metal provider on
 Apple silicon. Pixi records the resolved revision in the consumer's lockfile.
 
 Compiled Mojo packages require the compiler version that built them. Release
-v0.4.0 uses Mojo 1.3.0.dev2026112405 and requires Pixi 0.84.2. The
+v0.5.0 uses Mojo 1.3.0 and requires Pixi 0.84.2. The
 development branch may move to a newer Mojo build between releases. To try the
 features on main, clone the default branch, run `pixi install --locked`, then
 `pixi run example`.
 The public API is experimental and may change between minor releases.
-[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.4.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/dev/stability.md)
+[Release API](https://github.com/randyzwitch/dataframe_mojo/blob/v0.5.0/docs/api.md) · [Development API](docs/api.md) · [Stability policy](docs/dev/stability.md)
 
 ## Go further
 
