@@ -671,7 +671,28 @@ struct _Binder(Movable):
             scope.last = 0
             scope.names = List[String]()
         else:
-            var tables = self.from_tables(query.table)
+            # The parts of WHERE that read only the kept side of an outer
+            # join filter that side before the join.
+            var parts = List[Int]()
+            if query.where_ >= 0:
+                self.split(query.where_, "and", parts)
+            var count = len(parts)
+            var tables = self.from_tables(query.table, parts)
+            if len(parts) < count:
+                var written = List[Int]()
+                self.split(query.where_, "and", written)
+                query.where_ = -1
+                for part in written:
+                    if part in parts:
+                        query.where_ = part if query.where_ < 0 else self.both(
+                            "and", query.where_, part
+                        )
+                    else:
+                        # A name must still mean one column of all of FROM.
+                        var read = List[Int]()
+                        self.find_columns(
+                            part, tables.scope.within("WHERE"), read
+                        )
             tables.scope.outputs = self.outputs(index, tables.scope)
             if query.where_ >= 0 and (
                 len(tables.frames) > 1 or self.has_subquery(query.where_)
@@ -801,13 +822,16 @@ struct _Binder(Movable):
 
     # Joins ----------------------------------------------------------------
 
-    def from_tables(mut self, index: Int) raises -> _From:
-        """The tables of a FROM clause or of one side of a join."""
+    def from_tables(
+        mut self, index: Int, mut where_: List[Int]
+    ) raises -> _From:
+        """The tables of a FROM clause or of one side of a join. The parts of
+        `where_` an outer join applies to the side it keeps leave the list."""
         var table = self.tree.tables[index].copy()
         if table.kind != TABLE_JOIN:
             return self.one_table(index)
-        var left = self.from_tables(table.left)
-        var right = self.from_tables(table.right)
+        var left = self.from_tables(table.left, where_)
+        var right = self.from_tables(table.right, where_)
         for name in right.scope.tables:
             if name != "" and name in left.scope.tables:
                 raise self.error(
@@ -825,7 +849,54 @@ struct _Binder(Movable):
                 self.add_conditions(left, table.on, "ON", 0)
             self.add_using(left, table, columns)
             return left^
+        if table.join == "right":
+            self.filter_kept_side(right, where_)
+        elif table.join != "full":
+            self.filter_kept_side(left, where_)
         return self.outer_join(table, left^, right^)
+
+    def filter_kept_side(
+        mut self, mut kept: _From, mut where_: List[Int]
+    ) raises:
+        """Move the parts of WHERE that read only `kept`, the side of an
+        outer join whose rows all come through it, to that side. Such a part
+        keeps or drops each of the side's rows whatever the join pairs it
+        with, so filtering first gives the same rows from a smaller join."""
+        var rest = List[Int]()
+        for part in where_:
+            var read = List[Int]()
+            if self.reads_only(part, kept.scope):
+                self.find_columns(part, kept.scope, read)
+            if len(read) > 0:
+                self.add_conditions(kept, part, "WHERE", 0)
+            else:
+                rest.append(part)
+        where_ = rest^
+
+    def reads_only(self, expr: Int, scope: _Scope) -> Bool:
+        """Whether `expr` is a value of each row of `scope`'s tables alone:
+        every name in it is one of their columns, and it has no subquery,
+        aggregate or window."""
+        ref node = self.tree.exprs[expr]
+        if node.query >= 0 or node.window >= 0 or node.filter >= 0:
+            return False
+        if node.kind == CALL and is_aggregate(node.text):
+            return False
+        if node.kind == COLUMN:
+            if node.column >= 0:
+                return False
+            if node.qualifier != "" and (
+                node.qualifier.lower() not in scope.tables
+            ):
+                return False
+            try:
+                return self.find_column(node, scope) >= 0
+            except error:
+                return False
+        for arg in node.args:
+            if not self.reads_only(arg, scope):
+                return False
+        return True
 
     def one_table(mut self, index: Int) raises -> _From:
         var source = self.table(index)
@@ -1520,7 +1591,8 @@ struct _Binder(Movable):
             out.last = 0
             return out^
         var used = self.used.copy()
-        var out = self.from_tables(query.table).scope.copy()
+        var none = List[Int]()
+        var out = self.from_tables(query.table, none).scope.copy()
         self.used = used^
         return out^
 
@@ -1681,7 +1753,8 @@ struct _Binder(Movable):
         none if `node` is negated. With `value`, its row must equal that."""
         var query = self.tree.queries[node.query].copy()
         self.check_correlated(query, scope, node.start, False)
-        var own = self.from_tables(query.table)
+        var none = List[Int]()
+        var own = self.from_tables(query.table, none)
         var outside = List[Int]()
         if query.where_ >= 0:
             var parts = List[Int]()
