@@ -1,0 +1,393 @@
+"""SQL window functions: OVER, frames, named windows, QUALIFY, and windows
+over grouped queries.
+
+tests/sql/check_answers.py compares many more queries with DuckDB.
+"""
+# contract-group: sql
+from std.collections import Dict
+from std.testing import assert_equal, assert_true
+
+from dataframe import (
+    Column,
+    DataFrame,
+    LazyFrame,
+    Series,
+    col,
+    sql,
+    to_csv_string,
+)
+
+
+def _table() raises -> DataFrame:
+    """Three partitions, one of them null; ties and a null in `v`."""
+    return DataFrame(
+        [
+            Series("id", Column[Int64]([1, 2, 3, 4, 5, 6])),
+            Series(
+                "g",
+                Column[String](
+                    ["x", "x", "x", "y", "y", ""],
+                    [True, True, True, True, True, False],
+                ),
+            ),
+            Series(
+                "v",
+                Column[Int32](
+                    [10, 20, 20, 0, 5, 7],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+            Series(
+                "f",
+                Column[Float64](
+                    [1.5, 0, 2.5, 4.0, 0.5, 3.0],
+                    [True, False, True, True, True, True],
+                ),
+            ),
+        ]
+    )
+
+
+def _frames() raises -> Dict[String, DataFrame]:
+    var frames = Dict[String, DataFrame]()
+    frames["t"] = _table()
+    return frames^
+
+
+def _gives(query: String, expected: String) raises:
+    """The result as CSV, with rows separated by ` / `."""
+    var text = to_csv_string(sql(query, _frames()).collect())
+    var rows = String(text[byte = 0 : text.byte_length() - 1]).replace(
+        "\n", " / "
+    )
+    assert_equal(rows, expected, query)
+
+
+def _fails(query: String, column: Int, message: String) raises:
+    var found = String("no error")
+    try:
+        _ = sql(query, _frames())
+    except error:
+        found = String(error)
+    var place = "SQL error at line 1, column " + String(column) + ": "
+    assert_true(place in found, query + "\n" + place + "\n" + found)
+    assert_true(message in found, query + "\n" + message + "\n" + found)
+
+
+def test_ranking() raises:
+    _gives(
+        "SELECT id, row_number() OVER (PARTITION BY g ORDER BY id DESC) AS n"
+        " FROM t ORDER BY id",
+        "id,n / 1,3 / 2,2 / 3,1 / 4,2 / 5,1 / 6,1",
+    )
+    # Rows that tie share a rank, and nulls come last unless told otherwise.
+    _gives(
+        "SELECT id, rank() OVER (ORDER BY v) AS r, dense_rank() OVER (ORDER"
+        " BY v) AS d FROM t ORDER BY id",
+        "id,r,d / 1,3,3 / 2,4,4 / 3,4,4 / 4,6,5 / 5,1,1 / 6,2,2",
+    )
+    _gives(
+        "SELECT id, rank() OVER (ORDER BY v DESC NULLS FIRST) AS r FROM t"
+        " ORDER BY id",
+        "id,r / 1,4 / 2,2 / 3,2 / 4,1 / 5,6 / 6,5",
+    )
+    _gives(
+        "SELECT id, percent_rank() OVER (ORDER BY v) AS p, round(cume_dist()"
+        " OVER (ORDER BY v), 3) AS c FROM t ORDER BY id",
+        "id,p,c / 1,0.4,0.5 / 2,0.6,0.833 / 3,0.6,0.833 / 4,1.0,1.0"
+        " / 5,0.0,0.167 / 6,0.2,0.333",
+    )
+    _gives(
+        "SELECT id, ntile(4) OVER (ORDER BY id) AS q FROM t ORDER BY id",
+        "id,q / 1,1 / 2,1 / 3,2 / 4,2 / 5,3 / 6,4",
+    )
+
+
+def test_offsets_and_values() raises:
+    _gives(
+        "SELECT id, lag(v) OVER (ORDER BY id) AS a, lead(v, 2, -1) OVER"
+        " (ORDER BY id) AS b FROM t ORDER BY id",
+        "id,a,b / 1,,20 / 2,10, / 3,20,5 / 4,20,7 / 5,,-1 / 6,5,-1",
+    )
+    # A shift stays inside its partition.
+    _gives(
+        "SELECT id, lag(g, 1, 'none') OVER (PARTITION BY g ORDER BY id) AS a"
+        " FROM t ORDER BY id",
+        "id,a / 1,none / 2,x / 3,x / 4,none / 5,y / 6,none",
+    )
+    # With ORDER BY and no frame, the frame ends at the current row.
+    _gives(
+        "SELECT id, first_value(v) OVER w AS a, last_value(v) OVER w AS b,"
+        " nth_value(v, 2) OVER w AS c FROM t WINDOW w AS (PARTITION BY g"
+        " ORDER BY id) ORDER BY id",
+        "id,a,b,c / 1,10,10, / 2,10,20,20 / 3,10,20,20 / 4,,, / 5,,5,5"
+        " / 6,7,7,",
+    )
+    _gives(
+        "SELECT id, first_value(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING"
+        " AND 1 FOLLOWING) AS a, last_value(v) OVER (ORDER BY id ROWS BETWEEN"
+        " 1 FOLLOWING AND 2 FOLLOWING) AS b FROM t ORDER BY id",
+        "id,a,b / 1,10,20 / 2,10, / 3,20,5 / 4,20,7 / 5,,7 / 6,5,",
+    )
+
+
+def test_aggregates_and_default_frames() raises:
+    # Without ORDER BY the frame is the partition.
+    _gives(
+        "SELECT id, sum(v) OVER () AS s, count(*) OVER (PARTITION BY g) AS n,"
+        " avg(f) OVER (PARTITION BY g) AS a FROM t ORDER BY id",
+        "id,s,n,a / 1,62,3,2.0 / 2,62,3,2.0 / 3,62,3,2.0 / 4,62,2,2.25"
+        " / 5,62,2,2.25 / 6,62,1,3.0",
+    )
+    # With ORDER BY it runs to the last row that ties with the current one.
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY v) AS s, count(*) OVER (ORDER BY v)"
+        " AS n FROM t ORDER BY id",
+        "id,s,n / 1,22,3 / 2,62,5 / 3,62,5 / 4,62,6 / 5,5,1 / 6,12,2",
+    )
+    _gives(
+        "SELECT id, sum(v) FILTER (WHERE f > 1) OVER (ORDER BY id) AS s FROM"
+        " t ORDER BY id",
+        "id,s / 1,10 / 2,10 / 3,30 / 4,30 / 5,30 / 6,37",
+    )
+    _gives(
+        "SELECT id, round(v - avg(v) OVER (PARTITION BY g), 2) AS d, CASE"
+        " WHEN row_number() OVER (ORDER BY id) > 4 THEN 'late' ELSE 'early'"
+        " END AS c FROM t ORDER BY id",
+        "id,d,c / 1,-6.67,early / 2,3.33,early / 3,3.33,early / 4,,early"
+        " / 5,0.0,late / 6,0.0,late",
+    )
+
+
+def test_frames() raises:
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY v ROWS UNBOUNDED PRECEDING) AS s"
+        " FROM t ORDER BY v, id",
+        "id,s / 5,5 / 6,12 / 1,22 / 2,42 / 3,62 / 4,62",
+    )
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING"
+        " AND CURRENT ROW) AS s, max(f) OVER (PARTITION BY g ORDER BY id ROWS"
+        " BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS m FROM t ORDER BY"
+        " id",
+        "id,s,m / 1,10,1.5 / 2,30,1.5 / 3,50,2.5 / 4,50,4.0 / 5,55,4.0"
+        " / 6,62,3.0",
+    )
+    # An empty frame sums to null and counts zero.
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
+        " FOLLOWING) AS s, count(v) OVER (ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND 1 FOLLOWING) AS n, avg(v) OVER (ORDER BY id ROWS"
+        " BETWEEN 2 PRECEDING AND 1 PRECEDING) AS a FROM t ORDER BY id",
+        "id,s,n,a / 1,30,2, / 2,50,3,10.0 / 3,40,2,15.0 / 4,25,2,20.0"
+        " / 5,12,2,20.0 / 6,12,2,5.0",
+    )
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND"
+        " UNBOUNDED FOLLOWING) AS s, min(v) OVER (ORDER BY id ROWS BETWEEN 1"
+        " FOLLOWING AND UNBOUNDED FOLLOWING) AS m FROM t ORDER BY id",
+        "id,s,m / 1,62,5 / 2,52,5 / 3,32,5 / 4,12,5 / 5,12,7 / 6,7,",
+    )
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND"
+        " UNBOUNDED FOLLOWING) AS s, count(*) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND CURRENT ROW) AS n FROM t ORDER BY id",
+        "id,s,n / 1,50,1 / 2,40,2 / 3,40,2 / 4,,1 / 5,62,1 / 6,57,1",
+    )
+
+
+def test_named_windows() raises:
+    _gives(
+        "SELECT id, sum(v) OVER w AS s, rank() OVER (w ORDER BY f) AS r FROM"
+        " t WINDOW w AS (PARTITION BY g) ORDER BY id",
+        "id,s,r / 1,50,1 / 2,50,3 / 3,50,2 / 4,5,2 / 5,5,1 / 6,7,1",
+    )
+    _gives(
+        "SELECT id, row_number() OVER w2 AS n FROM t WINDOW w AS (PARTITION"
+        " BY g), W2 AS (w ORDER BY id DESC) ORDER BY id",
+        "id,n / 1,3 / 2,2 / 3,1 / 4,2 / 5,1 / 6,1",
+    )
+
+
+def test_qualify_and_order_by() raises:
+    _gives(
+        "SELECT id FROM t QUALIFY row_number() OVER (PARTITION BY g ORDER BY"
+        " id) = 1 ORDER BY id",
+        "id / 1 / 4 / 6",
+    )
+    _gives(
+        "SELECT id, rank() OVER (ORDER BY f DESC) AS r FROM t QUALIFY r <= 2"
+        " ORDER BY id",
+        "id,r / 4,1 / 6,2",
+    )
+    _gives(
+        "SELECT id FROM t ORDER BY rank() OVER (ORDER BY f DESC), id",
+        "id / 4 / 6 / 3 / 1 / 5 / 2",
+    )
+    _gives(
+        "SELECT x.id, x.n FROM (SELECT id, row_number() OVER (PARTITION BY g"
+        " ORDER BY v DESC, id) AS n FROM t) x WHERE x.n = 2 ORDER BY 1",
+        "id,n / 3,2 / 4,2",
+    )
+
+
+def test_windows_over_grouped_queries() raises:
+    """A window is computed after grouping, over the groups."""
+    _gives(
+        "SELECT g, sum(v) AS s, sum(sum(v)) OVER () AS total, rank() OVER"
+        " (ORDER BY sum(v) DESC) AS r FROM t GROUP BY g ORDER BY g",
+        "g,s,total,r / x,50,62,1 / y,5,62,3 / ,7,62,2",
+    )
+    _gives(
+        "SELECT g, round(sum(v) * 100 / sum(sum(v)) OVER (), 2) AS pct FROM t"
+        " GROUP BY g ORDER BY g",
+        "g,pct / x,80.65 / y,8.06 / ,11.29",
+    )
+    _gives(
+        "SELECT g, v, count(*) AS c, sum(count(*)) OVER (PARTITION BY g) AS"
+        " n, avg(sum(f)) OVER (PARTITION BY g) AS a FROM t GROUP BY g, v"
+        " ORDER BY g, v",
+        "g,v,c,n,a / x,10,1,3,2.0 / x,20,2,3,2.0 / y,5,1,2,2.25"
+        " / y,,1,2,2.25 / ,7,1,1,3.0",
+    )
+    _gives(
+        "SELECT g, sum(v) AS s FROM t GROUP BY g QUALIFY rank() OVER (ORDER"
+        " BY sum(v)) = 1",
+        "g,s / y,5",
+    )
+    _gives(
+        "SELECT g, sum(sum(v)) OVER (ORDER BY g ROWS BETWEEN UNBOUNDED"
+        " PRECEDING AND CURRENT ROW) AS s FROM t GROUP BY g ORDER BY g",
+        "g,s / x,50 / y,55 / ,62",
+    )
+
+
+def test_lazy_frames() raises:
+    var frames = Dict[String, LazyFrame]()
+    frames["t"] = _table().lazy().filter(col("id") > 1)
+    var plan = sql(
+        "SELECT id, row_number() OVER (PARTITION BY g ORDER BY id) AS n,"
+        " sum(v) OVER (PARTITION BY g) AS s FROM t ORDER BY id",
+        frames,
+    )
+    assert_equal(
+        to_csv_string(plan.collect()),
+        "id,n,s\n2,1,40\n3,2,40\n4,1,5\n5,2,5\n6,1,7\n",
+    )
+
+
+def test_many_rows_in_shuffled_order() raises:
+    """Row order and partitions hold over more rows than one batch."""
+    var count = 300000
+    var ids = List[Int64](capacity=count)
+    var groups = List[Int64](capacity=count)
+    for i in range(count):
+        var id = Int64((i * 7919) % count)
+        ids.append(id)
+        groups.append(id % 7)
+    var frames = Dict[String, DataFrame]()
+    frames["big"] = DataFrame(
+        [
+            Series("id", Column[Int64](ids^)),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+    var wrong = sql(
+        "SELECT count(*) AS wrong, count(n) AS n FROM (SELECT id,"
+        " row_number() OVER (PARTITION BY g ORDER BY id) AS n, sum(id) OVER"
+        " (ORDER BY id) AS s, lag(id) OVER (ORDER BY id DESC) AS l,"
+        " count(*) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 2 PRECEDING"
+        " AND 2 FOLLOWING) AS c FROM big) x WHERE n <> id // 7 + 1 OR s <>"
+        " id * (id + 1) // 2 OR coalesce(l, id + 1) <> id + 1 OR (c <> 5 AND"
+        " id BETWEEN 14 AND 299900)",
+        frames,
+    ).collect()
+    assert_equal(to_csv_string(wrong), "wrong,n\n0,0\n")
+    var kept = sql(
+        "SELECT count(*) AS n, min(id) AS low FROM (SELECT id FROM big"
+        " QUALIFY rank() OVER (PARTITION BY g ORDER BY id DESC) <= 2) x",
+        frames,
+    ).collect()
+    assert_equal(to_csv_string(kept), "n,low\n14,299986\n")
+
+
+def test_window_errors_name_the_place() raises:
+    _fails(
+        "SELECT id FROM t WHERE row_number() OVER (ORDER BY id) = 1",
+        24,
+        "a window function is not allowed in WHERE; filter by it with QUALIFY",
+    )
+    _fails(
+        "SELECT g FROM t GROUP BY rank() OVER (ORDER BY g)",
+        26,
+        "a window function is not allowed in GROUP BY",
+    )
+    _fails(
+        "SELECT g FROM t GROUP BY g HAVING rank() OVER (ORDER BY g) = 1",
+        35,
+        "a window function is not allowed in HAVING",
+    )
+    _fails(
+        "SELECT sum(rank() OVER (ORDER BY id)) FROM t",
+        12,
+        "not allowed in another aggregate",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY rank() OVER (ORDER BY id)) FROM t",
+        30,
+        "not allowed in a window function",
+    )
+    _fails("SELECT sum(v) OVER nope FROM t", 20, "no window named 'nope'")
+    _fails(
+        "SELECT sum(v) OVER (w PARTITION BY g) FROM t WINDOW w AS (ORDER BY"
+        " id)",
+        20,
+        "cannot have its own PARTITION BY",
+    )
+    _fails(
+        "SELECT v, sum(f) OVER (PARTITION BY id) FROM t GROUP BY v",
+        37,
+        "must be in GROUP BY",
+    )
+    _fails("SELECT frob(v) OVER () FROM t", 8, "FROB is not a window function")
+    _fails(
+        "SELECT rank(v) OVER (ORDER BY id) FROM t", 8, "RANK takes 0 arguments"
+    )
+    _fails("SELECT ntile(0) OVER (ORDER BY id) FROM t", 8, "1 or more buckets")
+
+
+def test_window_forms_not_supported_yet_are_named() raises:
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        20,
+        "RANGE frames with an offset are not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        20,
+        "GROUPS frames are not supported yet",
+    )
+    _fails(
+        "SELECT median(v) OVER (ORDER BY id) FROM t",
+        8,
+        "MEDIAN over a frame that is part of the partition is not supported",
+    )
+    _fails(
+        "SELECT count(DISTINCT v) OVER (ORDER BY id) FROM t",
+        8,
+        "COUNT(DISTINCT ...) over a frame that is part of the partition",
+    )
+    _fails(
+        "SELECT min(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
+        " FOLLOWING) FROM t",
+        8,
+        "a bound on both sides are not supported yet",
+    )
+    _fails(
+        "SELECT nth_value(v, 2) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING"
+        " AND CURRENT ROW) FROM t",
+        8,
+        "NTH_VALUE over a frame that starts after its partition does",
+    )
