@@ -36,7 +36,7 @@ from dataframe.lazy_api import (
     scan_ndjson,
     scan_parquet,
 )
-from dataframe.row_expressions import len as row_count
+from dataframe.row_expressions import int_range, len as row_count
 from dataframe.series import Series
 from dataframe.sql.ast import (
     BETWEEN,
@@ -69,6 +69,7 @@ from dataframe.sql.ast import (
     SqlQuery,
     SqlTable,
     SqlTree,
+    SqlWindow,
     TABLE_JOIN,
     TABLE_QUERY,
     TIMESTAMP_LITERAL,
@@ -91,6 +92,22 @@ from dataframe.sql.functions import (
 from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
+from dataframe.sql.windows import (
+    WindowColumns,
+    WindowFrame,
+    WindowSteps,
+    is_ranking,
+    window_count,
+    window_extreme,
+    window_first,
+    window_frame,
+    window_last,
+    window_mean,
+    window_nth,
+    window_ranking,
+    window_shift,
+    window_sum,
+)
 from dataframe.storage.column import Column
 
 # What a bound expression is. Literals take the type of what they meet, so
@@ -127,8 +144,8 @@ def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
     as in `sum(x::HUGEINT)`.
 
     Errors in the query name their line and column. Forms the library does
-    not run yet, such as window functions, raise an error naming
-    the form.
+    not run yet, such as a RANGE frame with an offset, raise an error
+    naming the form.
     """
     var binder = _Binder(parse_query(query), frames)
     return binder.query(binder.tree.root)
@@ -382,6 +399,8 @@ struct _Binder(Movable):
     var expanding: List[String]
     """Aliases being replaced by their expressions, to stop one that refers
     to itself."""
+    var windows: List[Int]
+    """The current query's WINDOW clause."""
 
     def __init__(out self, var tree: SqlTree, frames: Dict[String, LazyFrame]):
         self.tree = tree^
@@ -390,6 +409,7 @@ struct _Binder(Movable):
         self.common = List[LazyFrame]()
         self.used = Dict[String, Bool]()
         self.expanding = List[String]()
+        self.windows = List[Int]()
 
     def error(self, at: Int, message: String) -> Error:
         return sql_error(self.tree.sql, at, message)
@@ -653,12 +673,9 @@ struct _Binder(Movable):
             raise self.unsupported(
                 query.start, "ROLLUP, CUBE and GROUPING SETS are"
             )
-        if query.qualify >= 0:
-            raise self.unsupported(self.start(query.qualify), "QUALIFY is")
-        if len(query.windows) > 0:
-            raise self.unsupported(
-                self.tree.windows[query.windows[0]].start, "WINDOW is"
-            )
+        var windows_around = self.windows.copy()
+        self.windows = query.windows.copy()
+        self.refuse_windows(query)
 
         var around = self.used.copy()
         self.used = Dict[String, Bool]()
@@ -694,6 +711,8 @@ struct _Binder(Movable):
             self.find_aggregates(output.expr, scope, aggregates)
         if query.having >= 0:
             self.find_aggregates(query.having, scope, aggregates)
+        if query.qualify >= 0:
+            self.find_aggregates(query.qualify, scope, aggregates)
         for key in order:
             self.find_aggregates(key.expr, scope, aggregates)
         var grouped = (
@@ -720,6 +739,9 @@ struct _Binder(Movable):
                         key.expr = lowered
         for ref key in order:
             key.expr = self.without_subqueries(key.expr, frame, scope)
+        var qualify = self.with_windows(query, frame, scope, order)
+        if qualify >= 0:
+            frame = frame.filter(self.condition(qualify, scope))
 
         var distinct = query.distinct and len(query.distinct_on) == 0
         if distinct:
@@ -734,6 +756,7 @@ struct _Binder(Movable):
         if query.limit >= 0 or query.offset > 0:
             frame = frame.slice(query.offset, query.limit)
         self.used = around^
+        self.windows = windows_around^
         return frame^ if distinct else self.project(frame, scope)
 
     def schema_of(self, frame: LazyFrame, at: Int) raises -> DataFrame:
@@ -2232,6 +2255,9 @@ struct _Binder(Movable):
         if node.kind == CALL and node.window < 0 and is_aggregate(node.text):
             found.append(expr)
             return
+        if node.window >= 0:
+            for part in self.window_reads(node.window):
+                self.find_aggregates(part, scope, found)
         for arg in node.args:
             self.find_aggregates(arg, scope, found)
 
@@ -3064,6 +3090,450 @@ struct _Binder(Movable):
             return _Bound(lit(""))
         return _Bound(concat_str(parts, ignore_nulls=skip_nulls))
 
+    # Windows --------------------------------------------------------------
+    # Window functions are computed after grouping, as columns added to the
+    # rows. SELECT, QUALIFY and ORDER BY then read those columns.
+
+    def has_window(self, expr: Int) -> Bool:
+        ref node = self.tree.exprs[expr]
+        if node.window >= 0:
+            return True
+        for arg in node.args:
+            if self.has_window(arg):
+                return True
+        return False
+
+    def find_windows(self, expr: Int, mut found: List[Int]):
+        """Append the window functions within `expr`, each once."""
+        ref node = self.tree.exprs[expr]
+        if node.window >= 0:
+            if expr not in found:
+                found.append(expr)
+            return
+        for arg in node.args:
+            self.find_windows(arg, found)
+
+    def refuse_windows(self, query: SqlQuery) raises:
+        """Report a window function in a clause that runs before windows are
+        computed."""
+        var places = List[Int]()
+        var clauses = List[String]()
+        if query.where_ >= 0:
+            places.append(query.where_)
+            clauses.append("WHERE; filter by it with QUALIFY")
+        for keys in query.group_by:
+            for key in keys:
+                places.append(key)
+                clauses.append("GROUP BY")
+        if query.having >= 0:
+            places.append(query.having)
+            clauses.append("HAVING; filter by it with QUALIFY")
+        for i in range(len(places)):
+            var found = List[Int]()
+            self.find_windows(places[i], found)
+            if len(found) > 0:
+                raise self.error(
+                    self.start(found[0]),
+                    "a window function is not allowed in " + clauses[i],
+                )
+
+    def window(self, index: Int, depth: Int = 0) raises -> SqlWindow:
+        """A window, with what it takes from the named window it extends."""
+        var own = self.tree.windows[index].copy()
+        if own.base == "":
+            return own^
+        var folded = own.base.lower()
+        for named in self.windows:
+            if self.tree.windows[named].name.lower() != folded:
+                continue
+            if depth > len(self.windows):
+                raise self.error(
+                    own.start,
+                    "the window '" + own.base + "' is defined by itself",
+                )
+            var out = self.window(named, depth + 1)
+            if len(own.partition_by) > 0:
+                raise self.error(
+                    own.start,
+                    "a window that extends '"
+                    + own.base
+                    + "' cannot have its own PARTITION BY",
+                )
+            if len(own.order_by) > 0:
+                if len(out.order_by) > 0:
+                    raise self.error(
+                        own.start,
+                        "the window '" + own.base + "' already has an ORDER BY",
+                    )
+                out.order_by = own.order_by.copy()
+            if own.frame != "":
+                out.frame = own.frame.copy()
+                out.from_bound = own.from_bound.copy()
+                out.from_offset = own.from_offset
+                out.to_bound = own.to_bound.copy()
+                out.to_offset = own.to_offset
+            out.start = own.start
+            return out^
+        raise self.error(
+            own.start, "there is no window named '" + own.base + "'"
+        )
+
+    def window_reads(self, index: Int) -> List[Int]:
+        """The PARTITION BY and ORDER BY expressions of a window."""
+        var out = List[Int]()
+        try:
+            var window = self.window(index)
+            out = window.partition_by.copy()
+            for key in window.order_by:
+                out.append(key.expr)
+        except:
+            # Reported where the window is computed.
+            pass
+        return out^
+
+    def window_key(self, window: SqlWindow, scope: _Scope) raises -> String:
+        """Text that is equal for windows with the same partitions and
+        order, which can share one sort."""
+        var key = String("")
+        for part in window.partition_by:
+            key += self.signature(part, scope)
+        key += " by"
+        for order in window.order_by:
+            key += self.signature(order.expr, scope)
+            key += "d" if order.descending else "a"
+            key += "f" if order.nulls_first else "l"
+        return key^
+
+    def window_column(
+        mut self, expr: Int, scope: _Scope, mut added: List[Expr]
+    ) raises -> String:
+        """The column holding a PARTITION BY or ORDER BY expression, adding
+        one to `added` if the rows have none."""
+        var name = self.column_read(expr, scope)
+        if name == "":
+            name = self.fresh("window")
+            added.append(self.checked(expr, scope).alias(name))
+        return name^
+
+    def with_windows(
+        mut self,
+        query: SqlQuery,
+        mut frame: LazyFrame,
+        mut scope: _Scope,
+        mut order: List[OrderKey],
+    ) raises -> Int:
+        """Compute the window functions of SELECT, QUALIFY and ORDER BY as
+        columns of `frame`, and make those clauses read the columns. Returns
+        QUALIFY's condition, or -1."""
+        var calls = List[Int]()
+        for output in scope.outputs:
+            self.find_windows(output.expr, calls)
+        if query.qualify >= 0:
+            self.find_windows(query.qualify, calls)
+        for key in order:
+            self.find_windows(key.expr, calls)
+        if len(calls) == 0:
+            return query.qualify
+        var inside = scope.copy()
+        if scope.clause != "":
+            inside.clause = "a window function"
+        var windows = List[SqlWindow]()
+        var keys = List[String]()
+        for call in calls:
+            var window = self.window(self.tree.exprs[call].window)
+            keys.append(self.window_key(window, inside))
+            windows.append(window^)
+        var results = List[String](length=len(calls), fill="")
+        for i in range(len(calls)):
+            if results[i] != "":
+                continue
+            # Every function of one window: a column for each of its
+            # expressions, one sort by its order, then the functions.
+            var added = List[Expr]()
+            var partition = List[String]()
+            for part in windows[i].partition_by:
+                var name = self.window_column(part, inside, added)
+                if name not in partition:
+                    partition.append(name^)
+            if len(partition) == 0:
+                # One partition holding every row.
+                var all_rows = self.fresh("window")
+                added.append(lit(Int64(0)).alias(all_rows))
+                partition.append(all_rows^)
+            var peers = partition.copy()
+            var names = List[String]()
+            var descending = List[Bool]()
+            var nulls_last = List[Bool]()
+            for key in windows[i].order_by:
+                var name = self.window_column(key.expr, inside, added)
+                if name in names:
+                    continue
+                names.append(name)
+                descending.append(key.descending)
+                nulls_last.append(not key.nulls_first)
+                if name not in peers:
+                    peers.append(name^)
+            if len(added) > 0:
+                frame = frame.with_columns(added)
+            if len(names) > 0:
+                frame = frame.sort(
+                    names, descending=descending, nulls_last=nulls_last
+                )
+            var columns = WindowColumns(
+                partition^, peers^, self.fresh("window"), self.fresh("window")
+            )
+            var steps = WindowSteps(self.fresh("window"))
+            var values = List[Expr]()
+            # An aggregate of the whole partition needs no row numbers.
+            var numbered = False
+            for j in range(i, len(calls)):
+                if keys[j] != keys[i]:
+                    continue
+                numbered = numbered or not (
+                    is_aggregate(self.tree.exprs[calls[j]].text)
+                    and windows[j].frame == ""
+                    and len(windows[j].order_by) == 0
+                )
+            if numbered:
+                frame = frame.with_columns(
+                    [
+                        (
+                            int_range(row_count()).over(columns.partition)
+                            + lit(Int64(1))
+                        ).alias(columns.row),
+                        row_count()
+                        .over(columns.partition)
+                        .cast(DataType.INT64)
+                        .alias(columns.rows),
+                    ]
+                )
+            for j in range(i, len(calls)):
+                if keys[j] != keys[i]:
+                    continue
+                results[j] = self.fresh("window")
+                var value = self.window_call(
+                    calls[j], windows[j], columns, inside, steps
+                )
+                values.append(value.alias(results[j]))
+            if len(steps.helpers) > 0:
+                frame = frame.with_columns(steps.helpers)
+            frame = frame.with_columns(values)
+        var schema = self.schema_of(frame, self.start(calls[0]))
+        var columns = List[Int]()
+        for i in range(len(calls)):
+            scope.add_computed(results[i], schema.column(results[i]))
+            columns.append(
+                self.column_at(len(scope.names) - 1, self.start(calls[i]))
+            )
+        for i in range(len(scope.outputs)):
+            var expr = scope.outputs[i].expr
+            var lowered = self.without_windows(expr, calls, columns)
+            if lowered != expr:
+                scope.outputs[i].expr = lowered
+                for ref key in order:
+                    if key.expr == expr:
+                        key.expr = lowered
+        for ref key in order:
+            key.expr = self.without_windows(key.expr, calls, columns)
+        if query.qualify < 0:
+            return -1
+        return self.without_windows(query.qualify, calls, columns)
+
+    def without_windows(
+        mut self, expr: Int, calls: List[Int], columns: List[Int]
+    ) -> Int:
+        """`expr` with each window function replaced by its column."""
+        for i in range(len(calls)):
+            if calls[i] == expr:
+                return columns[i]
+        if not self.has_window(expr):
+            return expr
+        var node = self.tree.exprs[expr].copy()
+        for ref arg in node.args:
+            arg = self.without_windows(arg, calls, columns)
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
+
+    def frame_offset(self, expr: Int) raises -> Int:
+        if expr < 0:
+            return 0
+        var offset = self.integer_of(expr, "a frame's offset")
+        if offset < 0:
+            raise self.error(
+                self.start(expr), "a frame's offset cannot be negative"
+            )
+        return offset
+
+    def window_call(
+        mut self,
+        expr: Int,
+        window: SqlWindow,
+        columns: WindowColumns,
+        scope: _Scope,
+        mut steps: WindowSteps,
+    ) raises -> Expr:
+        """One window function over rows in its window's order."""
+        var node = self.tree.exprs[expr].copy()
+        ref name = node.text
+        var frame: WindowFrame
+        try:
+            frame = window_frame(
+                window.frame,
+                window.from_bound,
+                self.frame_offset(window.from_offset),
+                window.to_bound,
+                self.frame_offset(window.to_offset),
+                len(window.order_by) > 0,
+            )
+        except error:
+            var message = String(error)
+            if message.startswith("SQL error"):
+                raise error^
+            raise self.error(window.start, message)
+        if is_aggregate(name):
+            if frame.whole() or frame.peers():
+                # The aggregate of a group of rows, given to each of them.
+                var value = self.aggregate_call(expr, scope)
+                self.check(value, expr, scope)
+                if frame.whole():
+                    return value.over(columns.partition)
+                return value.over(columns.peers)
+            return self.framed_aggregate(node, frame, columns, scope, steps)
+        if node.flag or node.filter >= 0:
+            raise self.error(
+                node.start,
+                "DISTINCT and FILTER need an aggregate; "
+                + name.upper()
+                + " is not one",
+            )
+        if is_ranking(name):
+            var buckets = 1
+            self.argument_count(node, 1 if name == "ntile" else 0)
+            if name == "ntile":
+                buckets = self.integer_of(node.args[0], "NTILE's bucket count")
+            try:
+                return window_ranking(name, buckets, columns, steps)
+            except error:
+                raise self.error(node.start, String(error))
+        if name == "lag" or name == "lead":
+            self.argument_count(node, 1, 3)
+            var values = self.bind_all(node.args, scope)
+            var offset = 1
+            if len(values) > 1:
+                offset = self.integer_of(
+                    node.args[1], name.upper() + "'s offset"
+                )
+            var value = values[0].expr.copy()
+            var fill = Optional[Expr]()
+            if len(values) > 2 and values[2].kind != _NULL:
+                var both: List[_Bound] = [values[0].copy(), values[2].copy()]
+                var sides = self.matched(
+                    both, [node.args[0], node.args[2]], scope
+                )
+                value = sides[0].copy()
+                fill = sides[1].copy()
+                self.check(sides[1], node.args[2], scope)
+            self.check(value, node.args[0], scope)
+            return window_shift(
+                value, offset if name == "lag" else -offset, fill, columns
+            )
+        if name == "first_value" or name == "last_value":
+            self.argument_count(node, 1)
+            var value = self.checked(node.args[0], scope)
+            if name == "first_value":
+                return window_first(value, frame, columns)
+            return window_last(value, frame, columns)
+        if name == "nth_value":
+            self.argument_count(node, 2)
+            var value = self.checked(node.args[0], scope)
+            var position = self.integer_of(node.args[1], "NTH_VALUE's position")
+            try:
+                return window_nth(value, position, frame, columns)
+            except error:
+                raise self.error(node.start, String(error))
+        raise self.error(node.start, name.upper() + " is not a window function")
+
+    def framed_aggregate(
+        mut self,
+        node: SqlExpr,
+        frame: WindowFrame,
+        columns: WindowColumns,
+        scope: _Scope,
+        mut steps: WindowSteps,
+    ) raises -> Expr:
+        """An aggregate over a frame that is part of the partition, from
+        running values read at the frame's edges."""
+        ref name = node.text
+        var what = name.upper()
+        if node.flag:
+            what += "(DISTINCT ...)"
+        if node.flag or name not in [
+            "count",
+            "sum",
+            "avg",
+            "mean",
+            "min",
+            "max",
+            "bool_and",
+            "bool_or",
+            "first",
+            "last",
+        ]:
+            raise self.unsupported(
+                node.start,
+                what + " over a frame that is part of the partition is",
+            )
+        var keep = Optional[Expr]()
+        if node.filter >= 0:
+            keep = self.condition(node.filter, scope)
+        if name == "count":
+            var all_rows = len(node.args) == 0
+            if len(node.args) == 1:
+                ref arg = self.tree.exprs[node.args[0]]
+                all_rows = arg.kind == STAR or arg.kind == NUMBER_LITERAL
+            if all_rows:
+                var counted = Optional[Expr]()
+                if keep:
+                    counted = when(keep.value()).then(lit(True)).end()
+                return window_count(counted, frame, columns, steps)
+        self.argument_count(node, 1)
+        var bound = self.bind(node.args[0], scope)
+        self.check(bound.expr, node.args[0], scope)
+        var dtype = self.dtype(bound, scope)
+        var value = bound.expr.copy()
+        if keep:
+            value = when(keep.value()).then(value).end()
+        if name == "first":
+            return window_first(value, frame, columns)
+        if name == "last":
+            return window_last(value, frame, columns)
+        if name == "count":
+            return window_count(Optional[Expr](value^), frame, columns, steps)
+        if name == "sum" or name == "avg" or name == "mean":
+            # Narrow integers add up as Int64, and conditions as 0 and 1.
+            if dtype == DataType.BOOL or (
+                dtype.is_integer() and dtype.bit_width() < 64
+            ):
+                value = value.cast(DataType.INT64)
+            if name == "sum":
+                return window_sum(value, frame, columns, steps)
+            return window_mean(value, frame, columns, steps)
+        try:
+            if name == "min" or name == "max":
+                return window_extreme(
+                    value, name == "max", frame, columns, steps
+                )
+            # As numbers, whose least and greatest say the same.
+            return window_extreme(
+                value.cast(DataType.UINT8),
+                name == "bool_or",
+                frame,
+                columns,
+                steps,
+            ).cast(DataType.BOOL)
+        except error:
+            raise self.error(node.start, String(error))
+
     # Functions ------------------------------------------------------------
 
     def argument_count(self, node: SqlExpr, least: Int, most: Int = -1) raises:
@@ -3087,7 +3557,11 @@ struct _Binder(Movable):
         var node = self.tree.exprs[expr].copy()
         ref name = node.text
         if node.window >= 0:
-            raise self.unsupported(node.start, "window functions are")
+            raise self.error(
+                node.start,
+                "a window function is not allowed in "
+                + (scope.clause if scope.clause else "this place"),
+            )
         if is_aggregate(name):
             raise self.error(
                 node.start,

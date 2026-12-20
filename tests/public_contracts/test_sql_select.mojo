@@ -484,7 +484,6 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT i FROM t EXCEPT ALL SELECT i FROM t", 1, "EXCEPT ALL")
     _fails("SELECT i FROM t UNION SELECT i, j FROM t", 23, "got 1 and 2")
     _fails("SELECT i FROM t UNION SELECT s FROM t", 23, "CAST one of them")
-    _fails("SELECT sum(i) OVER () FROM t", 8, "window functions")
     _fails(
         "SELECT i FROM t WHERE j < (SELECT sum(j) FROM t u WHERE u.i > t.i)",
         57,
