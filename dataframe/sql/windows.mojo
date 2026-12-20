@@ -54,8 +54,8 @@ struct WindowColumns(Copyable):
 
 
 struct WindowSteps(Copyable):
-    """Columns to add before the results that read them: an expression
-    cannot apply `over` to the result of another `over`."""
+    """Columns to add before the results that read them, so that no `over`
+    is applied to the result of another."""
 
     var helpers: List[Expr]
     var stem: String
