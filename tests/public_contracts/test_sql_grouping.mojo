@@ -1,0 +1,357 @@
+"""SQL grouping sets, set operations that keep duplicates, comparisons with
+ANY and ALL, and subqueries used as values that read the row around them.
+
+tests/sql/check_answers.py compares many more queries with DuckDB.
+"""
+# contract-group: sql
+from std.collections import Dict
+from std.testing import assert_equal, assert_true
+
+from dataframe import Column, DataFrame, Series, sql, to_csv_string
+
+
+def _frames() raises -> Dict[String, DataFrame]:
+    """`t` has null keys; `u` has repeated and null keys and a null value."""
+    var frames = Dict[String, DataFrame]()
+    frames["t"] = DataFrame(
+        [
+            Series(
+                "g",
+                Column[String](
+                    ["x", "x", "y", "y", "", ""],
+                    [True, True, True, True, False, False],
+                ),
+            ),
+            Series(
+                "b",
+                Column[Bool](
+                    [True, False, False, True, False, False],
+                    [True, True, False, True, True, True],
+                ),
+            ),
+            Series(
+                "i",
+                Column[Int32](
+                    [1, 2, 0, 4, 2, 7], [True, True, False, True, True, True]
+                ),
+            ),
+            Series(
+                "j",
+                Column[Int64](
+                    [10, -20, 30, 0, 5, 5],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    frames["u"] = DataFrame(
+        [
+            Series(
+                "i",
+                Column[Int64]([1, 2, 2, 0, 9], [True, True, True, False, True]),
+            ),
+            Series(
+                "g",
+                Column[String](
+                    ["x", "x", "y", "", "z"], [True, True, True, False, True]
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int32](
+                    [100, 200, 0, 400, 5], [True, True, False, True, True]
+                ),
+            ),
+        ]
+    )
+    return frames^
+
+
+def _gives(query: String, expected: String) raises:
+    """The result as CSV, with rows separated by ` / `."""
+    var text = to_csv_string(sql(query, _frames()).collect())
+    # Only the last line end goes: a row holding one null is an empty line.
+    var rows = String(text[byte = 0 : text.byte_length() - 1]).replace(
+        "\n", " / "
+    )
+    assert_equal(rows, expected, query)
+
+
+def _fails(query: String, column: Int, message: String) raises:
+    var found = String("no error")
+    try:
+        _ = sql(query, _frames())
+    except error:
+        found = String(error)
+    var place = "SQL error at line 1, column " + String(column) + ": "
+    assert_true(place in found, query + "\n" + place + "\n" + found)
+    assert_true(message in found, query + "\n" + message + "\n" + found)
+
+
+def test_rollup_and_cube() raises:
+    """A key a grouping set leaves out is null in that set's rows, beside the
+    rows whose key is null in the data."""
+    _gives(
+        "SELECT g, sum(j) s, count(*) n FROM t GROUP BY ROLLUP (g) ORDER BY g,"
+        " n",
+        "g,s,n / x,-10,2 / y,30,2 / ,10,2 / ,30,6",
+    )
+    _gives(
+        "SELECT g, b, count(*) n FROM t GROUP BY ROLLUP (g, b) ORDER BY g, b, "
+        "n",
+        "g,b,n / x,false,1 / x,true,1 / x,,2 / y,true,1 / y,,1 / y,,2 / "
+        ",false,2 / ,,2 / ,,6",
+    )
+    _gives(
+        "SELECT g, b, sum(i) s FROM t GROUP BY CUBE (g, b) ORDER BY g, b, s",
+        "g,b,s / x,false,2 / x,true,1 / x,,3 / y,true,4 / y,,4 / y,, / "
+        ",false,9 / ,false,11 / ,true,5 / ,,9 / ,,16 / ,,",
+    )
+    _gives(
+        "SELECT b, g, count(*) n FROM t GROUP BY b, ROLLUP (g) ORDER BY b, g, "
+        "n",
+        "b,g,n / false,x,1 / false,,2 / false,,3 / true,x,1 / true,y,1 / "
+        "true,,2 / ,y,1 / ,,1",
+    )
+    _gives(
+        "SELECT g, count(*) n FROM t GROUP BY g, ROLLUP (g) ORDER BY g",
+        "g,n / x,2 / x,2 / y,2 / y,2 / ,2 / ,2",
+    )
+    _gives(
+        "SELECT g, sum(i) s FROM t WHERE i > 99 GROUP BY ROLLUP (g)",
+        "g,s / ,",
+    )
+    _gives(
+        "SELECT count(*) n, sum(j) s FROM t GROUP BY ()",
+        "n,s / 6,30",
+    )
+    _gives(
+        "SELECT i + 1 AS k, count(*) n FROM t GROUP BY ROLLUP (i + 1) ORDER BY"
+        " k, n",
+        "k,n / 2,1 / 3,2 / 5,1 / 8,1 / ,1 / ,6",
+    )
+    _gives(
+        "SELECT upper(g) ug, count(DISTINCT i) n FROM t GROUP BY CUBE (g) "
+        "ORDER BY ug, n",
+        "ug,n / X,2 / Y,1 / ,2 / ,4",
+    )
+
+
+def test_grouping_sets() raises:
+    """Each set groups once; a set written twice gives its rows twice."""
+    _gives(
+        "SELECT g, b, i, count(*) n FROM t GROUP BY GROUPING SETS ((g, b), "
+        "(i), ()) ORDER BY g, b, i, n",
+        "g,b,i,n / x,false,,1 / x,true,,1 / y,true,,1 / y,,,1 / ,false,,2 / "
+        ",,1,1 / ,,2,2 / ,,4,1 / ,,7,1 / ,,,1 / ,,,6",
+    )
+    _gives(
+        "SELECT g, i, count(*) n FROM t GROUP BY GROUPING SETS ((g), (g), (i))"
+        " ORDER BY g, i, n",
+        "g,i,n / x,,2 / x,,2 / y,,2 / y,,2 / ,1,1 / ,2,2 / ,4,1 / ,7,1 / ,,1 /"
+        " ,,2 / ,,2",
+    )
+    _gives(
+        "SELECT g, b, count(*) n FROM t GROUP BY GROUPING SETS (ROLLUP (g), "
+        "(b)) ORDER BY g, b, n",
+        "g,b,n / x,,2 / y,,2 / ,false,3 / ,true,2 / ,,1 / ,,2 / ,,6",
+    )
+
+
+def test_grouping_function() raises:
+    """GROUPING tells a set's null from the data's, in SELECT, HAVING and
+    ORDER BY."""
+    _gives(
+        "SELECT g, grouping(g) gg, sum(j) s FROM t GROUP BY ROLLUP (g) ORDER "
+        "BY gg, g",
+        "g,gg,s / x,0,-10 / y,0,30 / ,0,10 / ,1,30",
+    )
+    _gives(
+        "SELECT g, b, grouping(g, b) gid, count(*) n FROM t GROUP BY CUBE (g, "
+        "b) ORDER BY gid, g, b",
+        "g,b,gid,n / x,false,0,1 / x,true,0,1 / y,true,0,1 / y,,0,1 / "
+        ",false,0,2 / x,,1,2 / y,,1,2 / ,,1,2 / ,false,2,3 / ,true,2,2 / ,,2,1"
+        " / ,,3,6",
+    )
+    _gives(
+        "SELECT g, b, count(*) n FROM t GROUP BY ROLLUP (g, b) HAVING "
+        "grouping(b) = 1 ORDER BY grouping(g), g",
+        "g,b,n / x,,2 / y,,2 / ,,2 / ,,6",
+    )
+    _gives(
+        "SELECT CASE WHEN grouping(g) = 1 THEN 'all' ELSE g END label, sum(j) "
+        "s FROM t GROUP BY ROLLUP (g) ORDER BY grouping(g), g",
+        "label,s / x,-10 / y,30 / ,10 / all,30",
+    )
+    _gives(
+        "SELECT g, grouping(g) + grouping(b) lvl, count(*) n FROM t GROUP BY "
+        "ROLLUP (g, b) HAVING count(*) > 1 ORDER BY lvl, g",
+        "g,lvl,n / ,0,2 / x,1,2 / y,1,2 / ,1,2 / ,2,6",
+    )
+    _gives(
+        "SELECT g, grouping(g) gg FROM t GROUP BY g ORDER BY g",
+        "g,gg / x,0 / y,0 / ,0",
+    )
+    _gives(
+        "SELECT g, b, grouping_id(g, b) gid FROM t GROUP BY ROLLUP (g, b) "
+        "ORDER BY gid, g, b",
+        "g,b,gid / x,false,0 / x,true,0 / y,true,0 / y,,0 / ,false,0 / x,,1 / "
+        "y,,1 / ,,1 / ,,3",
+    )
+
+
+def test_intersect_all_and_except_all() raises:
+    """A row the left side holds m times and the right side n times stays
+    min(m, n) times, or m - n times."""
+    _gives(
+        "SELECT g FROM t INTERSECT ALL SELECT g FROM u ORDER BY g",
+        "g / x / x / y / ",
+    )
+    _gives(
+        "SELECT g FROM t EXCEPT ALL SELECT g FROM u ORDER BY g",
+        "g / y / ",
+    )
+    _gives(
+        "SELECT i FROM u EXCEPT ALL SELECT i FROM t ORDER BY i",
+        "i / 9",
+    )
+    _gives(
+        "SELECT i, g FROM t INTERSECT ALL SELECT i, g FROM u ORDER BY i, g",
+        "i,g / 1,x / 2,x",
+    )
+    _gives(
+        "SELECT j FROM t EXCEPT ALL SELECT 5 ORDER BY j",
+        "j / -20 / 5 / 10 / 30 / ",
+    )
+    _gives(
+        "SELECT g FROM t EXCEPT ALL SELECT g FROM t",
+        "g",
+    )
+
+
+def test_any_and_all() raises:
+    """Over no rows ANY is false and ALL true; a null on either side leaves
+    what no row settles unknown."""
+    _gives(
+        "SELECT i FROM t WHERE i < ANY (SELECT k FROM u) ORDER BY i",
+        "i / 1 / 2 / 2 / 4 / 7",
+    )
+    _gives(
+        "SELECT i FROM t WHERE i >= ALL (SELECT i FROM u WHERE i < 3) ORDER BY"
+        " i",
+        "i / 2 / 2 / 4 / 7",
+    )
+    _gives(
+        "SELECT i, i > ALL (SELECT i FROM u) a, i > ANY (SELECT i FROM u) b "
+        "FROM t ORDER BY i, a",
+        "i,a,b / 1,false, / 2,false,true / 2,false,true / 4,false,true / "
+        "7,false,true / ,,",
+    )
+    _gives(
+        "SELECT i, i < ALL (SELECT k FROM u WHERE k > 999) a, i < ANY (SELECT "
+        "k FROM u WHERE k > 999) b FROM t ORDER BY i",
+        "i,a,b / 1,true,false / 2,true,false / 2,true,false / 4,true,false / "
+        "7,true,false / ,true,false",
+    )
+    _gives(
+        "SELECT i, i = ALL (SELECT i FROM u WHERE i = 2) a, i <> ANY (SELECT i"
+        " FROM u WHERE i = 2) b FROM t ORDER BY i",
+        "i,a,b / 1,false,true / 2,true,false / 2,true,false / 4,false,true / "
+        "7,false,true / ,,",
+    )
+    _gives(
+        "SELECT g FROM t WHERE g <= ALL (SELECT g FROM u WHERE g IS NOT NULL)",
+        "g / x / x",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE j > ALL (SELECT i FROM u WHERE u.g = a.g) "
+        "ORDER BY i, j",
+        "i,j / 1,10 / 2,5 / 7,5 / ,30",
+    )
+    _gives(
+        "SELECT i, j >= ANY (SELECT k FROM u WHERE u.i = a.i) x FROM t a ORDER"
+        " BY i, j",
+        "i,x / 1,false / 2, / 2, / 4,false / 7,false / ,false",
+    )
+
+
+def test_value_subqueries_that_read_the_row() raises:
+    """A subquery used as a value may compare the row by more than equality,
+    group, filter its groups and take its first row."""
+    _gives(
+        "SELECT i, (SELECT sum(k) FROM u WHERE u.i < a.i) s FROM t a ORDER BY "
+        "i, j",
+        "i,s / 1, / 2,100 / 2,100 / 4,300 / 7,300 / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT count(*) FROM u WHERE u.i > a.i) n FROM t a ORDER "
+        "BY i, j",
+        "i,n / 1,3 / 2,1 / 2,1 / 4,1 / 7,1 / ,0",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE j > (SELECT avg(k) FROM u WHERE u.i >= "
+        "a.i) ORDER BY i",
+        "i,j",
+    )
+    _gives(
+        "SELECT i, (SELECT max(u.k) + a.j FROM u WHERE u.i = a.i) m FROM t a "
+        "ORDER BY i, j",
+        "i,m / 1,110 / 2,180 / 2,205 / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT a.j * u.k FROM u WHERE u.i = a.i AND u.g = 'x') m "
+        "FROM t a ORDER BY i, j",
+        "i,m / 1,1000 / 2,-4000 / 2,1000 / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT k FROM u WHERE u.g = a.g ORDER BY k DESC LIMIT 1) k"
+        " FROM t a ORDER BY i, j",
+        "i,k / 1,200 / 2,200 / 2, / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT sum(k) FROM u WHERE u.i = a.i GROUP BY u.i) s FROM "
+        "t a ORDER BY i, j",
+        "i,s / 1,100 / 2,200 / 2,200 / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT count(*) FROM u WHERE u.g = a.g HAVING count(*) > "
+        "1) n FROM t a ORDER BY i, j",
+        "i,n / 1,2 / 2,2 / 2, / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT count(*) FROM u WHERE u.g = a.g HAVING count(*) >= "
+        "0) n FROM t a ORDER BY i, j",
+        "i,n / 1,2 / 2,2 / 2,0 / 4,1 / 7,0 / ,1",
+    )
+    _gives(
+        "SELECT i, (SELECT g FROM u WHERE u.i = a.i GROUP BY g ORDER BY "
+        "count(*) DESC, g LIMIT 1) g FROM t a ORDER BY i, j",
+        "i,g / 1,x / 2,x / 2,x / 4, / 7, / ,",
+    )
+
+
+def test_errors_name_the_form() raises:
+    _fails("SELECT grouping(g) FROM t", 8, "GROUPING needs a GROUP BY")
+    _fails(
+        "SELECT g, grouping(i) FROM t GROUP BY ROLLUP (g)",
+        20,
+        "GROUPING takes expressions that GROUP BY groups by",
+    )
+    _fails("SELECT i FROM t GROUP BY ROLLUP (g)", 8, "must be in GROUP BY")
+    _fails(
+        "SELECT i FROM t a WHERE j < (SELECT sum(k) FROM u WHERE u.i > a.i"
+        " GROUP BY u.g)",
+        29,
+        "and has GROUP BY, HAVING, LIMIT or DISTINCT is not supported yet",
+    )
+    _fails(
+        "SELECT (SELECT k FROM u WHERE u.i = a.i LIMIT 2) FROM t a",
+        8,
+        "a LIMIT other than 1 is not supported yet",
+    )
+    _fails(
+        "SELECT i FROM t a WHERE i > ALL (SELECT max(k) FROM u WHERE u.i ="
+        " a.i)",
+        25,
+        "with an aggregate here is not supported yet",
+    )

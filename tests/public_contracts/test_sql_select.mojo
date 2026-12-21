@@ -481,19 +481,9 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT i FROM t JOIN t u ON t.i = u.i", 8, "both 't.i' and 'u.i'")
     _fails("SELECT t.i FROM t JOIN t ON true", 19, "give one an alias")
     _fails("SELECT i FROM t JOIN t u USING (k)", 17, "a column 'k' on both")
-    _fails("SELECT i FROM t EXCEPT ALL SELECT i FROM t", 1, "EXCEPT ALL")
     _fails("SELECT i FROM t UNION SELECT i, j FROM t", 23, "got 1 and 2")
     _fails("SELECT i FROM t UNION SELECT s FROM t", 23, "CAST one of them")
-    _fails(
-        "SELECT i FROM t WHERE j < (SELECT sum(j) FROM t u WHERE u.i > t.i)",
-        57,
-        "other than by =",
-    )
     _fails("SELECT i FROM t WHERE i = (SELECT i, j FROM t)", 27, "one column")
-    _fails(
-        "SELECT i FROM t WHERE i > ALL (SELECT j FROM t)", 23, "a subquery in"
-    )
     _fails("SELECT f // 2 FROM t", 8, "// divides integers, not")
     _fails("SELECT day * 2 FROM t", 8, "cannot compute date * ")
     _fails("SELECT i + INTERVAL 1 DAY FROM t", 8, "a date or timestamp")
-    _fails("SELECT g FROM t GROUP BY ROLLUP (g)", 1, "ROLLUP")
