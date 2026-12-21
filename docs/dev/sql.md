@@ -39,9 +39,8 @@ def main() raises:
 - Only queries run: `SELECT`, `WITH`, `VALUES` and set operations. There are
   no stored tables or views, and no `CREATE`, `INSERT`, `UPDATE`, `DELETE` or
   `COPY`. Each call sees only the frames passed to it.
-- Table, column and function names match without regard to case. A name in
-  double quotes is taken as written, so `"Mixed Name"` reads a column with a
-  space in it.
+- Table, column and function names match without regard to case. Double
+  quotes allow a name with a space or a keyword in it: `"Mixed Name"`.
 - A syntax or name error gives the line and column:
   `SQL error at line 3, column 14: there is no column named 'regoin'; the
   columns are region, amount`.
@@ -155,6 +154,7 @@ Python or Polars. The methods do not change.
 | `x IN (1, NULL)` when `x` is 2 | null | false |
 | `x NOT IN (subquery)` | null if nothing matches and the subquery returns a null | no equivalent |
 | `sum(x)` over 32-bit or narrower signed integers | Int64 | the input's type |
+| `sum(x)` over no rows, or only nulls | null | 0, unless `min_count=1` |
 | Names | match without regard to case | match exactly |
 
 `//` takes integers only; for floats and decimals use `/` or cast first.
