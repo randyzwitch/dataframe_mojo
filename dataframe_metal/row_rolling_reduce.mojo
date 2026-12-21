@@ -158,8 +158,9 @@ def _scan_field[
     var words = 0
     for count in sizes:
         words = checked_add(words, checked_mul(count, 4))
+    var reserved_bytes = checked_add(checked_mul(words, 4), 1)
     var reservation = _NativeReservation(
-        scope, checked_add(checked_mul(words, 4), 1)
+        scope, reserved_bytes, owned=reserved_bytes
     )
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
@@ -170,7 +171,9 @@ def _scan_field[
     var memory = scope.info()
     if memory[2] >= 0:
         tile_rows = min(tile_rows, max(1, (memory[2] - memory[0]) // 16))
-    var staging = _NativeReservation(scope, checked_mul(tile_rows, 16))
+    var staging = _NativeReservation(
+        scope, checked_mul(tile_rows, 16), owned=checked_mul(tile_rows, 16)
+    )
     var levels = List[DeviceBuffer[DType.uint32]]()
     for count in sizes:
         levels.append(ctx.enqueue_create_buffer[DType.uint32](count * 4))

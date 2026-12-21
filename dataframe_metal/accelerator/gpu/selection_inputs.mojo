@@ -280,7 +280,11 @@ def map_selection_owner[
     var tag = 0 if D == DType.int32 else (1 if D == DType.int64 else 2)
     if not zero_copy:
         reservations.append(
-            _NativeReservation(scope, checked_add(count, bit_length))
+            _NativeReservation(
+                scope,
+                checked_add(count, bit_length),
+                owned=checked_add(count, bit_length),
+            )
         )
         var ctx = scope.context()
         var values = ctx.enqueue_create_buffer[DType.uint8](count)
@@ -329,7 +333,11 @@ def map_selection_owner[
             * page
         )
     reservations.append(
-        _NativeReservation(scope, checked_add(length, bit_size))
+        _NativeReservation(
+            scope,
+            checked_add(length, bit_size),
+            mapped=checked_add(length, bit_size),
+        )
     )
     var ctx = scope.context()
     var mapped = ctx.wrap_host_memory[DType.uint8](

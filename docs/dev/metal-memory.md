@@ -1,0 +1,75 @@
+# Memory accounting on Apple silicon
+
+Mojo GPU buffers and CPU allocations use unified physical memory on Apple
+silicon. The OS footprint already includes resident allocations and may
+include mapped input pages, so adding the scope's buffer counters to it
+would double count overlapping memory.
+
+## Process memory
+
+`dataframe.storage.memory_limit.memory_observation()` returns a
+`MemoryObservation` with these byte counts:
+
+- `owned` is the same dataframe-owned allocation count as `memory_usage()`.
+- `resident` is Linux anonymous RSS, from `/proc/self/statm`.
+- `footprint` is macOS physical process footprint, from `proc_pid_rusage`.
+- `limit` is the configured process memory limit from `memory_limit()`.
+
+`resident_kind` identifies the platform observation as `linux-anonymous-rss`,
+`macos-physical-footprint`, or `unavailable`. A zero OS counter indicates
+that no reading was available for that counter. `effective_used()` returns
+the maximum of owned, resident and footprint bytes. `headroom()` returns
+remaining process limit bytes, clamped at zero.
+
+The frame returned by `LazyFrame.profile()` includes `peak_reserved_bytes`.
+This is the largest checked or reserved capacity in any one provider scope
+for that observation, including preflight checks. A CPU-only observation
+has zero. Use the maximum across rows to find the largest scope. Summing
+these values would combine potentially overlapping or reused storage.
+
+## Query scope memory
+
+`dataframe_metal.accelerator.gpu.query_scope.Scope.memory_info()` returns a
+`ScopeMemory` diagnostic snapshot. Collect it after submitted work and
+reservation changes have settled. All numeric fields are in bytes.
+
+| Field | Meaning |
+| --- | --- |
+| `live_reserved` | Outstanding query budget reservations. |
+| `peak_reserved` | Maximum checked or reserved capacity, including preflights. |
+| `budget` | Query device memory budget, or -1 for unlimited. |
+| `budget_headroom` | Budget minus current reservations, or -1 for unlimited. |
+| `owned_device` | Classified query-owned device buffers, including uploaded inputs and active scratch. |
+| `mapped_input` | Classified logical device mappings of existing host input pages. |
+| `host_staging` | Classified budget reservations for temporary host storage, including shared result pages. |
+| `retained_output` | Classified device result allocations retained by typed column owners and aliases. |
+| `other_reserved` | Remaining reservations, including operations whose individual buffer categories are not tracked. |
+| `idle_scratch` | Cached idle device buffer bytes in the service scratch pool, outside this query's reservations. |
+| `process` | Current `MemoryObservation`. |
+
+The four classified live counters and `other_reserved` sum to
+`live_reserved` at a quiescent point. Each classified counter also has its
+own `peak_` counterpart. Individual category peaks can occur at different times.
+`peak_host_staging` includes typed readback capacity preflights, even where
+those temporaries do not have a live reservation. Peak and live counters
+measure logical capacity and can include page rounding or checked capacity
+that was never allocated. Aliases keep the owner's reservation live until
+the last owner is released. Idle scratch is service-wide and may be reused
+by later queries.
+
+## Limits and overlap
+
+The process limit checks dataframe-owned host allocations and OS process
+memory observations where supported. Linux uses anonymous RSS and excludes
+file-backed mappings. macOS uses physical footprint, which can reflect
+unified GPU activity. The limit enforcement caches OS readings for roughly
+one millisecond. The device budget checks query reservations, including
+mapped pages, scratch and staging capacity accounted for by each operation.
+Neither limit guarantees headroom for every runtime, allocator, or
+external-library allocation.
+
+Process footprint is the aggregate pressure observation. Scope reservations
+and idle pool bytes explain logical contributors, including shared input
+mappings which can have overlapping host and GPU views. The diagnostics
+cannot decompose physical footprint exactly into mapped, staging, retained,
+and idle bytes.

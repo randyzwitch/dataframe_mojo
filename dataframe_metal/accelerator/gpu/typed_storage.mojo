@@ -53,13 +53,39 @@ struct _NativeReservation(Movable):
 
     var scope: Scope
     var bytes: Int
+    var owned: Int
+    var mapped: Int
+    var staging: Int
+    var output: Int
 
-    def __init__(out self, scope: Scope, bytes: Int) raises:
+    def __init__(
+        out self,
+        scope: Scope,
+        bytes: Int,
+        *,
+        owned: Int = 0,
+        mapped: Int = 0,
+        staging: Int = 0,
+        output: Int = 0,
+    ) raises:
+        var classified = checked_add(
+            checked_add(owned, mapped), checked_add(staging, output)
+        )
+        if classified > bytes:
+            raise Error("Mojo GPU reservation categories exceed total")
         scope._retain(bytes)
+        scope._record_memory_categories(owned, mapped, staging, output)
         self.scope = scope.copy()
         self.bytes = bytes
+        self.owned = owned
+        self.mapped = mapped
+        self.staging = staging
+        self.output = output
 
     def __deinit__(deinit self):
+        self.scope._record_memory_categories(
+            -self.owned, -self.mapped, -self.staging, -self.output
+        )
         self.scope._release(self.bytes)
 
 
@@ -92,7 +118,9 @@ struct _NativeColumnOwner[dtype: DType](Movable):
                 raise Error("Mojo GPU typed column reservation mismatch")
             self.reservation = reservation.take()
         else:
-            self.reservation = _NativeReservation(scope, retained)
+            self.reservation = _NativeReservation(
+                scope, retained, owned=retained
+            )
         self.scope = scope.copy()
         self.retained = retained
         self.values = values^
@@ -747,9 +775,11 @@ def allocate_native_column[
     _ = check_native_column_capacity[dtype](
         scope, length, validity_bytes, error_capacity
     )
+    var output_bytes = native_column_bytes[dtype](
+        length, validity_bytes, error_capacity
+    )
     var reservation = _NativeReservation(
-        scope,
-        native_column_bytes[dtype](length, validity_bytes, error_capacity),
+        scope, output_bytes, output=output_bytes
     )
     var ctx = scope.context()
     var values = ctx.enqueue_create_buffer[dtype](length)
@@ -849,39 +879,60 @@ def wrap_native[
     var length = checked_add(end - base, page - 1) // page * page
     if (address - base) % element or length % element:
         return None
+    var bit_offset = 0
+    var source = column.unsafe_validity()
+    var validity_bytes = 0
+    var bit_base = 0
+    var bit_length = 0
+    if column.null_count() > 0:
+        bit_offset = column.validity_offset() % 8
+        validity_bytes = (bit_offset + rows + 7) // 8
+        source = source.unsafe_offset(column.validity_offset() // 8)
+        if wrap_validity:
+            var bit_address = Int(source)
+            bit_base = bit_address - bit_address % page
+            bit_length = (
+                checked_add(
+                    checked_add(bit_address - bit_base, validity_bytes),
+                    page - 1,
+                )
+                // page
+                * page
+            )
+            bit_offset += (bit_address - bit_base) * 8
+    var mapped_bytes = checked_add(length, bit_length)
+    var owned_bytes = validity_bytes if not wrap_validity else 0
+    var reservation = _NativeReservation(
+        scope,
+        checked_add(mapped_bytes, owned_bytes),
+        mapped=mapped_bytes,
+        owned=owned_bytes,
+    )
     var ctx = scope.context()
     var values = ctx.wrap_host_memory[dtype](
         Pointer[Scalar[dtype], MutAnyOrigin](unsafe_from_address=base),
         length // element,
     )
     var validity = Optional[DeviceBuffer[DType.uint8]]()
-    var bit_offset = 0
-    if column.null_count() > 0:
-        bit_offset = column.validity_offset() % 8
-        var validity_bytes = (bit_offset + rows + 7) // 8
-        var source = column.unsafe_validity().unsafe_offset(
-            column.validity_offset() // 8
-        )
+    if validity_bytes:
         if wrap_validity:
-            var bit_address = Int(source)
-            var bit_base = bit_address - bit_address % page
-            var bit_length = (
-                (checked_add(bit_address - bit_base, validity_bytes) + page - 1)
-                // page
-                * page
-            )
             validity = ctx.wrap_host_memory[DType.uint8](
                 Pointer[UInt8, MutAnyOrigin](unsafe_from_address=bit_base),
                 bit_length,
             )
-            bit_offset += (bit_address - bit_base) * 8
         else:
             validity = ctx.enqueue_create_buffer[DType.uint8](validity_bytes)
             ctx.enqueue_copy(validity.value(), source)
             scope.record_upload(validity_bytes)
             scope.synchronize()
     var owner = ArcPointer(
-        _NativeColumnOwner[dtype](scope, values^, validity^, None, None)
+        _NativeColumnOwner[dtype](
+            scope,
+            values^,
+            validity^,
+            None,
+            Optional[_NativeReservation](reservation^),
+        )
     )
     return NativeColumn[dtype](
         owner, logical, rows, (address - base) // element, bit_offset
@@ -1012,12 +1063,13 @@ def _upload_native_unpacked[
     if len(chunks) > 1 and has_validity:
         preflight_bytes = checked_add(preflight_bytes, validity_bytes)
     _ = scope.check(preflight_bytes)
-    var reservation = _NativeReservation(
-        scope, native_column_bytes[dtype](rows, validity_bytes, 0)
-    )
+    var owned_bytes = native_column_bytes[dtype](rows, validity_bytes, 0)
+    var reservation = _NativeReservation(scope, owned_bytes, owned=owned_bytes)
     var bitmap_reservation = Optional[_NativeReservation]()
     if len(chunks) > 1 and has_validity:
-        bitmap_reservation = _NativeReservation(scope, validity_bytes)
+        bitmap_reservation = _NativeReservation(
+            scope, validity_bytes, staging=validity_bytes
+        )
 
     if has_validity and len(chunks) > 1:
         packed_bits = List[UInt8](capacity=validity_bytes)
@@ -1165,6 +1217,7 @@ def readback_native[
     var host_bytes = _native_readback_bytes[dtype](column)
     # Includes all host readback/repack temporaries before any of them exist.
     _ = scope.check(host_bytes)
+    scope.record_staging_preflight(host_bytes)
 
     var error_codes = column.read_error_codes()
     for code in error_codes:

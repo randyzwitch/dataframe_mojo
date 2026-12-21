@@ -14,6 +14,7 @@ struct DeviceObservation(Movable):
     var context_generation: Atomic[Int64]
     var upload_bytes: Atomic[Int64]
     var download_bytes: Atomic[Int64]
+    var peak_reserved_bytes: Atomic[Int64]
     var waits: Atomic[Int64]
     var wait_ns: Atomic[Int64]
     var context_ns: Int
@@ -32,6 +33,7 @@ struct DeviceObservation(Movable):
         self.context_generation = Atomic[Int64](0)
         self.upload_bytes = Atomic[Int64](0)
         self.download_bytes = Atomic[Int64](0)
+        self.peak_reserved_bytes = Atomic[Int64](0)
         self.waits = Atomic[Int64](0)
         self.wait_ns = Atomic[Int64](0)
         self.context_ns = 0

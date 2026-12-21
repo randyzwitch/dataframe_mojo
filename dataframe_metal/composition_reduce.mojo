@@ -391,7 +391,7 @@ def _scan_host(
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
-        var dummy = _NativeReservation(scope, 1)
+        var dummy = _NativeReservation(scope, 1, owned=1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = List[List[NumericView]]()
         # Byte views retain device buffers; typed owners additionally retain
@@ -504,7 +504,7 @@ def _scan_host(
         bytes = checked_add(bytes, checked_mul(special_words, 4))
         bytes = checked_add(bytes, checked_mul(fault_words, 4))
         bytes = checked_add(bytes, checked_mul(metadata_words, 8))
-        var scratch = _NativeReservation(scope, bytes)
+        var scratch = _NativeReservation(scope, bytes, owned=bytes)
         var high = ctx.enqueue_create_buffer[DType.int64](high_words)
         var low = ctx.enqueue_create_buffer[DType.uint64](size)
         var sums = ctx.enqueue_create_buffer[DType.float32](size)

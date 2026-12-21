@@ -48,14 +48,24 @@ def _predicate_window_fits(
     )
 
 
-def _select_tickets(
+@fieldwise_init
+struct FilterMask(Movable):
+    """Keep asynchronous metadata uploads and mask storage live through the sink."""
+
+    var reservation: _NativeReservation
+    var words: List[UInt64]
+    var descriptor: DeviceBuffer[DType.uint64]
+    var flags: DeviceBuffer[DType.uint32]
+
+
+def enqueue_filter_mask(
     ctx: DeviceContext,
     scope: Scope,
     plan: RowFilterPlan,
     segments: List[List[NumericView]],
     empty: DeviceBuffer[DType.uint8],
     rows: Int,
-) raises -> List[UInt32]:
+) raises -> FilterMask:
     var width = 2 + predicate_words(plan.predicate)
     var size = checked_mul(len(segments), width)
     var reservation = _NativeReservation(
@@ -89,7 +99,6 @@ def _select_tickets(
         raise Error("Metal filter input windows do not cover their frame")
     var descriptor = ctx.enqueue_create_buffer[DType.uint64](size)
     var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
-    var tickets = List[UInt32]()
     try:
         ctx.enqueue_copy(descriptor, words.unsafe_ptr())
         scope.record_upload(8 * len(words))
@@ -124,7 +133,6 @@ def _select_tickets(
                 block_dim=256,
             )
             scope.record_launches(1)
-        tickets = compact_row_flags(ctx, scope, flags, rows)
     except error:
         try:
             scope.synchronize()
@@ -132,8 +140,7 @@ def _select_tickets(
             pass
         _ = (words^, descriptor^, flags^, reservation^)
         raise error^
-    _ = (words^, descriptor^, flags^, reservation^)
-    return tickets^
+    return FilterMask(reservation^, words^, descriptor^, flags^)
 
 
 def execute_row_filter(
@@ -192,9 +199,21 @@ def execute_row_filter(
             var segments = intersect_numeric_views(views, frame.height())
             timings.upload_ns = Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
-            tickets = _select_tickets(
+            var mask = enqueue_filter_mask(
                 ctx, scope, plan, segments, empty, frame.height()
             )
+            try:
+                tickets = compact_row_flags(
+                    ctx, scope, mask.flags, frame.height()
+                )
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = mask^
+                raise error^
+            _ = mask^
             timings.kernel_ns = Int(perf_counter_ns()) - started
         except error:
             try:

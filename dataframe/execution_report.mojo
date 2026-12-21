@@ -174,6 +174,7 @@ struct ExecutionReport(Movable):
         var completed = List[Int64]()
         var uploads = List[Int64]()
         var downloads = List[Int64]()
+        var peaks = List[Int64]()
         var waits = List[Int64]()
         var context = List[Float64]()
         var input = List[Float64]()
@@ -211,6 +212,7 @@ struct ExecutionReport(Movable):
             completed.append(observed[].completed_launches.load())
             uploads.append(observed[].upload_bytes.load())
             downloads.append(observed[].download_bytes.load())
+            peaks.append(observed[].peak_reserved_bytes.load())
             waits.append(observed[].waits.load())
             var phases = observed[].phase_samples > 0
             context.append(
@@ -251,6 +253,7 @@ struct ExecutionReport(Movable):
                 Series("gpu_completed_launches", Column[Int64](completed^)),
                 Series("upload_bytes", Column[Int64](uploads^)),
                 Series("download_bytes", Column[Int64](downloads^)),
+                Series("peak_reserved_bytes", Column[Int64](peaks^)),
                 Series("device_waits", Column[Int64](waits^)),
                 Series("context_wall_ms", Column[Float64](context^)),
                 Series("input_wall_ms", Column[Float64](input^)),

@@ -31,7 +31,7 @@ def _run(
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
-        var dummy = _NativeReservation(scope, 1)
+        var dummy = _NativeReservation(scope, 1, owned=1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         var inputs = List[List[NumericView]]()
@@ -85,7 +85,7 @@ def _run(
         var float_words = total_parts if floating_sum else 1
         var bytes = checked_mul(total_parts, 8)
         bytes += 8 * (high_words + low_words + float_words)
-        var scratch = _NativeReservation(scope, bytes)
+        var scratch = _NativeReservation(scope, bytes, owned=bytes)
         var high = ctx.enqueue_create_buffer[DType.int64](high_words)
         var low = ctx.enqueue_create_buffer[DType.uint64](low_words)
         var sums = ctx.enqueue_create_buffer[DType.float32](float_words)

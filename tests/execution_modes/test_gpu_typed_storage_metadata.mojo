@@ -1143,3 +1143,92 @@ def test_composed_adjacent_slices_batch_one_launch_with_original_segment_grids()
         assert_equal(scope.transfers()[2], 1)
         assert_equal(scope.info()[0], 0)
         _ = (frame^, source^)
+
+
+def test_scope_memory_reservation_breakdown_and_cleanup() raises:
+    var scope = Scope(budget=100)
+    var input = _NativeReservation(scope, 20, owned=20)
+    var mapped = _NativeReservation(scope, 30, mapped=30)
+    var staging = _NativeReservation(scope, 10, staging=10)
+    var output = _NativeReservation(scope, 15, output=15)
+    var mixed = _NativeReservation(scope, 5)
+    var snapshot = scope.memory_info()
+    assert_equal(snapshot.live_reserved, 80)
+    assert_equal(snapshot.peak_reserved, 80)
+    assert_equal(snapshot.budget_headroom, 20)
+    assert_equal(snapshot.owned_device, 20)
+    assert_equal(snapshot.mapped_input, 30)
+    assert_equal(snapshot.host_staging, 10)
+    assert_equal(snapshot.retained_output, 15)
+    assert_equal(snapshot.peak_owned_device, 20)
+    assert_equal(snapshot.peak_mapped_input, 30)
+    assert_equal(snapshot.peak_host_staging, 10)
+    assert_equal(snapshot.peak_retained_output, 15)
+    assert_equal(snapshot.other_reserved, 5)
+    assert_equal(snapshot.idle_scratch, 0)
+    with assert_raises(contains="memory budget"):
+        _ = _NativeReservation(scope, 21, owned=21)
+    with assert_raises(contains="categories exceed total"):
+        _ = _NativeReservation(scope, 10, mapped=8, owned=3)
+    assert_equal(scope.memory_info().live_reserved, 80)
+    _ = (input^, mapped^, staging^, output^, mixed^)
+    var released = scope.memory_info()
+    assert_equal(released.live_reserved, 0)
+    assert_equal(released.peak_reserved, 80)
+    assert_equal(released.peak_owned_device, 20)
+    assert_equal(released.peak_mapped_input, 30)
+    assert_equal(released.peak_host_staging, 10)
+    assert_equal(released.peak_retained_output, 15)
+    assert_equal(released.budget_headroom, 100)
+    assert_equal(
+        released.owned_device
+        + released.mapped_input
+        + released.host_staging
+        + released.retained_output
+        + released.other_reserved,
+        0,
+    )
+    assert_equal(scope.initialized(), False)
+
+
+# requires: metal
+def test_scope_memory_distinguishes_wrapped_copied_and_retained_owners() raises:
+    from dataframe import DataType
+    from dataframe_metal.accelerator.gpu.typed_storage import (
+        allocate_native_column,
+    )
+
+    _ = require_metal()
+    var source = Series(
+        "x", Column[Float32]([1, 2, 3, 4], [True, False, True, True])
+    )
+    var scope = Scope()
+    var wrapped = wrap_native[DType.float32](scope, source, wrap_validity=True)
+    assert_equal(Bool(wrapped), True)
+    var snapshot = scope.memory_info()
+    assert_equal(snapshot.mapped_input, wrapped.value().retained_bytes())
+    assert_equal(snapshot.owned_device, 0)
+    var copied = upload_float32(scope, source)
+    var output = allocate_native_column[DType.float32](
+        scope, DataType.FLOAT32, 4
+    )
+    snapshot = scope.memory_info()
+    assert_equal(snapshot.owned_device, 17)
+    assert_equal(snapshot.retained_output, 16)
+    assert_equal(
+        snapshot.live_reserved,
+        snapshot.mapped_input
+        + snapshot.owned_device
+        + snapshot.retained_output,
+    )
+    assert_equal(snapshot.budget_headroom, -1)
+    var restored = Series("x", readback_float32(copied))
+    assert_equal(restored.equals(source), True)
+    snapshot = scope.memory_info()
+    assert_equal(snapshot.host_staging, 0)
+    assert_equal(snapshot.peak_host_staging, 17)
+    var alias = output.view(1, 2)
+    _ = output^
+    assert_equal(scope.memory_info().retained_output, 16)
+    _ = (wrapped^, copied^, alias^)
+    assert_equal(scope.memory_info().live_reserved, 0)
