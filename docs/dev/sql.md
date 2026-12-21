@@ -1,0 +1,301 @@
+# SQL queries
+
+`sql()` plans a SQL query over frames and files and returns a `LazyFrame`.
+The query text becomes the same lazy plan the methods build, so the optimizer
+and executor are the ones every other query uses, and SQL and methods can be
+mixed freely.
+
+```mojo
+from dataframe import col, scan_parquet, sql
+
+
+def main() raises:
+    var totals = sql(
+        """
+        SELECT region, sum(amount) AS total
+        FROM sales
+        WHERE order_date >= DATE '2024-01-01'
+        GROUP BY region
+        ORDER BY total DESC
+        """,
+        frames={"sales": scan_parquet("sales.parquet")},
+    )
+    print(totals.filter(col("total") > 1000).collect())
+```
+
+[`examples/sql.mojo`](../../examples/sql.mojo) is a complete program;
+`pixi run example` runs it.
+
+## What `sql()` takes and returns
+
+| Call | Tables the query can name |
+| --- | --- |
+| `sql(query, frames)` with a `Dict[String, LazyFrame]` | the frames, by key |
+| `sql(query, frames)` with a `Dict[String, DataFrame]` | the same; each frame is read lazily |
+| `sql(query)` | files and literals only |
+
+- The result is a `LazyFrame`. Nothing is read or computed until `collect()`;
+  `explain()` shows the plan.
+- Only queries run: `SELECT`, `WITH`, `VALUES` and set operations. There are
+  no stored tables or views, and no `CREATE`, `INSERT`, `UPDATE`, `DELETE` or
+  `COPY`. Each call sees only the frames passed to it.
+- Table, column and function names match without regard to case. A name in
+  double quotes is taken as written, so `"Mixed Name"` reads a column with a
+  space in it.
+- A syntax or name error gives the line and column:
+  `SQL error at line 3, column 14: there is no column named 'regoin'; the
+  columns are region, amount`.
+- A form the library does not run yet raises an error that names the form
+  and ends in `not supported yet`. It never returns a different answer
+  instead. [The list](#forms-that-are-not-supported-yet) is below.
+
+## What runs
+
+### FROM
+
+- A frame passed in `frames`, with or without an alias.
+- A file, as a quoted path or a reader: `'events.parquet'`,
+  `read_parquet('data/*.parquet')`, `read_csv('events.csv')`,
+  `read_ndjson('events.ndjson')`, `read_ipc('events.arrow')`. A quoted path
+  is read by its extension (`.parquet`, `.csv`, `.tsv`, `.ndjson`, `.jsonl`,
+  `.arrow`, `.ipc`). The readers take the path alone; for reader options,
+  scan the file with the matching `scan_*` function and pass the frame.
+- A subquery, `VALUES (...), (...)` with an alias, and the tables of a `WITH`
+  clause.
+- Tables separated by commas, and `INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`,
+  `SEMI` and `ANTI` joins with `ON` or `USING`. Self-joins need aliases.
+
+The order tables are written in does not fix the join order. Each equality
+between two tables in `ON` or `WHERE` becomes a join key, a condition on one
+table filters that table before it is joined, and the optimizer orders the
+joins. Two tables are paired row by row only when no equality connects them.
+
+### SELECT and WHERE
+
+- Expressions with `+ - * / // %`, comparisons, `AND`, `OR`, `NOT`,
+  `BETWEEN`, `IN (...)`, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `CASE`,
+  `CAST(x AS type)`, `x::type` and `TRY_CAST`.
+- `LIKE`, `ILIKE`, `SIMILAR TO` and regular expressions
+  (`regexp_matches`, `regexp_replace`).
+- `SELECT *`, `t.*`, aliases, `DISTINCT` and `DISTINCT ON (...)`.
+- Text: `length`, `lower`, `upper`, `trim`, `ltrim`, `rtrim`, `substring`,
+  `left`, `right`, `replace`, `reverse`, `concat`, `||`, `contains`,
+  `starts_with`, `ends_with`.
+- Numbers: `abs`, `sign`, `round`, `floor`, `ceil`, `trunc`, `sqrt`, `cbrt`,
+  `exp`, `ln`, `log`, `log2`, `log10`, `power`, `mod`, the trigonometric
+  functions, `greatest`, `least`.
+- Nulls: `coalesce`, `ifnull`, `nullif`.
+- Dates: `DATE '2024-01-31'` and `TIMESTAMP` literals, `EXTRACT(part FROM x)`
+  and `date_part`, `date_trunc`, `strftime`, the part names as functions
+  (`year(x)`, `month(x)`), a date plus or minus a number of days or an
+  `INTERVAL`, and the difference of two dates or timestamps.
+
+### GROUP BY and aggregates
+
+- `GROUP BY` expressions, positions (`GROUP BY 1`), SELECT aliases and
+  `GROUP BY ALL`; `HAVING`.
+- `ROLLUP`, `CUBE`, `GROUPING SETS` and `()`, alone or beside plain keys,
+  with `GROUPING(...)` and `GROUPING_ID(...)`. The input is read once for all
+  the sets.
+- `count`, `sum`, `avg`, `min`, `max`, `median`, `quantile`,
+  `quantile_cont`, `stddev`, `stddev_pop`, `variance`, `var_pop`, `product`,
+  `first`, `last`, `any_value`, `arg_max`, `arg_min`, `max_by`, `min_by`,
+  `bool_and`, `bool_or`, `approx_count_distinct`.
+- `count(DISTINCT x)`, and `FILTER (WHERE ...)` after any aggregate.
+
+### Window functions
+
+- Ranking: `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`,
+  `ntile(n)`.
+- Offsets and values: `lag`, `lead` (with offset and default), `first_value`,
+  `last_value`, `nth_value`.
+- Every aggregate above over a whole partition; `count`, `sum`, `avg`, `min`,
+  `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame.
+- Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
+  `CURRENT ROW`, `n FOLLOWING` and `UNBOUNDED FOLLOWING`; `RANGE` with
+  `UNBOUNDED` and `CURRENT ROW` bounds. Without a frame clause the SQL
+  default applies: with `ORDER BY`, from the partition's first row through
+  the current row and the rows that tie with it; without, the whole
+  partition.
+- Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w ORDER BY x)`) and
+  `QUALIFY`.
+- Windows over a grouped query, computed after `GROUP BY` and `HAVING`:
+  `sum(sum(x)) OVER (...)`, `rank() OVER (ORDER BY sum(x) DESC)`, and windows
+  that partition or order by `GROUPING(...)` over grouping sets.
+
+### Subqueries
+
+- In `FROM`, and as `WITH` tables, which may be read several times.
+- `EXISTS`, `IN`, and comparisons with `ANY`, `SOME` and `ALL`, in `WHERE`,
+  `HAVING`, `SELECT` and `ORDER BY`.
+- A subquery used as a value. With no row it is null; with more than one row
+  it raises an error.
+- A subquery may read the query around it. It is planned as a join: `EXISTS`
+  and `IN` as a semi or anti join, and a value as a group-by on the columns
+  it compares, joined back. Some shapes have no such plan yet and
+  [raise an error](#subqueries-that-read-the-outer-query).
+
+### Set operations, ORDER BY and LIMIT
+
+- `UNION`, `INTERSECT` and `EXCEPT`, each with `ALL`.
+- `ORDER BY` expressions, positions and aliases, with `ASC`, `DESC`,
+  `NULLS FIRST` and `NULLS LAST`; `LIMIT` and `OFFSET`.
+
+## Where SQL text differs from the methods
+
+A query returns the values a SQL user expects, even where the methods follow
+Python or Polars. The methods do not change.
+
+| | In a SQL query | With the methods |
+| --- | --- | --- |
+| `-7 % 3` | -1 (the sign of the dividend) | 2 (the sign of the divisor) |
+| `-7 // 2` | -3 (rounds toward zero) | -4 (rounds down) |
+| `1 // 0`, `1 % 0` on integers and decimals | error | null |
+| `ORDER BY x`, `ORDER BY x DESC` | nulls last, unless `NULLS FIRST` | nulls first, unless `nulls_last=True` |
+| `x IN (1, NULL)` when `x` is 2 | null | false |
+| `x NOT IN (subquery)` | null if nothing matches and the subquery returns a null | no equivalent |
+| `sum(x)` over 32-bit or narrower signed integers | Int64 | the input's type |
+| Names | match without regard to case | match exactly |
+
+`//` takes integers only; for floats and decimals use `/` or cast first.
+`/` always gives a fraction: `7 / 2` is 3.5. A cast to an integer rounds to
+the nearest one: a float halfway between two goes to the even one, and a
+decimal halfway goes away from zero, so `CAST(2.5 AS INTEGER)` is 3.
+`x ~ 'pattern'` is true when the pattern matches anywhere in `x`;
+`SIMILAR TO` must match all of it.
+
+## Integer results and overflow
+
+Integer results are not widened to make room, because that would slow every
+query for the few that need it. A result that does not fit its type raises an
+error. It is never a wrapped or wrong value.
+
+| Operation | Result type |
+| --- | --- |
+| `+`, `-`, `*` on integers | the operands' type, by the same promotion rules as the methods (Int32 with Int64 gives Int64) |
+| `sum` of signed integers up to 32 bits | Int64 |
+| `sum` of Int64 or UInt64 | the same type |
+| `count`, `row_number`, `rank` | Int64 |
+| `avg` | Float64, or a decimal for decimals |
+
+When a result can overflow, cast the **input** to a wider type. Casting the
+result is too late: the overflow has already happened.
+
+```sql
+-- price and quantity are INTEGER, and some products exceed 2,147,483,647
+SELECT price * quantity FROM orders;                    -- error: Int32 multiplication overflow
+SELECT CAST(price * quantity AS BIGINT) FROM orders;    -- the same error
+SELECT price::BIGINT * quantity FROM orders;            -- runs
+SELECT sum(amount::HUGEINT) FROM orders;                -- a BIGINT column whose total needs 128 bits
+```
+
+The error says the same: `... overflow; cast the input to a wider type
+first`.
+
+## Differences from DuckDB
+
+Queries are checked against DuckDB's answers on the same text
+(`pixi run -e oracle test-sql-answers`, with `--clickbench`, `--tpch SCALE`
+and `--tpcds SCALE`). Values agree; these are the known differences:
+
+- **Integer types.** DuckDB returns a 128-bit integer for every integer
+  `sum`. Here `sum` is Int64 for signed inputs up to 64 bits, and UInt64
+  stays UInt64. Compare values, not types.
+- **Overflow.** DuckDB's wider sums rarely overflow; here a sum of Int64
+  values past the Int64 range raises an error and asks for a cast.
+- **Rows that tie.** When rows tie in `ORDER BY`, their order is not fixed,
+  and with `LIMIT` either engine may keep any of the tied rows.
+- **Float aggregates.** Sums and averages of floats are computed in
+  parallel, so the last digits can differ from run to run and from DuckDB.
+- **Empty frames.** A frame that ends before it starts
+  (`ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING`) is an empty frame in DuckDB
+  and an error here.
+- **Reader options.** `read_csv('file.csv', delim = '|')` and the other
+  reader options are not read from SQL; pass a scanned frame instead.
+- **Statements.** Anything that is not a query (`CREATE`, `INSERT`, `SET`,
+  `PRAGMA`, `COPY`) is an error.
+
+## Forms that are not supported yet
+
+Each of these raises an error naming the form, with its line and column.
+
+### Queries and tables
+
+- `WITH RECURSIVE`.
+- `NATURAL JOIN`, `ASOF JOIN`, `RIGHT SEMI JOIN` and `RIGHT ANTI JOIN` (swap
+  the tables).
+- A `FULL JOIN` whose `ON` is anything other than equalities between the two
+  sides plus conditions on one side.
+- Schema-qualified table names (`main.sales`).
+- Options in `read_csv` and the other readers.
+- Set operations `BY NAME`, and `ORDER BY ALL`.
+- Query parameters (`?`, `$1`).
+
+### Expressions
+
+- Lists, tuples and subscripts: `[1, 2]`, `(a, b) IN (...)`, `x[1]`.
+- An `INTERVAL` on its own, outside date arithmetic.
+- `sum(DISTINCT x)` and `DISTINCT` in any aggregate other than `count`,
+  `min` and `max`.
+- `ORDER BY` inside an aggregate call, as in `string_agg(x ORDER BY y)`.
+- `round(x, n)` with a negative `n`; a negative length in `left`, `right`
+  or `substring`.
+- `SIMILAR TO ... ESCAPE`; options other than `g` and `i` in
+  `regexp_replace`.
+- Casts to list types, and type names the library has no type for.
+- A function the library has no expression for, such as `string_agg`,
+  `list`, `strpos`, `date_diff`, `epoch`, `now` or `if`: the error names it.
+
+Syntax DuckDB adds to SQL and this parser does not read is a syntax error
+at the place it starts: `LATERAL`, `PIVOT`, `* EXCLUDE (...)`,
+`USING SAMPLE`, `current_date` without parentheses, and the bitwise
+operators.
+
+### Window functions
+
+Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
+
+- `RANGE` frames with an offset, and `GROUPS` frames.
+- `min`, `max`, `bool_and` and `bool_or` over a `ROWS` frame bounded on both
+  sides.
+- `median`, `quantile`, `stddev`, `variance`, `product`, `any_value`,
+  `arg_max`, `arg_min`, `approx_count_distinct` and `count(DISTINCT x)` over
+  a frame that is part of the partition.
+- `nth_value` over a frame that starts after the partition's first row.
+- A frame that ends before it starts, frame offsets that are not whole-number
+  literals, `EXCLUDE`, and `IGNORE NULLS`.
+
+A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
+or another window, is an error in SQL itself; filter by a window with
+`QUALIFY`.
+
+### Subqueries that read the outer query
+
+Tracked in [#SUBQ](https://github.com/randyzwitch/dataframe_mojo/issues/SUBQ).
+
+- From a query that is itself grouped, as in a correlated subquery in
+  `HAVING` or in the SELECT list of a `GROUP BY` query.
+- `EXISTS`, `IN` or `ANY`/`ALL` whose subquery has `LIMIT`, `GROUP BY`,
+  `HAVING` or an aggregate in its SELECT list.
+- A subquery with window functions, `QUALIFY`, `DISTINCT ON` or no `FROM`.
+- A value subquery with `GROUP BY ALL` or grouping sets, with a `LIMIT`
+  other than 1, or whose `GROUP BY`, `HAVING` or `ORDER BY` reads the outer
+  query.
+- A value subquery that compares the outer query other than by `=`, or
+  selects its columns, and also has `GROUP BY`, `HAVING` or `LIMIT`.
+- A count-like value subquery (one that is not null over no rows) whose
+  SELECT expression also reads the outer row.
+- `x IN (subquery)` used as a value inside a larger expression (for example
+  under `OR` in SELECT) when the subquery reads the outer query.
+
+## Checking a query against DuckDB
+
+`tests/sql/check_answers.py` runs the same text here and in DuckDB and
+compares the rows. See the [testing guide](testing.md).
+
+```bash
+pixi run -e oracle test-sql-answers              # tests/sql/queries.sql over small tables
+pixi run -e oracle test-sql-answers --clickbench # 43 queries
+pixi run -e oracle test-sql-answers --tpch 0.1   # 22 queries
+pixi run -e oracle test-sql-answers --tpcds 1    # 99 queries, one process each
+```

@@ -191,7 +191,7 @@ def main(args):
     metal = provider == "metal" and platform.system() == "Darwin" and platform.machine() == "arm64"
     artifacts = engine(provider, metal)
     if args[0] == "examples":
-        for name in ("sales", "expressions", "read_csv"):
+        for name in ("sales", "expressions", "read_csv", "sql"):
             compile_program(["-I", ROOT, ROOT / "examples" / (name + ".mojo"),
                              "-o", ROOT / "build" / name], artifacts, metal)
     else:

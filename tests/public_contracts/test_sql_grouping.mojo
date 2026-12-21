@@ -342,7 +342,7 @@ def test_errors_name_the_form() raises:
         "SELECT i FROM t a WHERE j < (SELECT sum(k) FROM u WHERE u.i > a.i"
         " GROUP BY u.g)",
         29,
-        "and has GROUP BY, HAVING, LIMIT or DISTINCT is not supported yet",
+        "and has GROUP BY, HAVING or LIMIT is not supported yet",
     )
     _fails(
         "SELECT (SELECT k FROM u WHERE u.i = a.i LIMIT 2) FROM t a",
