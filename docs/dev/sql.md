@@ -190,7 +190,8 @@ SELECT sum(amount::HUGEINT) FROM orders;                -- a BIGINT column whose
 ```
 
 The error says the same: `... overflow; cast the input to a wider type
-first`.
+first`. An option that adds these casts for a whole query is
+proposed in [#1901](https://github.com/randyzwitch/dataframe_mojo/issues/1901).
 
 ## Differences from DuckDB
 
@@ -229,7 +230,8 @@ Each of these raises an error naming the form, with its line and column.
 - Schema-qualified table names (`main.sales`).
 - Options in `read_csv` and the other readers.
 - Set operations `BY NAME`, and `ORDER BY ALL`.
-- Query parameters (`?`, `$1`).
+- Query parameters (`?`, `$1`); see
+  [#1900](https://github.com/randyzwitch/dataframe_mojo/issues/1900).
 
 ### Expressions
 
@@ -271,7 +273,7 @@ or another window, is an error in SQL itself; filter by a window with
 
 ### Subqueries that read the outer query
 
-Tracked in [#SUBQ](https://github.com/randyzwitch/dataframe_mojo/issues/SUBQ).
+Tracked in [#1902](https://github.com/randyzwitch/dataframe_mojo/issues/1902).
 
 - From a query that is itself grouped, as in a correlated subquery in
   `HAVING` or in the SELECT list of a `GROUP BY` query.
