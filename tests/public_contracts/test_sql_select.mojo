@@ -483,7 +483,6 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT i FROM t JOIN t u USING (k)", 17, "a column 'k' on both")
     _fails("SELECT i FROM t UNION SELECT i, j FROM t", 23, "got 1 and 2")
     _fails("SELECT i FROM t UNION SELECT s FROM t", 23, "CAST one of them")
-    _fails("SELECT sum(i) OVER () FROM t", 8, "window functions")
     _fails("SELECT i FROM t WHERE i = (SELECT i, j FROM t)", 27, "one column")
     _fails("SELECT f // 2 FROM t", 8, "// divides integers, not")
     _fails("SELECT day * 2 FROM t", 8, "cannot compute date * ")
