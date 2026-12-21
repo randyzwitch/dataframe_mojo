@@ -1,0 +1,87 @@
+# Running a query on Apple silicon
+
+Use the same lazy query for CPU, automatic and forced execution. On a Mac
+with an accessible Metal device, run the [example](../../examples/apple_metal.mojo)
+from this checkout with Pixi 0.84.2 and the locked Mojo 1.3.0 environment.
+
+```sh
+mkdir -p build
+pixi run --locked mojo build -j 1 -O3 --target-accelerator=metal:1 -I . examples/apple_metal.mojo -o build/apple_metal
+DATAFRAME_HANDOFF_CALIBRATION="" build/apple_metal 196613
+```
+
+The example checks a filtered sum against a scalar answer, runs a median on
+CPU, then requests counts, means and extrema for three columns in one lazy
+projection. It derives missing counts from the input height and valid counts.
+To profile your own numeric fields, give the file type, path and column names.
+The file is loaded into memory first. The summary runs with automatic placement
+and prints the observed device, launch count and reason for each step.
+
+```sh
+build/apple_metal --csv examples/sales.csv amount
+# For Parquet, follow the linked setup instructions first.
+build/apple_metal --parquet tests/fixtures/parquet/plain.parquet x score
+```
+
+See [Parquet setup](parquet.md) for the native library.
+A valid NaN counts as present. For percentiles and more types use
+`frame.describe()`.
+
+## What ran
+
+* `plan.explain(accelerator=MetalRuntime())` describes candidate work.
+* `plan.explain(engine="auto")` shows the planner's choice on the
+  `PIPELINE` lines. Automatic execution can favor either CPU executor.
+* `plan.profile(engine="auto")` executes the query. Look for
+  `result_used=True`, `result_device="metal"`, `device_status="completed"`
+  and positive `gpu_completed_launches` together. A discarded attempt
+  or a CPU replay can have completed launches too. Check each pipeline's
+  `fallback_reason`, `device_waits`, `upload_bytes` and `download_bytes`.
+  Check `peak_reserved_bytes` for the largest scope capacity. The example times the profiled query, including host work. Its durations
+  vary with startup and the order of the examples.
+
+With an empty calibration override, auto stays on CPU. To measure local
+costs and run the example against exactly those packages, choose a fresh
+output directory and use the same worker count in both commands.
+
+```sh
+export DATAFRAME_THREADS=4
+run="$PWD/build/mac-profile"
+pixi run --locked metal-calibrate --output "$run"
+pixi run --locked mojo build -j 1 -O3 --target-accelerator=metal:1 -I "$run/packages" examples/apple_metal.mojo -o "$run/example"
+export DATAFRAME_HANDOFF_CALIBRATION="$(find "$run/profiles" -name 'metal-calibration-*.json' -print)"
+"$run/example" 196613
+```
+
+A matching profile is necessary but the model also checks layout, row range,
+and CPU costs including the cost of starting the GPU. The example's median
+remains on CPU. The calibration audit in `audit.json` checks held-out
+queries. The [full guide](apple-metal.md)
+explains calibration identity, numerical replay and device limits.
+
+## Eligibility at a glance
+
+The examples below describe regions over in-memory frames. A file scan can
+remain on the CPU, and one supported operation does not guarantee that a
+larger expression is supported.
+
+| Query or operation | Candidate for Metal | Common reason to stay on CPU |
+|---|---|---|
+| `filter(col("p") > 0).select(col("i").sum())` | Native Int32, Int64 and Float32 columns, including nullable and chunked inputs | String predicates, unsupported casts or general Float64 arithmetic |
+| Count, mean and extrema in one projection | Up to four compatible value fields, including arithmetic on supported native inputs | Extra fields, median or percentile expressions |
+| Float64 selection | Min, max, first, last, arg-min, arg-max and exact distinct count preserve binary64 comparisons. Direct grouped means have a dedicated path | A general Float64 sum or product does not become Float32 automatically |
+| Grouped summaries | Up to four supported native keys, or one or two dictionary-backed string keys, with up to 65,536 groups | Raw string grouping, nested keys, unsupported aggregate combinations or excess groups |
+| `n_unique()` | Up to four native inputs, bounded to 1,048,576 distinct group/value pairs per input | Excess capacity or probe limit |
+| Ordering and Top-K | Native multi-key sorts. An eligible numeric filter can feed a single Int32 or Int64 sort key with a limit of 1–1,024, retaining the mask until ranking | Unsupported key type or shape. Other sorts can still use the general sort path |
+| Equijoin | Supported resident inner, left and right equality joins on native or dictionary keys | Unsupported join conditions, geometry or fanout |
+| Rolling sum or mean | Unweighted fixed-row integer windows with supported native buffers | Weighted windows, time-based windows or partitioned expressions |
+
+[Filter](../../tests/execution_modes/test_metal_row_filter.mojo),
+[Top-K](../../tests/execution_modes/test_metal_topk.mojo),
+[grouping](../../tests/execution_modes/test_metal_grouped_reductions.mojo)
+and [window](../../tests/execution_modes/test_metal_row_rolling.mojo)
+contracts cover planner decisions. The tests marked `requires: metal`,
+including [Float64 selection](../../tests/execution_modes/test_metal_float64_selection.mojo),
+require a real Apple GPU. Run `scripts/test_metal_local.sh` to exercise them.
+
+See [memory observations](metal-memory.md) for the limits on unified memory.
