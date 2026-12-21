@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Check this library's SQL answers against DuckDB's, for the same query text.
 
-    pixi run -e oracle test-sql-answers [--clickbench | --tpch SCALE] [--reps N]
+    pixi run -e oracle test-sql-answers [--clickbench | --tpch SCALE |
+        --tpcds SCALE [--only 5,17] [--jobs N] [--timeout SECONDS]] [--reps N]
 
 Runs the queries in queries.sql over small tables with nulls, dates and
 decimals. With --clickbench it runs ClickBench's 43 queries, as the benchmark
 publishes them, over the first million rows of its `hits` table (downloaded
-on first use). With --tpch it runs TPC-H's 22 queries. Values must be equal, floats to nine digits; integer widths may
-differ. When rows tie at a LIMIT, any of the tied rows is correct.
+on first use). With --tpch it runs TPC-H's 22 queries. With --tpcds it runs
+TPC-DS's 99 queries, each in its own process so that one query that crashes
+or hangs does not stop the rest, and prints one line per query: ok, wrong
+answer, or error with the message. Values must be equal, floats to nine
+digits; integer widths may differ. When rows tie at a LIMIT, any of the tied
+rows is correct.
 """
 import argparse
+import concurrent.futures
 import datetime
 import decimal
 import math
@@ -88,10 +94,38 @@ def agree(connection, query, ours, theirs):
     return all(row in every for row in ours)
 
 
+def run_alone(runner, scratch, name, reps, named, timeout):
+    """Run one query in its own process, so a crash or a hang is that
+    query's failure only."""
+    alone = scratch / name
+    alone.mkdir()
+    (scratch / f"{name}.sql").rename(alone / f"{name}.sql")
+    try:
+        done = subprocess.run(
+            [runner, alone, scratch, str(reps), *named],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        (scratch / f"{name}.error").write_text(f"no answer in {timeout} s")
+        return
+    if done.returncode and not (scratch / f"{name}.error").exists():
+        last = done.stderr.strip().splitlines()[-3:]
+        (scratch / f"{name}.error").write_text(
+            f"crashed with exit code {done.returncode}: " + " | ".join(last)
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clickbench", action="store_true")
     parser.add_argument("--tpch", type=float, metavar="SCALE")
+    parser.add_argument("--tpcds", type=float, metavar="SCALE")
+    parser.add_argument("--only", help="TPC-DS query numbers, e.g. 5,17")
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--timeout", type=int, default=300, metavar="SECONDS")
     parser.add_argument("--reps", type=int, default=1)
     args = parser.parse_args()
     runner = ROOT / "build/run_queries"
@@ -113,6 +147,18 @@ def main():
             connection.execute("INSTALL tpch; LOAD tpch")
             queries = connection.execute("SELECT query FROM tpch_queries()").fetchall()
             queries = [query for (query,) in queries]
+        elif args.tpcds:
+            import datagen
+
+            tables = datagen.tpcds(args.tpcds, decimal=True)
+            files = {table: tables / f"{table}.parquet" for table in datagen.TPCDS_TABLES}
+            connection.execute("INSTALL tpcds; LOAD tpcds")
+            queries = connection.execute(
+                "SELECT query_nr, query FROM tpcds_queries() ORDER BY query_nr"
+            ).fetchall()
+            only = {int(n) for n in args.only.split(",")} if args.only else None
+            labels = [f"q{n}" for n, _ in queries if not only or n in only]
+            queries = [query for n, query in queries if not only or n in only]
         elif args.clickbench:
             import datagen
             from engines import CLICKBENCH_SQL as queries
@@ -129,20 +175,35 @@ def main():
         for name, path in files.items():
             connection.execute(f"CREATE VIEW {name} AS SELECT * FROM '{path}'")
         named = [f"{name}={path}" for name, path in files.items()]
-        subprocess.run([runner, scratch, scratch, str(args.reps), *named], check=True)
+        if args.tpcds:
+            with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+                for number in range(len(queries)):
+                    pool.submit(
+                        run_alone, runner, scratch, f"q{number:02}",
+                        args.reps, named, args.timeout,
+                    )
+        else:
+            subprocess.run([runner, scratch, scratch, str(args.reps), *named], check=True)
         wrong = 0
         for number, query in enumerate(queries):
             answer = scratch / f"q{number:02}.parquet"
             if not answer.exists():
-                found = answer.with_suffix(".error").read_text()
+                found = "error: " + answer.with_suffix(".error").read_text()
             else:
                 ours = rows(connection, f"SELECT * FROM '{answer}'")
                 theirs = rows(connection, query)
                 if agree(connection, query, ours, theirs):
+                    if args.tpcds:
+                        print(f"{labels[number]}: ok")
                     continue
                 found = f"ours   {ours[:8]}\nDuckDB {theirs[:8]}"
+                if args.tpcds:
+                    found = f"wrong answer: {len(ours)} rows, DuckDB {len(theirs)}\n{found}"
             wrong += 1
-            print(f"\nq{number}: {query}\n{found}")
+            if args.tpcds:
+                print(f"{labels[number]}: {found}")
+            else:
+                print(f"\nq{number}: {query}\n{found}")
     print(f"{len(queries) - wrong} of {len(queries)} queries agree")
     sys.exit(wrong > 0)
 

@@ -219,6 +219,16 @@ select i, j from t a where not exists (select * from t b where b.g = a.g and b.j
 select i, j from t a where exists (select * from t b where b.g = a.g and a.j > b.i);
 select i, j from t a where not exists (select * from t b where b.g = a.g and b.i >= a.j);
 select i, j from t a where exists (select * from t b where b.g = a.g and b.s < a.s);
+-- tpcds: WHERE with outer joins.
+select a.i, b.j from t a left join t b on a.i = b.i and b.j > 4 where a.i + 1 > 2 order by a.i, a.j;
+select a.i, b.j from t a left join t b on a.i = b.i and b.j > 5 where a.i > 1 and b.j is null order by a.i, a.j;
+select a.j, b.i from t a right join t b on a.i = b.i and a.j > 4 where b.i + 1 > 2 order by b.i, b.j;
+select a.i, b.i other from t a full join t b on a.i = b.j where a.i > 1 order by a.i, other;
+select a.i, b.j, c.g from t a join t b on a.i = b.i left join t c on c.j = a.j and c.g = 'x' where a.j <= b.j and a.g = b.g order by 1, 2, 3;
+select i from t semi join t b on t.i = b.i - 1 where t.j > 0 order by i;
+select a.i, b.j, c.j cj from t a left join t b on a.i = b.j left join t c on a.j = c.j + 5 where a.i < 7 order by 1, 2, 3;
+select a.i, w.name, u.g from t a left join w on a.i = w.k left join u on u.i = a.i where a.j + a.i > 0 and (w.name is null or u.g = 'x') order by 1, 2, 3;
+select i, k from t right join (select k as i, k, name from w) w using (i) where name <> 'two' and k + 0 > 0 order by k;
 -- grouping: ROLLUP, CUBE, GROUPING SETS and GROUPING
 select g, sum(j) from t group by rollup(g);
 select g, b, count(*), sum(i) from t group by rollup(g, b);
