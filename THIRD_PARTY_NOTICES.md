@@ -400,3 +400,11 @@ in `pixi.toml` and `pixi.lock`, because upstream pins a release candidate.
 They are based on [EmberJSON `e37bf79`](https://github.com/bgreni/EmberJson/commit/e37bf79c)
 and [EmberSerde `065afa7`](https://github.com/bgreni/EmberSerde/commit/065afa7ddf94a6d64814a57f44ed9d4b1ffbe549).
 Once upstream pins Mojo 1.3.0, switch the EmberJSON Git dependency back to it.
+
+## Apache Arrow
+
+`libdfparquet` links to conda-forge Apache Arrow C++ and Parquet 26.0.1.
+The C wrapper also compiles with IPC metadata headers and matching FlatBuffers
+headers directly from the verified, unmodified Apache Arrow 26.0.1 release
+archive, since Arrow does not install these headers with its binary package.
+The package includes the upstream release LICENSE and NOTICE files.

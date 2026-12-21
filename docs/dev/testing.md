@@ -4,8 +4,7 @@ The suite starts from public dataframe contracts and independent expected values
 [The coverage guide](design/test-coverage-plan.md) describes the contracts, independent
 models and adversarial dimensions to maintain. Physical layout, planner settings
 and execution modes vary independently of the logical input.
-The full suite requires `libdfparquet`; build it with
-`pixi run -e native build-dfparquet` before the first full run.
+The test task prepares `libdfparquet` against conda-forge Arrow automatically.
 
 ```sh
 pixi run test
@@ -65,10 +64,9 @@ regression.
 
 ## Interchange and native interfaces
 
-Build the native Parquet library before running interchange contracts:
+The ABI and interchange tasks prepare the native wrapper automatically:
 
 ```sh
-pixi run -e native build-dfparquet
 pixi run check-parquet-abi
 pixi run test --areas interchange
 pixi run -e oracle test-interchange-oracles
@@ -164,9 +162,8 @@ from performance results. Normal benchmark commands keep their existing behavior
 
 Fast checks, one Linux job per contract area, one macOS job per selected
 area, and two query-answer jobs run independently. One Linux job
-restores/builds `libdfparquet` and publishes it for the Linux consumers,
-avoiding multiple cold native builds. Each macOS job restores/builds its own
-library and does not wait for Linux.
+checks the exported `libdfparquet` ABI. Each job that needs the native
+wrapper builds it against conda-forge Arrow in its own environment.
 
 `test (ubuntu-latest)` aggregates every Linux job and `test (macos-latest)`
 every macOS area job; both fail for failed, cancelled, or skipped

@@ -1,8 +1,8 @@
 """Parquet reading.
 
 `read_parquet` is the public entry point. It is served today by
-`_read_with_dfparquet`, which loads `libdfparquet` (Arrow C++'s Parquet
-reader built with nothing else, behind a small C ABI; see
+`_read_with_dfparquet`, which loads `libdfparquet` (a small C ABI over
+Arrow C++ and its Parquet reader; see
 `native/dfparquet/`) and brings the result in through the Arrow C Data
 Interface importer this package already has. The backend's whole contract
 is "a path, column names and row groups in, a DataFrame out" plus a
@@ -32,7 +32,7 @@ The library is looked for in this order:
 1. `DATAFRAME_PARQUET_LIBRARY`, a full path to the shared library.
 2. `$CONDA_PREFIX/lib/libdfparquet.so` (`.dylib` on macOS).
 3. `build/dfparquet/libdfparquet.so` under the working directory, which is
-   where `pixi run -e native build-dfparquet` puts it.
+   where `pixi run prepare-native` puts it.
 
 Nothing is linked at build time, so a program that never reads Parquet
 never needs the library. Once opened it stays open for the process: the

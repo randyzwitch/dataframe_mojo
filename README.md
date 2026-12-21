@@ -90,10 +90,10 @@ On Apple silicon, the Metal provider can run eligible reductions, including
 some filtered and grouped aggregations. Automatic GPU selection requires
 matching calibration data. [Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
 
-**File dependencies.** The examples above use plain CSV and need only the
-locked environment. Parquet, IPC, and compressed CSV on main use the optional
-Arrow C++ library `libdfparquet`. With a C++20 compiler available, build it
-from the repository root with `pixi run -e native build-dfparquet`.
+**File dependencies.** The development package includes `libdfparquet`, a C wrapper
+around conda-forge Arrow, for Parquet, IPC and compressed CSV. The v0.5.0 tag predates this change. In a source
+checkout `pixi run test` prepares the wrapper automatically. Use
+`pixi run prepare-native` to prepare it for other source-checkout commands.
 [CSV options](docs/dev/csv.md) · [Parquet setup](docs/dev/parquet.md)
 
 ## Use it in your own Mojo project

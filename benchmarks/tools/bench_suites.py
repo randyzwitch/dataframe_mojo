@@ -1,8 +1,7 @@
 """Run the external benchmark suites against Polars and DuckDB.
 
 See docs/dev/design/benchmarks.md for the rules these measurements serve. Run under the
-oracle environment, after building libdfparquet (pixi run -e native
-build-dfparquet):
+oracle environment, after building libdfparquet (pixi run prepare-native):
 
     # A code change, in minutes: development suites (H2O at 1M rows, PDS-H
     # and TPC-DS at scale factor 0.1), this build against main, Polars/DuckDB
