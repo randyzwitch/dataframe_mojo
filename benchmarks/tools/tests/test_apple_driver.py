@@ -345,6 +345,8 @@ class MetalExecutionAudit(unittest.TestCase):
             dict(gpu_completed_launches=3),
             dict(gpu_completed_launches=1),
             dict(gpu_launches=True),
+            dict(peak_reserved_bytes=-1),
+            dict(peak_reserved_bytes=True),
             dict(result_device="cpu"),
             dict(device_status="cpu"),
             dict(result_used="True"),
@@ -872,6 +874,88 @@ class ApplePerformanceCollector(unittest.TestCase):
         self.assertEqual([r["engine"] for r in plan[4:6]], ["metal", "cpu"])
         self.assertEqual(cases, [dict(query="q1"), dict(query="q2")])
 
+    def test_calibrated_schedule_rotates_all_three_engines(self):
+        plan = apple.schedule([dict(query="q1")], 3, apple.CALIBRATED_ENGINES)
+        self.assertEqual([r["engine"] for r in plan],
+                         ["cpu", "metal", "auto", "metal", "auto", "cpu",
+                          "auto", "cpu", "metal"])
+
+    def test_calibrated_worker_requires_matching_runtime_identity(self):
+        identity = {"runtime_build_id": "test", "workers": 8}
+        receipt = {"identity": identity, "status": "Metal calibration identity matches"}
+        line = "calibration\t" + json.dumps(receipt)
+        self.assertTrue(apple.worker_identity(line, identity))
+        self.assertFalse(apple.worker_identity(line + "\n" + line, identity))
+        self.assertFalse(apple.worker_identity(line, dict(identity, workers=4)))
+        self.assertFalse(apple.worker_identity("", identity))
+
+    def test_placement_replay_groups_collects_by_sample_and_query(self):
+        identity = {"runtime_build_id": "test", "workers": 8}
+        receipt = {"identity": identity, "status": "Metal calibration identity matches"}
+        stdout = protocol() + "calibration\t" + json.dumps(receipt) + "\n"
+        parsed = apple.parse_timing(protocol(), 3, 1)
+        records = []
+        for index, sample in enumerate(parsed["samples"]):
+            records.extend([
+                dict(sample_phase=sample["phase"], sample_index=sample["index"]),
+                pipeline(query_id=index * 2, query_status="completed"),
+                pipeline(query_id=index * 2 + 1, query_status="completed"),
+            ])
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace.jsonl"
+            def write_trace():
+                trace.write_text("\n".join(map(json.dumps, records)))
+            write_trace()
+            with patch.object(apple, "oracle_checks", return_value={"status": "matches"}):
+                raw = {"status": "completed", "stdout": stdout}
+                placement, replay, receipts = apple.placement_evidence(
+                    raw, trace, identity, 3, 1, Path(tmp), "pdsh", "q1", {}
+                )
+                self.assertEqual(placement["observed_calls"], 10)
+                self.assertEqual(placement["gpu_result_calls"], 10)
+                self.assertEqual(receipts, [receipt])
+                self.assertEqual(len(replay["samples"]), 5)
+                del records[-2:]
+                write_trace()
+                with self.assertRaisesRegex(ValueError, "Missing placement observations"):
+                    apple.placement_evidence(
+                        raw, trace, identity, 3, 1, Path(tmp), "pdsh", "q1", {}
+                    )
+
+    def test_auto_admission_requires_complete_replay_and_exact_samples(self):
+        samples = apple.parse_timing(protocol(), 3, 1)["samples"]
+        identity = {"runtime_build_id": "test", "workers": 8}
+        receipts = [{"identity": identity, "status": "Metal calibration identity matches"}]
+        oracle = {"status": "matches", "format": apple.ANSWER_POLICY}
+        calls = [
+            dict(status="gpu_observed", pipelines=[pipeline(query_id=index)],
+                 phase=sample["phase"], index=sample["index"])
+            for index, sample in enumerate(samples)
+        ]
+        cpu = dict(engine="cpu", round=0, status="ok", suite="pdsh", query="q1",
+                   samples=samples, oracle=oracle)
+        auto = dict(cpu, engine="auto", calibration_receipts=receipts,
+                    placement_calibration_receipts=receipts,
+                    placement=apple.summarize_execution(calls, len(samples)),
+                    placement_replay=dict(cpu))
+        def basis():
+            return apple.auto_ratio_basis([cpu, auto], 1, 3, 1, identity, {})
+        with patch.object(apple, "oracle_checks", return_value=oracle):
+            self.assertEqual(basis(), "eligible_calibrated_auto")
+            hidden = dict(status="cpu_only", phase="cold", index=0,
+                          pipelines=[pipeline(result_device="cpu",
+                                              device_status="cpu_fallback",
+                                              gpu_launches=0, gpu_completed_launches=0,
+                                              fallback_reason="no_accelerator_available")])
+            auto["placement"] = apple.summarize_execution([hidden, *calls[1:]], len(samples))
+            self.assertEqual(basis(), "accelerator_unavailable")
+            auto["placement"] = apple.summarize_execution(calls, len(samples))
+            auto["placement_replay"] = dict(cpu, samples=samples[:-1])
+            self.assertEqual(basis(), "placement_answer_not_verified")
+            auto["placement_replay"] = dict(cpu)
+            auto["placement_calibration_receipts"] = []
+            self.assertEqual(basis(), "calibration_identity_not_verified")
+
     def test_complete_samples_keep_cold_warmup_warm_separate(self):
         result = apple.parse_timing(protocol(), 3, 1)
         self.assertEqual(result["status"], "ok")
@@ -920,10 +1004,12 @@ class ApplePerformanceCollector(unittest.TestCase):
     def test_staged_queries_use_existing_forced_derivation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            receipt = apple.stage(root)
+            cpu_forced = apple.stage(root)
+            self.assertFalse(any(name.startswith("auto_") for name in cpu_forced["derived_source_sha256"]))
+            receipt = apple.stage(root, apple.CALIBRATED_ENGINES)
             expected = {
                 f"{prefix}_{name}.mojo"
-                for prefix in ("cpu", "metal", "suite", "performance")
+                for prefix in ("cpu", "metal", "auto", "suite", "performance")
                 for name in ("h2o", "pdsh", "tpcds", "clickbench")
             }
             expected |= {
@@ -946,11 +1032,18 @@ class ApplePerformanceCollector(unittest.TestCase):
                     (root / ("metal_" + name + ".mojo")).read_text(),
                     apple.derive(original, name, "metal"),
                 )
+                self.assertEqual(
+                    (root / f"auto_{name}.mojo").read_text(),
+                    (root / f"metal_{name}.mojo").read_text().replace(
+                        'collect(accelerator=MetalRuntime())',
+                        'collect(engine="auto")',
+                    ).replace("from dataframe_metal.metal import MetalRuntime\n", ""),
+                )
             # These callbacks must return completed DataFrames. The plan()
             # exports of PDS-H/TPC-DS return LazyFrames and cannot be timed here.
             for name in ("pdsh", "tpcds", "clickbench"):
                 wrapper = (root / f"performance_{name}.mojo").read_text()
-                for engine in ("cpu", "metal"):
+                for engine in ("cpu", "metal", "auto"):
                     self.assertIn(
                         f"from {engine}_{name} import query as {engine}_query",
                         wrapper,
@@ -1241,6 +1334,7 @@ class ApplePerformanceCollector(unittest.TestCase):
                 DATAFRAME_EXECUTION_REPORT="1",
                 DATAFRAME_EXECUTION_TRACE="unexpected-trace.jsonl",
                 DATAFRAME_METAL_PLACEMENT_TRACE="unexpected-metal-trace.jsonl",
+                DATAFRAME_HANDOFF_CALIBRATION="unexpected-calibration.json",
                 DATAFRAME_THREADS="99",
                 BENCH_KEEP_SENTINEL="preserved",
             )
@@ -1255,6 +1349,7 @@ class ApplePerformanceCollector(unittest.TestCase):
                 "DATAFRAME_EXECUTION_REPORT",
                 "DATAFRAME_EXECUTION_TRACE",
                 "DATAFRAME_METAL_PLACEMENT_TRACE",
+                "DATAFRAME_HANDOFF_CALIBRATION",
             ):
                 self.assertNotIn(name, observed)
             self.assertFalse(exported.exists())

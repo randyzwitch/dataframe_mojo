@@ -280,7 +280,13 @@ audit reports the device and worker identity, calibration status, first and
 subsequent profiled timings, placement reasons and completed GPU launches.
 A verified CPU result is valid if the fitted costs favor CPU execution.
 Use `--sizes N N N --audit-size N` to change the measured and held-out row
-counts. Use the task's printed `-O3 -I` options to build a separate
+counts for reductions. Use `--relational-sizes N N N` to adjust Top-K and
+equijoin training sizes. Default sizes span small and multi-million-row
+reductions where memory allows. The driver budgets one eighth of physical
+memory for estimated fixture and workspace costs, at 192 bytes per reduction
+row and 512 bytes per relational row. This estimate cannot guarantee available
+RAM. The resulting combined profile covers all three workload families.
+Use the task's printed `-O3 -I` options to build a separate
 application against those packages. Run it on the measured Mac with the same
 `DATAFRAME_THREADS` and the printed `DATAFRAME_HANDOFF_CALIBRATION` setting
 to opt into the profile.

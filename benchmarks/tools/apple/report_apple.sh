@@ -16,6 +16,8 @@
 #   APPLE_WARMUPS   extra warmups per worker        (default 1)
 #   APPLE_THREADS   worker threads                  (default 8)
 #   APPLE_SHARED_ENGINE  1 to reuse the native engine for coverage and timing
+#   APPLE_CALIBRATION    local fitted profile path (enables calibrated auto)
+#   APPLE_PACKAGES       identified packages directory used for calibration
 #   APPLE_OUT       output directory                (default build/reports/apple)
 #
 # Run on an idle Apple silicon Mac with a clean dataframe/ tree.
@@ -31,7 +33,11 @@ threads=${APPLE_THREADS:-8}
 out=${APPLE_OUT:-build/reports/apple}
 queries=()
 compiler=()
-if [ "${APPLE_SHARED_ENGINE:-0}" = 1 ]; then
+calibration=()
+if [ -n "${APPLE_CALIBRATION:-}" ] || [ -n "${APPLE_PACKAGES:-}" ]; then
+    calibration=(--calibration "${APPLE_CALIBRATION:?}" --packages "${APPLE_PACKAGES:?}")
+fi
+if [ "${APPLE_SHARED_ENGINE:-0}" = 1 ] && [ "${#calibration[@]}" = 0 ]; then
     compiler=(--shared-engine)
 fi
 if [ -n "${APPLE_QUERIES:-}" ]; then
@@ -62,7 +68,8 @@ python3 $tools/bench_apple.py coverage --suites "$suites" --scale "$scale" \
 driver=(python3 $tools/bench_apple.py timing --engine-tree .
     --output "$out/performance.json" --suites "$suites" --scale "$scale"
     ${queries[@]+"${queries[@]}"} --rounds "$rounds" --reps "$reps"
-    --warmups "$warmups" --threads "$threads")
+    --warmups "$warmups" --threads "$threads"
+    ${calibration[@]+"${calibration[@]}"})
 
 echo "== prepare" >&2
 "${driver[@]}" --prepare-only >/dev/null
