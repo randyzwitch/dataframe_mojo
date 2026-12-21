@@ -163,3 +163,31 @@ this field-metadata contract.
 
 Run registered/unknown extension and field-metadata contracts with
 `pixi run test --contracts io.arrow`.
+
+## Python notebook with Mojo SQL
+
+The [Arrow SQL notebook](../../examples/notebook/arrow_sql.ipynb) creates a
+sliced PyArrow RecordBatch with nullable string keys and integer values,
+imports it into Mojo, runs the library's `sql()` API and returns an ordered
+grouped result as a PyArrow RecordBatch. The notebook checks both copy and
+borrow imports after the producer's Python object is destroyed, and checks the
+returned data after closing the Mojo input frame.
+
+From the root of the checkout, build the example bridge and run the same
+checks without a notebook server.
+
+```sh
+mkdir -p build/notebook
+pixi run --locked mojo build --emit shared-lib -O0 -j 1 -I providers/cpu -I . \
+    examples/notebook/arrow_sql.mojo -o build/notebook/arrow_sql.so
+pixi run --locked -e oracle python examples/notebook/arrow_sql.py build/notebook/arrow_sql.so
+pixi run --locked -e oracle python examples/notebook/test_arrow_sql.py build/notebook/arrow_sql.so
+```
+
+To run interactively, open `examples/notebook/arrow_sql.ipynb` in a Jupyter
+environment using a Python kernel with PyArrow installed. Run all cells with
+the notebook directory as the working directory. The bridge uses Python's
+standard `ctypes` and Arrow's C Data structs; no Python bindings package or
+serialization step is needed. Keep the loaded shared library alive while
+exported batches remain live, since their Arrow release callbacks execute
+code in that library.
