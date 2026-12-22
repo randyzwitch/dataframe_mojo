@@ -91,6 +91,17 @@ the checkout. It checks independent example output, typed cells and build identi
 Native calibration and execution checks additionally require a provisioned device;
 `tests/tooling/package_contracts.mojo PACKAGE_DIRECTORY --native` enables them.
 
+## SQL answers
+
+`pixi run -e oracle test-sql-answers` runs each query of
+`tests/sql/queries.sql` through `sql()` and through DuckDB over the same small
+tables, and compares the rows. `--clickbench`, `--tpch SCALE` and
+`--tpcds SCALE` do the same for those benchmarks' published query text;
+`--tpcds` runs each query in its own process and takes `--only 5,17`,
+`--jobs N` and `--timeout SECONDS`. A new SQL form gets its queries appended
+to `queries.sql`. CI runs the `sql` contract group, not these comparisons.
+See the [SQL guide](sql.md).
+
 ## Benchmarks
 
 Headline performance comes from the external suites run by

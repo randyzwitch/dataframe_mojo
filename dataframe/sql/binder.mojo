@@ -135,19 +135,23 @@ comptime _ROW = "__sql_row"
 def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
     """Plan a SQL query over named frames. Nothing runs until `collect`.
 
-    The query is a SELECT whose FROM names one of `frames`, a file (as
-    `'events.parquet'` or `read_csv('events.csv')`), a subquery, or a WITH
-    query. Names match without regard to case.
+    The query is a SELECT, a VALUES list, or several joined by UNION,
+    INTERSECT or EXCEPT, optionally after WITH. FROM names one of `frames`,
+    a file (as `'events.parquet'` or `read_csv('events.csv')`), a subquery,
+    or a WITH query. Joins, subqueries, window functions and grouping sets
+    run. Names match without regard to case.
 
     Values follow SQL rather than this library's methods: the sum of no rows
-    is null, ORDER BY puts nulls last unless told NULLS FIRST, and a float
-    cast to an integer is rounded. Integer arithmetic keeps the types of its
-    inputs and raises on overflow; cast an input to a wider type to avoid it,
-    as in `sum(x::HUGEINT)`.
+    is null, ORDER BY puts nulls last unless told NULLS FIRST, `//` and `%`
+    round toward zero and raise for a zero divisor, and a float cast to an
+    integer is rounded. Integer arithmetic keeps the types of its inputs,
+    the sum of integers up to 32 bits is Int64, and overflow raises an
+    error; cast an input to a wider type to avoid it, as in
+    `sum(x::HUGEINT)`.
 
     Errors in the query name their line and column. Forms the library does
     not run yet, such as a RANGE frame with an offset, raise an error
-    naming the form.
+    naming the form; docs/dev/sql.md lists them.
     """
     var binder = _Binder(parse_query(query), frames)
     return binder.query(binder.tree.root)
@@ -2224,13 +2228,12 @@ struct _Binder(Movable):
             or query.having >= 0
             or query.limit >= 0
             or query.offset > 0
-            or query.distinct
         ):
             raise self.unsupported(
                 node.start,
-                "a subquery used as a value that selects columns of the outer"
-                " query, or compares it other than by =, and has GROUP BY,"
-                " HAVING, LIMIT or DISTINCT is",
+                "a subquery that selects columns of the outer query, or"
+                " compares it other than by =, and has GROUP BY, HAVING or"
+                " LIMIT is",
             )
         var item = query.items[0].expr
         var row = self.fresh("row")
@@ -2273,11 +2276,14 @@ struct _Binder(Movable):
                 [col(row), self.checked(item, seen).alias(name)]
             )
         else:
-            values = (
-                pairs.with_columns([self.checked(item, seen).alias(name)])
-                .group_by([col(row)])
-                .agg([_only_value(name)])
+            values = pairs.select_exprs(
+                [col(row), self.checked(item, seen).alias(name)]
             )
+            if query.distinct:
+                # Equal values of one row count once, as for EXISTS, which
+                # asks only whether a row has any pair.
+                values = values.unique()
+            values = values.group_by([col(row)]).agg([_only_value(name)])
         var dtype = self.schema_of(values, node.start).column(name).dtype()
         var empty_value = aggregated and not self.null_for_no_rows(item)
         if empty_value and len(item_reads) > 0:
@@ -3182,10 +3188,16 @@ struct _Binder(Movable):
         return value.expr.copy()
 
     def matched(
-        self, values: List[_Bound], args: List[Int], scope: _Scope
+        self,
+        values: List[_Bound],
+        args: List[Int],
+        scope: _Scope,
+        compared: Bool = False,
     ) raises -> List[Expr]:
         """Operands of one comparison or choice, with literals as the type of
-        the others, and dates as timestamps when compared with them."""
+        the others, and dates as timestamps when compared with them. With
+        `compared`, only whether the operands are equal or in order matters,
+        not the type of a result."""
         var exprs = List[Expr]()
         var target = Optional[DataType]()
         var mixed = False
@@ -3208,6 +3220,13 @@ struct _Binder(Movable):
                     break
         for i in range(len(values)):
             ref value = values[i]
+            if compared and target and target.value().is_decimal():
+                var fitted = self.decimal_constant(
+                    value, args[i], target.value(), scope
+                )
+                if fitted:
+                    exprs.append(fitted.take())
+                    continue
             if not target:
                 exprs.append(value.expr.copy())
             elif value.kind != _VALUE:
@@ -3221,6 +3240,43 @@ struct _Binder(Movable):
             else:
                 exprs.append(value.expr.copy())
         return exprs^
+
+    def decimal_constant(
+        self, value: _Bound, arg: Int, dtype: DataType, scope: _Scope
+    ) raises -> Optional[Expr]:
+        """A whole-number constant, such as `8` or `8 + 10`, as a decimal of
+        type `dtype` if it fits. A decimal column then meets a value of its
+        own type, and no row of it is converted to compare them."""
+        var number = 0
+        if value.kind == _INTEGER:
+            try:
+                number = Int(value.text)
+            except:
+                return None
+        elif (
+            value.kind == _VALUE
+            and not self.has_subquery(arg)
+            and not self.reads_rows(arg, scope)
+            and self.dtype(value, scope).is_integer()
+        ):
+            try:
+                var cell = scope.empty.select(
+                    value.expr.cast(DataType.INT64).alias("v")
+                ).item()
+                if cell.is_null():
+                    return None
+                number = Int(cell.int64())
+            except:
+                # Left to fail, if it does, where it is computed.
+                return None
+        else:
+            return None
+        var limit = 1
+        for _ in range(min(dtype.precision() - dtype.scale(), 18)):
+            limit *= 10
+        if number <= -limit or number >= limit:
+            return None
+        return Optional(lit(String(number)).cast(dtype))
 
     def bind_all(
         mut self, args: List[Int], scope: _Scope
@@ -3338,7 +3394,7 @@ struct _Binder(Movable):
             return self.arithmetic(node, op, values, scope)
         if op == "similar to" or op == "not similar to" or "~" in op:
             return self.regex_match(node, op, values)
-        var sides = self.matched(values, node.args, scope)
+        var sides = self.matched(values, node.args, scope, True)
         ref left = sides[0]
         ref right = sides[1]
         if op == "is distinct from":
@@ -3514,7 +3570,7 @@ struct _Binder(Movable):
 
     def between(mut self, node: SqlExpr, scope: _Scope) raises -> _Bound:
         var values = self.bind_all(node.args, scope)
-        var parts = self.matched(values, node.args, scope)
+        var parts = self.matched(values, node.args, scope, True)
         var inside = (parts[0] >= parts[1]) & (parts[0] <= parts[2])
         if node.flag:
             inside = inside | ((parts[0] >= parts[2]) & (parts[0] <= parts[1]))
@@ -3552,11 +3608,15 @@ struct _Binder(Movable):
     def regex_match(
         self, node: SqlExpr, op: String, values: List[_Bound]
     ) raises -> _Bound:
-        """SIMILAR TO and `~` match the whole string."""
+        """SIMILAR TO matches the whole string; `~` finds a match anywhere
+        in it."""
         var pattern = self.text_of(node.args[1], "a regular expression")
-        var whole = String("(?i)" if "*" in op else "")
-        whole += "\\A(?:" + pattern + ")\\z"
-        var found = values[0].expr.str().contains(whole)
+        var sought = String("(?i)" if "*" in op else "")
+        if "~" in op:
+            sought += pattern
+        else:
+            sought += "\\A(?:" + pattern + ")\\z"
+        var found = values[0].expr.str().contains(sought)
         if "!" in op or op.startswith("not"):
             found = ~found
         return _Bound(found^)

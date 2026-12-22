@@ -386,3 +386,15 @@ select g, i, dense_rank() over (partition by g order by i), sum(k) over (partiti
 select d, sum(d) over (order by d), min(d) over (order by d), rank() over (order by d desc) from t;
 select upper(g) ug, f, sum(i + 1) over (partition by upper(g) order by -f) from t;
 select f, sum(i) over (order by f rows between 100 preceding and 100 following), lag(i, 100) over (order by f), lead(i, 0) over (order by f) from t;
+-- closeout: EXISTS and DISTINCT values compared with the outer row other than by =; windows over grouping sets.
+select i, exists (select * from u where u.i > t.i) a, not exists (select * from u where u.k < t.j) b from t order by i, j;
+select i, j from t where exists (select * from u where u.i < t.i) or j > 20 order by i, j;
+select i, case when exists (select 1 from u where u.i >= t.i and u.g = t.g) then 'some' else 'none' end c from t order by i, j;
+select i, (select distinct u.g from u where u.i >= t.i and u.g = 'x') g2 from t order by i, j;
+select g, b, sum(j) s, rank() over (partition by grouping(g) + grouping(b) order by sum(j) desc) r from t group by rollup(g, b) order by g, b, r;
+select g, b, grouping(g) + grouping(b) lvl, rank() over (partition by grouping(g) + grouping(b), case when grouping(b) = 0 then g end order by sum(i) desc) r from t group by rollup(g, b) order by lvl desc, case when grouping(g) + grouping(b) = 0 then g end, r, b;
+select g, i, sum(sum(j)) over (partition by g) total, sum(j) s from t group by cube(g, i) order by g, i, s;
+select g, count(*) c, sum(count(*)) over (order by grouping(g), g) running from t group by grouping sets ((g), ()) order by grouping(g), g;
+select i, s ~ 'b' a, s !~ '^a' b, s ~* 'B.' c, s !~* 'ABC' d, s similar to 'b' e, s similar to '.b.' f from t order by i, j;
+select i, d from t where d between 0 and 10 + 3 or d = 1 or d > 99 order by i, j;
+select i, d > 1 a, d = 1 b, d <> 100000000000 c, 1 >= d e, d between -1 and 0 f from t order by i, j;
