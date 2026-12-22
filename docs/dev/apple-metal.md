@@ -1,5 +1,7 @@
 # Apple Silicon Metal backend
 
+Start with the [example and eligibility table](metal-quickstart.md).
+
 Metal runs inside the CPU executor. Apple silicon shares memory between the
 CPU and the GPU, so the executor keeps the query and hands Metal the
 operators it supports; everything else runs on the CPU in the same query.

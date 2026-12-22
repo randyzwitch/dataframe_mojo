@@ -124,7 +124,9 @@ limits into supported scans. Some pipelines stream batches. Sorts, join build
 tables, group state, and collected results can still require substantial RAM.
 On Apple silicon, the Metal provider can run eligible reductions, including
 some filtered and grouped aggregations. Automatic GPU selection requires
-matching calibration data. [Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
+matching calibration data. Run the [Apple silicon example](examples/apple_metal.mojo)
+and check [which operations can use Metal](docs/dev/metal-quickstart.md).
+[Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
 
 **File dependencies.** The development package includes `libdfparquet`, a C wrapper
 around conda-forge Arrow, for Parquet, IPC and compressed CSV. The v0.5.0 tag predates this change. In a source
@@ -159,6 +161,7 @@ The public API is experimental and may change between minor releases.
 
 ## Go further
 
+- **Using Python?** Try the [PyArrow and SQL notebook](examples/notebook/arrow_sql.ipynb) with the [bridge setup instructions](docs/dev/arrow.md).
 - **Coming from pandas or Polars?** Start with equivalent operations, dtype rules, and ordering guarantees in the [migration guide](docs/dev/migration.md).
 - **Looking for working code?** Run `pixi run example` for the [sales report](examples/sales.mojo), [expression examples](examples/expressions.mojo), [CSV reader](examples/read_csv.mojo), and [SQL query](examples/sql.mojo).
 - **Evaluating a workload?** Use the repository’s benchmark suites and result checks to measure the operations you care about. [Benchmark guide](docs/dev/design/benchmarks.md)
