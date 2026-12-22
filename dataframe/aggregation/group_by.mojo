@@ -489,8 +489,8 @@ struct GroupBy(Copyable):
             )
             if expression.shape() == SCALAR and len(value) != count:
                 # One value that reads no rows: the same for every group.
-                value = (
-                    value._broadcast(count) if count > 0 else value.slice(0, 0)
+                value = value._broadcast(count) if count > 0 else value.slice(
+                    0, 0
                 )
             columns.append(value^)
         return DataFrame(columns^, height=count)
