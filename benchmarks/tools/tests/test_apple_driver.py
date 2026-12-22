@@ -773,7 +773,8 @@ def protocol():
 class ApplePerformanceCollector(unittest.TestCase):
     def test_shared_worker_build_uses_selected_engine_and_records_launcher(self):
         with tempfile.TemporaryDirectory() as folder:
-            workspace = Path(folder)
+            # The driver resolves the engine path. macOS aliases /var to /private/var.
+            workspace = Path(folder).resolve()
             engine = workspace / "engine"
             launcher = engine / "scripts/native_build.py"
             launcher.parent.mkdir(parents=True)
