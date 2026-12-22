@@ -132,11 +132,18 @@ def test_metal_general_sort_signed_unsigned_limbs_and_nulls() raises:
                     Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
                 ]
             )
-            var expected = frame.take([3, 1, 4, 2, 0, 5, 6])
+            # The default puts nulls first. The two maxima stay in input order.
+            var expected = frame.take([6, 3, 1, 4, 2, 0, 5])
             var q = frame.lazy().sort(["k"], maintain_order=True)
             assert_true(_cpu_result(q).equals(expected))
             _ = _rank(q, expected)
             _ = _rank(q, expected, False)
+            var last = frame.lazy().sort(
+                ["k"], maintain_order=True, nulls_last=True
+            )
+            var last_expected = frame.take([3, 1, 4, 2, 0, 5, 6])
+            assert_true(_cpu_result(last).equals(last_expected))
+            _ = _rank(last, last_expected)
 
 
 # requires: metal
