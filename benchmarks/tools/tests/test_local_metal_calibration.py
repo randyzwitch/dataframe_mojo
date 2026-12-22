@@ -6,10 +6,47 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apple"))
-from calibrate_local import audit_case, probe_device
+from calibrate_local import audit_case, check_relational_audit, probe_device, training_grid
 
 
 class LocalMetalCalibrationTest(unittest.TestCase):
+    def test_bounded_training_and_independent_audits(self):
+        for gib in (4, 8, 16, 192):
+            sizes, audit, relational, heldout, budget = training_grid(gib << 30)
+            self.assertEqual(budget, (gib << 30) // 8)
+            for grid, unseen, per_row, cap in (
+                (sizes, audit, 192, 100_000_000),
+                (relational, heldout, 512, 1_000_000),
+            ):
+                self.assertGreaterEqual(len(set(grid)), 3)
+                self.assertLessEqual(max(grid), min(budget // per_row, cap))
+                self.assertLess(grid[-2], unseen)
+                self.assertLess(unseen, grid[-1])
+
+    def test_invalid_training_grid(self):
+        for options in (
+            dict(sizes=[32, 32, 33]),
+            dict(sizes=[32, 64, 100_000_000]),
+            dict(sizes=[32, 64, 128], audit_size=64),
+            dict(relational_sizes=[4097, 8191, 8192]),
+            dict(relational_sizes=[4096, 8191, 16383]),
+        ):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                training_grid(8 << 30, **options)
+
+    def test_relational_audit_needs_matching_build_and_completed_observations(self):
+        profile = {"identity": {"workers": 4}}
+        end = dict(profile, calibration_status="Metal calibration identity matches")
+        cpu = dict(rep=0, device="cpu", used=1, completed=0)
+        gpu = dict(rep=1, device="metal", used=1, completed=2, status="completed")
+        check_relational_audit([cpu, gpu, end], profile, 2)
+        for rows in (
+            [], [cpu, end], [cpu, gpu, dict(end, identity={"workers": 1})],
+            [cpu, dict(gpu, completed=0), end], [cpu, dict(gpu, status="failed"), end],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                check_relational_audit(rows, profile, 2)
+
     def test_absent_device_stops_the_workflow(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch("calibrate_local.subprocess.run"), patch(

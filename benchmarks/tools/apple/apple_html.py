@@ -77,13 +77,18 @@ def validate(data):
         path = "benchmarks/suites/" + suites.SUITES[suite]["runner"] + ".mojo"
         if not settings.get("staged", {}).get("original_source_sha256", {}).get(path):
             raise ValueError("Missing canonical query source identity")
+    engines = settings.get("engines", list(collector.ENGINES))
+    if tuple(engines) not in (collector.ENGINES, collector.CALIBRATED_ENGINES):
+        raise ValueError("Unknown timing engine schedule")
+    if "auto" in engines and not (settings.get("calibration") or {}).get("identity"):
+        raise ValueError("Missing calibrated automatic identity")
     seen = set()
     for run in data["runs"]:
         key = collector.key(run)
         round_index = run.get("round")
         if (
             key not in declared
-            or run.get("engine") not in collector.ENGINES
+            or run.get("engine") not in settings.get("engines", collector.ENGINES)
             or type(round_index) is not int
             or not 0 <= round_index < settings["rounds"]
         ):
@@ -94,7 +99,7 @@ def validate(data):
         seen.add(identity)
         if run.get("inputs") != declared[key].get("inputs"):
             raise ValueError("Timing worker inputs differ from its declared case")
-        for label in ("host_before", "host_after"):
+        for label in ("host_before", "host_after", "placement_host_before", "placement_host_after"):
             host = run.get(label)
             if host is not None and (
                 not isinstance(host.get("compilers"), list)
@@ -203,14 +208,14 @@ def analyze(data, strict_receipts, metadata):
             or "compiler_overlap" not in r
             or "load_average" not in r.get("host_before", {})
             or "compilers" not in r.get("host_after", {})
-            for r in runs
+            for r in runs if r["engine"] in collector.ENGINES
         ):
             basis = "missing_host_observations"
         if basis.startswith("eligible") and any(
             r["host_before"].get("compilers")
             or r["host_after"].get("compilers")
             or r["host_before"]["load_average"][0] > settings["threads"]
-            for r in runs
+            for r in runs if r["engine"] in collector.ENGINES
         ):
             basis = "observed_compiler_or_busy_host"
         if not data.get("engine_unchanged_after") or not data.get(
@@ -233,7 +238,7 @@ def analyze(data, strict_receipts, metadata):
                     phase: statistics_for(runs, engine, phase)
                     for phase in ("cold", "warm")
                 }
-                for engine in collector.ENGINES
+                for engine in settings.get("engines", collector.ENGINES)
             },
             ratio=None,
             policy_ratio=None,
@@ -245,6 +250,24 @@ def analyze(data, strict_receipts, metadata):
             row["policy_ratio"] = (
                 metal["median_round_minimum_ns"] / cpu["median_round_minimum_ns"]
             )
+        if "auto" in settings.get("engines", ()):
+            auto_basis = "missing_calibration_or_final_identity"
+            if (settings.get("calibration") and data.get("engine_unchanged_after")
+                and data.get("inputs_unchanged_after") and not settings["engine"].get("status")):
+                auto_basis = collector.auto_ratio_basis(
+                    verified_runs, settings["rounds"], settings["repetitions"],
+                    settings["warmups"], settings["calibration"]["identity"], reference
+                )
+                if auto_basis.startswith("eligible") and any(
+                    not all(name in r for name in ("busy_host", "compiler_overlap"))
+                    or r.get("host_before", {}).get("load_average", [float("inf")])[0] > settings["threads"]
+                    or r.get("host_before", {}).get("compilers", ["unknown"])
+                    or r.get("host_after", {}).get("compilers", ["unknown"])
+                    for r in runs if r["engine"] in ("cpu", "auto")
+                ):
+                    auto_basis = "missing_or_busy_host_observation"
+            row["auto_ratio_basis"] = auto_basis
+            row["auto_admitted"] = auto_basis.startswith("eligible")
         rows.append(row)
     admitted = [r for r in rows if r["ratio"] is not None]
     worst = {}
@@ -292,6 +315,14 @@ def basis_label(value):
         "eligible_separate_exact_and_external_complete_evidence": "Admitted: matching exact receipt and independent complete-result checks",
         "unverified_or_hybrid_exact_basis": "Exact validation unavailable, failed, or hybrid",
         "incomplete_rounds": "Incomplete paired rounds",
+        "eligible_calibrated_auto": "Admitted",
+        "missing_calibration_or_final_identity": "Missing calibration or final identity check",
+        "calibration_identity_not_verified": "Calibration identity unverified",
+        "accelerator_unavailable": "No accelerator visible during replay",
+        "placement_not_verified": "Placement replay unverified",
+        "placement_answer_not_verified": "Placement replay answer unverified",
+        "incomplete_samples": "Incomplete timing samples",
+        "missing_or_busy_host_observation": "Host observation missing or busy",
         "failed_or_contaminated_run": "Failed or contaminated worker",
         "external_answer_policy_not_verified": "Independent DuckDB answer policy not verified",
         "incomplete_warm_samples": "Incomplete warm samples",
@@ -323,22 +354,23 @@ def classify(row):
         return "ok", ""
     strict = row.get("confirmed_strict_basis", {})
     measured = strict.get("status", "unmeasured")
+    paired_runs = [r for r in row["runs"] if r["engine"] in collector.ENGINES]
     reasons = [
         r.get("reason", "")
-        for r in row["runs"]
+        for r in paired_runs
         if r.get("status") != "ok" and r.get("reason")
     ]
     detail = basis_label(row["ratio_basis"])
     if reasons:
         detail += "; " + reasons[0]
     if measured in ("unsupported", "reference_unsupported") or any(
-        r.get("status") == "unsupported" for r in row["runs"]
+        r.get("status") == "unsupported" for r in paired_runs
     ):
         return "unsupported", detail
     if (
         measured == "wrong_answer"
         or row["ratio_basis"] == "external_answer_policy_not_verified"
-        or any(r.get("status") == "answer_failed" for r in row["runs"])
+        or any(r.get("status") == "answer_failed" for r in paired_runs)
     ):
         return "wrong answer", detail + f" (exact receipt: {measured})"
     return "unverified", detail + f" (exact receipt: {measured})"
@@ -433,6 +465,84 @@ def _suite_section(suite, rows):
     )
 
 
+def fallback_summary(pipelines):
+    groups = collections.defaultdict(list)
+    for record in pipelines:
+        if (record["result_used"] and record["result_device"] == "cpu"
+                and record["fallback_reason"] and record.get("wall_ms", -1) >= 0):
+            groups[(record["operator"], record["fallback_reason"])].append(record["wall_ms"])
+    if not groups:
+        return ""
+    body = []
+    for (operator, reason), values in sorted(groups.items(), key=lambda pair: -sum(pair[1])):
+        body.append(f"<tr><td>{e(operator)}</td><td>{e(reason)}</td><td>{len(values)}</td>"
+                    f"<td>{sum(values):,.2f}</td></tr>")
+    return ("<h3>CPU placements by observed pipeline time</h3>"
+            "<p>Includes intentional CPU choices. Replay wall times can include upstream work "
+            "and overlap. They measure neither avoidable overhead nor potential savings.</p>"
+            "<table><thead><tr><th>Operator</th><th>Reason</th><th>Occurrences</th>"
+            "<th>Summed wall ms</th></tr></thead><tbody>" + "".join(body) + "</tbody></table>")
+
+
+def auto_section(rows):
+    body = []
+    observations = []
+    for row in rows:
+        if "auto" not in row["times"]:
+            continue
+        auto = row["times"]["auto"]["warm"]
+        cpu = row["times"]["cpu"]["warm"]
+        metal = row["times"]["metal"]["warm"]
+        admitted = row.get("auto_admitted")
+        ratio = auto["median_round_minimum_ns"] / cpu["median_round_minimum_ns"] if admitted else None
+        vs_metal = auto["median_round_minimum_ns"] / metal["median_round_minimum_ns"] if admitted and row["ratio"] is not None else None
+        placements = [r["placement"] for r in row["runs"] if r["engine"] == "auto"
+                      and collector.verified_summary(r.get("placement"), len(r.get("samples", [])))]
+        gpu = sum(p["gpu_result_calls"] for p in placements)
+        calls = sum(p["observed_calls"] for p in placements)
+        fallback = sum(p["cpu_fallback_calls"] for p in placements)
+        pipelines = [record for p in placements for call in p["calls"] for record in call["pipelines"]]
+        observations.extend(pipelines)
+        peak = max((r.get("peak_reserved_bytes", -1) for r in pipelines), default=-1)
+        peak_text = f"{peak:,}" if peak >= 0 else "—"
+        reasons = collections.Counter(r["fallback_reason"] for r in pipelines if r["fallback_reason"])
+        reason_text = ", ".join(f"{reason} ({count})" for reason, count in sorted(reasons.items()))
+        def total(field):
+            return f"{sum(r[field] for r in pipelines):,}" if pipelines else "—"
+        rss = []
+        for engine in collector.CALIBRATED_ENGINES:
+            values = [r["peak_rss_bytes"] for r in row["runs"]
+                      if r["engine"] == engine and r.get("peak_rss_bytes") is not None]
+            rss.append(f"{max(values) / 2**20:,.1f}" if values else "—")
+        cold_cells = "".join(f"<td>{_ms(row['times'][engine]['cold'])}</td>" for engine in collector.CALIBRATED_ENGINES)
+        body.append(f"<tr><td>{e('/'.join(collector.key(row)))}</td>{cold_cells}<td>{_ms(cpu)}</td>"
+                    f"<td>{_ms(metal)}</td><td>{_ms(auto)}</td>"
+                    f"<td>{bench_html.chip(ratio)}</td><td>{bench_html.chip(vs_metal)}</td>"
+                    f"<td>{f'{gpu}/{calls}' if calls else '—'}</td><td>{fallback if calls else '—'}</td>"
+                    f"<td>{e(reason_text) or '—'}</td><td>{total('upload_bytes')}</td>"
+                    f"<td>{total('gpu_completed_launches')}</td><td>{peak_text}</td>"
+                    f"<td>{total('download_bytes')}</td><td>{total('device_waits')}</td>"
+                    f"<td>{total('synchronize_wall_ms')}</td><td>{' / '.join(rss)}</td>"
+                    f"<td>{e(basis_label(row.get('auto_ratio_basis', 'unverified')))}</td></tr>")
+    if not body:
+        return ""
+    return ("<section id='auto-placement'><h2>Calibrated automatic placement</h2>"
+            "<p>Cold is the median first query invocation across fresh workers after loading. "
+            "Warm is the median of round minima. Placement counts, reasons, transfer bytes and waits "
+            "sum over all cold, warmup and warm samples in separate instrumented replays with oracle-checked answers. "
+            "Peak RSS is the maximum process resident memory across timing rounds and includes input loading and answer export. "
+            "CPU and automatic ratios require complete correct samples and matching profile identity. "
+            "Forced Metal comparisons additionally require the strict Metal admission policy.</p>"
+            "<div class='scroll'><table><thead><tr><th>Case</th><th>CPU cold ms</th><th>Metal cold ms</th>"
+            "<th>Auto cold ms</th><th>CPU warm ms</th><th>Metal warm ms</th>"
+            "<th>Auto warm ms</th><th>Auto / CPU warm</th><th>Auto / Metal warm</th><th>GPU result calls</th>"
+            "<th>CPU placement/fallback calls</th><th>Placement reasons (pipelines)</th><th>Upload bytes</th>"
+            "<th>Completed launches</th><th>Peak reserved bytes per scope</th>"
+            "<th>Download bytes</th><th>Device waits</th><th>Synchronization wall ms</th>"
+            "<th>Peak RSS MiB (CPU / Metal / Auto)</th><th>Status</th></tr></thead><tbody>"
+            + "".join(body) + "</tbody></table></div>" + fallback_summary(observations) + "</section>")
+
+
 def render(data, analysis, receipt_path="", receipt_sha="", timing_coverage=()):
     p = data["provenance"]
     rows = analysis["rows"]
@@ -506,6 +616,7 @@ def render(data, analysis, receipt_path="", receipt_sha="", timing_coverage=()):
             metal_execution_policy=p.get("metal_execution_policy"),
             oracle_policy=p.get("oracle_policy"),
             query_environment=p.get("query_environment"),
+            calibration=p.get("calibration"),
             worker_outcomes=analysis["worker_statuses"],
             final_engine_input_checks={
                 k: data.get(k, "unavailable")
@@ -531,11 +642,12 @@ td.status small{{display:block}} p.status{{color:var(--muted);font-size:0.8rem;o
 <div class="legend">{bench_html.legend()}</div>
 </header>
 <div class="note"><b>Admitted</b> means the case matches an exact CPU/Metal receipt (full schema and row multiset), agrees with DuckDB, ran every round on a quiet host and has a verified runtime audit. Only admitted cases have a ratio. Status words: <b>ok</b> admitted; <b>wrong answer</b> Metal's result differed; <b>unsupported</b> no Metal translation or the query was rejected; <b>unverified</b> the evidence is incomplete or hybrid. Hover a status for its reason.</div>
-<nav>{''.join(f'<a href="#{e(s)}">{e(s)}</a>' for s in present)}<a href="#excluded">excluded cases</a><a href="#provenance">provenance</a></nav>
+<nav>{''.join(f'<a href="#{e(s)}">{e(s)}</a>' for s in present)}{'<a href="#auto-placement">calibrated auto</a>' if "auto" in p.get("engines", ()) else ""}<a href="#excluded">excluded cases</a><a href="#provenance">provenance</a></nav>
 <section><h2>Summary</h2>
 <p>Overall Metal / CPU geometric mean {bench_html.chip(overall)} over {analysis['admitted_cases']} admitted cases ({analysis['admitted_query_ids']} query IDs) of {len(rows)} planned: {total['ok']} admitted, {total['wrong answer']} wrong answer, {total['unsupported']} unsupported, {total['unverified']} unverified. On the raw median of all warm samples the figure is {'unavailable' if raw is None else f'{raw:.3g}'}.</p>
 <div class="scroll"><table><thead><tr><th>Suite</th><th>Role</th><th class="num">Cases</th><th>Outcome</th><th>Metal / CPU</th><th>Worst variant</th></tr></thead><tbody>{''.join(summary_rows)}</tbody></table></div></section>
 {''.join(_suite_section(s, [r for r in rows if r['suite'] == s]) for s in present)}
+{auto_section(rows)}
 <section id="excluded"><h2>Excluded cases</h2><p class="muted">Cases without a ratio, grouped by status and reason. Their raw timings are in <code>performance.json</code>.</p>{excluded}</section>
 <section id="provenance"><h2>Provenance and audit detail</h2>
 <p>{e(data.get('aborted', 'No collector abort recorded.'))} All scheduled workers attempted: {e(data.get('all_scheduled_workers_attempted', 'unavailable'))}. Catalog: {analysis['catalog_query_ids']} query IDs / {analysis['catalog_cases']} cases; planned here {analysis['planned_query_ids']} / {analysis['planned_cases']}.</p>

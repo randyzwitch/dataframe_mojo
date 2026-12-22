@@ -3,7 +3,7 @@
 from std.sys import argv
 from dataframe import DataFrame, LazyFrame
 from dataframe.json.value import json_quote
-from dataframe_metal.calibration import identity_json
+from dataframe_metal.calibration import identity_json, calibration_status
 from dataframe_metal.calibration_capture import _check
 from dataframe_metal.handoff import layout_keys
 from dataframe.planning.device_placement import plan_pipeline_cuts
@@ -95,6 +95,8 @@ def audit_auto(
     print(
         '{"identity":'
         + identity_json()
+        + ',"calibration_status":'
+        + json_quote(calibration_status())
         + ',"layout_key":'
         + json_quote(layout_keys(region)[0])
         + "}"

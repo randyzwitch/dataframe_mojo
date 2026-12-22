@@ -522,3 +522,57 @@ values. If the comparison exceeds its candidate-pair limit, it reports
 numerical result. Agreement with CPU under this policy is not an independent
 query oracle or a certificate of output ordering, and does not itself change
 performance admission.
+
+### Calibrated automatic placement on Apple silicon
+
+Use the identified package artifacts from the same calibration capture to time
+CPU, forced Metal and automatic placement in the Apple report. Set the worker
+count explicitly for both commands and run on an idle Mac.
+
+```sh
+DATAFRAME_THREADS=8 pixi run metal-calibrate --output /absolute/new/calibration
+APPLE_THREADS=8 \
+APPLE_CALIBRATION=/absolute/new/calibration/profiles/<published-profile>.json \
+APPLE_PACKAGES=/absolute/new/calibration/packages \
+pixi run -e oracle report-apple
+```
+
+The local capture includes reductions, stable bounded sorts and equijoins
+with one-to-one and one-to-many matches. It samples contiguous and fragmented
+layouts and nullable and nonnullable keys. The default size grid spans small
+fixtures through a memory-dependent upper bound. It reserves seven eighths
+of physical memory before applying conservative per-row fixture and workspace
+estimates. Capture artifacts retain the measured sizes and budget. Each shape
+and size is a separate fresh process. The combined fit uses capture records
+only. Separate heldout sizes and independent relational fixture seeds are
+checked after fitting, and their audit results are retained separately.
+
+Calibrated report workers rotate CPU, forced Metal and automatic placement
+across rounds. Timed workers execute complete query calls without execution
+tracing. Automatic placement is replayed in a separate process with tracing
+enabled, then its full answers are checked against the same independent
+DuckDB oracle. The report retains the observed device-result and CPU fallback
+collection counts, placement reasons, transfer bytes, synchronization
+counts and wall time, calibration identity receipts, and replay answers.
+The table shows cold and warm complete-query timings and the maximum process
+RSS across timing rounds for each engine. RSS includes input loading and
+answer export. Transfer and synchronization counters are summed over the
+instrumented replay samples, including the cold invocation and warmups.
+The peak reservation is the largest single observed scope capacity during
+replay. Keep it separate from process RSS. The CPU placement table ranks
+operators and reasons by summed wall times, including intentional cost-based
+placement. These times may overlap and can include upstream work.
+Instrumentation records the replay's execution. Retained-reduction placement
+can use a different probe retention strategy when reporting is enabled, so
+the replay's counters describe the instrumented process. A matching answer
+and calibration identity verify the replay's result and profile, while the
+uninstrumented timing worker furnishes the latency measurements.
+Automatic ratios require successful, oracle-verified timings and matching
+calibration identity plus completed replay observations. Automatic versus
+forced Metal additionally requires the existing strict forced-Metal admission
+criteria. The automatic query modules use the same lazy materialization
+boundaries as forced Metal. They call `collect(engine="auto")` so the
+planner sees the registered provider's device inventory. Replays reporting
+`no_accelerator_available` are excluded even when the profile identity
+matches. An available accelerator losing on estimated cost is a valid CPU
+decision.

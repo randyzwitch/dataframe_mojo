@@ -7,6 +7,9 @@ from std.collections import Dict
 from std.sys import argv
 from std.time import perf_counter_ns
 from dataframe import DataFrame, read_parquet
+from dataframe.json.value import json_quote
+from dataframe.execution_report import execution_trace_path
+from dataframe_metal.calibration import calibration_status, identity_json
 from suite_common import summary_value
 from answer_exports import export_answer
 
@@ -24,6 +27,16 @@ def _invoke[
     index: Int,
     answer_index: Int,
 ) raises:
+    var trace = execution_trace_path()
+    if trace:
+        with open(trace, "a") as target:
+            target.write(
+                '{"sample_phase":'
+                + json_quote(phase)
+                + ',"sample_index":'
+                + String(index)
+                + "}\n"
+            )
     var started = perf_counter_ns()
     var result = query(name, tables)
     var elapsed = perf_counter_ns() - started
@@ -90,4 +103,13 @@ def run[
         )
         print("outcome\t" + status + "\t" + reason)
         return
+    if String(args[3]) == "auto":
+        print(
+            "calibration\t"
+            + '{"identity":'
+            + identity_json()
+            + ',"status":'
+            + json_quote(calibration_status())
+            + "}"
+        )
     print("outcome\tok\t")

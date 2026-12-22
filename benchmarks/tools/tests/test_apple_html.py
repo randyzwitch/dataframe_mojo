@@ -160,6 +160,36 @@ def fixture():
 
 
 class ApplePerformanceHTML(unittest.TestCase):
+    def test_cpu_placement_wall_times_exclude_discarded_attempts(self):
+        row = dict(operator="FILTER", result_used=True, result_device="cpu",
+                   fallback_reason="cost < margin", wall_ms=6.25)
+        html = report.fallback_summary([
+            row, row, dict(row, result_used=False), dict(row, result_device="metal"),
+            dict(row, operator="JOIN", wall_ms=10.0),
+        ])
+        self.assertIn("cost &lt; margin", html)
+        self.assertIn("12.50", html)
+        self.assertLess(html.index("FILTER"), html.index("JOIN"))
+
+    def test_failed_auto_replay_does_not_exclude_cpu_forced_pair(self):
+        data, strict = fixture()
+        data["provenance"]["engines"] = list(report.collector.CALIBRATED_ENGINES)
+        data["provenance"]["calibration"] = {"identity": {"workers": 8}}
+        cpu = next(r for r in data["runs"] if r["engine"] == "cpu")
+        data["runs"].append(dict(
+            cpu, engine="auto", status="execution_failed", busy_host=True,
+            host_before=dict(compilers=["mojo"], load_average=[100, 100, 100]),
+        ))
+        result = report.analyze(data, [strict], {})
+        self.assertEqual(result["admitted_cases"], 2)
+        self.assertFalse(result["rows"][0]["auto_admitted"])
+        section = report.auto_section(result["rows"])
+        self.assertIn("Auto cold ms", section)
+        self.assertIn("Peak reserved bytes", section)
+        self.assertIn("Placement reasons", section)
+        self.assertIn("Device waits", section)
+        self.assertIn("Peak RSS MiB", section)
+
     def test_metrics_use_only_admitted_paired_cases_and_distinguish_queries(self):
         data, strict = fixture()
         result = report.analyze(data, [strict], {})

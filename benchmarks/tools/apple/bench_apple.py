@@ -61,6 +61,7 @@ from numeric_compare import (
 )
 
 ENGINES = ("cpu", "metal")
+CALIBRATED_ENGINES = (*ENGINES, "auto")
 FORMAT = "dataframe-apple-query-performance-v1"
 ANSWER_POLICY = "suite-complete-selection-v1"
 
@@ -104,6 +105,10 @@ def validate_pipeline(record):
     ):
         if type(record.get(name)) is not int or record[name] < 0:
             raise ValueError(f"Invalid pipeline counter: {name}")
+    # Earlier v1 observations predate the reservation counter.
+    peak = record.get("peak_reserved_bytes", 0)
+    if type(peak) is not int or peak < 0:
+        raise ValueError("Invalid peak reservation")
     if record["node"] != record["pipeline"] or record["executions"] == 0:
         raise ValueError("Pipeline record must describe an executed terminal")
     if record["plan_id"] > record["node"]:
@@ -505,7 +510,7 @@ def validate_metadata(metadata):
 
 def derive(source, name, engine, *, audit_runtime=False):
     """Only change materialization boundaries, preserving query expressions."""
-    if engine not in {"cpu", "metal"}:
+    if engine not in {"cpu", "metal", "auto"}:
         raise ValueError(engine)
     if name not in {"h2o", "pdsh", "tpcds", "clickbench"}:
         raise ValueError(name)
@@ -516,10 +521,12 @@ def derive(source, name, engine, *, audit_runtime=False):
     if engine == "cpu":
         return source.replace(".collect()", '.collect(engine="cpu")')
     source, _ = lift_scalar_selects(source)
-    runtime = "MetalRuntime"
-    source = source.replace(
-        ".collect()", f".collect(accelerator={runtime}())"
-    )
+    # Placement needs the registered provider's device inventory and costs.
+    # Explicit MetalRuntime is for forced dispatch and inherits an empty
+    # devices() list from AcceleratorBackend.
+    collect = ('.collect(engine="auto")' if engine == "auto"
+               else ".collect(accelerator=MetalRuntime())")
+    source = source.replace(".collect()", collect)
     if name == "h2o":
         if source.count('ref x = t["x"]') != 2:
             raise ValueError("H2O scan definitions changed; review derivation")
@@ -552,13 +559,15 @@ def derive(source, name, engine, *, audit_runtime=False):
                         stop,
                         " ("
                         + expression
-                        + f").collect(accelerator={runtime}())",
+                        + ")" + collect,
                     )
                 )
         if len(replacements) != 15:
             raise ValueError("H2O query count changed; review derivation")
         for start, stop, value in reversed(replacements):
             source = source[:start] + value + source[stop:]
+    if engine == "auto":
+        return source
     # Mojo only accepts the module docstring before imports. Keep it first.
     source, imports = re.subn(
         r"(?m)^from ",
@@ -1150,34 +1159,45 @@ def engine_identity(tree):
     }
 
 
-def stage(destination):
+def stage(destination, engines=ENGINES):
     receipt = stage_sources(destination, audit_runtime=False)
     helper = METAL / "metal_suite_timing.mojo"
     (destination / helper.name).write_bytes(helper.read_bytes())
     for name in ("h2o", "pdsh", "tpcds", "clickbench"):
-        if name == "h2o":
-            imports = """from cpu_h2o import groupby as cpu_groupby, join as cpu_join
-from metal_h2o import groupby as metal_groupby, join as metal_join"""
-            dispatch = """    if String(argv()[1]) == "h2o_groupby":
-        if String(argv()[3]) == "cpu":
-            run[cpu_groupby]()
+        auto_path = destination / f"auto_{name}.mojo"
+        if "auto" in engines:
+            source = (ROOT / "benchmarks/suites" / f"{name}.mojo").read_text()
+            auto_path.write_text(derive(source, name, "auto"))
         else:
-            run[metal_groupby]()
-    elif String(argv()[3]) == "cpu":
-        run[cpu_join]()
-    else:
-        run[metal_join]()"""
-        else:
-            imports = f"from cpu_{name} import query as cpu_query\nfrom metal_{name} import query as metal_query"
-            dispatch = """    if String(argv()[3]) == "cpu":
-        run[cpu_query]()
-    else:
-        run[metal_query]()"""
+            auto_path.unlink(missing_ok=True)
+
+        callbacks = ("groupby", "join") if name == "h2o" else ("query",)
+        imports = [
+            f"from {engine}_{name} import " + ", ".join(
+                f"{callback} as {engine}_{callback}" for callback in callbacks
+            )
+            for engine in engines
+        ]
+        dispatch = []
+        for callback in callbacks:
+            indent = "    "
+            if name == "h2o":
+                dispatch.append(
+                    '    if String(argv()[1]) == "h2o_groupby":'
+                    if callback == "groupby" else "    else:"
+                )
+                indent += "    "
+            for index, engine in enumerate(engines):
+                keyword = "if" if index == 0 else "elif"
+                dispatch.append(indent + f'{keyword} String(argv()[3]) == "{engine}":')
+                dispatch.append(indent + f"    run[{engine}_{callback}]()")
+            dispatch.append(indent + "else:")
+            dispatch.append(indent + '    raise Error("Unknown timing engine")')
         (destination / f"performance_{name}.mojo").write_text(
             "from std.sys import argv\nfrom metal_suite_timing import run\n"
-            + imports
+            + "\n".join(imports)
             + "\ndef main() raises:\n"
-            + dispatch
+            + "\n".join(dispatch)
             + "\n"
         )
     receipt["original_source_sha256"][str(helper.relative_to(ROOT))] = sha(helper)
@@ -1187,12 +1207,16 @@ from metal_h2o import groupby as metal_groupby, join as metal_join"""
     return receipt
 
 
-def schedule(cases, rounds):
+def schedule(cases, rounds, engines=ENGINES):
     """Alternate first engine by round and case, retaining a reproducible order."""
     result = []
     for round_index in range(rounds):
         for index, case in enumerate(cases):
-            order = ENGINES if (index + round_index) % 2 == 0 else ENGINES[::-1]
+            if len(engines) == 2:
+                order = engines if (index + round_index) % 2 == 0 else engines[::-1]
+            else:
+                start = (index + round_index) % len(engines)
+                order = engines[start:] + engines[:start]
             for engine in order:
                 result.append(dict(case, engine=engine, round=round_index))
     return result
@@ -1419,6 +1443,94 @@ def oracle_checks(run, reference):
     )
 
 
+def worker_receipts(stdout):
+    return [json.loads(line.split("\t", 1)[1]) for line in stdout.splitlines()
+                if line.startswith("calibration\t")]
+
+
+def worker_identity(stdout, expected):
+    return worker_receipts(stdout) == [{"identity": expected, "status": "Metal calibration identity matches"}]
+
+
+def placement_evidence(raw, trace, identity, reps, warmups, answers, suite, query, reference):
+    parsed = parse_timing(raw["stdout"], reps, warmups, answer_directory=answers, query=query)
+    if raw["status"] != "completed" or parsed["status"] != "ok" or not worker_identity(raw["stdout"], identity):
+        raise ValueError("Placement replay did not complete with matching calibration")
+    parsed.update(suite=suite, query=query)
+    if oracle_checks(parsed, reference)["status"] != "matches":
+        raise ValueError("Placement replay answer did not match the oracle")
+    groups = {}
+    observed_samples = {}
+    current = None
+    for line in trace.read_text().splitlines():
+        record = json.loads(line)
+        if "sample_phase" in record:
+            current = (record["sample_phase"], record["sample_index"])
+            if current in observed_samples:
+                raise ValueError("Duplicate placement replay sample")
+            observed_samples[current] = 0
+            continue
+        validate_pipeline(record)
+        if current is None or (record.get("query_status") != "completed" and record["result_used"]):
+            raise ValueError("Placement replay contains unattributed or failed used result")
+        observed_samples[current] += 1
+        groups.setdefault((current, record["query_id"]), []).append(record)
+    expected_samples = {(s["phase"], s["index"]) for s in parsed["samples"]}
+    if set(observed_samples) != expected_samples or not all(observed_samples.values()):
+        raise ValueError("Missing placement observations for one or more replay samples")
+    calls = []
+    for (sample, _), pipelines in groups.items():
+        used = [r for r in pipelines if r["result_used"]]
+        status = "gpu_observed" if any(r["result_device"] == "metal" for r in used) else "cpu_only"
+        calls.append(dict(status=status, pipelines=pipelines, phase=sample[0], index=sample[1]))
+    evidence = summarize_execution(calls, 1 + reps + warmups)
+    if evidence["status"] != "complete":
+        raise ValueError("Incomplete placement observations")
+    return evidence, parsed, worker_receipts(raw["stdout"])
+
+
+def auto_ratio_basis(runs, rounds, repetitions, warmups, identity, reference):
+    expected_samples = {("cold", 0)} | {
+        (phase, index)
+        for phase, count in (("warmup", warmups), ("warm", repetitions))
+        for index in range(count)
+    }
+    receipts = [{"identity": identity, "status": "Metal calibration identity matches"}]
+    for engine in ("cpu", "auto"):
+        selected = [r for r in runs if r["engine"] == engine]
+        if len(selected) != rounds or {r["round"] for r in selected} != set(range(rounds)):
+            return "incomplete_rounds"
+        for run in selected:
+            if run["status"] != "ok" or run.get("busy_host") or run.get("compiler_overlap"):
+                return "failed_or_contaminated_run"
+            if run.get("oracle", {}).get("status") != "matches" or run["oracle"].get("format") != ANSWER_POLICY:
+                return "external_answer_policy_not_verified"
+            samples = run.get("samples", [])
+            if len(samples) != len(expected_samples) or {
+                (s["phase"], s["index"]) for s in samples if s.get("ns", 0) > 0
+            } != expected_samples:
+                return "incomplete_samples"
+            if engine != "auto":
+                continue
+            if run.get("calibration_receipts") != receipts or run.get("placement_calibration_receipts") != receipts:
+                return "calibration_identity_not_verified"
+            placement = run.get("placement")
+            if not verified_summary(placement, len(expected_samples)) or {
+                (c.get("phase"), c.get("index")) for c in placement["calls"]
+            } != expected_samples:
+                return "placement_not_verified"
+            if any(record["fallback_reason"] == "no_accelerator_available"
+                   for call in placement["calls"] for record in call["pipelines"]):
+                return "accelerator_unavailable"
+            replay = run.get("placement_replay", {})
+            replay_samples = replay.get("samples", [])
+            if replay.get("status") != "ok" or (replay.get("suite"), replay.get("query")) != (run["suite"], run["query"]) or len(replay_samples) != len(expected_samples) or {
+                (s["phase"], s["index"]) for s in replay_samples
+            } != expected_samples or oracle_checks(replay, reference)["status"] != "matches":
+                return "placement_answer_not_verified"
+    return "eligible_calibrated_auto"
+
+
 def ratio_basis(runs, strict, rounds, repetitions):
     """Conservative admission only; HTML and aggregate ratios are a later step."""
     if not strict.get("runtime_audit_verified"):
@@ -1551,6 +1663,7 @@ def worker_environment(threads, inherited=None):
         "DATAFRAME_EXECUTION_TRACE",
         "DATAFRAME_METAL_PLACEMENT_TRACE",
         "DATAFRAME_BENCH_ANSWER_EXPORT_PREFIX",
+        "DATAFRAME_HANDOFF_CALIBRATION",
     ):
         env.pop(name, None)
     return env
@@ -1582,7 +1695,20 @@ def timing_main(argv):
     parser.add_argument(
         "--case-metadata", type=Path, default=APPLE / "metal_case_metadata.json"
     )
+    parser.add_argument("--calibration", type=Path, help="Tested local Metal calibration profile")
+    parser.add_argument("--packages", type=Path, help="Identified packages used to capture calibration")
     args = parser.parse_args(argv)
+    if bool(args.calibration) != bool(args.packages):
+        parser.error("--calibration and --packages must be supplied together")
+    if args.packages and args.shared_engine:
+        parser.error("Use the identified calibration packages for timing")
+    profile = json.loads(args.calibration.read_text()) if args.calibration else None
+    engines = CALIBRATED_ENGINES if profile else ENGINES
+    package_hashes = {p.name: sha(p) for p in args.packages.glob("*.mojoc")} if args.packages else {}
+    if args.packages and set(package_hashes) != {"dataframe.mojoc", "dataframe_provider.mojoc", "dataframe_metal.mojoc"}:
+        parser.error("Missing identified calibration packages")
+    if profile and profile["identity"]["workers"] != args.threads:
+        parser.error("Calibration and timing worker counts differ")
     if args.shared_engine and not args.build_only:
         parser.error("--shared-engine requires --build-only")
     selected = args.suites.split(",")
@@ -1610,8 +1736,15 @@ def timing_main(argv):
     directory = output.parent / (output.stem + ".work")
     directory.mkdir(parents=True, exist_ok=True)
     sources = directory / "performance-sources"
-    staged = stage(sources)
+    staged = stage(sources, engines)
     engine = engine_identity(tree)
+    if args.packages:
+        manifest = json.loads((args.packages / "provider.json").read_text())
+        if (manifest["engine_dirty"] or manifest["engine_revision"] != engine["revision"]
+            or manifest["packages"] != package_hashes
+            or manifest["runtime_build_id"] != profile["identity"]["runtime_build_id"]
+            or manifest["mojo"] != command(["mojo", "--version"])):
+            parser.error("Calibration packages differ from the clean engine, profile or SDK")
     if engine["status"]:
         parser.error("Engine dataframe working tree must be clean")
     runners = sorted({suites.SUITES[s]["runner"] for s in selected})
@@ -1637,7 +1770,7 @@ def timing_main(argv):
                 [
                     *compiler,
                     "-I",
-                    str(tree),
+                    str(args.packages.resolve() if args.packages else tree),
                     "-I",
                     str(sources),
                     str(sources / ("performance_" + name + ".mojo")),
@@ -1645,6 +1778,7 @@ def timing_main(argv):
                     str(binary),
                 ],
                 check=True,
+                **({"cwd": directory} if args.packages else {}),
             )
         (directory / "performance-build.json").write_text(
             json.dumps(
@@ -1653,6 +1787,7 @@ def timing_main(argv):
                     staged=staged,
                     mojo=command(["mojo", "--version"]),
                     worker_build=worker_build,
+                    packages=package_hashes,
                     binaries={n: sha(p) for n, p in binaries.items()},
                 ),
                 indent=2,
@@ -1663,7 +1798,8 @@ def timing_main(argv):
     build = json.loads((directory / "performance-build.json").read_text())
     mojo = command(["mojo", "--version"])
     if (
-        build["engine"] != engine
+        build.get("packages", {}) != package_hashes
+        or build["engine"] != engine
         or build["staged"] != staged
         or build["mojo"] != mojo
         or build["binaries"] != {n: sha(p) for n, p in binaries.items()}
@@ -1720,6 +1856,8 @@ def timing_main(argv):
             threads=args.threads,
             scale=args.scale,
             scale_parameters=suites.SCALES[args.scale],
+            engines=list(engines),
+            calibration=dict(sha256=sha(args.calibration), identity=profile["identity"], packages=package_hashes) if profile else None,
             rounds=args.rounds,
             repetitions=args.reps,
             warmups=args.warmups,
@@ -1775,7 +1913,7 @@ def timing_main(argv):
             metadata,
         )
     save()
-    for planned in schedule(cases, args.rounds):
+    for planned in schedule(cases, args.rounds, engines):
         before = host()
         if before["compilers"]:
             result["aborted"] = "Compiler active; remaining workers unmeasured"
@@ -1837,11 +1975,12 @@ def timing_main(argv):
         label = f"{planned['suite']}-{planned['variant']}-{planned['query']}-{planned['engine']}-{planned['round']}"
         answer_directory = directory / "answers" / label
         answer_directory.mkdir(parents=True, exist_ok=True)
+        run_env = dict(env, DATAFRAME_SUITE_ANSWER_DIR=str(answer_directory.resolve()))
+        if planned["engine"] == "auto":
+            run_env["DATAFRAME_HANDOFF_CALIBRATION"] = str(args.calibration.resolve())
         raw = execute(
             argv,
-            dict(
-                env, DATAFRAME_SUITE_ANSWER_DIR=str(answer_directory.resolve())
-            ),
+            run_env,
             args.timeout,
         )
         log = logs / (label + ".txt")
@@ -1888,6 +2027,31 @@ def timing_main(argv):
                 ),
             )
         run["oracle"] = oracle_checks(run, reference)
+        if planned["engine"] == "auto" and run["status"] == "ok":
+            try:
+                run["calibration_receipts"] = worker_receipts(raw["stdout"])
+            except (ValueError, TypeError) as error:
+                run["calibration_receipt_error"] = str(error)
+            trace = directory / "performance-logs" / (label + ".pipelines.jsonl")
+            replay_answers = directory / "answers" / (label + "-placement")
+            replay_answers.mkdir(exist_ok=True)
+            trace.unlink(missing_ok=True)
+            run["placement_host_before"] = host()
+            replay = execute(argv, dict(run_env,
+                DATAFRAME_EXECUTION_TRACE=str(trace.resolve()),
+                DATAFRAME_SUITE_ANSWER_DIR=str(replay_answers.resolve())), args.timeout)
+            run["placement_host_after"] = host()
+            try:
+                run["placement"], run["placement_replay"], run["placement_calibration_receipts"] = placement_evidence(replay, trace, profile["identity"], args.reps, args.warmups, replay_answers, planned["suite"], planned["query"], reference)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                run["placement"] = {"status": "unverified", "reason": str(error)}
+            replay_log = logs / (label + "-placement.txt")
+            replay_log.write_text(replay["stdout"] + "\nSTDERR\n" + replay["stderr"])
+            run["placement_log"] = str(replay_log.relative_to(output.parent))
+            run["placement_log_sha256"] = sha(replay_log)
+            if trace.exists():
+                run["placement_trace"] = str(trace.relative_to(output.parent))
+                run["placement_trace_sha256"] = sha(trace)
         result["runs"].append(run)
         save()
         print(label, run["status"], flush=True)
@@ -1899,9 +2063,14 @@ def timing_main(argv):
             runs, case["strict_basis"], args.rounds, args.reps
         )
     result["all_scheduled_workers_attempted"] = (
-        len(result["runs"]) == len(cases) * args.rounds * 2
+        len(result["runs"]) == len(cases) * args.rounds * len(engines)
     )
     result["engine_unchanged_after"] = engine_identity(tree) == engine
+    if args.packages:
+        result["engine_unchanged_after"] &= (
+            package_hashes == {p.name: sha(p) for p in args.packages.glob("*.mojoc")}
+            and result["provenance"]["calibration"]["sha256"] == sha(args.calibration)
+        )
     result["inputs_unchanged_after"] = inputs_unchanged(cases)
     if (
         not result["engine_unchanged_after"]
