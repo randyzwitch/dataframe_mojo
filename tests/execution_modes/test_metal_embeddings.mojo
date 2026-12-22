@@ -1,0 +1,144 @@
+"""End-to-end ranking of Arrow-compatible fixed-width embedding columns."""
+# contract-group: execution.backends
+from std.testing import assert_equal, assert_raises, assert_true
+from std.math import nan, sqrt
+from dataframe import Column, DataType, ListColumn, Series
+from dataframe_metal.embeddings import ResidentEmbeddings
+
+
+def _vectors(var data: List[Float32], width: Int) raises -> Series:
+    var offsets = List[Int64]()
+    for row in range(len(data) // width + 1):
+        offsets.append(Int64(row * width))
+    var child = Series("value", Column[Float32](data^))
+    return Series("vectors", ListColumn(offsets^, child^)).cast(
+        DataType.array(DataType.FLOAT32, width)
+    )
+
+
+# requires: metal
+def test_metal_resident_embedding_scores_and_mask() raises:
+    var vectors = _vectors(
+        [9, 9, 1, 0, 1, 0, 0, 1, -2, 0, 0, 0, 9, 9], 2
+    ).slice(1, 5)
+    var index = ResidentEmbeddings(vectors)
+    var start = index.transfers()
+    assert_equal(start[0], 40)
+    var hits = index.search([1, 0, 0, 1], 6)
+    assert_equal(
+        hits.column("query").int64().to_list(),
+        List[Int64]([Int64(0), 0, 0, 0, 1, 1, 1, 1]),
+    )
+    assert_equal(
+        hits.column("row").int64().to_list(),
+        List[Int64]([Int64(0), 1, 2, 3, 2, 0, 1, 3]),
+    )
+    assert_equal(
+        hits.column("score").float32().to_list(),
+        List[Float32]([Float32(1), 1, 0, -1, 1, 0, 0, 0]),
+    )
+    assert_equal(index.transfers()[3] - start[3], 1)
+    assert_equal(index.transfers()[0] - start[0], 16)
+    assert_equal(index.transfers()[1], 120)
+    var dot = index.search(
+        [-1, 0],
+        3,
+        metric="inner_product",
+        mask=List[UInt8]([UInt8(1), 0, 1, 1, 0]),
+    )
+    assert_equal(
+        dot.column("row").int64().to_list(), List[Int64]([Int64(3), 2, 0])
+    )
+    assert_equal(
+        dot.column("score").float32().to_list(),
+        List[Float32]([Float32(2), 0, -1]),
+    )
+    var distance = index.search([0, 0], 3, metric="distance")
+    assert_equal(
+        distance.column("row").int64().to_list(), List[Int64]([Int64(4), 0, 1])
+    )
+    assert_equal(
+        distance.column("score").float32().to_list(),
+        List[Float32]([Float32(0), 1, 1]),
+    )
+    assert_equal(index.search([0, 0], 1).height(), 0)
+    assert_equal(
+        index.search(
+            [1, 1], 1, mask=List[UInt8]([UInt8(0), 0, 0, 0, 0])
+        ).height(),
+        0,
+    )
+    assert_equal(index.memory_info().live_reserved, 40)
+    assert_true(index.memory_info().peak_reserved > 40)
+
+
+# requires: metal
+def test_metal_embedding_merge_tails_and_stable_ties() raises:
+    for width in [31, 32, 33]:
+        var values = List[Float32](length=385 * width, fill=0)
+        for i in range(385):
+            values[i * width] = Float32(i % 128)
+            values[i * width + 1] = 1
+        var index = ResidentEmbeddings(_vectors(values^, width))
+        var q = List[Float32](length=width, fill=0)
+        q[0] = 1
+        var hits = index.search(q, 128, metric="inner_product")
+        var rows = hits.column("row").int64()
+        for i in range(128):
+            assert_equal(rows.value(i), Int64(127 - i // 3 + 128 * (i % 3)))
+        var best = index.search(q, 1)
+        assert_equal(best.column("row").int64().value(0), Int64(127))
+        var expected = Float32(127) / sqrt(Float32(127 * 127 + 1))
+        assert_true(
+            abs(best.column("score").float32().value(0) - expected) < 1e-5
+        )
+
+
+# requires: metal
+def test_metal_embedding_validation_and_budget_recovery() raises:
+    var empty = ResidentEmbeddings(_vectors(List[Float32](), 2))
+    assert_equal(empty.search([1, 2], 2).height(), 0)
+    var vectors = _vectors([1, 2, 3, 4], 2)
+    with assert_raises():
+        _ = ResidentEmbeddings(vectors, memory_limit_bytes=15)
+    with assert_raises():
+        _ = ResidentEmbeddings(_vectors([1, nan[DType.float32]()], 2))
+    with assert_raises():
+        _ = ResidentEmbeddings(_vectors([1, 1e-9], 2))
+    var index = ResidentEmbeddings(vectors, memory_limit_bytes=100)
+    with assert_raises():
+        _ = index.search([1], 1)
+    with assert_raises():
+        _ = index.search([1, 2], 0)
+    with assert_raises():
+        _ = index.search([1, 2], 129)
+    with assert_raises():
+        _ = index.search([1, 2], 1, metric="bad")
+    with assert_raises():
+        _ = index.search([1, 2], 1, mask=List[UInt8]([UInt8(1)]))
+    with assert_raises():
+        _ = index.search([1, 1e9], 1)
+    with assert_raises():
+        _ = index.search([1, 2], 2)
+    assert_equal(index.memory_info().live_reserved, 16)
+    assert_equal(index.search([1, 2], 1).height(), 1)
+
+
+# requires: metal
+def test_metal_embedding_chunks_and_invalid_children() raises:
+    var first = _vectors([0, 1, 0, 2, 2, 3], 2).slice(1, 2)
+    var second = _vectors([1, 1, 2, 2], 2)
+    var index = ResidentEmbeddings(Series._from_chunks([first^, second^]))
+    var hits = index.search([1, 1], 2, metric="inner_product")
+    assert_equal(
+        hits.column("row").int64().to_list(), List[Int64]([Int64(1), 3])
+    )
+    assert_equal(index.search(List[Float32](), 1).height(), 0)
+    with assert_raises():
+        _ = ResidentEmbeddings(Series("x", Column[Int32]([1, 2])))
+    var child = Series("v", Column[Float32]([1, 2], [True, False]))
+    var bad = Series("x", ListColumn([0, 2], child^)).cast(
+        DataType.array(DataType.FLOAT32, 2)
+    )
+    with assert_raises():
+        _ = ResidentEmbeddings(bad)
