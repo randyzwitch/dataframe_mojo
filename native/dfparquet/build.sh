@@ -43,8 +43,24 @@ case "$(uname -s)" in
 esac
 # Development keeps the wrapper outside the environment. Package builds use
 # the origin-relative search path above so the result is relocatable.
+STAMP=
 if [[ "$OUT" != "$PREFIX/lib" ]]; then
   LINK_FLAGS+=(-Wl,-rpath,"$PREFIX/lib")
+  # Many tasks run this script first, so skip the compile when nothing it
+  # reads has changed: the sources, the locked Arrow version, the environment
+  # and the compiler settings. Pixi's own task cache is not used for this,
+  # because it walks the whole checkout and stops at any symlink cycle, and
+  # the file tests leave one under build/.
+  STAMP=$OUT/.dfparquet-inputs
+  KEY=$({
+    cat "$HERE/build.sh" "$HERE"/*.cc "$HERE/dfparquet.map" "$HERE/dfparquet.sym"
+    cat "$HERE/../../pixi.lock" 2>/dev/null || true
+    printf '%s\n' "$PREFIX" "$SRC" "${CXX:-c++}" "${CPPFLAGS:-}" \
+      "${CXXFLAGS:-}" "${LDFLAGS:-}"
+  } | shasum -a 256 | cut -d' ' -f1)
+  if [[ -f "$LIB" && -f "$STAMP" && "$(cat "$STAMP")" == "$KEY" ]]; then
+    exit 0
+  fi
 fi
 ${CXX:-c++} ${CPPFLAGS:-} ${CXXFLAGS:-} -O2 -std=c++20 -fPIC "${LINK_FLAGS[@]}" \
   -I"$PREFIX/include" -idirafter "$SRC/src" \
@@ -52,3 +68,6 @@ ${CXX:-c++} ${CPPFLAGS:-} ${CXXFLAGS:-} -O2 -std=c++20 -fPIC "${LINK_FLAGS[@]}" 
   "$HERE/dfparquet.cc" "$HERE/dfipc.cc" "$HERE/dfcsv.cc" \
   -o "$LIB.tmp" -L"$PREFIX/lib" ${LDFLAGS:-} -lparquet -larrow
 mv "$LIB.tmp" "$LIB"
+if [[ -n "$STAMP" ]]; then
+  printf '%s\n' "$KEY" > "$STAMP"
+fi

@@ -48,8 +48,11 @@ libarrow = "==26.0.1"
 libparquet = "==26.0.1"
 
 [tasks]
-# Compile only our C wrapper against prebuilt Arrow; Pixi caches the task.
-prepare-native = { cmd = "bash native/dfparquet/build.sh build/dfparquet", inputs = ["native/dfparquet/*", "pixi.lock"], outputs = ["build/dfparquet/libdfparquet.*"], default-environment = "default" }
+# Compile only our C wrapper against prebuilt Arrow. The script skips the
+# compile when its inputs are unchanged. Don't give this task `inputs` or
+# `outputs`: Pixi then walks the whole checkout, and fails on the symlink
+# cycle the file tests leave under build/.
+prepare-native = { cmd = "bash native/dfparquet/build.sh build/dfparquet", default-environment = "default" }
 test = { cmd = "bash tests/run_tests.sh", depends-on = [{ task = "prepare-native", environment = "default" }] }
 # The same suite built with the CPU-only provider: no GPU code is compiled.
 test-cpu = { cmd = "bash tests/run_tests.sh --provider cpu", depends-on = [{ task = "prepare-native", environment = "default" }] }
