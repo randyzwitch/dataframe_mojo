@@ -1,0 +1,176 @@
+"""Check placement and profile nullable data using the same lazy API on each engine."""
+
+from std.sys import argv
+from std.testing import assert_equal, assert_true
+from std.time import perf_counter_ns
+from dataframe import (
+    Column,
+    DataFrame,
+    Expr,
+    LazyFrame,
+    Series,
+    col,
+    read_csv,
+    read_parquet,
+)
+from dataframe_metal.calibration import calibration_status
+
+
+def numeric_summary(frame: DataFrame, names: List[String]) raises -> LazyFrame:
+    """Request all four statistics per field in one reduction projection."""
+    var exprs = List[Expr]()
+    for name in names:
+        var value = col(name)
+        exprs.append(value.count().alias(name + "_count"))
+        exprs.append(value.mean().alias(name + "_mean"))
+        exprs.append(value.min().alias(name + "_min"))
+        exprs.append(value.max().alias(name + "_max"))
+    return frame.lazy().select_exprs(exprs)
+
+
+def compare(plan: LazyFrame, expected: DataFrame, require_gpu: Bool) raises:
+    for engine in ["cpu", "auto", "accel"]:
+        var start = perf_counter_ns()
+        var result = plan.profile(engine=engine)
+        var elapsed = Float64(perf_counter_ns() - start) / 1e6
+        assert_true(result[0].equals(expected))
+        ref report = result[1]
+        var used_metal = False
+        print(engine, "verified in", elapsed, "ms")
+        for i in range(report.height()):
+            var device = report.item(i, "result_device").string()
+            var completed = report.item(i, "gpu_completed_launches").int64()
+            var used = report.item(i, "result_used").bool()
+            var status = report.item(i, "device_status").string()
+            if used and device == "metal":
+                assert_true(status == "completed" and completed > 0)
+                used_metal = True
+            print(
+                " ",
+                report.item(i, "operator").string(),
+                "result",
+                device,
+                status,
+                "used",
+                used,
+                "completed",
+                completed,
+                "reason",
+                report.item(i, "fallback_reason").string(),
+            )
+        if engine == "accel":
+            assert_equal(used_metal, require_gpu)
+
+
+def main() raises:
+    var args = argv()
+    if len(args) > 1 and String(args[1]) in ["--csv", "--parquet"]:
+        if len(args) < 4:
+            raise Error(
+                "Expected --csv|--parquet PATH NUMERIC_COLUMN [COLUMN ...]"
+            )
+        var path = String(args[2])
+        var data = read_csv(path) if String(
+            args[1]
+        ) == "--csv" else read_parquet(path)
+        var fields = List[String]()
+        for index in range(3, len(args)):
+            fields.append(String(args[index]))
+        print(calibration_status())
+        var observed = numeric_summary(data, fields).profile(engine="auto")
+        print(observed[0])
+        for field in fields:
+            var present = observed[0].item(0, field + "_count").int64()
+            print(
+                field,
+                "valid",
+                present,
+                "missing",
+                Int64(data.height()) - present,
+            )
+        print(
+            observed[1].select(
+                [
+                    "operator",
+                    "result_device",
+                    "result_used",
+                    "gpu_completed_launches",
+                    "fallback_reason",
+                    "peak_reserved_bytes",
+                ]
+            )
+        )
+        return
+    var n = Int(String(args[1])) if len(args) > 1 else 196613
+    if n < 32 or n > 100_000_000:
+        raise Error("Choose between 32 and 100 million rows")
+    var values = List[Int32](capacity=n)
+    var buckets = List[Int32](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var total = Int32(0)
+    var sums = List[Int64](length=3, fill=0)
+    for i in range(n):
+        var v = Int32(i % 16 - 8)
+        values.append(v)
+        buckets.append(Int32(i % 4))
+        valid.append(i % 5 != 0)
+        sums[0] += Int64(v)
+        sums[1] += Int64(i % 4)
+        if i % 5 != 0:
+            sums[2] += Int64(v)
+        if i % 4 != 0:
+            total += v
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32](values.copy())),
+            Series("p", Column[Int32](buckets^)),
+        ]
+    )
+    print(calibration_status())
+    print("Filtered sum")
+    var query = (
+        frame.lazy().filter(col("p") > 0).select(col("i").sum().alias("sum"))
+    )
+    compare(query, DataFrame([Series("sum", Column[Int32]([total]))]), True)
+
+    print("Median (CPU)")
+    var median = frame.lazy().select(col("i").median().alias("middle"))
+    compare(median, median.collect(engine="cpu"), False)
+
+    print("Exploratory profile")
+    var nullable = frame.with_column(
+        Series("reading", Column[Int32](values^, valid))
+    )
+    var names: List[String] = ["i", "p", "reading"]
+    var summary = numeric_summary(nullable, names)
+    var expected = summary.collect(engine="cpu")
+    compare(summary, expected, True)
+    # The fixture covers each residue at least twice, with no adjacent
+    # cycles missing the same residue. The extrema are known exactly.
+    for i in range(len(names)):
+        ref name = names[i]
+        var count = expected.item(0, name + "_count").int64()
+        assert_equal(count, Int64(n - (n + 4) // 5 if i == 2 else n))
+        assert_equal(
+            expected.item(0, name + "_min").int32(), Int32(0 if i == 1 else -8)
+        )
+        assert_equal(
+            expected.item(0, name + "_max").int32(), Int32(3 if i == 1 else 7)
+        )
+        assert_equal(
+            expected.item(0, name + "_mean").float64(),
+            Float64(sums[i]) / Float64(count),
+        )
+        print(
+            name,
+            "valid",
+            count,
+            "missing",
+            Int64(n) - count,
+            "mean",
+            expected.item(0, name + "_mean").float64(),
+            "min",
+            expected.item(0, name + "_min").int32(),
+            "max",
+            expected.item(0, name + "_max").int32(),
+        )
