@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install a candidate Git revision in a fresh Pixi consumer workspace, then
-# compile and run every example against the installed package.
+# compile and run portable examples against the installed package.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
@@ -31,6 +31,22 @@ mkdir "$work/examples"
 cp "$root"/examples/*.mojo "$root/examples/sales.csv" "$work/examples/"
 cd "$work"
 
+cp "$root"/tests/fixtures/compressed_csv/core.csv* "$work/examples/"
+cat > "$work/examples/native_io.mojo" <<'MOJO'
+from dataframe import read_csv, read_ipc, read_parquet, write_ipc, write_parquet
+from std.testing import assert_true
+
+
+def main() raises:
+    var frame = read_csv("examples/core.csv")
+    assert_true(read_csv("examples/core.csv.gz").equals(frame))
+    assert_true(read_csv("examples/core.csv.zst").equals(frame))
+    write_parquet(frame, "roundtrip.parquet")
+    assert_true(read_parquet("roundtrip.parquet").equals(frame))
+    write_ipc(frame, "roundtrip.arrow", compression="zstd")
+    assert_true(read_ipc("roundtrip.arrow").equals(frame))
+MOJO
+
 cat > pixi.toml <<EOF
 [workspace]
 name = "dataframe-git-consumer"
@@ -52,7 +68,18 @@ pixi add --manifest-path pixi.toml --git "$1" --rev "$2" dataframe_mojo
 output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /bin/bash -e -c '
     # Mojo can invoke the system linker and SDK tools during compilation.
     export PATH="$PATH:/usr/bin:/bin"
+    unset DATAFRAME_PARQUET_LIBRARY
     packages="$CONDA_PREFIX/lib/mojo"
+    native="$CONDA_PREFIX/lib/libdfparquet"
+    if [[ "$1" == osx-arm64 ]]; then
+        native="$native.dylib"
+    else
+        native="$native.so"
+    fi
+    if [[ ! -s "$native" ]]; then
+        echo "missing installed native I/O library $native" >&2
+        exit 1
+    fi
     for module in dataframe dataframe_provider; do
         if [[ ! -s "$packages/$module.mojoc" ]]; then
             echo "missing installed module $module.mojoc" >&2

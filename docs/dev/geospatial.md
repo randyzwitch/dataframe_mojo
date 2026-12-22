@@ -4,8 +4,8 @@ Geometry is a logical column type over the existing nullable binary storage.
 Values use ISO Well-Known Binary (WKB); the dtype carries GeoArrow JSON metadata,
 including the coordinate reference system (CRS) and edge interpretation.
 No Python or additional native library is needed for WKB or GeoJSON ingestion.
-Parquet uses the existing optional `libdfparquet` backend, rebuilt from this
-revision (`pixi run -e native build-dfparquet`).
+Parquet uses the `libdfparquet` backend included in the Git package. For
+source checkouts, prepare it with `pixi run prepare-native`.
 
 ## Read GeoJSON and save GeoParquet
 
@@ -173,7 +173,7 @@ byte orders and mixed-order children, nulls and empties, malformed records, CRS
 metadata, projection and group ordering, and fresh writer type/bounds inventories.
 
 ```sh
-pixi run -e native build-dfparquet
+pixi run prepare-native
 pixi run test --areas interchange
 pixi run -e oracle test-interchange-oracles
 ```

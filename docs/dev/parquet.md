@@ -2,8 +2,13 @@
 
 `read_parquet(path, columns=..., row_groups=...)` reads selected fields and
 row groups. `write_parquet(frame, path, compression="zstd",
-row_group_size=1_000_000)` writes a local file. Both use the optional
-`libdfparquet` library built with `pixi run -e native build-dfparquet`.
+row_group_size=1_000_000)` writes a local file. Both use the `libdfparquet`
+library included in the installed Git package.
+From a source checkout, `pixi run prepare-native` builds the C wrapper
+against prebuilt conda-forge Arrow using a C++20 compiler. Initial preparation fetches the official
+Arrow 26.0.1 release archive for its IPC headers and verifies its SHA-256.
+The wrapper builds against the matching, unchanged headers without compiling
+Arrow itself. Subsequent preparations reuse the cached headers.
 
 ## Reading local datasets
 
@@ -96,5 +101,5 @@ sizes, empty typed frames, invalid options, I/O errors and release counts.
 After `pixi run test --areas interchange`, run
 `pixi run -e oracle test-interchange-oracles`. Its PyArrow consumer reads actual
 public writer artifacts and checks schemas, values, codecs and temporal metadata
-independently of our reader. Build `libdfparquet` first as described in
-[the testing guide](testing.md).
+independently of our reader. The interchange tasks prepare `libdfparquet`
+automatically. See [the testing guide](testing.md).

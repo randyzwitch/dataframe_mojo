@@ -30,8 +30,8 @@ CSV path readers and owned byte buffers accept gzip and zstd input. Content
 magic takes precedence over filename extensions, and concatenated members or
 frames are supported. Full reads validate the compressed tail; a row limit
 can stop before unread data is validated. Compressed input requires the native
-`libdfparquet` transport; build or rebuild it with
-`pixi run -e native build-dfparquet`. See [compressed CSV](datasets.md#compressed-csv).
+`libdfparquet` transport included in the Git package. From a source checkout,
+prepare it with `pixi run prepare-native`. See [compressed CSV](datasets.md#compressed-csv).
 
 ## In-memory input
 

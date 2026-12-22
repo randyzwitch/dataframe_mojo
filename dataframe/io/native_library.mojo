@@ -104,7 +104,7 @@ def _load_library() raises -> _Library:
     raise Error(
         "read_parquet needs libdfparquet; looked for "
         + looked
-        + ". Build it with `pixi run -e native build-dfparquet` or set "
+        + ". Install the dataframe package, run `pixi run prepare-native` in the repository, or set "
         + PARQUET_LIBRARY_ENV
         + " to its path."
     )

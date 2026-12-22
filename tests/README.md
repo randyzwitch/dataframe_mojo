@@ -20,8 +20,7 @@ Tests import and exercise the production dataframe library. Independent models
 compute expected values; adapters materialize the same logical inputs into
 different physical layouts.
 
-Build the native Parquet dependency once with
-`pixi run -e native build-dfparquet`, then run `pixi run test`.
+Run `pixi run test` to prepare the native file I/O wrapper and execute the tests.
 Select areas with `pixi run test --areas public storage`, or related modules with
 `pixi run test --contracts types.cast`.
 The runner discovers test functions automatically; named groups and capability

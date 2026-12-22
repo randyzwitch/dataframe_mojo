@@ -60,16 +60,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-pixi
-      # One cache restore/build per run, even on a cold cache. All Linux
-      # consumers use this exact artifact, including on fork PRs.
-      - uses: ./.github/actions/setup-parquet
       - name: Verify native Parquet exported ABI
         run: pixi run check-parquet-abi
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dfparquet-linux
-          path: build/dfparquet/libdfparquet.so
-          if-no-files-found: error
       - uses: ./.github/actions/ci-timings
         if: always()
         with:
@@ -77,10 +69,6 @@ jobs:
 
   unit-linux:
     name: unit-linux (${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }})
-    needs: native-linux
-    permissions:
-      contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -115,12 +103,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-pixi
-      - name: Download native Parquet artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-          --name dfparquet-linux --dir build/dfparquet
       - name: Run contract area
         env:
           AREA: ${{ matrix.area }}
@@ -210,10 +192,6 @@ jobs:
           pixi run test-metal-cpu-compile
 
   answers:
-    needs: native-linux
-    permissions:
-      contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -228,12 +206,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-pixi
-      - name: Download native Parquet artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-          --name dfparquet-linux --dir build/dfparquet
+      - uses: ./.github/actions/setup-parquet
       - name: Query answers (smoke scale)
         env:
           SUITES: ${{ matrix.suites }}

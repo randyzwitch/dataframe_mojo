@@ -45,7 +45,7 @@ build/contract-tests/metal-float-division-device \
   build/contract-tests/metal-division-oracle/fixtures.csv
 
 echo "== Parquet reader (the file-source contracts read Parquet)"
-pixi run --locked -e native build-dfparquet
+pixi run --locked prepare-native
 
 # Every contract group with a module that needs the device, found from the
 # `# requires:` markers so a new group cannot be left out. (macOS ships

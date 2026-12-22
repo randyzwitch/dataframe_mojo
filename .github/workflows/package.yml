@@ -1,7 +1,7 @@
 name: Package
 
 # Installs the library as a Git package in a fresh Pixi workspace and compiles
-# and runs the examples against it, on each OS the package supports.
+# and runs portable examples against it, on each OS the package supports.
 on:
   push:
     branches: [main]
@@ -16,6 +16,9 @@ on:
       - 'providers/cpu/**'
       - 'recipe/**'
       - 'native/engine/**'
+      - 'native/dfparquet/**'
+      - 'tests/fixtures/compressed_csv/core.csv*'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'scripts/native_build.py'
       - 'tests/runner.mojo'
       - 'tests/run_tests.sh'

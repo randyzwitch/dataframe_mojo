@@ -98,7 +98,7 @@ beside the main checkout, `<checkout>_benchdata` (override with
 `DATAFRAME_BENCH_DATA`), and shared by every git worktree.
 
 ```bash
-pixi run -e native build-dfparquet                                   # once
+pixi run prepare-native                                   # once
 
 # After a code change: a few minutes once built.
 pixi run -e oracle python3 benchmarks/tools/bench_suites.py --baseline main
@@ -243,7 +243,7 @@ on a quiet machine with the CPU governor set to `performance`, and keep it in
 a local history so checkpoints can be compared:
 
 ```bash
-pixi run -e native build-dfparquet                      # once
+pixi run prepare-native                      # once
 pixi run -e oracle report-cpu                           # hours; full tier, every suite
 ```
 
@@ -257,7 +257,7 @@ Metal comparison by hand on an idle Apple silicon Mac, with a clean
 `dataframe/` tree and no `mojo` process running:
 
 ```bash
-pixi run -e native build-dfparquet                      # once
+pixi run prepare-native                      # once
 pixi run -e oracle report-apple                         # dev scale, 3 rounds
 pixi run -e oracle report-apple-quick                   # smoke scale, 1 round
 ```

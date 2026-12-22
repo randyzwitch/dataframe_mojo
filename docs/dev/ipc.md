@@ -3,8 +3,7 @@
 `read_ipc` and `write_ipc` read and write local Arrow IPC files (Feather v2).
 `read_ipc_stream` and `write_ipc_stream` use the sequential IPC stream format.
 `scan_ipc` builds a lazy file scan with projection and slice pushdown.
-They use the same optional native library as Parquet, built with Arrow IPC
-enabled; Python is not required at runtime.
+They use the same native library as Parquet, included in the Git package; Python is not required at runtime.
 
 ```mojo
 from dataframe import read_ipc, read_ipc_schema, write_ipc
@@ -14,7 +13,7 @@ write_ipc(frame, "subset.arrow", compression="zstd", batch_size=65536)
 var fields = read_ipc_schema("features.arrow")
 ```
 
-Build the native dependency with `pixi run -e native build-dfparquet`.
+For source checkouts, prepare the native wrapper with `pixi run prepare-native`.
 Library lookup follows [Parquet](parquet.md), including
 `DATAFRAME_PARQUET_LIBRARY`. Older native libraries need rebuilding for the
 new IPC entry points.

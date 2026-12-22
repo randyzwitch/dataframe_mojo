@@ -215,8 +215,7 @@ result, counted from key frequencies, passes 600,000 rows.
 
 ## Running
 
-Build the driver once (and `libdfparquet`, for Parquet inputs:
-`pixi run -e native build-dfparquet`), then run cases:
+Build the driver and its native file I/O wrapper, then run cases:
 
 ```bash
 pixi run -e oracle fuzz-build

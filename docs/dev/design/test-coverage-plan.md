@@ -68,10 +68,9 @@ interoperability, and equivalent rows alone cannot prove release or pruning.
 
 ## Running and runtime policy
 
-Build `libdfparquet` before the full suite:
+The test tasks prepare `libdfparquet` automatically:
 
 ```sh
-pixi run -e native build-dfparquet
 pixi run test
 pixi run test --areas public storage
 pixi run test --contracts types.cast table.join
