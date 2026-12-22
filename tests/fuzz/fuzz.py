@@ -828,10 +828,17 @@ def to_pl_expr(e, types):
         return E(1).round(e[2], mode="half_away_from_zero")
     if op in ("std", "var"):
         out = getattr(E(1), op)(e[2])
-        if has_udf(e[1]):
-            # Over a group with no non-null values Polars gives 0.0 when
-            # ddof is 0 and the values come from a map_batches call (null
-            # without the call); DuckDB and we give null.
+        if e[2] == 0:
+            # The spread of no values is undefined, so a group with no
+            # non-null value gives null here (and in DuckDB's var_pop and
+            # stddev_pop). Polars agrees except where it stores a group as
+            # a one-row slice, which it answers 0.0 without reading the
+            # row: a null alone in its group when the key column is
+            # flagged sorted (as a collected aggregate's keys are) or when
+            # the values come from a map_batches call (#1872). The guard
+            # changes the expected value only for a group that counts no
+            # values, where null is the one right answer; any other group
+            # still compares against Polars' own result.
             out = pl.when(E(1).count() > 0).then(out)
         return out
     if op == "quantile":
@@ -3275,15 +3282,6 @@ def sort_key(row):
         else:
             key.append((4, str(v)))
     return key
-
-
-def has_udf(e):
-    """Whether expression `e` calls a user function."""
-    if not isinstance(e, tuple) or not e:
-        return False
-    if isinstance(e[0], str) and e[0].startswith("udf."):
-        return True
-    return any(has_udf(x) for x in e[1:])
 
 
 def column_rtol(dtype):
