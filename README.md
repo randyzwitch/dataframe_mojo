@@ -124,7 +124,9 @@ limits into supported scans. Some pipelines stream batches. Sorts, join build
 tables, group state, and collected results can still require substantial RAM.
 On Apple silicon, the Metal provider can run eligible reductions, including
 some filtered and grouped aggregations. Automatic GPU selection requires
-matching calibration data. [Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
+matching calibration data. Run the [Apple silicon example](examples/apple_metal.mojo)
+and check [which operations can use Metal](docs/dev/metal-quickstart.md).
+[Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
 
 **File dependencies.** The development package includes `libdfparquet`, a C wrapper
 around conda-forge Arrow, for Parquet, IPC and compressed CSV. The v0.5.0 tag predates this change. In a source

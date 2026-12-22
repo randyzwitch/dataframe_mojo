@@ -61,6 +61,13 @@ DATAFRAME_PARQUET_LIBRARY="$PWD/build/dfparquet/libdfparquet.dylib" \
   pixi run --locked test --areas execution public --contracts $groups \
     --capabilities metal mojo_gpu "$@" || failed="$failed contracts"
 
+echo "== Apple silicon example with automatic placement and forced Metal"
+pixi run --locked python scripts/native_build.py build -I . \
+  examples/apple_metal.mojo -o build/contract-tests/apple-metal-example &&
+  DATAFRAME_HANDOFF_CALIBRATION="" build/contract-tests/apple-metal-example 196613 &&
+  DATAFRAME_HANDOFF_CALIBRATION="" build/contract-tests/apple-metal-example --csv examples/sales.csv amount ||
+  failed="$failed apple-metal-example"
+
 echo "== Metal suite tooling checks"
 for task in test-metal-suite-checks; do
   pixi run --locked -e gpu "$task" || failed="$failed $task"
