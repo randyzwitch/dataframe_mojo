@@ -109,8 +109,13 @@ struct _Calibration(Movable):
     var retained_reduction: Bool
 
     def __init__(out self, path: String) raises:
-        self.cpu = _read_costs(path, "cpu")
-        self.accel = _read_costs(path, "accel")
+        # Both tables must come from the same validated file snapshot.
+        var text: String
+        with open(path, "r") as source:
+            text = source.read()
+        var operators = JsonValue(text).get("operators")
+        self.cpu = _read_costs(operators, "cpu")
+        self.accel = _read_costs(operators, "accel")
         self.retained_reduction = RETAINED_REDUCTION in self.cpu
         self.ordinary_pipelines = False
         for key in self.cpu.keys():
@@ -181,13 +186,9 @@ def load_costs(engine: String) raises -> Dict[String, LinearCost]:
 
 
 def _read_costs(
-    path: String, engine: String
+    operators: JsonValue, engine: String
 ) raises -> Dict[String, LinearCost]:
     var costs = Dict[String, LinearCost]()
-    var text: String
-    with open(path, "r") as source:
-        text = source.read()
-    var operators = JsonValue(text).get("operators")
     for key in operators.keys():
         var entry = operators.get(key)
         if not entry.has(engine):

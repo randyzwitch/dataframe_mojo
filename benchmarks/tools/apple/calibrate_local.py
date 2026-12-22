@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from metal_calibration import WORKLOADS, capture_main, checked_profile, publish
+from metal_calibration import WORKLOADS, capture_main, checked_profile, publish_runtime
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -169,7 +169,7 @@ def main(argv=None):
                                       repetitions=args.repetitions, reduction_sizes=args.sizes,
                                       relational_sizes=relational_sizes, physical_memory_bytes=memory,
                                       estimated_fixture_budget_bytes=budget)
-    profile = publish(fitted, directory / "profiles")
+    profile = publish_runtime(fitted, directory / "profiles")
     # Audit independent inputs for an integer sum and nullable mixed reductions.
     audit = [audit_case(binary, profile, args.audit_size, *case, args.repetitions, args.timeout)
              for case in ((0, 1, 0), (1, 8, 7))]
