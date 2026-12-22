@@ -345,6 +345,16 @@ def _execute_selection_validated(
                     result_bytes,
                     checked_add(checked_add(input_bytes, host_input_bytes), 1),
                 ),
+                owned=checked_add(
+                    checked_add(
+                        max(index_bytes, 4) - index_bytes,
+                        checked_mul(len(inputs.descriptors), 8),
+                    ),
+                    1,
+                ),
+                staging=checked_add(
+                    result_bytes, checked_add(index_bytes, host_input_bytes)
+                ),
             )
         )
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)

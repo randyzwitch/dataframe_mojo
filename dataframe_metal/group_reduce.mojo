@@ -129,7 +129,7 @@ def _scan_grouped[
             + entries * 2 * 8
             + len(words) * 8
         )
-        var reservation = _NativeReservation(scope, bytes)
+        var reservation = _NativeReservation(scope, bytes, owned=bytes)
         var table = ctx.enqueue_create_buffer[DType.uint32](GROUP_SLOTS)
         var control = ctx.enqueue_create_buffer[DType.uint32](4)
         var first = ctx.enqueue_create_buffer[DType.uint32](GROUP_SLOTS)

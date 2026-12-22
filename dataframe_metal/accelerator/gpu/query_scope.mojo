@@ -12,6 +12,7 @@ from .target import MetalContext as DeviceContext
 from .scratch_pool import ScratchPool
 from dataframe.execution_observation import DeviceObservation
 from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
+from dataframe.storage.memory_limit import MemoryObservation, memory_observation
 
 comptime ContextCell = Optional[DeviceContext]
 
@@ -26,6 +27,13 @@ def checked_mul(a: Int, b: Int) raises -> Int:
     if a < 0 or b < 0 or (b and a > Int.max // b):
         raise Error("Mojo GPU resident allocation size overflow")
     return a * b
+
+
+def _record_high_water(mut counter: Atomic[Int64], total: Int64):
+    var previous = counter.load()
+    while total > previous:
+        if counter.compare_exchange(previous, total):
+            break
 
 
 struct _DeviceServiceState(Movable):
@@ -228,6 +236,32 @@ def shared_service() raises -> DeviceService:
     return slot.value().copy()
 
 
+@fieldwise_init
+struct ScopeMemory(Copyable):
+    """One quiescent-scope snapshot of logical reservations and OS pressure.
+
+    The four named categories plus other_reserved partition live_reserved.
+    Idle scratch is service-wide and outside the query reservation; process
+    pressure overlaps physical host and device storage.
+    """
+
+    var live_reserved: Int
+    var peak_reserved: Int
+    var budget: Int
+    var budget_headroom: Int
+    var owned_device: Int
+    var mapped_input: Int
+    var host_staging: Int
+    var retained_output: Int
+    var peak_owned_device: Int
+    var peak_mapped_input: Int
+    var peak_host_staging: Int
+    var peak_retained_output: Int
+    var other_reserved: Int
+    var idle_scratch: Int
+    var process: MemoryObservation
+
+
 struct _ScopeState(Movable):
     var context: ContextCell
     var service: Optional[DeviceService]
@@ -237,6 +271,14 @@ struct _ScopeState(Movable):
     var budget: Int
     var live: Atomic[Int64]
     var peak: Atomic[Int64]
+    var owned_device: Atomic[Int64]
+    var mapped_input: Atomic[Int64]
+    var host_staging: Atomic[Int64]
+    var retained_output: Atomic[Int64]
+    var peak_owned_device: Atomic[Int64]
+    var peak_mapped_input: Atomic[Int64]
+    var peak_host_staging: Atomic[Int64]
+    var peak_retained_output: Atomic[Int64]
     var uploads: Atomic[Int64]
     var downloads: Atomic[Int64]
     var launches: Atomic[Int64]
@@ -265,6 +307,14 @@ struct _ScopeState(Movable):
         self.budget = budget
         self.live = Atomic[Int64](0)
         self.peak = Atomic[Int64](0)
+        self.owned_device = Atomic[Int64](0)
+        self.mapped_input = Atomic[Int64](0)
+        self.host_staging = Atomic[Int64](0)
+        self.retained_output = Atomic[Int64](0)
+        self.peak_owned_device = Atomic[Int64](0)
+        self.peak_mapped_input = Atomic[Int64](0)
+        self.peak_host_staging = Atomic[Int64](0)
+        self.peak_retained_output = Atomic[Int64](0)
         self.uploads = Atomic[Int64](0)
         self.downloads = Atomic[Int64](0)
         self.launches = Atomic[Int64](0)
@@ -408,6 +458,69 @@ struct Scope(Copyable):
             self._state[].budget,
         )
 
+    def memory_info(self) -> ScopeMemory:
+        """Diagnostic snapshot after submitted work and reservation changes settle."""
+        var live = Int(self._state[].live.load())
+        var owned = Int(self._state[].owned_device.load())
+        var mapped = Int(self._state[].mapped_input.load())
+        var staging = Int(self._state[].host_staging.load())
+        var output = Int(self._state[].retained_output.load())
+        var limit = self._state[].budget
+        var idle = (
+            self._state[]
+            .service.value()
+            .scratch_info()[0] if self._state[]
+            .service else 0
+        )
+        return ScopeMemory(
+            live,
+            Int(self._state[].peak.load()),
+            limit,
+            max(0, limit - live) if limit >= 0 else -1,
+            owned,
+            mapped,
+            staging,
+            output,
+            Int(self._state[].peak_owned_device.load()),
+            Int(self._state[].peak_mapped_input.load()),
+            Int(self._state[].peak_host_staging.load()),
+            Int(self._state[].peak_retained_output.load()),
+            live - owned - mapped - staging - output,
+            idle,
+            memory_observation(),
+        )
+
+    def _record_memory_categories(
+        self, owned: Int, mapped: Int, staging: Int, output: Int
+    ):
+        if owned:
+            var value = self._state[].owned_device.fetch_add(
+                Int64(owned)
+            ) + Int64(owned)
+            _record_high_water(self._state[].peak_owned_device, value)
+        if mapped:
+            var value = self._state[].mapped_input.fetch_add(
+                Int64(mapped)
+            ) + Int64(mapped)
+            _record_high_water(self._state[].peak_mapped_input, value)
+        if staging:
+            var value = self._state[].host_staging.fetch_add(
+                Int64(staging)
+            ) + Int64(staging)
+            _record_high_water(self._state[].peak_host_staging, value)
+        if output:
+            var value = self._state[].retained_output.fetch_add(
+                Int64(output)
+            ) + Int64(output)
+            _record_high_water(self._state[].peak_retained_output, value)
+
+    def record_staging_preflight(self, bytes: Int):
+        """Record temporary host capacity checked but not reserved by readback."""
+        _record_high_water(
+            self._state[].peak_host_staging,
+            self._state[].host_staging.load() + Int64(bytes),
+        )
+
     def transfers(self) -> Tuple[Int, Int, Int, Int]:
         return (
             Int(self._state[].uploads.load()),
@@ -417,10 +530,12 @@ struct Scope(Copyable):
         )
 
     def _record_peak(self, total: Int):
-        var previous = self._state[].peak.load()
-        while Int64(total) > previous:
-            if self._state[].peak.compare_exchange(previous, Int64(total)):
-                break
+        _record_high_water(self._state[].peak, Int64(total))
+        if self._state[].observation:
+            _record_high_water(
+                self._state[].observation.value()[].peak_reserved_bytes,
+                Int64(total),
+            )
 
     def check(self, additional: Int) raises -> Int:
         var total = checked_add(Int(self._state[].live.load()), additional)

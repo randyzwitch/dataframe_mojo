@@ -319,3 +319,68 @@ def _check_default_tie_policy[D: DType]() raises:
 def test_metal_default_topk_signed_keys_and_unspecified_ties() raises:
     _check_default_tie_policy[DType.int32]()
     _check_default_tie_policy[DType.int64]()
+
+
+def test_topk_keeps_filter_in_placement_identity() raises:
+    from dataframe import col
+
+    var frame = _fixture[DType.int32](317)
+    var ordinary = _bounded(frame, 5, False, False, True)
+    var filtered = (
+        frame.lazy().filter(col("rowid") > 7).sort(["k"], maintain_order=True)
+    )
+    filtered._plan._nodes[2].set_sort_limit(5)
+    var plan = plan_topk(filtered)
+    assert_true(Bool(plan) and Bool(plan.value().selection))
+    assert_true(
+        topk_layout_keys(filtered, plan.value())[0]
+        != topk_layout_keys(ordinary, plan_topk(ordinary).value())[0]
+    )
+    var unsupported = frame.lazy().filter(col("payload").is_null()).sort(["k"])
+    unsupported._plan._nodes[2].set_sort_limit(5)
+    assert_true(not plan_topk(unsupported))
+
+
+# requires: metal
+def test_metal_filtered_topk_reads_back_only_final_tickets() raises:
+    from std.memory import ArcPointer
+    from dataframe import col
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    from std.testing import assert_raises
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var frame = _fixture[DType.int64](1027)
+    var limited = (
+        frame.lazy()
+        .filter(col("rowid") < 900)
+        .sort(["k"], maintain_order=True)
+        .head(32)
+    )
+    with assert_raises(contains="memory budget before submission"):
+        _ = limited.collect(accelerator=MetalRuntime(memory_limit_bytes=1))
+    var recovered = limited.profile(engine="accel")
+    assert_true(recovered[0].equals(limited.collect(engine="cpu")))
+    var peak = Int64(0)
+    for row in range(recovered[1].height()):
+        peak = max(peak, recovered[1].item(row, "peak_reserved_bytes").int64())
+    assert_true(peak > 0)
+    for threshold in [-1, 0, 12, 1000]:
+        for k in [1, 32, 129]:
+            var filtered = frame.lazy().filter(col("rowid") < threshold)
+            var query = filtered.sort(
+                ["k"], descending=True, nulls_last=True, maintain_order=True
+            )
+            var expected = query.head(k).collect(engine="cpu")
+            query._plan._nodes[2].set_sort_limit(k)
+            for mapped in [True, False]:
+                var observation = ArcPointer(DeviceObservation())
+                query._plan._device_observation = observation
+                var result = execute_topk(query, mapped)
+                assert_true(result[0].equals(expected))
+                assert_equal(observation[].download_bytes.load(), Int64(4 * k))
+                assert_true(observation[].peak_reserved_bytes.load() > 0)
+                assert_true(observation[].completed_launches.load() > 0)

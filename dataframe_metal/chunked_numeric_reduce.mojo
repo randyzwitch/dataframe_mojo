@@ -234,7 +234,12 @@ def _scan(
         var mapped_words = (
             (layout.words() + page_words - 1) // page_words
         ) * page_words
-        var reservation = _NativeReservation(scope, mapped_words * 4)
+        var reservation = _NativeReservation(
+            scope,
+            mapped_words * 4,
+            owned=0 if shared_output else mapped_words * 4,
+            staging=mapped_words * 4 if shared_output else 0,
+        )
         var pages = SharedPages(
             mapped_words * 4 if shared_output else 0, page_words * 4
         )

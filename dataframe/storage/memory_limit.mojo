@@ -24,8 +24,8 @@ task, each round of jobs). Crossing it raises an error that starts with
 The count misses what is not counted -- small allocations, a library's
 own buffers, string dictionaries -- and on a small machine or a tight
 container that share is large enough to matter. So a check also compares
-the process's resident anonymous memory (the memory the operating system
-charges it for) with the limit, read from `/proc/self/statm`. Reading it is
+the process's resident anonymous memory on Linux (from `/proc/self/statm`)
+or physical footprint on macOS with the limit. Reading it is
 a system call, so it is read at most once a millisecond and checks in
 between use the last reading: a process cannot grow by more than a few tens
 of MB in a millisecond (memory bandwidth bounds how fast pages are
@@ -42,7 +42,8 @@ from std.atomic import Atomic
 from std.ffi import _get_global, external_call
 from std.memory import Layout, Pointer, alloc
 from std.os import getenv
-from std.sys import CompilationTarget
+from std.sys import CompilationTarget, size_of
+from std.utils.static_tuple import StaticTuple
 from std.time import monotonic
 
 # Linux `openat` arguments. (The standard library declares `open` and
@@ -269,8 +270,7 @@ def parse_memory_limit(text: String) raises -> Int:
         raise Error(
             "invalid memory limit '"
             + text
-            + "': unknown unit (use B, KB, MB, GB, TB, KiB, MiB, GiB, TiB"
-            " or %)"
+            + "': unknown unit (use B, KB, MB, GB, TB, KiB, MiB, GiB, TiB or %)"
         )
     return Int(number * scale)
 
@@ -441,6 +441,78 @@ def format_bytes(bytes: Int) -> String:
 comptime _RESIDENT_NANOSECONDS = 1_000_000
 
 
+@fieldwise_init
+struct MemoryObservation(Copyable):
+    """Point-in-time process and dataframe memory counters, in bytes.
+
+    `footprint` is macOS physical footprint (0 when unavailable); `resident`
+    is Linux anonymous RSS. These overlap engine-owned buffers and must never
+    be added to `owned`.
+    """
+
+    var owned: Int
+    var resident: Int
+    var footprint: Int
+    var resident_kind: String
+    var limit: Int
+
+    def effective_used(self) -> Int:
+        return max(self.owned, max(self.resident, self.footprint))
+
+    def headroom(self) -> Int:
+        return max(0, self.limit - self.effective_used())
+
+
+def process_footprint() -> Int:
+    """Read the macOS process physical footprint from proc_pid_rusage, else 0."""
+    comptime if CompilationTarget.is_macos():
+        # Darwin rusage_info_v2: 16-byte UUID and 18 UInt64 fields.
+        # ri_phys_footprint is at byte offset 72 (word 9).
+        comptime assert size_of[StaticTuple[UInt64, 20]]() == 160
+        var bytes = StaticTuple[UInt64, 20]()
+        for i in range(20):
+            bytes[i] = 0
+        var result = external_call["proc_pid_rusage", Int32](
+            external_call["getpid", Int32](),
+            Int32(2),
+            Pointer(to=bytes).unsafe_bitcast[UInt64](),
+        )
+        if result == 0 and bytes[9] <= UInt64(Int.max):
+            return Int(bytes[9])
+    return 0
+
+
+def memory_observation() -> MemoryObservation:
+    """Process counters without adding overlapping process and owned bytes."""
+    comptime if CompilationTarget.is_linux():
+        return MemoryObservation(
+            memory_usage(),
+            resident_memory(),
+            0,
+            "linux-anonymous-rss",
+            memory_limit(),
+        )
+    elif CompilationTarget.is_macos():
+        return MemoryObservation(
+            memory_usage(),
+            0,
+            process_footprint(),
+            "macos-physical-footprint",
+            memory_limit(),
+        )
+    else:
+        return MemoryObservation(
+            memory_usage(), 0, 0, "unavailable", memory_limit()
+        )
+
+
+def _process_pressure() -> Int:
+    comptime if CompilationTarget.is_macos():
+        return process_footprint()
+    else:
+        return resident_memory()
+
+
 def resident_memory() -> Int:
     """The process's resident anonymous memory in bytes: resident pages
     that no file backs (heap and anonymous mappings), from
@@ -503,14 +575,14 @@ def _recent_resident() -> Int:
     var at = state.resident_at.load()
     if at == 0 or now - at > _RESIDENT_NANOSECONDS:
         if state.resident_at.compare_exchange(at, now):
-            state.resident.store(Int64(resident_memory()))
+            state.resident.store(Int64(_process_pressure()))
     return Int(state.resident.load())
 
 
 def refresh_resident():
     """Read resident memory now, for a check right after memory was freed."""
     ref state = _memory_state()
-    state.resident.store(Int64(resident_memory()))
+    state.resident.store(Int64(_process_pressure()))
     state.resident_at.store(Int64(monotonic()))
 
 

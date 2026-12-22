@@ -43,22 +43,29 @@ def coalesced_bool_chunks(series: Series) raises -> List[Series]:
     return result^
 
 
-def _map_bitmap(
-    scope: Scope, source: Pointer[UInt8, MutAnyOrigin], count: Int
-) raises -> Tuple[DeviceBuffer[DType.uint8], Int]:
+def _bitmap_page_span(
+    source: Pointer[UInt8, MutAnyOrigin], count: Int
+) raises -> Tuple[Int, Int, Int]:
     var page = Int(external_call["getpagesize", Int32]())
     var address = Int(source)
     var base = address - address % page
     var length = (
         checked_add(checked_add(address - base, count), page - 1) // page * page
     )
-    _ = scope.check(length)
+    return (base, length, address - base)
+
+
+def _map_bitmap(
+    scope: Scope, source: Pointer[UInt8, MutAnyOrigin], count: Int
+) raises -> Tuple[DeviceBuffer[DType.uint8], Int]:
+    var layout = _bitmap_page_span(source, count)
+    _ = scope.check(layout[1])
     return (
         scope.context().wrap_host_memory[DType.uint8](
-            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=base),
-            length,
+            Pointer[UInt8, MutAnyOrigin](unsafe_from_address=layout[0]),
+            layout[1],
         ),
-        address - base,
+        layout[2],
     )
 
 
@@ -69,28 +76,45 @@ def _mapped_bool(
     var bit = column.validity_offset() % 8
     var byte = column.validity_offset() // 8
     var count = (bit + len(column) + 7) // 8
-    var mapped = _map_bitmap(
-        scope, column.unsafe_values().unsafe_offset(byte), count
+    var layout = _bitmap_page_span(
+        column.unsafe_values().unsafe_offset(byte), count
     )
-    var validity = Optional[DeviceBuffer[DType.uint8]]()
+    var validity_layout = (0, 0, 0)
     var validity_offset = 0
     var nullable = column.null_count() > 0
     if nullable:
-        var bits = _map_bitmap(
-            scope, column.unsafe_validity().unsafe_offset(byte), count
+        validity_layout = _bitmap_page_span(
+            column.unsafe_validity().unsafe_offset(byte), count
         )
-        validity_offset = bits[1] * 8 + bit
-        validity = bits[0].copy()
-    var values = mapped[0].create_sub_buffer[DType.uint8](mapped[1], count)
+        validity_offset = validity_layout[2] * 8 + bit
+    var mapped_bytes = checked_add(layout[1], validity_layout[1])
+    var reservation = _NativeReservation(
+        scope, mapped_bytes, mapped=mapped_bytes
+    )
+    var ctx = scope.context()
+    var mapped = ctx.wrap_host_memory[DType.uint8](
+        Pointer[UInt8, MutAnyOrigin](unsafe_from_address=layout[0]),
+        layout[1],
+    )
+    var validity = Optional[DeviceBuffer[DType.uint8]]()
+    if nullable:
+        validity = ctx.wrap_host_memory[DType.uint8](
+            Pointer[UInt8, MutAnyOrigin](
+                unsafe_from_address=validity_layout[0]
+            ),
+            validity_layout[1],
+        )
+    var values = mapped.create_sub_buffer[DType.uint8](layout[2], count)
     var bits = validity.value().copy() if validity else values.copy()
     var owner = NativeColumn[DType.uint8](
         scope,
         DataType.UINT8,
         count,
-        mapped[0].copy(),
+        mapped^,
         validity^,
-        value_offset=mapped[1],
+        value_offset=layout[2],
         validity_bit_offset=validity_offset,
+        reservation=reservation^,
     )
     owners.append(NativeColumnAny(owner))
     return NumericView(
@@ -103,8 +127,10 @@ def _uploaded_bool(
 ) raises -> NumericView:
     var count = checked_add(len(series), 7) // 8
     _ = scope.check(count * 4)
-    var host_reservation = _NativeReservation(scope, count * 2)
-    var reservation = _NativeReservation(scope, count * 2)
+    var host_reservation = _NativeReservation(
+        scope, count * 2, staging=count * 2
+    )
+    var reservation = _NativeReservation(scope, count * 2, owned=count * 2)
     var values = List[UInt8]()
     var validity = List[UInt8]()
     var rows = 0

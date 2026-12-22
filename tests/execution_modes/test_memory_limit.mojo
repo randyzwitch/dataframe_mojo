@@ -19,6 +19,7 @@ from dataframe.storage.memory_limit import (
     available_memory,
     cgroup_memory_limit,
     parse_memory_limit,
+    memory_observation,
 )
 
 
@@ -202,3 +203,29 @@ def test_tables_above_the_limit_fail_the_next_query() raises:
     set_memory_limit(default)
     assert_true(_is_out_of_memory(message), message)
     assert_equal(frame.sort("v").height(), 200_000)
+
+
+def test_memory_observation_platform_and_overlap() raises:
+    var observed = memory_observation()
+    assert_equal(observed.limit, memory_limit())
+    assert_equal(observed.owned, memory_usage())
+    assert_true(observed.effective_used() >= observed.owned)
+    assert_equal(
+        observed.headroom(), max(0, observed.limit - observed.effective_used())
+    )
+    comptime if CompilationTarget.is_linux():
+        assert_equal(observed.resident_kind, "linux-anonymous-rss")
+        assert_true(observed.resident > 0)
+        assert_equal(observed.footprint, 0)
+    elif CompilationTarget.is_macos():
+        assert_equal(observed.resident_kind, "macos-physical-footprint")
+        assert_true(observed.footprint > 0)
+        assert_equal(observed.resident, 0)
+    else:
+        assert_equal(observed.resident_kind, "unavailable")
+        assert_equal(observed.footprint, 0)
+        assert_equal(observed.resident, 0)
+    assert_equal(
+        observed.effective_used(),
+        max(observed.owned, max(observed.resident, observed.footprint)),
+    )

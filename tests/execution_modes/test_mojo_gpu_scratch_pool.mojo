@@ -45,3 +45,29 @@ def test_mojo_gpu_scratch_reuse_checks_runtime_context_identity() raises:
             assert_equal(pool.idle_entries, 0)
             assert_equal(pool.idle_bytes, 0)
         assert_equal(pool.hits, 2)
+
+
+# requires: metal
+def test_scope_memory_separates_idle_from_active_scratch() raises:
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.accelerator.gpu.typed_storage import _NativeReservation
+
+    _ = require_metal()
+    var service = DeviceService(idle_scratch_bytes=64, idle_scratch_entries=1)
+    for iteration in range(2):
+        var scope = Scope(budget=64, service=service.copy())
+        var hold = _NativeReservation(scope, 64, owned=64)
+        var buffer = scope.scratch[DType.int64](8)
+        var active = scope.memory_info()
+        assert_equal(active.owned_device, 64)
+        assert_equal(active.idle_scratch, 0)
+        scope.synchronize()
+        scope.recycle_scratch(buffer^)
+        _ = hold^
+        var idle = scope.memory_info()
+        assert_equal(idle.live_reserved, 0)
+        assert_equal(idle.idle_scratch, 64)
+        assert_equal(idle.budget_headroom, 64)
+        scope.mark_success()
+        _ = scope^
+    assert_equal(service.scratch_info(), (64, 1, 1, 1))

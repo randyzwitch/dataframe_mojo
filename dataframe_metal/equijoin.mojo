@@ -202,7 +202,12 @@ struct _JoinTicketBuffer(Movable):
         var map = shared and scope.info()[2] < 0
         var page = Int(external_call["getpagesize", Int32]()) if map else 4
         var rounded = checked_add(bytes, page - 1) // page * page
-        var reserved = _NativeReservation(scope, rounded)
+        var reserved = _NativeReservation(
+            scope,
+            rounded,
+            owned=0 if map else rounded,
+            staging=rounded if map else 0,
+        )
         if map:
             var pages = SharedPages(rounded, page)
             self._device = ctx.wrap_host_memory[DType.uint32](

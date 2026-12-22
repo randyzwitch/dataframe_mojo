@@ -271,7 +271,10 @@ def _execute_bound_ordered[
             ) if compact else 4
             var allocated = ((scratch_words * 4 + page - 1) // page) * page
             var reservation = _NativeReservation(
-                scope, allocated + len(words) * 8
+                scope,
+                allocated + len(words) * 8,
+                owned=len(words) * 8 + (0 if compact else allocated),
+                staging=allocated if compact else 0,
             )
             var metadata = ctx.enqueue_create_buffer[DType.uint64](len(words))
             var pages = SharedPages(allocated if compact else 0, page)

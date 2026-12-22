@@ -31,12 +31,17 @@ def _entry[
 ](
     values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    selected: ReadTickets,
     row: Int,
     value_offset: Int,
     bit_offset: UInt32,
     base: UInt32,
     flags: UInt32,
 ) -> Tuple[UInt64, UInt32]:
+    # Filter masks index logical rows even for a broadcast key. Excluded
+    # rows rank after both valid and null keys, just like padding lanes.
+    if flags & 16 and not selected[unsafe_offset=Int(base) + row]:
+        return (UInt64(0), NO_TICKET)
     # Bit 3 broadcasts a physical constant. The logical ticket still advances.
     var physical = 0 if flags & 8 else row
     var valid = (flags & 4) == 0 or _valid(bits, bit_offset, physical)
@@ -78,6 +83,7 @@ def select_topk_runs[
 ](
     values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    selected: ReadTickets,
     value_offset_arg: UInt64,
     bit_offset: UInt32,
     base: UInt32,
@@ -109,7 +115,14 @@ def select_topk_runs[
         var row = group * TOPK_LANES + lane
         while row < rows:
             var entry = _entry[D](
-                values, bits, row, value_offset, bit_offset, base, flags
+                values,
+                bits,
+                selected,
+                row,
+                value_offset,
+                bit_offset,
+                base,
+                flags,
             )
             if _before(entry[0], entry[1], best, ticket):
                 best = entry[0]
@@ -146,7 +159,14 @@ def select_topk_runs[
                 var ticket = NO_TICKET
                 if row < rows:
                     var entry = _entry[D](
-                        values, bits, row, value_offset, bit_offset, base, flags
+                        values,
+                        bits,
+                        selected,
+                        row,
+                        value_offset,
+                        bit_offset,
+                        base,
+                        flags,
                     )
                     key = entry[0]
                     ticket = entry[1]

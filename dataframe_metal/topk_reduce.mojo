@@ -19,6 +19,10 @@ from .accelerator.gpu.topk import (
     merge_topk_runs,
     select_topk_runs,
 )
+from .accelerator.gpu.erased_input import numeric_views
+from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
+from .accelerator.gpu.typed_storage import NativeColumnAny
+from .row_filter_reduce import FilterMask, enqueue_filter_mask
 from .row_selection import gather_row_tickets
 from .topk_plan import TopKPlan, plan_topk, topk_frame
 
@@ -35,7 +39,7 @@ def _groups(rows: Int, width: Int) -> Int:
 def _tickets[
     D: DType
 ](
-    source: Series,
+    frame: DataFrame,
     plan: TopKPlan,
     scope: Scope,
     zero_copy: Bool,
@@ -44,6 +48,7 @@ def _tickets[
     comptime if not METAL_TARGET:
         raise Error("Metal top-K requires an Apple compilation target")
     else:
+        var source = frame.column(plan.key)
         var k = min(plan.limit, len(source))
         var width = _tile_width(k)
         var chunks = source.chunks()
@@ -69,7 +74,32 @@ def _tickets[
         var constants = List[Series]()
         var tickets = List[UInt32](length=k, fill=NO_TICKET)
         var base = 0
+        var mask = Optional[FilterMask]()
+        var predicate_owners = List[NativeColumnAny]()
+        var views = List[List[NumericView]]()
         try:
+            if plan.selection:
+                var start = Int(perf_counter_ns())
+                ref selection = plan.selection.value()
+                for name in selection.inputs:
+                    views.append(
+                        numeric_views(
+                            frame,
+                            name,
+                            scope,
+                            zero_copy,
+                            empty,
+                            predicate_owners,
+                            coalesce=True,
+                        )
+                    )
+                var segments = intersect_numeric_views(views, frame.height())
+                mask = enqueue_filter_mask(
+                    ctx, scope, selection, segments, empty, frame.height()
+                )
+                timings.upload_ns += Int(perf_counter_ns()) - start
+            # Without a mask, the kernel ignores the binding. The merge
+            # workspace is idle while selecting runs, and never aliases rows.
             for chunk in chunks:
                 if not len(chunk):
                     continue
@@ -102,6 +132,7 @@ def _tickets[
                     | (UInt32(plan.nulls_last) << 1)
                     | (UInt32(key.has_validity()) << 2)
                     | (UInt32(broadcast) << 3)
+                    | (UInt32(Bool(mask)) << 4)
                 )
                 timings.upload_ns += Int(perf_counter_ns()) - started
                 started = Int(perf_counter_ns())
@@ -113,6 +144,7 @@ def _tickets[
                         ctx.enqueue_function[select_topk_runs[D, w]](
                             key.values(),
                             bits,
+                            mask.value().flags if mask else next_rows,
                             UInt64(key.value_offset),
                             UInt32(key.validity_bit_offset),
                             UInt32(base),
@@ -161,6 +193,9 @@ def _tickets[
             _ = (
                 owners^,
                 constants^,
+                mask^,
+                predicate_owners^,
+                views^,
                 chunks^,
                 keys^,
                 rows^,
@@ -174,6 +209,9 @@ def _tickets[
         _ = (
             owners^,
             constants^,
+            mask^,
+            predicate_owners^,
+            views^,
             chunks^,
             keys^,
             rows^,
@@ -186,7 +224,14 @@ def _tickets[
             raise Error("Metal top-K did not cover all source rows")
         for i in range(k):
             if tickets[i] == NO_TICKET:
-                raise Error("Metal top-K did not fill the result")
+                if not plan.selection:
+                    raise Error("Metal top-K did not fill the result")
+                for j in range(i, k):
+                    if tickets[j] != NO_TICKET:
+                        raise Error("Invalid Metal top-K padding")
+                while len(tickets) > i:
+                    _ = tickets.pop()
+                break
             tickets[i] &= ~CLASS_BIT
         return tickets^
 
@@ -214,13 +259,9 @@ def execute_topk(
     timings.context_ns = Int(perf_counter_ns()) - started
     var tickets: List[UInt32]
     if plan.dtype == DataType.INT32:
-        tickets = _tickets[DType.int32](
-            frame.column(plan.key), plan, scope, zero_copy, timings
-        )
+        tickets = _tickets[DType.int32](frame, plan, scope, zero_copy, timings)
     else:
-        tickets = _tickets[DType.int64](
-            frame.column(plan.key), plan, scope, zero_copy, timings
-        )
+        tickets = _tickets[DType.int64](frame, plan, scope, zero_copy, timings)
     started = Int(perf_counter_ns())
     var result = gather_row_tickets(frame, tickets, ordered=False)
     timings.finish_ns = Int(perf_counter_ns()) - started

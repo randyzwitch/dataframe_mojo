@@ -523,7 +523,12 @@ def execute_dictionary_sum[
         if shared_output:
             page = Int(external_call["getpagesize", Int32]())
             size = ((size + page - 1) // page) * page
-        var reservation = _NativeReservation(scope, size)
+        var reservation = _NativeReservation(
+            scope,
+            size,
+            owned=0 if shared_output else size,
+            staging=size if shared_output else 0,
+        )
         var pages = SharedPages(size if shared_output else 0, page)
         var host = List[UInt32]()
         var address = pages.address
