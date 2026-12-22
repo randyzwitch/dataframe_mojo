@@ -22,6 +22,7 @@ from dataframe.selector_expansion import expand_all
 from dataframe.planning.expression_inputs import _references
 from dataframe.binding import (
     AGGREGATE,
+    SCALAR,
     BoundExpr,
     bind,
 )
@@ -283,7 +284,9 @@ struct GroupBy(Copyable):
         var bound = _bind_all(expanded, self._frame._columns)
         var key_names = self._key_names()
         for expression in bound:
-            if expression.shape() != AGGREGATE:
+            # A value without rows (a literal, or arithmetic over literals)
+            # is every group's value.
+            if expression.shape() != AGGREGATE and expression.shape() != SCALAR:
                 raise Error(
                     "Group aggregation requires scalar aggregate expressions"
                 )
@@ -475,17 +478,21 @@ struct GroupBy(Copyable):
         for c in range(len(self._keys)):
             columns.append(grouped._columns[c].copy())
         for expression in bound:
-            columns.append(
-                evaluate(
-                    expression,
-                    self._frame._columns,
-                    height,
-                    batch_size=batch_size,
-                    grouped=True,
-                    groups=ids,
-                    group_count=count,
-                )
+            var value = evaluate(
+                expression,
+                self._frame._columns,
+                height,
+                batch_size=batch_size,
+                grouped=True,
+                groups=ids,
+                group_count=count,
             )
+            if expression.shape() == SCALAR and len(value) != count:
+                # One value that reads no rows: the same for every group.
+                value = (
+                    value._broadcast(count) if count > 0 else value.slice(0, 0)
+                )
+            columns.append(value^)
         return DataFrame(columns^, height=count)
 
     def len(self, name: String = "len") raises -> DataFrame:

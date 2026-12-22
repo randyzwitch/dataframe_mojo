@@ -1,7 +1,16 @@
 """Expression row selection retains nulls, positions, and group association."""
 # contract-group: expr.group_sequences
 from std.testing import assert_raises
-from dataframe import Column, DataFrame, Expr, ListColumn, Series, col, lit
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    ListColumn,
+    Series,
+    col,
+    lit,
+)
 from tests.support.coverage_compare import assert_frame
 from tests.support.coverage_generators import chunk_layout, offset_layout
 
@@ -288,3 +297,101 @@ def test_unreduced_expressions_collect_a_list_per_group() raises:
         .collect(),
         listed,
     )
+
+
+def test_literals_repeat_once_per_group() raises:
+    # A literal reads no rows, so it is each group's value (#1773): alone,
+    # beside reductions and lists of rows, and under arithmetic or a cast.
+    # Inside an expression over a reduction it combines with each group's
+    # reduced value.
+    var frame = sequence_frame().select(col("g"), col("x"))
+    var expressions: List[Expr] = [
+        lit(1).alias("one"),
+        col("x").sum().alias("sum"),
+        lit("a").alias("text"),
+        lit(1.5).alias("half"),
+        lit(True).alias("flag"),
+        (lit(1) + lit(2)).alias("three"),
+        lit(7).cast(DataType.INT32).alias("narrow"),
+        (lit(2) * col("x").sum() + lit(1)).alias("scaled"),
+        col("x").alias("rows"),
+    ]
+    var expected = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 2])),
+            Series("one", Column[Int64]([1, 1, 1])),
+            Series("sum", Column[Int64]([4, 4, 6])),
+            Series("text", Column[String](["a", "a", "a"])),
+            Series("half", Column[Float64]([1.5, 1.5, 1.5])),
+            Series("flag", Column[Bool]([True, True, True])),
+            Series("three", Column[Int64]([3, 3, 3])),
+            Series("narrow", Column[Int32]([7, 7, 7])),
+            Series("scaled", Column[Int64]([9, 9, 13])),
+            Series(
+                "rows",
+                _pairs(
+                    [Int64(1), 3, 0, 4, 0, 6],
+                    [True, True, False, True, False, True],
+                ),
+            ),
+        ]
+    )
+    var alone = expected.select("g", "one")
+    for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(expressions), expected
+        )
+        assert_frame(source.group_by("g").agg(expressions).sort("g"), expected)
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(lit(1).alias("one")),
+            alone,
+        )
+        for optimize in [False, True]:
+            assert_frame(
+                source.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(expressions)
+                .collect(engine="cpu", optimize=optimize, batch_size=1),
+                expected,
+            )
+            assert_frame(
+                source.lazy()
+                .group_by("g")
+                .agg(expressions)
+                .sort("g")
+                .collect(engine="cpu", optimize=optimize),
+                expected,
+            )
+            assert_frame(
+                source.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(lit(1).alias("one"))
+                .collect(engine="cpu", optimize=optimize),
+                alone,
+            )
+        # No rows: no groups, the same types.
+        var none = source.filter(col("g") > 9)
+        assert_frame(none.group_by("g").agg(expressions), expected.head(0))
+        assert_frame(
+            none.lazy().group_by("g").agg(expressions).collect(),
+            expected.head(0),
+        )
+    # Two keys, one of them computed.
+    var paired = (
+        frame.group_by(col("g"), (col("g") > 0).alias("late"))
+        .agg(lit(1).alias("one"))
+        .sort("g")
+    )
+    assert_frame(
+        paired,
+        DataFrame(
+            [
+                Series("g", Column[Int64]([0, 1, 2])),
+                Series("late", Column[Bool]([False, True, True])),
+                Series("one", Column[Int64]([1, 1, 1])),
+            ]
+        ),
+    )
+    # A literal named like a key is still refused.
+    with assert_raises(contains="collides with grouping key"):
+        _ = frame.group_by("g").agg(lit(1).alias("g"))
