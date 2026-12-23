@@ -3821,7 +3821,8 @@ struct DataFrame(Copyable, Sized, Writable):
         var rollups = List[Expr](capacity=len(values))
         for v in range(len(values)):
             var value = values[v]
-            reductions.append(aggs[v].alias(value))
+            if not mean:
+                reductions.append(aggs[v].alias(value))
             if mean:
                 sums.append(_unused_name("__pivot_sum_" + value, taken))
                 taken.append(sums[v])
@@ -3848,6 +3849,20 @@ struct DataFrame(Copyable, Sized, Writable):
             .agg(reductions)
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
+        if mean:
+            # Each cell's mean is its sum over its count, so the grouping
+            # holds two states a cell, not three.
+            var means = List[Expr](capacity=len(values))
+            for v in range(len(values)):
+                means.append(
+                    when(col(counts[v]) > lit(0))
+                    .then(
+                        col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64)
+                    )
+                    .end()
+                    .alias(values[v])
+                )
+            cells = cells.with_columns(means)
         # The cells are reduced already: the pivot only spreads them out.
         var named = List[String]()
         if labels:
