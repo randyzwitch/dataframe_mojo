@@ -3856,9 +3856,7 @@ struct DataFrame(Copyable, Sized, Writable):
             for v in range(len(values)):
                 means.append(
                     when(col(counts[v]) > lit(0))
-                    .then(
-                        col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64)
-                    )
+                    .then(col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64))
                     .end()
                     .alias(values[v])
                 )
