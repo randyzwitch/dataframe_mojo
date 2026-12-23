@@ -25,7 +25,12 @@ parts:
   numeric column, are read from the bounds too: from running counts and
   integer sums in time order (one step) or a segment tree of float sums,
   extremes or running moments (O(log n) steps),
-  each built in one pass over the input. The first or last value of any
+  each built in one pass over the input. A bitwise `and`, `or` or
+  exclusive or of an integer or Boolean column is read from the bounds
+  as well: an exclusive or undoes itself, so the fold of the rows before
+  each position answers a window in one step, while `and` and `or`
+  cannot drop a row that leaves a window and read a segment tree. The
+  first or last value of any
   column is one row at an end of the window (when nulls are skipped,
   the nearest row with a value, from a pass that records for each
   position where the next and previous values are). A median or
@@ -39,6 +44,7 @@ parts:
 """
 from std.collections import Dict, Optional
 from std.math import isnan, sqrt
+from std.sys import size_of
 
 from dataframe.checked import OVERFLOW
 from dataframe.aggregation.expressions import _bind_all
@@ -46,6 +52,9 @@ from dataframe.aggregation.keys import _expand_struct_keys
 from dataframe.binding import AGGREGATE, ROWS, BoundExpr
 from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.expr import (
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
     COL,
     COUNT,
     DROP_NULLS,
@@ -80,6 +89,7 @@ from dataframe.parallel import (
 )
 from dataframe.planning.model import PlanNode, ROLLING
 from dataframe.series import Series
+from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
 from dataframe.time.temporal import parse_interval, zone_of
 from dataframe.time.timezone import TimeZone
@@ -105,8 +115,9 @@ comptime _DONE = 3
 # How an aggregation is computed: from each window's rows gathered and
 # reduced, or from the window's bounds (a count of rows, values or nulls,
 # a sum, mean, minimum, maximum, standard deviation or variance of a
-# numeric column, or the first or last value of any column, optionally
-# skipping nulls).
+# numeric column, the first or last value of any column, optionally
+# skipping nulls, or the bits of an integer or Boolean column folded with
+# `and`, `or` or exclusive or).
 comptime _GATHER = 0
 comptime _ROWS = 1
 comptime _VALUES = 2
@@ -122,6 +133,9 @@ comptime _FIRST = 11
 comptime _LAST = 12
 comptime _FIRST_VALID = 13
 comptime _LAST_VALID = 14
+comptime _BIT_AND = 15
+comptime _BIT_OR = 16
+comptime _BIT_XOR = 17
 
 
 def _takes_an_end(kind: Int) -> Bool:
@@ -139,6 +153,19 @@ def _numeric_column(column: Series) -> Bool:
         comptime D = NUMERIC_DTYPES[k]
         if column.dtype() == DataType.of(D):
             return True
+    return False
+
+
+def _bit_column(column: Series) -> Bool:
+    """Whether `column` holds Booleans or plain integers of up to 64 bits,
+    the values a bitwise reduction folds."""
+    if column.dtype() == DataType.BOOL:
+        return True
+    comptime for k in range(len(NUMERIC_DTYPES)):
+        comptime D = NUMERIC_DTYPES[k]
+        comptime if D.is_integral() and size_of[Scalar[D]]() <= 8:
+            if column.dtype() == DataType.of(D):
+                return True
     return False
 
 
@@ -174,6 +201,9 @@ def _reads_a_value_per_row(op: Int) -> Bool:
         or op == QUANTILE
         or op == FIRST
         or op == LAST
+        or op == BITWISE_AND
+        or op == BITWISE_OR
+        or op == BITWISE_XOR
     )
 
 
@@ -218,6 +248,15 @@ def _window_reduction(
         if op == LEN:
             return (_ROWS, -1)
         return (_VALUES if op == COUNT else _NULLS, source)
+    if (
+        (op == BITWISE_AND or op == BITWISE_OR or op == BITWISE_XOR)
+        and columns[source].dtype() == dtype
+        and _bit_column(columns[source])
+    ):
+        # The folded bits keep the column's type.
+        if op == BITWISE_AND:
+            return (_BIT_AND, source)
+        return (_BIT_OR if op == BITWISE_OR else _BIT_XOR, source)
     if (op == MIN or op == MAX) and _integer_decimal(columns[source]):
         # A decimal's extreme is the extreme of its stored integers.
         return (_MIN if op == MIN else _MAX, source)
@@ -282,8 +321,12 @@ def _combine[op: Int, T: DType](a: Scalar[T], b: Scalar[T]) -> Scalar[T]:
         return a + b
     elif op == _MIN:
         return min(a, b)
-    else:
+    elif op == _MAX:
         return max(a, b)
+    elif op == _BIT_AND:
+        return a & b
+    else:
+        return a | b
 
 
 def _tree[
@@ -421,8 +464,10 @@ struct TimeWindowSink(Movable, Rounds):
     # order): by input column (empty when it has no nulls) the nulls
     # before each position, and by expression the running Int128 sums
     # of an integer column, a segment tree of a float column's sums or of
-    # a column's extremes, and the NaNs before each position of a float
-    # column whose extremes are taken.
+    # a column's extremes, the NaNs before each position of a float
+    # column whose extremes are taken, and a column's folded bits: for an
+    # exclusive or the fold of the rows before each position, for `and`
+    # and `or` a segment tree.
     var counts: List[Tuple[Int, Int]]
     var gathers: Bool
     var offsets: List[Int]
@@ -432,6 +477,7 @@ struct TimeWindowSink(Movable, Rounds):
     var int_trees: List[List[Int128]]
     var moment_trees: List[List[VarState]]
     var nans: List[List[Int]]
+    var bit_folds: List[List[UInt64]]
     # For first and last values: the rows laid end to end in that order,
     # and by expression that skips nulls, for each position the nearest
     # position at or after it (first) or before it (last) holding a
@@ -470,6 +516,7 @@ struct TimeWindowSink(Movable, Rounds):
         self.int_trees = List[List[Int128]]()
         self.moment_trees = List[List[VarState]]()
         self.nans = List[List[Int]]()
+        self.bit_folds = List[List[UInt64]]()
         self.order = List[Int]()
         self.valid_steps = List[List[Int]]()
         self.before = List[Int]()
@@ -632,6 +679,9 @@ struct TimeWindowSink(Movable, Rounds):
             length=expressions, fill=List[VarState]()
         )
         self.nans = List[List[Int]](length=expressions, fill=List[Int]())
+        self.bit_folds = List[List[UInt64]](
+            length=expressions, fill=List[UInt64]()
+        )
         self.valid_steps = List[List[Int]](length=expressions, fill=List[Int]())
         for count in self.counts:
             var c = count[1]
@@ -652,6 +702,8 @@ struct TimeWindowSink(Movable, Rounds):
             var kind = self.counts[e][0]
             if _takes_an_end(kind):
                 self._prepare_ends(e)
+            elif kind >= _BIT_AND:
+                self._prepare_bits(e)
             elif kind >= _SUM:
                 self._prepare_reduction(e)
 
@@ -684,6 +736,50 @@ struct TimeWindowSink(Movable, Rounds):
             for k in range(n):
                 steps[k + 1] = k if valid[self.order[k]] else steps[k]
         self.valid_steps[e] = steps^
+
+    def _prepare_bits(mut self, e: Int) raises:
+        """Expression `e`'s folded bits over its column, in the groups'
+        time order. A null folds as the reduction's identity, and adds
+        nothing. Folding a value twice with exclusive or removes it, so
+        the fold of every row before each position gives any window's as
+        the fold of its two ends. No such step undoes an `and` or an `or`:
+        they read a segment tree, O(log n) nodes a window."""
+        var kind = self.counts[e][0]
+        var column = self.input._columns[self.counts[e][1]].copy()
+        var valid = validity(column)
+        if column._data.isa[BoolColumn]():
+            column = column.cast(DataType.UINT8)
+        var identity = ~UInt64(0) if kind == _BIT_AND else UInt64(0)
+        var leaves = List[UInt64](capacity=self.height)
+        comptime for k in range(len(NUMERIC_DTYPES)):
+            comptime D = NUMERIC_DTYPES[k]
+            comptime if D.is_integral() and size_of[Scalar[D]]() <= 8:
+                if column._data.isa[Column[Scalar[D]]]():
+                    ref values = column._data[Column[Scalar[D]]]
+                    for rows in self.groups:
+                        for row in rows:
+                            # A signed value's sign fills the upper bits;
+                            # the result narrows to the column's own.
+                            leaves.append(
+                                values._get(row).cast[DType.uint64]() if valid[
+                                    row
+                                ] else identity
+                            )
+        if len(leaves) != self.height:
+            raise Error(
+                "bitwise reductions require integers of at most 64 bits or"
+                " Bool"
+            )
+        if kind == _BIT_XOR:
+            var running = List[UInt64](capacity=self.height + 1)
+            running.append(0)
+            for i in range(len(leaves)):
+                running.append(running[i] ^ leaves[i])
+            self.bit_folds[e] = running^
+        elif kind == _BIT_AND:
+            self.bit_folds[e] = _tree[_BIT_AND, DType.uint64](leaves^, identity)
+        else:
+            self.bit_folds[e] = _tree[_BIT_OR, DType.uint64](leaves^, identity)
 
     def _prepare_reduction(mut self, e: Int) raises:
         """Expression `e`'s sums or extremes over its column, in the
@@ -1230,6 +1326,42 @@ struct TimeWindowSink(Movable, Rounds):
                 else:
                     values.append(Int64(rows - counts[w]))
             return Series(name, Column[Int64](values^))
+        if kind >= _BIT_AND:
+            # The folded bits of the window's values, null when it holds
+            # none.
+            ref folds = self.bit_folds[e]
+            var present = List[Bool](capacity=n)
+            var bits = List[UInt64](length=n, fill=0)
+            for w in range(n):
+                present.append(counts[w] > 0)
+                if counts[w] == 0:
+                    continue
+                if kind == _BIT_XOR:
+                    bits[w] = folds[highs[w]] ^ folds[lows[w]]
+                elif kind == _BIT_AND:
+                    bits[w] = _tree_range[_BIT_AND, DType.uint64](
+                        folds, lows[w], highs[w], ~UInt64(0)
+                    )
+                else:
+                    bits[w] = _tree_range[_BIT_OR, DType.uint64](
+                        folds, lows[w], highs[w], 0
+                    )
+            var storage = DataType.UINT8 if dtype == DataType.BOOL else dtype
+            comptime for k in range(len(NUMERIC_DTYPES)):
+                comptime D = NUMERIC_DTYPES[k]
+                comptime if D.is_integral() and size_of[Scalar[D]]() <= 8:
+                    if storage == DataType.of(D):
+                        var out = List[Scalar[D]](capacity=n)
+                        for w in range(n):
+                            # The narrowing cast keeps the column's own bits.
+                            out.append(bits[w].cast[D]())
+                        var folded = Series(
+                            name, Column[Scalar[D]](out^, present)
+                        )
+                        if dtype == DataType.BOOL:
+                            return folded.cast(DataType.BOOL)
+                        return folded^
+            raise Error("Unsupported bitwise reduction type: " + dtype.name())
         if kind == _STD or kind == _VAR:
             var ddof = Int(expression.expr._nodes[1].integer)
             var out = List[Float64](length=n, fill=0)
@@ -1390,6 +1522,7 @@ struct TimeWindowSink(Movable, Rounds):
         self.int_trees = List[List[Int128]]()
         self.moment_trees = List[List[VarState]]()
         self.nans = List[List[Int]]()
+        self.bit_folds = List[List[UInt64]]()
         self.order = List[Int]()
         self.valid_steps = List[List[Int]]()
         self.result = DataFrame(columns^, height=self.cuts[len(self.cuts) - 1])

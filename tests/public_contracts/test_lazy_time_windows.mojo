@@ -1257,3 +1257,294 @@ def test_rolling_ends_of_whole_group_windows_read_bounds() raises:
         assert_equal(
             eager.item(row, "lv").string(), whole.item(k, "lv").string()
         )
+
+
+def _bit_aggregates(name: String) -> List[Expr]:
+    return [
+        col(name).bitwise_and().alias("and"),
+        col(name).bitwise_or().alias("or"),
+        col(name).bitwise_xor().alias("xor"),
+    ]
+
+
+def test_overlapping_windows_fold_bits_from_bounds() raises:
+    """#1891: bitwise and, or and exclusive or of overlapping windows, read
+    from window bounds: nulls skipped, a window with no value null, the
+    column's type kept (a signed value's sign bits, an unsigned value's
+    top bit, a Boolean), for a column and for an expression of the row,
+    eager and lazy."""
+    var top = UInt64(1) << 63
+    var frame = DataFrame(
+        [
+            _times("t", [0, HOUR, 2 * HOUR, 3 * HOUR]),
+            Series(
+                "y", Column[Int64]([5, 0, -3, 7], [True, False, True, True])
+            ),
+            Series("z", Column[Int8]([0, 0, 1, 2], [False, False, True, True])),
+            Series("u", Column[UInt64]([top, 1, top + 2, 4])),
+        ]
+    ).with_columns([(col("y") > 2).alias("b")])
+    var aggs: List[Expr] = [
+        col("y").bitwise_and().alias("yand"),
+        col("y").bitwise_or().alias("yor"),
+        col("y").bitwise_xor().alias("yxor"),
+        col("z").bitwise_and().alias("zand"),
+        col("z").bitwise_or().alias("zor"),
+        col("z").bitwise_xor().alias("zxor"),
+        col("u").bitwise_and().alias("uand"),
+        col("u").bitwise_or().alias("uor"),
+        col("u").bitwise_xor().alias("uxor"),
+        col("b").bitwise_and().alias("band"),
+        col("b").bitwise_or().alias("bor"),
+        col("b").bitwise_xor().alias("bxor"),
+        (col("y") + 1).bitwise_or().alias("lifted"),
+        (col("y") > 2).bitwise_and().alias("lifted_bool"),
+    ]
+    # Windows [t - 2h, t]: {0}, {0, 1}, {0, 1, 2}, {1, 2, 3}.
+    var out = frame.rolling("t", "2h", closed="both").agg(aggs)
+    _assert_ints(out, "yand", [5, 5, 5, 5])
+    _assert_ints(out, "yor", [5, 5, -3, -1])
+    _assert_ints(out, "yxor", [5, 5, -8, -6])
+    _assert_ints(out, "lifted", [6, 6, -2, -2])
+    for row in range(2):
+        for name in [String("zand"), String("zor"), String("zxor")]:
+            assert_true(out.item(row, name).is_null())
+    assert_equal(out.item(2, "zand").int8(), 1)
+    assert_equal(out.item(3, "zand").int8(), 0)
+    assert_equal(out.item(3, "zor").int8(), 3)
+    assert_equal(out.item(3, "zxor").int8(), 3)
+    var uand: List[UInt64] = [top, 0, 0, 0]
+    var uor: List[UInt64] = [top, top + 1, top + 3, top + 7]
+    var uxor: List[UInt64] = [top, top + 1, 3, top + 7]
+    var band: List[Bool] = [True, True, False, False]
+    var bxor: List[Bool] = [True, True, True, True]
+    for row in range(4):
+        assert_equal(out.item(row, "uand").uint64(), uand[row])
+        assert_equal(out.item(row, "uor").uint64(), uor[row])
+        assert_equal(out.item(row, "uxor").uint64(), uxor[row])
+        assert_equal(out.item(row, "band").bool(), band[row])
+        assert_equal(out.item(row, "bor").bool(), True)
+        assert_equal(out.item(row, "bxor").bool(), bxor[row])
+        assert_equal(out.item(row, "lifted_bool").bool(), band[row])
+    assert_true(out.column("yor").dtype() == DataType.INT64)
+    assert_true(out.column("zor").dtype() == DataType.INT8)
+    assert_true(out.column("uxor").dtype() == DataType.UINT64)
+    assert_true(out.column("band").dtype() == DataType.BOOL)
+    assert_frame(
+        frame.lazy()
+        .rolling("t", "2h", closed="both")
+        .agg(aggs)
+        .collect(engine="cpu"),
+        out,
+    )
+    # Calendar windows of three hours every hour: {0}, {0, 1}, {0, 1, 2},
+    # {1, 2, 3}, {2, 3}, {3} by their starts from -2h to 3h.
+    var dynamic = frame.group_by_dynamic(
+        "t", "1h", period=String("3h"), offset=String("-2h")
+    ).agg(_bit_aggregates("y"))
+    _assert_ints(dynamic, "and", [5, 5, 5, 5, 5, 7])
+    _assert_ints(dynamic, "or", [5, 5, -3, -1, -1, 7])
+    _assert_ints(dynamic, "xor", [5, 5, -8, -6, -6, 7])
+    assert_frame(
+        frame.lazy()
+        .group_by_dynamic("t", "1h", period=String("3h"), offset=String("-2h"))
+        .agg(_bit_aggregates("y"))
+        .collect(engine="cpu"),
+        dynamic,
+    )
+
+
+def test_rolling_bit_folds_match_a_model_of_every_window() raises:
+    """#1891: rolling bitwise reductions against each window's rows folded
+    one by one, over groups whose times repeat and are out of order, with
+    nulls, for windows from a few rows (gathered) to every row of the
+    group (read from bounds), each side closed or open, behind, around
+    and ahead of the row."""
+    var n = 240
+    var times = List[Int64](capacity=n)
+    var g = List[Int64](capacity=n)
+    var x = List[Int8](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var state = UInt64(2463534242)
+    for i in range(n):
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        times.append(Int64(Int((state >> 8) % 60)) * HOUR)
+        g.append(Int64(i % 3))
+        x.append((state >> 24).cast[DType.int8]())
+        # A run of nulls leaves some windows with no value.
+        valid.append(state % 5 != 0 and (i < 30 or i >= 90))
+    var frame = DataFrame(
+        [
+            _times("t", times),
+            Series("g", Column[Int64](g.copy())),
+            Series("x", Column[Int8](x.copy(), valid.copy())),
+        ]
+    )
+    # Output rows come group by group, each in input row order.
+    var rows = List[Int](capacity=n)
+    for k in range(3):
+        for i in range(k, n, 3):
+            rows.append(i)
+    var empty = 0
+    for period in [1, 7, 400]:
+        for offset in [-period, 2]:
+            for closed in [
+                String("left"),
+                String("right"),
+                String("both"),
+                String("none"),
+            ]:
+                var eager = frame.rolling(
+                    "t",
+                    String(period) + "h",
+                    offset=String(offset) + "h",
+                    closed=closed,
+                    group_by=["g"],
+                ).agg(_bit_aggregates("x"))
+                assert_frame(
+                    frame.lazy()
+                    .rolling(
+                        "t",
+                        String(period) + "h",
+                        offset=String(offset) + "h",
+                        closed=closed,
+                        group_by="g",
+                    )
+                    .agg(_bit_aggregates("x"))
+                    .collect(engine="cpu"),
+                    eager,
+                )
+                assert_equal(eager.height(), n)
+                var left = closed == "left" or closed == "both"
+                var right = closed == "right" or closed == "both"
+                for r in range(n):
+                    var i = rows[r]
+                    var low = times[i] + Int64(offset) * HOUR
+                    var high = low + Int64(period) * HOUR
+                    var all = Int8(-1)
+                    var some = Int8(0)
+                    var odd = Int8(0)
+                    var seen = False
+                    for j in range(i % 3, n, 3):
+                        if not valid[j]:
+                            continue
+                        if times[j] < low or (times[j] == low and not left):
+                            continue
+                        if times[j] > high or (times[j] == high and not right):
+                            continue
+                        all &= x[j]
+                        some |= x[j]
+                        odd ^= x[j]
+                        seen = True
+                    assert_equal(eager.item(r, "and").is_null(), not seen)
+                    assert_equal(eager.item(r, "or").is_null(), not seen)
+                    assert_equal(eager.item(r, "xor").is_null(), not seen)
+                    if not seen:
+                        empty += 1
+                        continue
+                    assert_equal(eager.item(r, "and").int8(), all)
+                    assert_equal(eager.item(r, "or").int8(), some)
+                    assert_equal(eager.item(r, "xor").int8(), odd)
+    assert_true(empty > 0)
+
+
+def test_calendar_window_bit_folds_match_their_bits_reduced_apart() raises:
+    """#1891: over month-long windows of many rows each (a day behind each
+    row for `rolling`, a day apart for `group_by_dynamic`), the folded
+    bits equal each bit reduced on its own: a bit is set in the `or` when
+    its maximum is 1, in the `and` when its minimum is 1, and in the
+    exclusive or when its sum is odd."""
+    var day = Int64(24 * HOUR)
+    var n = 1500
+    var times = List[Int64](capacity=n)
+    var x = List[Int64](capacity=n)
+    var valid = List[Bool](capacity=n)
+    var state = UInt64(88172645463325252)
+    for i in range(n):
+        state ^= state << 13
+        state ^= state >> 7
+        state ^= state << 17
+        times.append(Int64(i // 10) * day)
+        # Mostly-set and mostly-clear bits, so that `and` and `or` both
+        # take each value over windows of hundreds of rows.
+        var value = Int64(Int((state >> 16) % 256))
+        if (state >> 40) % 256 != 0:
+            value = (value | 0xF0) & 0xF3
+        x.append(value)
+        valid.append(state % 6 != 0 and (i < 300 or i >= 700))
+    var frame = DataFrame(
+        [_times("t", times), Series("x", Column[Int64](x^, valid^))]
+    )
+    var aggs = _bit_aggregates("x")
+    aggs.append(col("x").count().alias("count"))
+    for b in range(8):
+        var bit = (col("x") // (1 << b)) % 2
+        aggs.append(bit.max().alias("max" + String(b)))
+        aggs.append(bit.min().alias("min" + String(b)))
+        aggs.append(bit.sum().alias("sum" + String(b)))
+    for dynamic in range(2):
+        for closed in [String("left"), String("both"), String("none")]:
+            for offset in [String("-1d"), String("-1mo"), String("3d")]:
+                var eager: DataFrame
+                var lazy: DataFrame
+                if dynamic:
+                    eager = frame.group_by_dynamic(
+                        "t",
+                        "1d",
+                        period=String("1mo"),
+                        offset=offset,
+                        closed=closed,
+                    ).agg(aggs)
+                    lazy = (
+                        frame.lazy()
+                        .group_by_dynamic(
+                            "t",
+                            "1d",
+                            period=String("1mo"),
+                            offset=offset,
+                            closed=closed,
+                        )
+                        .agg(aggs)
+                        .collect(engine="cpu")
+                    )
+                else:
+                    eager = frame.rolling(
+                        "t", "1mo", offset=offset, closed=closed
+                    ).agg(aggs)
+                    lazy = (
+                        frame.lazy()
+                        .rolling("t", "1mo", offset=offset, closed=closed)
+                        .agg(aggs)
+                        .collect(engine="cpu")
+                    )
+                assert_frame(lazy, eager)
+                var nulls = 0
+                var distinct_and = 0
+                for row in range(eager.height()):
+                    if eager.item(row, "count").int64() == 0:
+                        nulls += 1
+                        assert_true(eager.item(row, "and").is_null())
+                        assert_true(eager.item(row, "or").is_null())
+                        assert_true(eager.item(row, "xor").is_null())
+                        continue
+                    var all = Int64(0)
+                    var some = Int64(0)
+                    var odd = Int64(0)
+                    for b in range(8):
+                        var one = Int64(1) << Int64(b)
+                        all += one * eager.item(row, "min" + String(b)).int64()
+                        some += one * eager.item(row, "max" + String(b)).int64()
+                        odd += one * (
+                            eager.item(row, "sum" + String(b)).int64() % 2
+                        )
+                    assert_equal(eager.item(row, "and").int64(), all)
+                    assert_equal(eager.item(row, "or").int64(), some)
+                    assert_equal(eager.item(row, "xor").int64(), odd)
+                    if all != 0:
+                        distinct_and += 1
+                assert_true(distinct_and > 0)
+                if not dynamic and offset == "3d":
+                    # Windows ahead of the last rows hold none.
+                    assert_true(nulls > 0)
