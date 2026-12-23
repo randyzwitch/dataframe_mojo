@@ -458,6 +458,12 @@ struct VectorExpression(Copyable, Movable):
     var coded_dictionaries: List[Optional[ArcPointer[CategoricalDictionary]]]
     var scratch: DataChunk
 
+    def __init__(out self, expr: Expr, schema: List[Series]) raises:
+        """Compile `expr` for input columns typed as `schema`, with a copy
+        of the list of its own: for one expression. The expressions of one
+        step share a list (the other constructor)."""
+        self = Self(expr, ArcPointer(schema.copy()))
+
     def __init__(out self, expr: Expr, schema: ArcPointer[List[Series]]) raises:
         """Compile `expr` (already expanded and row-local) for input
         columns typed as `schema` (column i of a chunk is schema[i]),
