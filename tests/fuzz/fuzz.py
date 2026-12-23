@@ -1264,6 +1264,11 @@ def pd_crosstab(df, p):
     if margins and kept.height == 0:
         # pandas leaves out the totals of nothing; not compared.
         raise ValueError("crosstab margins of no rows")
+    if margins and "All" in kept[columns].cast(pl.String).to_list():
+        # A column of that name collides with the total column: an error
+        # here and in pandas, which the ranks passed to it below would
+        # hide; not compared.
+        raise ValueError("crosstab label is the margins name")
     kw = dict(margins=margins, margins_name="All", dropna=dropna,
               normalize=normalize or False)
     whole = False
