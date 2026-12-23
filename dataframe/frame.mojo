@@ -3714,6 +3714,19 @@ struct DataFrame(Copyable, Sized, Writable):
             for row in range(found.height()):
                 listed.append(found.item(row, key).string())
             labels = listed^
+        if margins:
+            var rolled = frame._pivot_rolled_margins(
+                key,
+                keys,
+                value_names,
+                aggregate_function,
+                sort_columns,
+                labels,
+                separator,
+                margins_name,
+            )
+            if rolled:
+                return rolled.take()
         var wide = frame._pivot_one(
             key,
             keys,
@@ -3735,6 +3748,144 @@ struct DataFrame(Copyable, Sized, Writable):
             margins_name,
         )
 
+    def _pivot_rolled_margins(
+        self,
+        on: String,
+        index: List[String],
+        values: List[String],
+        aggregate_function: String,
+        sort_columns: Bool,
+        labels: Optional[List[String]],
+        separator: String,
+        margins_name: String,
+    ) raises -> Optional[Self]:
+        """`pivot` with its totals from one grouping of this frame's rows,
+        or None where the totals need the rows themselves.
+
+        The rows are grouped once, by index key and `on` value: the cells.
+        A cell's sum, minimum, maximum, first value or row count is all a
+        total needs of the cell's rows (the sum of a key's rows is the sum
+        of its cells' sums), and a mean is a sum over a count, which the
+        same grouping reduces beside it. So the pivot spreads the cells
+        out, and each total reduces the cells of its index key, of its
+        `on` value, or all of them: as many values as there are cells,
+        however many rows each cell had. The cells come in order of first
+        appearance, so the first value of a key's first cell is its first
+        row's.
+
+        A median or a last value cannot be made from the cells' own, nor a
+        mean that is not a Float64 of integers or floats (a decimal's or a
+        date's is exact): `_pivot_margins` reduces the rows for those.
+        Nested keys are also left to it."""
+        if aggregate_function not in [
+            "sum",
+            "min",
+            "max",
+            "len",
+            "count",
+            "first",
+            "mean",
+        ]:
+            return None
+        if len(index) == 0 or on in values:
+            return None
+        var aggs = self._pivot_checks(on, index, values, aggregate_function)
+        var keys = index.copy()
+        keys.append(on)
+        for name in keys:
+            if self._columns[self._index(name)].dtype().is_nested():
+                return None
+        var mean = aggregate_function == "mean"
+        # Each total's type is the reduction's over the rows.
+        var dtypes = List[DataType](capacity=len(values))
+        for v in range(len(values)):
+            var bound = bind(aggs[v], self._columns)
+            var dtype = bound.dtypes[len(bound.dtypes) - 1]
+            var source = self._columns[self._index(values[v])].dtype()
+            if mean and not (
+                dtype == DataType.FLOAT64
+                and (source.is_integer() or source.is_float())
+                and not source.is_decimal()
+            ):
+                return None
+            dtypes.append(dtype)
+        var read = keys.copy()
+        read.extend(values.copy())
+        # A mean's sum and count, reduced with the cells.
+        var sums = List[String](capacity=len(values))
+        var counts = List[String](capacity=len(values))
+        var taken = read.copy()
+        var reductions = List[Expr](capacity=len(values))
+        var rollups = List[Expr](capacity=len(values))
+        for v in range(len(values)):
+            var value = values[v]
+            reductions.append(
+                _pivot_aggregate(value, aggregate_function).alias(value)
+            )
+            if mean:
+                sums.append(_unused_name("__pivot_sum_" + value, taken))
+                taken.append(sums[v])
+                counts.append(_unused_name("__pivot_count_" + value, taken))
+                taken.append(counts[v])
+                reductions.append(
+                    col(value).cast(DataType.FLOAT64).sum().alias(sums[v])
+                )
+                reductions.append(col(value).count().alias(counts[v]))
+                rollups.append(col(sums[v]).sum())
+                rollups.append(col(counts[v]).sum())
+            elif aggregate_function in ["sum", "len", "count"]:
+                rollups.append(col(value).sum())
+            else:
+                rollups.append(_pivot_aggregate(value, aggregate_function))
+        var cells = (
+            self.select(read)
+            .group_by(keys, maintain_order=True)
+            .agg(reductions)
+        )
+        var wide = cells._pivot_one(
+            on, index, values, "first", sort_columns, labels, separator
+        )
+        var by_key = _rolled_totals(
+            cells.group_by(index, maintain_order=True).agg(rollups),
+            values,
+            sums,
+            counts,
+            dtypes,
+        )
+        var by_on = _rolled_totals(
+            cells.group_by([on], maintain_order=True).agg(rollups),
+            values,
+            sums,
+            counts,
+            dtypes,
+        )
+        var grand = _rolled_totals(
+            cells.select_exprs(rollups), values, sums, counts, dtypes
+        )
+        # The total row's cells, by the name of the column each is under.
+        var on_values = by_on.column(on)
+        var last = Dict[String, Series]()
+        for v in range(len(values)):
+            var totals = by_on.column(values[v])
+            for k in range(by_on.height()):
+                var label = String(on_values.get(k))
+                var name = label
+                if len(values) > 1:
+                    name = values[v] + separator + label
+                last[name] = totals.slice(k, 1).rename(name)
+        return Optional[Self](
+            _pivot_with_totals(
+                wide,
+                index,
+                values,
+                separator,
+                margins_name,
+                by_key,
+                grand,
+                last,
+            )
+        )
+
     def _pivot_margins(
         self,
         wide: Self,
@@ -3754,19 +3905,10 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error("pivot margins need an aggregate_function")
         if len(index) == 0:
             raise Error("pivot margins need at least one index column")
-        var per_block = (wide.width() - len(index)) // len(values)
-        var names = wide.columns()
-        # The total column of each values column, in `wide`'s row order.
         var totals = List[Expr](capacity=len(values))
-        var total_names = List[String](capacity=len(values))
         for value in values:
-            var name = margins_name
-            if len(values) > 1:
-                name = value + separator + margins_name
-            if name in names:
-                raise Error("pivot column name collides: " + name)
-            total_names.append(name)
             totals.append(_pivot_aggregate(value, aggregate_function))
+        # The total column of each values column, in `wide`'s row order.
         var by_key = self.group_by(index, maintain_order=True).agg(totals)
         var grand = self.select_exprs(totals)
         # The total row's cells: every row of each `on` value.
@@ -3777,32 +3919,12 @@ struct DataFrame(Copyable, Sized, Writable):
             aggregate_function=aggregate_function,
             separator=separator,
         )
-        var body = List[Series]()
-        var last = List[Series]()
-        for k in range(len(index)):
-            var key = wide.column(index[k])
-            if k == 0:
-                if key.dtype() != DataType.STRING:
-                    key = key.cast(DataType.STRING)
-                last.append(Series(key.name(), Column[String]([margins_name])))
-            else:
-                last.append(Series.full_null(key.name(), key.dtype(), 1))
-            body.append(key^)
-        for v in range(len(values)):
-            for c in range(per_block):
-                var name = names[len(index) + v * per_block + c]
-                body.append(wide.column(name))
-                if by_on.height() == 1 and name in by_on.columns():
-                    last.append(by_on.column(name))
-                else:
-                    last.append(
-                        Series.full_null(name, wide.column(name).dtype(), 1)
-                    )
-            var reduced = by_key.column(values[v]).rename(total_names[v])
-            body.append(reduced.head(wide.height()))
-            last.append(grand.column(values[v]).rename(total_names[v]))
-        return concat(
-            [Self(body^, height=wide.height()), Self(last^, height=1)]
+        var last = Dict[String, Series]()
+        if by_on.height() == 1:
+            for column in by_on._columns:
+                last[column.name()] = column.copy()
+        return _pivot_with_totals(
+            wide, index, values, separator, margins_name, by_key, grand, last
         )
 
     def _pivot_one(
@@ -4047,8 +4169,12 @@ struct DataFrame(Copyable, Sized, Writable):
             values=value,
             aggregate_function=function,
             sort_columns=True,
+            margins=margins,
+            margins_name=margins_name,
         )
         var labels = List[String](wide.columns()[1:])
+        if margins:
+            _ = labels.pop()
         if frame.column(columns).null_count() > 0:
             # Sorted with nulls first; a crosstab puts them last.
             var moved = List[String](labels[1:])
@@ -4056,11 +4182,9 @@ struct DataFrame(Copyable, Sized, Writable):
             labels = moved^
             var order: List[String] = [index]
             order.extend(labels.copy())
+            if margins:
+                order.append(margins_name)
             wide = wide.select(order)
-        if margins:
-            wide = frame._pivot_margins(
-                wide, columns, [index], [value], function, "_", margins_name
-            )
         if values.byte_length() > 0 and dropna and len(labels) > 0:
             # As pandas: a row or column whose cells are all missing (no
             # pair, or a reduction that is null) is left out. Its rows
@@ -5247,6 +5371,109 @@ def _pivot_on_label(on: List[String], dtypes: List[DataType]) raises -> Expr:
         parts.append(text.fill_null(lit("null")))
     parts.append(lit("}"))
     return concat_str(parts)
+
+
+def _pivot_with_totals(
+    wide: DataFrame,
+    index: List[String],
+    values: List[String],
+    separator: String,
+    margins_name: String,
+    by_key: DataFrame,
+    grand: DataFrame,
+    last: Dict[String, Series],
+) raises -> DataFrame:
+    """`wide`, a pivot, with its totals put in place: after each values
+    column's block of columns, its total of each index key (`by_key`, a
+    column per values column, in `wide`'s row order), and a last row
+    holding under each column the total of its `on` value (`last`, by
+    column name; a column without one reads null) and under each total
+    column the total of every row (`grand`)."""
+    var per_block = (wide.width() - len(index)) // len(values)
+    var names = wide.columns()
+    var present = Dict[String, Bool]()
+    for name in names:
+        present[name] = True
+    var body = List[Series]()
+    var bottom = List[Series]()
+    for k in range(len(index)):
+        var key = wide.column(index[k])
+        if k == 0:
+            if key.dtype() != DataType.STRING:
+                key = key.cast(DataType.STRING)
+            bottom.append(Series(key.name(), Column[String]([margins_name])))
+        else:
+            bottom.append(Series.full_null(key.name(), key.dtype(), 1))
+        body.append(key^)
+    for v in range(len(values)):
+        var total_name = margins_name
+        if len(values) > 1:
+            total_name = values[v] + separator + margins_name
+        if total_name in present:
+            raise Error("pivot column name collides: " + total_name)
+        for c in range(per_block):
+            var name = names[len(index) + v * per_block + c]
+            var column = wide._columns[len(index) + v * per_block + c].copy()
+            var total = last.get(name)
+            if total:
+                bottom.append(total.take())
+            else:
+                bottom.append(Series.full_null(name, column.dtype(), 1))
+            body.append(column^)
+        var reduced = by_key.column(values[v]).rename(total_name)
+        body.append(reduced.head(wide.height()))
+        bottom.append(grand.column(values[v]).rename(total_name))
+    return concat(
+        [
+            DataFrame(body^, height=wide.height()),
+            DataFrame(bottom^, height=1),
+        ]
+    )
+
+
+def _rolled_totals(
+    totals: DataFrame,
+    values: List[String],
+    sums: List[String],
+    counts: List[String],
+    dtypes: List[DataType],
+) raises -> DataFrame:
+    """`totals`, the cells of a pivot reduced again, with each values
+    column as the reduction over the rows gives it: typed as `dtypes`
+    (the sum of row counts is a row count), and for a mean, whose sum and
+    count were reduced as `sums` and `counts`, their quotient, null
+    where no value was counted."""
+    var columns = List[Series](capacity=totals.width())
+    var made = Dict[String, Bool]()
+    if len(sums) > 0:
+        var means = List[Expr](capacity=len(values))
+        for v in range(len(values)):
+            means.append(
+                when(col(counts[v]) > lit(0))
+                .then(col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64))
+                .end()
+                .alias(values[v])
+            )
+            made[sums[v]] = True
+            made[counts[v]] = True
+        var divided = totals.with_columns(means)
+        for column in divided._columns:
+            if column.name() not in made:
+                columns.append(column.copy())
+        return DataFrame(columns^, height=totals.height())
+    for v in range(len(values)):
+        made[values[v]] = True
+    for column in totals._columns:
+        if column.name() in made:
+            var at = 0
+            for v in range(len(values)):
+                if values[v] == column.name():
+                    at = v
+            if column.dtype() != dtypes[at]:
+                columns.append(column.cast(dtypes[at]))
+                continue
+        columns.append(column.copy())
+    return DataFrame(columns^, height=totals.height())
 
 
 def _pivot_aggregate(values: String, aggregate_function: String) raises -> Expr:
