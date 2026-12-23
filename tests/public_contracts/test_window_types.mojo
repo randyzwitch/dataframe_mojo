@@ -81,7 +81,7 @@ def numeric_windows[D: DType]() raises:
             )
             comptime S = DType.int64 if D.is_integral() and size_of[
                 Scalar[D]
-            ]() <= 2 else D
+            ]() <= 4 else D
             numeric_cells[S](
                 actual.column("sum"), rolling(cells, width, 1, "sum")
             )
