@@ -1280,7 +1280,9 @@ struct _VectorStep(Copyable, Movable):
         self.expressions = List[VectorExpression]()
         self.outputs = List[Int]()
         self.output = DataChunk()
-        var schema = input._columns.copy()
+        # One copy of the input's columns for every expression of the step.
+        var shared = ArcPointer(input._columns.copy())
+        ref schema = shared[]
         if step.kind == STEP_FILTER:
             ref predicate = step.exprs[0]
             if (
@@ -1293,7 +1295,7 @@ struct _VectorStep(Copyable, Movable):
             if len(expanded) != 1:
                 raise Error("A filter selector must match exactly one column")
             trace_path("pipeline.vector_filter")
-            var compiled = VectorExpression(expanded[0], schema)
+            var compiled = VectorExpression(expanded[0], shared)
             if compiled.root_dtype() != DataType.BOOL:
                 raise Error("Filter expression must return Boolean values")
             self.expressions.append(compiled^)
@@ -1307,7 +1309,7 @@ struct _VectorStep(Copyable, Movable):
         var bound = _bind_all(step.exprs, schema)
         var produced = Dict[String, Int]()
         for b in bound:
-            var compiled = VectorExpression(b.expr, schema)
+            var compiled = VectorExpression(b.expr, shared)
             if compiled.root_kind() == _KIND_COLUMN:
                 produced[b.expr._name] = compiled.root_column()
             else:

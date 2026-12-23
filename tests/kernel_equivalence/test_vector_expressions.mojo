@@ -115,7 +115,7 @@ def test_coded_strings_select_what_the_eager_filter_keeps() raises:
     var source = DataFrame(
         [coded(values, valid), Series("a", Column[Int64](other^))]
     )
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var cases: List[Expr] = [
         col("s") == lit("k4"),
         col("s") != lit("a longer key 2"),
@@ -180,7 +180,7 @@ def test_coded_strings_compute_what_the_eager_projection_does() raises:
             Series("t", StringColumn(text, List[Bool](length=ROWS, fill=True))),
         ]
     )
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var cases: List[Expr] = [
         (col("s").str().starts_with("PROMO")).alias("e"),
         when(col("s").str().like("PROMO%"))
@@ -385,7 +385,7 @@ def expected_rows(
 
 def test_filters_select_what_the_eager_filter_keeps() raises:
     var source = frame()
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     for keep_every in [1, 3]:
         for offset in [0, 61, 2900]:
             var arena = ColumnArena()
@@ -410,7 +410,7 @@ def test_filters_select_what_the_eager_filter_keeps() raises:
 
 def test_projections_equal_the_eager_columns() raises:
     var source = frame()
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     for keep_every in [1, 4]:
         for offset in [0, 777]:
             var arena = ColumnArena()
@@ -474,7 +474,8 @@ def test_unicode_slices_keep_literal_answers_in_flat_and_selected_vectors() rais
             )
             for case_index in range(len(expressions)):
                 var compiled = VectorExpression(
-                    expressions[case_index], source.clear()._columns
+                    expressions[case_index],
+                    ArcPointer(source.clear()._columns.copy()),
                 )
                 var out = DataChunk(1)
                 out.count = chunk.count
@@ -508,7 +509,7 @@ def test_a_dropped_rows_error_is_not_raised() raises:
     var source = DataFrame(
         [Series("big", Column[Int64](values^)).cast(DataType.decimal(9, 0, 32))]
     )
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var arena = ColumnArena()
     var chunk = chunk_of(source, arena, 0, 2048, 2)
     var compiled = VectorExpression(
@@ -527,7 +528,7 @@ def test_abs_of_the_minimum_raises_as_the_column_kernel() raises:
     for row in range(100):
         values.append(Int64.min if row == 57 else Int64(row - 50))
     var source = DataFrame([Series("m", Column[Int64](values^))])
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var arena = ColumnArena()
     var chunk = chunk_of(source, arena, 0, 100, 1)
     var compiled = VectorExpression(col("m").abs().alias("p"), schema)
@@ -561,7 +562,7 @@ def test_narrow_integer_arithmetic_computes_in_lanes_and_checks_range() raises:
             Series("w", Column[Int32](wide^)),
         ]
     )
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var arena = ColumnArena()
     var chunk = chunk_of(source, arena, 0, 2048, 1)
     var exact: List[Expr] = [
@@ -621,7 +622,7 @@ def test_adaptive_conjunctions_keep_the_eager_rows() raises:
     # then a trial swap every 20 observed for 10): every chunk's rows stay
     # the eager filter's, in row order.
     var source = frame()
-    var schema = source.clear()._columns.copy()
+    var schema = ArcPointer(source.clear()._columns.copy())
     var nested: List[Expr] = [
         (col("b") > lit(Int32(3)))
         & ((col("a") != lit(Int64(7))) | (col("f") < lit(0.0)))
