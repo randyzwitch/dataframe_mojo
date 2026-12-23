@@ -3828,7 +3828,10 @@ struct DataFrame(Copyable, Sized, Writable):
                 counts.append(_unused_name("__pivot_count_" + value, taken))
                 taken.append(counts[v])
                 var summed = col(value)
-                if self._columns[self._index(value)].dtype() != DataType.FLOAT64:
+                if (
+                    self._columns[self._index(value)].dtype()
+                    != DataType.FLOAT64
+                ):
                     summed = summed.cast(DataType.FLOAT64)
                 reductions.append(summed.sum().alias(sums[v]))
                 reductions.append(col(value).count().alias(counts[v]))
