@@ -641,7 +641,18 @@ def _integer_sum[
     var started = Int(perf_counter_ns())
     var columns = _place_chunks[dtype](scope, series, zero_copy)
     timings.upload_ns = Int(perf_counter_ns()) - started
-    started = Int(perf_counter_ns())
+    return _resident_integer_sum[dtype](plan, columns^, scope, timings)
+
+
+def _resident_integer_sum[
+    dtype: DType
+](
+    plan: FilterSum,
+    var columns: List[NativeColumn[dtype]],
+    scope: Scope,
+    mut timings: HandoffTimings,
+) raises -> Tuple[Int128, Int]:
+    var started = Int(perf_counter_ns())
     var parts = _integer_launch[dtype](plan, columns, scope)
     timings.kernel_ns = Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
@@ -817,7 +828,16 @@ def _float32_sum(
     var started = Int(perf_counter_ns())
     var columns = _place_chunks[DType.float32](scope, series, zero_copy)
     timings.upload_ns = Int(perf_counter_ns()) - started
-    started = Int(perf_counter_ns())
+    return _resident_float32_sum(plan, columns^, scope, timings)
+
+
+def _resident_float32_sum(
+    plan: FilterSum,
+    var columns: List[NativeColumn[DType.float32]],
+    scope: Scope,
+    mut timings: HandoffTimings,
+) raises -> Tuple[Float64, Int]:
+    var started = Int(perf_counter_ns())
     var parts = _float32_launch(plan, columns, scope)
     timings.kernel_ns = Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
@@ -1047,6 +1067,14 @@ def _impl_execute_on_device(
             )
         integer = result[0]
         count = result[1]
+    var result_frame = _sum_frame(plan, integer, floating, count)
+    scope.mark_success()
+    return (result_frame^, timings^)
+
+
+def _sum_frame(
+    plan: FilterSum, integer: Int128, floating: Float64, count: Int
+) raises -> DataFrame:
     var valid = count >= plan.min_count
     var output: Series
     if plan.dtype == DataType.FLOAT32:
@@ -1061,8 +1089,7 @@ def _impl_execute_on_device(
         output = Series(
             plan.output, Column[Int64]([integer.cast[DType.int64]()], [valid])
         )
-    scope.mark_success()
-    return (DataFrame([output^]), timings^)
+    return DataFrame([output^])
 
 
 def execute(

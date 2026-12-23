@@ -2,6 +2,7 @@
 from std.math import isinf
 from std.utils.numerics import inf, isnan
 from dataframe.dtype import DataType
+from dataframe.frame import DataFrame
 from dataframe.expr import (
     AND,
     COL,
@@ -152,23 +153,13 @@ def _predicate(mut plan: FilterSum, predicate: Expr, at: Int) raises -> Bool:
     return False
 
 
-def plan_region(region: LazyFrame) raises -> Optional[FilterSum]:
-    """The accepted shape of `region`, or None to leave it on the CPU."""
-    var nodes = len(region._plan._nodes)
-    if nodes < 2 or region._plan._nodes[0].kind != SCAN_FRAME:
-        return None
-    ref root = region._plan._nodes[nodes - 1]
-    if root.kind != SELECT or len(root.exprs) != 1:
-        return None
-    ref total = root.exprs[0]
+def plan_sum(total: Expr, frame: DataFrame) raises -> Optional[FilterSum]:
+    """Match the same scalar expression against a host frame or an empty schema."""
     if len(total._nodes) != 2:
         return None
     if total._nodes[0].op != COL or total._nodes[1].op != SUM:
         return None
     var name = total._nodes[0].text
-    var frame = region._plan._frames[
-        region._plan._nodes[0].source_slot()
-    ].copy()
     if name not in frame.columns():
         return None
     var dtype = frame.column(name).dtype()
@@ -180,6 +171,25 @@ def plan_region(region: LazyFrame) raises -> Optional[FilterSum]:
         return None
     var plan = FilterSum(name, total._name, dtype)
     plan.min_count = total._nodes[1].min_count
+    return plan^
+
+
+def plan_region(region: LazyFrame) raises -> Optional[FilterSum]:
+    """The accepted shape of `region`, or None to leave it on the CPU."""
+    var nodes = len(region._plan._nodes)
+    if nodes < 2 or region._plan._nodes[0].kind != SCAN_FRAME:
+        return None
+    ref root = region._plan._nodes[nodes - 1]
+    if root.kind != SELECT or len(root.exprs) != 1:
+        return None
+    ref total = root.exprs[0]
+    var frame = region._plan._frames[
+        region._plan._nodes[0].source_slot()
+    ].copy()
+    var accepted = plan_sum(total, frame)
+    if not accepted:
+        return None
+    var plan = accepted.take()
     var filter_name = String()
     for i in range(1, nodes - 1):
         for expression in region._plan._nodes[i].exprs:

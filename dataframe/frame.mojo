@@ -4086,6 +4086,10 @@ struct DataFrame(Copyable, Sized, Writable):
                         continue
                     filled.append(name)
                 kept.append(name)
+            if len(filled) == 0:
+                # No cell has a value: nothing is left to total, so the
+                # totals go too.
+                return wide.select([index]).head(0)
             labels = filled^
             wide = wide.select(kept)
         if values.byte_length() == 0:
