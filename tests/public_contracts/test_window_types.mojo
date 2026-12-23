@@ -126,7 +126,9 @@ def test_all_numeric_widths_keep_order_result_types_values_and_validity() raises
 
 
 def test_window_sums_check_their_declared_width_after_narrow_integer_promotion() raises:
-    # Eight- and sixteen-bit sums widen; 32/64-bit sums retain their width.
+    # Eight- and sixteen-bit sums widen. A 32-bit rolling sum widens as
+    # `sum` does, while its cumulative sum, a total per row, retains the
+    # input's width and is checked (#1876). 64-bit sums retain their width.
     comptime small = (DType.int8, DType.uint8, DType.int16, DType.uint16)
     comptime for index in range(len(small)):
         comptime D = small[index]
@@ -138,7 +140,22 @@ def test_window_sums_check_their_declared_width_after_narrow_integer_promotion()
             var result = frame.select(expression)
             assert_true(result.column("x").dtype() == DataType.INT64)
             assert_equal(result.item(1, "x").int64(), expected)
-    comptime retained = (DType.int32, DType.uint32, DType.int64, DType.uint64)
+    comptime middle = (DType.int32, DType.uint32)
+    comptime for index in range(len(middle)):
+        comptime D = middle[index]
+        var frame = DataFrame(
+            [Series("x", Column[Scalar[D]]([Scalar[D].max, Scalar[D](1)]))]
+        )
+        var expected = Scalar[D].max.cast[DType.int64]() + 1
+        var result = frame.select(col("x").rolling_sum(2, 1))
+        assert_true(result.column("x").dtype() == DataType.INT64)
+        assert_equal(result.item(1, "x").int64(), expected)
+        with assert_raises(contains="window sum overflow"):
+            _ = frame.select(col("x").cum_sum())
+        var running = frame.head(1).select(col("x").cum_sum())
+        assert_true(running.column("x").dtype() == DataType.of(D))
+        assert_equal(running.item(0, "x").numeric[D](), Scalar[D].max)
+    comptime retained = (DType.int64, DType.uint64)
     comptime for index in range(len(retained)):
         comptime D = retained[index]
         var frame = DataFrame(

@@ -240,11 +240,13 @@ def test_metal_dense_pair_domain_and_wide_sums() raises:
                     ),
                 )
             )
-            var overflow32 = narrow.lazy().group_by(keys).agg([col("v").sum()])
-            with assert_raises(contains="int32 expression sum overflow"):
-                _ = execute_dictionary_group(
-                    overflow32, plan_dictionary_group(overflow32).value(), True
-                )
+            # An Int32 total past Int32 is an Int64 value (#1876).
+            var past32 = narrow.lazy().group_by(keys).agg([col("v").sum()])
+            assert_true(
+                execute_dictionary_group(
+                    past32, plan_dictionary_group(past32).value(), True
+                )[0].equals(past32.collect(engine="cpu"))
+            )
 
 
 def test_dictionary_sums_keep_sparse_pairs_across_native_chunks() raises:

@@ -78,7 +78,7 @@ def test_compound_predicate_truth_tables_select_sql_true_with_nulls() raises:
         )
         var matched = plan_predicates(query)
         assert_true(Bool(matched))
-        var expected = Int32(0)
+        var expected = Int64(0)
         for row in range(27):
             var x = row % 3 == 1
             var y = row // 3 % 3 == 1
@@ -98,9 +98,9 @@ def test_compound_predicate_truth_tables_select_sql_true_with_nulls() raises:
             var word = matched.value().program.truth[Int(mask >> 5)]
             assert_equal(Bool(word & (UInt32(1) << (mask & 31))), keep)
             if keep:
-                expected += Int32(row)
+                expected += Int64(row)
         assert_equal(
-            query.collect(engine="cpu").item(0, "id").int32(), expected
+            query.collect(engine="cpu").item(0, "id").int64(), expected
         )
         assert_true(region_key(query).startswith("predicate_reductions:v1:"))
 
@@ -451,7 +451,7 @@ def test_compound_predicate_ninth_binding_and_eight_clause_lookup() raises:
     var compiled = plan_predicates(last_lookup)
     assert_equal(compiled.value().program.truth[7], UInt32(0x8000_0000))
     var actual = execute_timed(last_lookup)[0].copy()
-    assert_equal(actual.item(0, "s").int32(), Int32(17))
+    assert_equal(actual.item(0, "s").int64(), Int64(17))
     assert_equal(actual.item(0, "n").int64(), Int64(2))
 
 
@@ -584,7 +584,7 @@ def test_compound_predicate_adjacent_and_independent_allocation_lifetimes() rais
         var result = _dispatch[False, False](
             matched.value(), frame, scope, True, timings
         )
-        assert_equal(result.integers[0], Int128(expected.item(0, "s").int32()))
+        assert_equal(result.integers[0], Int128(expected.item(0, "s").int64()))
         assert_equal(Int64(result.counts[0]), expected.item(0, "n").int64())
         assert_equal(result.extrema[0], Int64(expected.item(0, "lo").int32()))
         assert_equal(scope.transfers()[2], 8 if independent else 1)

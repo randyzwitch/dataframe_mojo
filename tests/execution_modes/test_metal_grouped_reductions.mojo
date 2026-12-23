@@ -590,10 +590,7 @@ def test_metal_grouped_faults_predicate_masks_and_ieee_adjudication() raises:
         )
         var answer = execute_timed(safe)[0].copy()
         assert_equal(answer.height(), 1)
-        if kind == 0:
-            assert_equal(answer.item(0, "s").int32(), Int32(4))
-        else:
-            assert_equal(answer.item(0, "s").int64(), Int64(4))
+        assert_equal(answer.item(0, "s").int64(), Int64(4))
     var tiny = bitcast[DType.float32](UInt32(1))
     var small = DataFrame(
         [
@@ -672,7 +669,7 @@ def test_metal_grouped_shared_key_mapping_and_scratch_budget_lifetime() raises:
 
 def test_metal_grouped_flat_outputs_preserve_global_finish_semantics() raises:
     from dataframe import DataType
-    from dataframe.expr import COUNT, MEAN
+    from dataframe.expr import COUNT, MEAN, SUM
     from dataframe_metal.composition_plan import plan_composition
     from dataframe_metal.composition_reduce import finish_composition
     from dataframe_metal.group_output import GroupOutput
@@ -744,12 +741,14 @@ def test_metal_grouped_flat_outputs_preserve_global_finish_semantics() raises:
         for output in bundle.outputs:
             var empty = GroupOutput(output, dtype, False).finish()
             assert_equal(len(empty), 0)
-            assert_equal(
-                empty.dtype(),
-                DataType.INT64 if output.op
-                == COUNT else DataType.FLOAT64 if output.op
-                == MEAN else dtype,
-            )
+            var expected_dtype = dtype
+            if output.op == COUNT:
+                expected_dtype = DataType.INT64
+            elif output.op == MEAN:
+                expected_dtype = DataType.FLOAT64
+            elif output.op == SUM:
+                expected_dtype = dtype.sum_type()
+            assert_equal(empty.dtype(), expected_dtype)
 
 
 def test_metal_grouped_flat_outputs_keep_faults_and_row_counts() raises:
@@ -767,13 +766,18 @@ def test_metal_grouped_flat_outputs_keep_faults_and_row_counts() raises:
     var narrow = GroupOutput(
         ReductionOutput(0, "s", SUM, 4), DataType.INT32, False
     )
-    var overflowing = Int128(Int32.max) + 1
-    narrow.append(overflowing, 0, 3, 0, 0, 0, 0, 3)
-    with assert_raises(contains="int32 expression sum overflow"):
-        narrow.append(overflowing, 0, 4, 0, 0, 0, 0, 4)
+    # An Int32 column's sums are Int64: a total past Int32 is a value, and
+    # one past Int64 still raises unless min_count masks it.
+    var past32 = Int128(Int32.max) + 1
+    var past64 = Int128(Int64.max) + 1
+    narrow.append(past64, 0, 3, 0, 0, 0, 0, 3)
+    narrow.append(past32, 0, 4, 0, 0, 0, 0, 4)
+    with assert_raises(contains="int64 expression sum overflow"):
+        narrow.append(past64, 0, 4, 0, 0, 0, 0, 4)
     var masked = narrow^.finish()
-    assert_equal(masked.dtype(), DataType.INT32)
+    assert_equal(masked.dtype(), DataType.INT64)
     assert_equal(masked.null_count(), 1)
+    assert_equal(masked.get(1).int64(), Int64(Int32.max) + 1)
     var wide = GroupOutput(
         ReductionOutput(0, "s", SUM, 0), DataType.INT64, False
     )

@@ -236,7 +236,9 @@ def _scan_field[
                     o, scope, levels[0], output, host, rows, tile_rows, times
                 )
             else:
-                comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+                # The rolling sum's type (`DataType.sum_type`): Int64 for
+                # integers of up to 32 bits.
+                comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
                 results[i] = _rolling_output[R, False](
                     o, scope, levels[0], output, host, rows, tile_rows, times
                 )
