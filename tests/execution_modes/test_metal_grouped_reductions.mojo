@@ -387,8 +387,9 @@ def test_metal_grouped_reductions_null_keys_values_extrema_and_order() raises:
                             ),
                             List[Bool]([True, True, False]),
                         ),
+                        # A sum of Int32 values is Int64.
                         _numbers(
-                            kind,
+                            1 if kind == 0 else kind,
                             "s",
                             List[Int64](
                                 [

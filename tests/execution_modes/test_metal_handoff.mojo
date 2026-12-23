@@ -1063,17 +1063,31 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
                     Series("p", Column[Int32]([0, 0])),
                 ]
             )
-        for expression in [
+        # The first three pass their own type in one row, which raises
+        # whatever the rows add up to. The last keeps every row in range
+        # and only its total passes the column's type: that raises for
+        # Int64, and is an Int64 value for Int32.
+        var expressions: List[Expr] = [
             col("a") * col("b"),
             col("a") + col("a"),
             col("b") - col("a"),
             col("a") * 1,
-        ]:
+        ]
+        for index in range(len(expressions)):
+            ref expression = expressions[index]
             var plan = frame.lazy().select(expression.sum())
-            with assert_raises(contains="overflow"):
-                _ = execute_timed(plan)
-            with assert_raises(contains="overflow"):
-                _ = plan.collect(accelerator=runtime)
+            if dtype == DataType.INT32 and index == 3:
+                var total = plan.collect(engine="cpu")
+                assert_equal(total.item().int64(), Int64(Int32.max) * 2)
+                _close_bundle(execute_timed(plan)[0], total)
+                _close_bundle(plan.collect(accelerator=runtime), total)
+            else:
+                with assert_raises(contains="overflow"):
+                    _ = plan.collect(engine="cpu")
+                with assert_raises(contains="overflow"):
+                    _ = execute_timed(plan)
+                with assert_raises(contains="overflow"):
+                    _ = plan.collect(accelerator=runtime)
             var excluded = (
                 frame.lazy()
                 .filter(col("p") > 0)
@@ -1330,8 +1344,16 @@ def test_metal_composition_checks_overflow_empty_and_exact_float_retry() raises:
         var sum = frame.lazy().select_exprs(
             [(col("a") * 1).sum().alias("s"), col("b").count().alias("c")]
         )
-        with assert_raises(contains="overflow"):
-            _ = execute_timed(sum)
+        if wide:
+            with assert_raises(contains="overflow"):
+                _ = sum.collect(engine="cpu")
+            with assert_raises(contains="overflow"):
+                _ = execute_timed(sum)
+        else:
+            # Two Int32.max values add up to an Int64 value.
+            var total = sum.collect(engine="cpu")
+            assert_equal(total.item(0, "s").int64(), Int64(Int32.max) * 2)
+            _close_bundle(execute_timed(sum)[0], total)
         var empty = (
             frame.clear()
             .lazy()

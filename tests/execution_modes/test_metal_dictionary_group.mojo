@@ -240,8 +240,14 @@ def test_metal_dense_pair_domain_and_wide_sums() raises:
                     ),
                 )
             )
-            # An Int32 total past Int32 is an Int64 value (#1876).
-            var past32 = narrow.lazy().group_by(keys).agg([col("v").sum()])
+            # An Int32 total past Int32 is an Int64 value (#1876). The
+            # frames are compared row by row, so the groups keep their
+            # first-row order on both engines.
+            var past32 = (
+                narrow.lazy()
+                .group_by(keys, maintain_order=True)
+                .agg([col("v").sum()])
+            )
             assert_true(
                 execute_dictionary_group(
                     past32, plan_dictionary_group(past32).value(), True
