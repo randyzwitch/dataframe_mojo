@@ -385,7 +385,10 @@ struct VectorExpression(Copyable, Movable):
     # columns (input column indices), with an empty column of each type.
     var fallback_bound: List[Optional[BoundExpr]]
     var fallback_reads: List[List[Int]]
-    var schema: List[Series]
+    # The step's input columns, one list shared by every expression
+    # compiled for the step: a copy each would cost a wide step its width
+    # squared.
+    var schema: ArcPointer[List[Series]]
     # Per node, per evaluation: lane buffers, validity bytes, and whether
     # every row is valid (`whole`, the bytes then unread); the unified
     # format of a node read as a vector, and whether it is indexed by
@@ -456,10 +459,17 @@ struct VectorExpression(Copyable, Movable):
     var scratch: DataChunk
 
     def __init__(out self, expr: Expr, schema: List[Series]) raises:
+        """Compile `expr` for input columns typed as `schema`, with a copy
+        of the list of its own: for one expression. The expressions of one
+        step share a list (the other constructor)."""
+        self = Self(expr, ArcPointer(schema.copy()))
+
+    def __init__(out self, expr: Expr, schema: ArcPointer[List[Series]]) raises:
         """Compile `expr` (already expanded and row-local) for input
-        columns typed as `schema` (column i of a chunk is schema[i])."""
-        self.bound = bind(expr, schema)
-        self.schema = schema.copy()
+        columns typed as `schema` (column i of a chunk is schema[i]),
+        which the expression keeps a reference to, not a copy."""
+        self.bound = bind(expr, schema[])
+        self.schema = schema
         var n = len(self.bound.expr._nodes)
         self.root = n - 1
         self.kinds = List[Int](length=n, fill=_KIND_UNUSED)
@@ -565,7 +575,7 @@ struct VectorExpression(Copyable, Movable):
                     self.bound.dtypes[i] == DataType.BOOL
                     or self.lanes[i] == _LANE_STRING
                 )
-                and self.schema[one].dtype() == DataType.STRING
+                and self.schema[][one].dtype() == DataType.STRING
                 and not self._can_throw(i)
             ):
                 self.coded[i] = one
@@ -812,7 +822,7 @@ struct VectorExpression(Copyable, Movable):
             if (
                 self.bound.expr._nodes[child].op == COL
                 and self.bound.sources[child] >= 0
-                and self.schema[self.bound.sources[child]]
+                and self.schema[][self.bound.sources[child]]
                 .dtype()
                 .is_categorical()
             ):
@@ -1048,10 +1058,10 @@ struct VectorExpression(Copyable, Movable):
                 file=stderr,
             )
         var reads = List[Int]()
-        _subtree_columns(self.bound, index, self.schema, reads)
+        _subtree_columns(self.bound, index, self.schema[], reads)
         var columns = List[Series](capacity=len(reads))
         for r in reads:
-            columns.append(self.schema[r].copy())
+            columns.append(self.schema[][r].copy())
         var sub = subtree(self.bound.expr, index)
         # The subtree's column nodes read `columns` in `reads` order.
         self.fallback_bound[index] = bind(sub, columns)
@@ -1455,8 +1465,8 @@ struct VectorExpression(Copyable, Movable):
                     arena,
                     rows,
                     count,
-                    self.schema[r].name(),
-                    self.schema[r].dtype(),
+                    self.schema[][r].name(),
+                    self.schema[][r].dtype(),
                 )
             )
         # Errors name a row of the pipeline's input where the chunk knows
@@ -3424,7 +3434,7 @@ struct VectorExpression(Copyable, Movable):
         values.append_null()
         var column = self.coded[index]
         var handle = arena.add(
-            Series(self.schema[column].name(), values^.finish())
+            Series(self.schema[][column].name(), values^.finish())
         )
         # The dictionary is computed through the nodes that read the column,
         # whose state for this chunk's rows a parent of this node may still
@@ -3456,7 +3466,7 @@ struct VectorExpression(Copyable, Movable):
         var bytes = List[UInt8]()
         if strings:
             texts = List[StringT](length=size + 1, fill=StringT(0, 0, 0))
-        var chunk = DataChunk(len(self.schema))
+        var chunk = DataChunk(len(self.schema[]))
         var start = 0
         while start < size + 1:
             var count = min(STANDARD_VECTOR_SIZE, size + 1 - start)
