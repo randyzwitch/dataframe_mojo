@@ -1328,12 +1328,21 @@ def pandas_corr(df, method):
     return pl.DataFrame(out, schema={n: pl.Float64 for n in names})
 
 
-def settled(windows):
+def settled(windows, index):
     """A time window's result, computed before the steps after it are planned.
     Polars' in-memory engine plans them as if the time column were sorted over
     the whole result, where with group keys it is sorted only within each key,
-    and a later filter or window on it reads the wrong rows (#1796)."""
-    return windows.collect(engine=ORACLE_ENGINE).lazy()
+    and a later filter or window on it reads the wrong rows (#1796). The
+    collected result of a group_by_dynamic with keys still carries that
+    claim as the sorted flag of its label column `index`, and a later
+    group_by on the column then splits a label that appears under two keys
+    into two groups (#1931). The column is rebuilt from its Arrow array,
+    which keeps its values and type and drops the flag."""
+    result = windows.collect(engine=ORACLE_ENGINE)
+    labels = result[index]
+    unflagged = pl.Series(index, labels.to_arrow())
+    assert unflagged.dtype == labels.dtype, (unflagged.dtype, labels.dtype)
+    return result.with_columns(unflagged).lazy()
 
 
 def to_pl_plan(p, srcs):
@@ -1485,7 +1494,7 @@ def to_pl_plan(p, srcs):
             offset=p[4] or None,
             closed=p[5],
             group_by=list(p[6][1:]) or None,
-        ).agg(in_rolling(lambda: [X(e) for e in p[7][1:]])))
+        ).agg(in_rolling(lambda: [X(e) for e in p[7][1:]])), p[2])
     if op == "dynamic":
         # (dynamic P INDEX EVERY PERIOD OFFSET CLOSED LABEL (list KEYS)
         #  (list AGGS))
@@ -1497,7 +1506,7 @@ def to_pl_plan(p, srcs):
             closed=p[6],
             label=p[7],
             group_by=list(p[8][1:]) or None,
-        ).agg([X(e) for e in p[9][1:]]))
+        ).agg([X(e) for e in p[9][1:]]), p[2])
     raise ValueError("unknown plan op " + op)
 
 

@@ -194,7 +194,11 @@ the oracle is adjusted, or the error is allowed:
 - The steps after a `rolling` or `group_by_dynamic` run on its collected
   result (`settled`). Planned together, Polars' in-memory engine reads the
   time column as sorted over the whole result, where with group keys it is
-  sorted only within each key, and gives wrong rows (#1796).
+  sorted only within each key, and gives wrong rows (#1796). The collected
+  result of a `group_by_dynamic` with keys still flags its label column as
+  sorted, so a later `group_by` on it splits a label found under two keys
+  into two groups; `settled` rebuilds that column, which drops the flag
+  (#1931).
 - Float columns made by a reduction, window or interpolation (`sum`,
   `mean`, `median`, `std`, `var`, `quantile`, `cum_sum`, `rolling_*`,
   `ewm*`, `interpolate*`, list sums and the like; `noisy_floats`) are not
