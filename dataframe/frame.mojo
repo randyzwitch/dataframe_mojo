@@ -102,6 +102,7 @@ from .frame_iter import (
 from .frame_udf import RowFunction, RowsFunction, map_rows as _map_rows
 from .frame_size import frame_size
 from dataframe.query_execution.asof_sink import asof_outputs
+from dataframe.query_execution.reshape_sink import reshape
 from dataframe.query_execution.time_window_sink import time_window_bound
 from dataframe.kernels.hashing import (
     RowKeys,
@@ -117,6 +118,7 @@ from dataframe.kernels.transpose import (
 from dataframe.kernels.binary import validity
 from .selector_expansion import expand, expand_all, selected_names
 from dataframe.planning.expression_inputs import _references
+from dataframe.planning.node_builders import _pivot_node
 from .lazy import LazyFrame, _concat_plans
 from .lazy_api import LazyTimeGroupBy, _asof_right_renames, _unused_name
 from .display import render_frame, render_glimpse
@@ -3819,17 +3821,16 @@ struct DataFrame(Copyable, Sized, Writable):
         var rollups = List[Expr](capacity=len(values))
         for v in range(len(values)):
             var value = values[v]
-            reductions.append(
-                _pivot_aggregate(value, aggregate_function).alias(value)
-            )
+            reductions.append(aggs[v].alias(value))
             if mean:
                 sums.append(_unused_name("__pivot_sum_" + value, taken))
                 taken.append(sums[v])
                 counts.append(_unused_name("__pivot_count_" + value, taken))
                 taken.append(counts[v])
-                reductions.append(
-                    col(value).cast(DataType.FLOAT64).sum().alias(sums[v])
-                )
+                var summed = col(value)
+                if self._columns[self._index(value)].dtype() != DataType.FLOAT64:
+                    summed = summed.cast(DataType.FLOAT64)
+                reductions.append(summed.sum().alias(sums[v]))
                 reductions.append(col(value).count().alias(counts[v]))
                 rollups.append(col(sums[v]).sum())
                 rollups.append(col(counts[v]).sum())
@@ -3839,12 +3840,35 @@ struct DataFrame(Copyable, Sized, Writable):
                 rollups.append(_pivot_aggregate(value, aggregate_function))
         var cells = (
             self.select(read)
+            .lazy()
             .group_by(keys, maintain_order=True)
             .agg(reductions)
+            ._collect(optimize=False, streaming=True, batch_size=65536)
         )
-        var wide = cells._pivot_one(
-            on, index, values, "first", sort_columns, labels, separator
+        # The cells are reduced already: the pivot only spreads them out.
+        var named = List[String]()
+        if labels:
+            named = labels.value().copy()
+        var node = _pivot_node(
+            index=index,
+            on=on,
+            values=values,
+            output_columns=named,
+            aggregate_function=aggregate_function,
+            found=not labels,
+            sort_columns=sort_columns,
+            separator=separator,
         )
+        if labels:
+            var seen = Dict[String, Bool]()
+            for name in index:
+                seen[name] = True
+            for name in node.pivot_names(named):
+                if name in seen:
+                    raise Error("pivot column name collides: " + name)
+                seen[name] = True
+        node.set_pivot_cells("")
+        var wide = reshape(cells.copy(), node)
         var by_key = _rolled_totals(
             cells.group_by(index, maintain_order=True).agg(rollups),
             values,
