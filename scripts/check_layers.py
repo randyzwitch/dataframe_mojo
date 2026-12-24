@@ -5,7 +5,7 @@ One table (LAYERS) lists, per package, which modules may not import which
 others and whether the package may contain import cycles. A few rules do not
 fit a table and are small functions below: the storage `.facts` rule, the
 regex directory rule, the dtype literal rule, the evidence file rule, the
-docs layout rule, and two
+docs layout rule, the Markdown link rule (scripts/check_links.py), and two
 source-text rules for the lazy query package. The accelerator test allow-list
 stays in scripts/check_accelerator_boundary.sh.
 
@@ -18,6 +18,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+import check_links
 
 ROOT = Path(__file__).resolve().parents[1]
 # Trees that may hold library code. Used to look for imports of removed
@@ -497,6 +499,11 @@ def docs_layout():
     return failures
 
 
+def doc_links():
+    """Relative links in the README and docs/ point at files that exist."""
+    return check_links.broken_links(ROOT, check_links.default_files())
+
+
 RULES = {name: (lambda n=name, s=spec: layer_failures(n, s))
          for name, spec in LAYERS.items()}
 RULES.update({
@@ -507,6 +514,7 @@ RULES.update({
     "dtype-literals": dtype_literals,
     "evidence-files": evidence_files,
     "docs-layout": docs_layout,
+    "doc-links": doc_links,
 })
 
 
