@@ -7,8 +7,10 @@ from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
     DataFrame,
+    Expr,
     Series,
     col,
+    lit,
     memory_limit,
     memory_usage,
     set_memory_limit,
@@ -203,6 +205,40 @@ def test_tables_above_the_limit_fail_the_next_query() raises:
     set_memory_limit(default)
     assert_true(_is_out_of_memory(message), message)
     assert_equal(frame.sort("v").height(), 200_000)
+
+
+def test_a_wide_projection_holds_memory_by_the_column() raises:
+    # 2,000 expressions over 2,000 columns (#1879). Each compiled
+    # expression once kept its own copy of the list of input columns, the
+    # width squared in all: over 2 GB here, and out of memory for a
+    # crosstab with 5,700 output columns. One list for the step leaves
+    # what grows with the width alone, well under the room given here.
+    var width = 2000
+    var columns = List[Series](capacity=width)
+    var exprs = List[Expr](capacity=width)
+    for c in range(width):
+        var name = "c" + String(c)
+        columns.append(Series(name, Column[Int64]([Int64(c), Int64(-c)])))
+        exprs.append((col(name) + lit(1)).alias(name))
+    var frame = DataFrame(columns^)
+    var default = memory_limit()
+    for lazy in [False, True]:
+        release_retained()
+        set_memory_limit(memory_observation().effective_used() + 600_000_000)
+        var message = String()
+        var last = Int64(0)
+        try:
+            var made = (
+                frame.lazy()
+                .with_columns(exprs)
+                .collect() if lazy else frame.with_columns(exprs)
+            )
+            last = made.item(0, "c1999").int64()
+        except e:
+            message = String(e)
+        set_memory_limit(default)
+        assert_equal(message, String())
+        assert_equal(last, 2000)
 
 
 def test_memory_observation_platform_and_overlap() raises:

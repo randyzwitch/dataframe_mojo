@@ -1,6 +1,8 @@
 # Apple Silicon Metal backend
 
 Start with the [example and eligibility table](metal-quickstart.md).
+For repeated numeric summaries, stable ranking or embedding searches, see
+[Reuse a Metal snapshot](metal-resident.md).
 
 Metal runs inside the CPU executor. Apple silicon shares memory between the
 CPU and the GPU, so the executor keeps the query and hands Metal the

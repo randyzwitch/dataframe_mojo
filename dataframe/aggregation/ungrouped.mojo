@@ -247,6 +247,8 @@ def ungrouped_layout(
     var columns = List[Int](capacity=len(inputs))
     var filter_columns = List[Int](capacity=len(inputs))
     var typed = List[Series](capacity=len(inputs))
+    # The input's columns, shared by every compiled expression.
+    var schema = ArcPointer(empty._columns.copy())
     for i in range(len(inputs)):
         compiled.append(None)
         filters.append(None)
@@ -269,14 +271,14 @@ def ungrouped_layout(
             if at >= 0:
                 filter_columns[i] = at
             else:
-                filters[i] = VectorExpression(condition, empty._columns)
+                filters[i] = VectorExpression(condition, schema)
             value = subtree(value, root.right)
         var at = _bare_column(value, empty)
         if at >= 0:
             columns[i] = at
             typed.append(empty._columns[at].copy())
         else:
-            var one = VectorExpression(value, empty._columns)
+            var one = VectorExpression(value, schema)
             typed.append(_empty(one.root_dtype()))
             compiled[i] = one^
     if not table_states_supported(specs, typed) or _counts_labels(specs, typed):
@@ -335,6 +337,8 @@ def _unfiltered(
     var columns = List[Int](capacity=len(inputs))
     var filter_columns = List[Int](capacity=len(inputs))
     var typed = List[Series](capacity=len(inputs))
+    # The input's columns, shared by every compiled expression.
+    var schema = ArcPointer(empty._columns.copy())
     for i in range(len(inputs)):
         compiled.append(None)
         filters.append(None)
@@ -348,7 +352,7 @@ def _unfiltered(
             columns[i] = at
             typed.append(empty._columns[at].copy())
         else:
-            var one = VectorExpression(inputs[i].value(), empty._columns)
+            var one = VectorExpression(inputs[i].value(), schema)
             typed.append(_empty(one.root_dtype()))
             compiled[i] = one^
     if not table_states_supported(specs, typed) or _counts_labels(specs, typed):

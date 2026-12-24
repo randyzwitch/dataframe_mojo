@@ -4129,12 +4129,9 @@ struct DataFrame(Copyable, Sized, Writable):
         )
         var every = Float64(0)
         if normalize == "all":
-            var sums = List[Expr](capacity=len(cells))
-            for cell in cells:
-                sums.append(cell.copy().sum())
-            var total = core.select_exprs(
-                [sum_horizontal(sums, ignore_nulls=True)]
-            ).item()
+            # Every cell's sum is the sum of the rows' sums: one column to
+            # reduce, however many cells a row has.
+            var total = core.select_exprs([col(row_sum).sum()]).item()
             every = 0.0 if total.is_null() else total.float64()
         var divided = List[Expr](capacity=len(labels) + 1)
         for k in range(len(labels)):
