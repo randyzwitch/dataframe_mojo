@@ -11,6 +11,7 @@ from dataframe import (
 )
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
+from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
 from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
@@ -79,6 +80,7 @@ struct ResidentFrame(Movable):
     """
 
     var _scope: Scope
+    var _rows: Int
     var _schema: DataFrame
     var _backing: List[Series]
     var _columns: Dict[String, NativeColumnAny]
@@ -117,6 +119,7 @@ struct ResidentFrame(Movable):
                 owners[name] = _store[DType.float32](
                     scope, source, map_input, backing
                 )
+        self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
         self._scope = scope^
@@ -125,6 +128,7 @@ struct ResidentFrame(Movable):
 
     def __init__(out self, *, _source: Self, _predicate: Expr):
         self._scope = _source._scope.copy()
+        self._rows = _source._rows
         self._schema = _source._schema.copy()
         self._columns = _source._columns.copy()
         self._filters = _source._filters.copy()
@@ -140,6 +144,61 @@ struct ResidentFrame(Movable):
         for predicate in self._filters:
             region = region.filter(predicate)
         return region^
+
+    def selected_indices(self) raises -> List[Int]:
+        """Return original positions in input order, for use with DataFrame.take.
+
+        A filtered view evaluates its predicates against the snapshot without
+        uploading input columns again. The result can contain every row.
+        """
+        var result = List[Int]()
+        if not self._filters:
+            result.reserve(self._rows)
+            for i in range(self._rows):
+                result.append(i)
+            return result^
+        var plan = plan_row_filter(self._region())
+        if not plan:
+            raise Error("Unsupported resident filter")
+        if not self._rows:
+            return result^
+        var dummy = _NativeReservation(self._scope, 1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = List[NumericView]()
+        for name in plan.value().inputs:
+            inputs.append(resident_view(self._columns[name], bits))
+        var mask = Optional[FilterMask]()
+        var tickets: List[UInt32]
+        try:
+            mask = enqueue_filter_mask(
+                ctx,
+                self._scope,
+                plan.value(),
+                [inputs.copy()],
+                bits,
+                self._rows,
+            )
+            tickets = compact_row_flags(
+                ctx, self._scope, mask.value().flags, self._rows
+            )
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (dummy^, bits^, inputs^, mask^)
+            raise error^
+        _ = (dummy^, bits^, inputs^, mask^)
+        result.reserve(len(tickets))
+        var previous = -1
+        for ticket in tickets:
+            var row = Int(ticket)
+            if row <= previous or row >= self._rows:
+                raise Error("Invalid resident selection position")
+            result.append(row)
+            previous = row
+        return result^
 
     def memory_info(self) -> ScopeMemory:
         return self._scope.memory_info()

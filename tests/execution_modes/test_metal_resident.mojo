@@ -394,3 +394,49 @@ def test_metal_resident_pair_rejects_floating_inputs() raises:
         _ = ResidentFrame(original)
     assert_equal(original.column("x").float64().value(2), Float64(1e300))
     assert_equal(original.column("y").float64().value(2), Float64(-1e-300))
+
+
+# requires: metal
+def test_metal_resident_selected_indices_preserve_original_payload_order() raises:
+    var keys = List[Int32]()
+    var scores = List[Float32]()
+    var valid = List[Bool]()
+    var expected = List[Int]()
+    for i in range(1031):
+        keys.append(Int32(i % 7))
+        scores.append(Float32(i % 11))
+        valid.append(i % 17 != 0)
+        if i >= 3 and i % 7 > 2 and i % 11 <= 6 and i % 17 != 0:
+            expected.append(i - 3)
+    var frame = DataFrame(
+        [
+            Series("id", Column[Int32](keys^, valid)),
+            Series("x", Column[Float32](scores^)),
+        ]
+    ).slice(3, 1028)
+    for mapped in [True, False]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var live = base.memory_info().live_reserved
+        var before = base.transfers()
+        var all = base.selected_indices()
+        assert_equal(len(all), frame.height())
+        assert_equal(all[1027], 1027)
+        assert_equal(base.transfers()[2], before[2])
+        var view = base.filter(col("x") <= 6.0).filter(col("id") > 2)
+        for _ in range(2):
+            var rows = view.selected_indices()
+            assert_equal(rows, expected)
+            assert_true(frame.take(rows).equals(frame.take(expected)))
+            assert_equal(base.memory_info().live_reserved, live)
+        assert_true(base.transfers()[2] > before[2])
+        assert_true(base.transfers()[0] - before[0] < frame.height() * 4)
+        assert_equal(len(view.filter(col("id") > 9).selected_indices()), 0)
+        with assert_raises(contains="Unsupported"):
+            _ = base.filter(col("unknown") > 0).selected_indices()
+    var empty = ResidentFrame(frame.slice(0, 0))
+    assert_equal(len(empty.filter(col("id") > 0).selected_indices()), 0)
+    var limited = ResidentFrame(frame, memory_limit_bytes=8500)
+    var live = limited.memory_info().live_reserved
+    with assert_raises(contains="budget"):
+        _ = limited.filter(col("id") > 2).selected_indices()
+    assert_equal(limited.memory_info().live_reserved, live)
