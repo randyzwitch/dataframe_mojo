@@ -125,3 +125,41 @@ def rolling_ranges(
     output.unsafe_bitcast[State]()[unsafe_offset=local] = State(
         UInt32(low), UInt32(low >> 32), high, valid_count | flags
     )
+
+
+def cumulative_rows(
+    states: Words,
+    output: Words,
+    rows: UInt32,
+    first: UInt32,
+    length: UInt32,
+    reverse: UInt32,
+    count_only: UInt32,
+):
+    var local = global_idx.x
+    if local >= Int(length):
+        return
+    var i = Int(first) + local
+    var p = states.unsafe_bitcast[State]()
+    var end = p[unsafe_offset=i]
+    var start = State(0)
+    if i:
+        start = p[unsafe_offset=i - 1]
+    # The prefix count changes exactly on a valid row. A missing input
+    # yields a missing sum but still has a non-null cumulative count.
+    var valid = (end[3] & COUNT_MASK) != (start[3] & COUNT_MASK)
+    if reverse:
+        end = p[unsafe_offset=Int(rows) - 1]
+    else:
+        start = State(0)
+    var result = State(0)
+    if count_only:
+        var count = (end[3] & COUNT_MASK) - (start[3] & COUNT_MASK)
+        result = State(count, UInt32(0), UInt32(0), UInt32(1))
+    elif valid:
+        var total = UInt64(end[0]) | (UInt64(end[1]) << 32)
+        var prior = UInt64(start[0]) | (UInt64(start[1]) << 32)
+        var high = end[2] - start[2] - UInt32(total < prior)
+        total -= prior
+        result = State(UInt32(total), UInt32(total >> 32), high, UInt32(1))
+    output.unsafe_bitcast[State]()[unsafe_offset=local] = result
