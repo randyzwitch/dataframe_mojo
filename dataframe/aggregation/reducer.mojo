@@ -78,8 +78,10 @@ from dataframe.aggregation.scalar_states import (
     FloatSumState,
     IntSumState,
     LogicState,
+    MOMENT_BAND_ONE,
     MomentState,
     VarState,
+    squares_trusted,
 )
 from dataframe.aggregation.value_counts import ValueCounts
 from dataframe.storage.nested import ListColumn, StructColumn
@@ -129,6 +131,27 @@ def _block_moments[
     for j in range(i, count):
         var delta = values.unsafe_load(j).cast[DType.float64]() - state.mean
         state.m2 += delta * delta
+    state.band = MOMENT_BAND_ONE
+    # Only Float64 reaches magnitudes whose squares overflow or vanish.
+    comptime if D == DType.float64:
+        if not squares_trusted(state.m2, state.mean):
+            return _block_moments_scaled(
+                Pointer[Float64, MutAnyOrigin](unsafe_from_address=Int(values)),
+                count,
+            )
+    return state^
+
+
+@no_inline
+def _block_moments_scaled(
+    values: Pointer[Float64, MutAnyOrigin], count: Int
+) -> VarState:
+    """Moments of a block whose squared deviations left Float64's range, or
+    came to zero around a centre too small to trust: each value is added at
+    the scale its magnitude needs."""
+    var state = VarState()
+    for j in range(count):
+        state.add(values.unsafe_load(j))
     return state^
 
 
@@ -3643,13 +3666,15 @@ struct Reducer(Movable):
         if op == STD or op == VAR:
             var output = List[Float64](length=n, fill=0)
             for g in range(n):
-                var variance = self.moments[g].variance(Int(self.integer))
-                valid[g] = Bool(variance)
-                if variance:
-                    output[g] = (
-                        sqrt(variance.value()) if op
-                        == STD else variance.value()
-                    )
+                # The root is taken inside the state: a standard deviation
+                # is in range whenever the values are, and its square may
+                # not be.
+                var value = self.moments[g].std(
+                    Int(self.integer)
+                ) if op == STD else self.moments[g].variance(Int(self.integer))
+                valid[g] = Bool(value)
+                if value:
+                    output[g] = value.value()
             return Series("", Column[Float64](output^, valid))
         if op == MEDIAN or op == QUANTILE:
             var output = List[Float64](length=n, fill=0)
