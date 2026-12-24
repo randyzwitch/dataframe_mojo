@@ -260,6 +260,10 @@ def execute_topk(
     var tickets: List[UInt32]
     if plan.dtype == DataType.INT32:
         tickets = _tickets[DType.int32](frame, plan, scope, zero_copy, timings)
+    elif plan.dtype == DataType.FLOAT32:
+        tickets = _tickets[DType.float32](
+            frame, plan, scope, zero_copy, timings
+        )
     else:
         tickets = _tickets[DType.int64](frame, plan, scope, zero_copy, timings)
     started = Int(perf_counter_ns())

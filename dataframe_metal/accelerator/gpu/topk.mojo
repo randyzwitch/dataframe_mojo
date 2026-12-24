@@ -1,9 +1,10 @@
-"""Stable bounded selection over one native signed-integer key."""
+"""Stable bounded selection over one native signed integer or Float32 key."""
 
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 from std.memory import Pointer, bitcast, unsafe_stack_allocation
 from .filter_sum import _valid
+from ...group_key_format import float_key_word
 
 comptime TOPK_LANES = 128
 comptime TOPK_GROUPS = 128
@@ -47,9 +48,19 @@ def _entry[
     var valid = (flags & 4) == 0 or _valid(bits, bit_offset, physical)
     var key = UInt64(0)
     if valid:
-        key = bitcast[DType.uint64](
-            Int64(values[unsafe_offset=value_offset + physical])
-        ) ^ (UInt64(1) << 63)
+        comptime if D == DType.float32:
+            # Read bits to keep subnormals and both signs of zero intact.
+            # Only canonicalize comparison keys, never the gathered payload.
+            var bits32 = values.unsafe_bitcast[UInt32]()[
+                unsafe_offset=value_offset + physical
+            ]
+            var word = float_key_word[32](UInt64(bits32))
+            comptime SIGN = UInt64(1) << 31
+            key = (~word & UInt64(UInt32.max)) if word & SIGN else word ^ SIGN
+        else:
+            key = bitcast[DType.uint64](
+                Int64(values[unsafe_offset=value_offset + physical])
+            ) ^ (UInt64(1) << 63)
         if flags & 1:
             key = ~key
     var late_class = valid != Bool(flags & 2)

@@ -347,7 +347,7 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> List[Int]:
-        """Stable original positions for a signed integer key, suitable for take()."""
+        """Stable original positions for a resident numeric key, suitable for take()."""
         if k < 1 or k > TOPK_LANES:
             raise Error("Resident Top-K requires k in [1, 128]")
         if name not in self._columns:
@@ -367,7 +367,14 @@ struct ResidentFrame(Movable):
                 descending,
                 nulls_last,
             )
-        raise Error("Resident Top-K requires Int32 or Int64")
+        if owner.logical == DataType.FLOAT32:
+            return self._rank[DType.float32](
+                owner._storage[NativeColumn[DType.float32]],
+                k,
+                descending,
+                nulls_last,
+            )
+        raise Error("Resident Top-K requires Int32, Int64 or Float32")
 
     def _rank[
         D: DType
