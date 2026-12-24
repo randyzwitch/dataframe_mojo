@@ -32,7 +32,7 @@ def plan_projection(region: LazyFrame) raises -> Optional[ExpressionTree]:
     if len(expr._nodes) < 2:
         return None
     var frame = row_scan_frame(region, 0)
-    if not frame.height() or frame.height() >= Int(Int32.max):
+    if frame.height() >= Int(Int32.max):
         return None
     var compiled = compile_typed_expression(expr, frame)
     if not compiled:
@@ -43,9 +43,13 @@ def plan_projection(region: LazyFrame) raises -> Optional[ExpressionTree]:
     if tree.dtype != DataType.FLOAT32:
         return None
     var source = frame.column(tree.seed)
-    if source.dtype() != DataType.FLOAT32 or not single_native_span(source):
+    if source.dtype() != DataType.FLOAT32 or (
+        len(source) and not single_native_span(source)
+    ):
         return None
     for part in source.chunks():
+        if not len(part):
+            continue
         ref values = part._data[Column[Float32]]
         if values._data.repeats() or values._bits.repeats():
             return None
@@ -73,6 +77,12 @@ def execute_projection(
     else:
         var frame = row_scan_frame(region, 0)
         var rows = frame.height()
+        if not rows:
+            ref name = region._plan._nodes[1].exprs[0]._name
+            return (
+                DataFrame([Series.full_null(name, DataType.FLOAT32, 0)]),
+                HandoffTimings(),
+            )
         if region._plan._device_observation:
             region._plan._device_observation.value()[].provider = "metal"
         var started = Int(perf_counter_ns())
