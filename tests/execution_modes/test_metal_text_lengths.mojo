@@ -37,6 +37,15 @@ def test_metal_text_length_codepoints_bytes_alias_and_null_slice() raises:
     assert_true(bytes.equals(bytes_query.collect(engine="cpu")))
     assert_equal(obs[].completed_launches.load(), Int64(2))
     assert_equal(obs[].upload_bytes.load(), Int64(7 * 8))
+
+    chars_query._plan._device_memory_limit = 48
+    var bounded_observation = ArcPointer(DeviceObservation())
+    chars_query._plan._device_observation = bounded_observation
+    var bounded = execute_text_length(chars_query)[0].copy()
+    assert_true(bounded.equals(chars))
+    assert_true(bounded_observation[].peak_reserved_bytes.load() <= 48)
+    assert_true(bounded.equals(chars_query.collect(engine="cpu")))
+    assert_true(bounded_observation[].completed_launches.load() > 2)
     var valid: List[Bool] = [True, True, True, True, False]
     assert_true(
         chars.column("characters").equals(
