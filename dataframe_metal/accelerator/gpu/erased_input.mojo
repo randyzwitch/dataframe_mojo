@@ -6,7 +6,11 @@ from dataframe.storage.boolean import BoolColumn
 from dataframe import Column, DataFrame, DataType, Series
 from .query_scope import Scope
 from .reduction_inputs import _place_chunks
-from .typed_storage import NativeColumnAny, coalesced_native_chunks
+from .typed_storage import (
+    NativeColumn,
+    NativeColumnAny,
+    coalesced_native_chunks,
+)
 
 
 from ...group_key_format import KEY_TYPES
@@ -16,6 +20,41 @@ from .packed_bool_input import (
     coalesced_bool_chunks,
     _map_bitmap,
 )
+
+
+def _native_view[
+    D: DType
+](
+    chunk: NativeColumn[D], empty: DeviceBuffer[DType.uint8], tag: Int
+) raises -> NumericView:
+    var values = chunk.values().create_sub_buffer[DType.uint8](
+        chunk.value_offset * size_of[Scalar[D]](),
+        chunk.length * size_of[Scalar[D]](),
+    )
+    var bits = (
+        chunk.validity()
+        .value()
+        .copy() if chunk.has_validity() else empty.copy()
+    )
+    return NumericView(
+        values^,
+        bits^,
+        chunk.validity_bit_offset,
+        chunk.length,
+        tag,
+        chunk.has_validity(),
+    )
+
+
+def resident_view(
+    owner: NativeColumnAny, empty: DeviceBuffer[DType.uint8]
+) raises -> NumericView:
+    """Borrow the snapshot's native values and validity without placement."""
+    comptime for tag in range(3):
+        comptime D = KEY_TYPES[tag]
+        if owner.logical == DataType.of(D):
+            return _native_view[D](owner._storage[NativeColumn[D]], empty, tag)
+    raise Error("Unsupported resident column type")
 
 
 def _place[
@@ -37,25 +76,7 @@ def _place[
         if chunk.length == 0:
             continue
         owners.append(NativeColumnAny(chunk))
-        var values = chunk.values().create_sub_buffer[DType.uint8](
-            chunk.value_offset * size_of[Scalar[D]](),
-            chunk.length * size_of[Scalar[D]](),
-        )
-        var bits = (
-            chunk.validity()
-            .value()
-            .copy() if chunk.has_validity() else empty.copy()
-        )
-        views.append(
-            NumericView(
-                values^,
-                bits^,
-                chunk.validity_bit_offset,
-                chunk.length,
-                tag,
-                chunk.has_validity(),
-            )
-        )
+        views.append(_native_view[D](chunk, empty, tag))
     return views^
 
 
