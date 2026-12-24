@@ -3431,6 +3431,9 @@ def _impl_binary[
             and right.dtype() == DataType.FLOAT16
         ):
             return _half_binary[op, width](left, right, mask)
+    comptime if op == FILL_NULL:
+        if left.dtype().is_nested():
+            return _fill_null_nested(left, right)
     if left.is_chunked() or right.is_chunked():
         comptime if op == NE or op == LT or op == LE or op == GT or op == GE:
             if (
@@ -4131,8 +4134,59 @@ def _choose_chunked_bits_or_text(
     return _choose_chunked_strings(selected, a, b)
 
 
+def _choose_nested(
+    selected: List[Bool], then: Series, other: Series
+) raises -> Series:
+    """`choose` for list, array and struct rows. A nested row is a range of
+    child rows (or one row of every field), so picking rows means gathering
+    them: each output row names the input row it copies, and one gather
+    moves the children with their parents. A one-row branch stands for
+    every row. A branch that is a single null needs no rows of its own:
+    its rows are the gather's missing rows."""
+    var n = len(selected)
+    var picks = selected.unsafe_ptr()
+    var indices = List[Int](unsafe_uninit_length=n)
+    var out = indices.unsafe_ptr()
+    var then_scalar = len(then) == 1
+    var other_scalar = len(other) == 1
+    if other_scalar and other.null_count() == 1:
+        for i in range(n):
+            out[unsafe_offset=i] = (0 if then_scalar else i) if picks[
+                unsafe_offset=i
+            ] else -1
+        return then.take_or_null(indices).rename("")
+    if then_scalar and then.null_count() == 1:
+        for i in range(n):
+            out[unsafe_offset=i] = -1 if picks[unsafe_offset=i] else (
+                0 if other_scalar else i
+            )
+        return other.take_or_null(indices).rename("")
+    # Both branches in one column, `other`'s rows after `then`'s.
+    var base = len(then)
+    for i in range(n):
+        out[unsafe_offset=i] = (0 if then_scalar else i) if picks[
+            unsafe_offset=i
+        ] else base + (0 if other_scalar else i)
+    return then.append(other).take(indices).rename("")
+
+
+def _fill_null_nested(left: Series, right: Series) raises -> Series:
+    """Left's list, array or struct rows, and right's where left is null:
+    a choice between the two by left's validity."""
+    if left.null_count() == 0 and (len(left) >= len(right)):
+        return left.rename("")
+    var n = _length(len(left), len(right))
+    var selected = validity(left)
+    if len(selected) == 1 and n != 1:
+        var every = selected[0]
+        selected = List[Bool](length=n, fill=every)
+    return _choose_nested(selected, left, right)
+
+
 def choose(selected: List[Bool], then: Series, other: Series) raises -> Series:
     """Row-wise pick between branch results, broadcasting scalar branches."""
+    if then.dtype().is_nested() or other.dtype().is_nested():
+        return _choose_nested(selected, then, other)
     if then.is_chunked() or other.is_chunked():
         if then.dtype() == other.dtype():
             comptime for k in range(len(NUMERIC_DTYPES)):
