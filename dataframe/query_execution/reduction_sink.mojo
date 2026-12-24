@@ -117,7 +117,10 @@ struct ReductionSink(Movable, Rounds):
             var bound = List[BoundExpr]()
             for expr in self.exprs:
                 var known = True
-                if len(expr._nodes) == 1:
+                if len(expr._nodes) == 1 and expr._nodes[0].op == COL:
+                    # A column passed through. The row count is one node
+                    # too, with no name: it is bound like any reduction,
+                    # not looked up as a column called "".
                     known = expr._nodes[0].text in self.input.columns()
                     self.at.append(-1)
                 else:
