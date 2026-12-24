@@ -21,6 +21,7 @@ from metal_calibration import (
     install,
     invoke,
     publish,
+    publish_runtime,
     validate_capture,
 )
 
@@ -117,6 +118,20 @@ class MetalCalibrationTests(unittest.TestCase):
         self.assertEqual(
             _typical([(1, 10), (2, 9), (3, 8)]), {"fixed_ns": 9, "row_ns": 0}
         )
+
+    def test_runtime_preserves_models_and_full_measurements(self):
+        profile = fit(self.captures())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = publish_runtime(profile, root)
+            runtime = json.loads(path.read_text())
+            evidence = root / runtime.pop("evidence_file")
+            self.assertEqual(json.loads(evidence.read_text()), profile)
+            self.assertEqual(runtime, {k: v for k, v in profile.items()
+                                       if k != "capture_records"})
+            self.assertEqual(path, publish_runtime(profile, root))
+            self.assertLess(path.stat().st_size, evidence.stat().st_size)
+            self.assertEqual([path], list(root.glob("metal-calibration-*.json")))
 
     def test_install_selects_an_immutable_profile_for_one_build_and_worker_count(self):
         with tempfile.TemporaryDirectory() as tmp:

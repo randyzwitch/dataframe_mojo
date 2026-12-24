@@ -478,3 +478,35 @@ def test_crosstab_values_leave_out_rows_and_columns_with_no_value() raises:
         ).columns(),
         ["a", "1", "2", "3"],
     )
+    # With no value at all nothing is left, the totals included (#1892):
+    # pandas gives an empty table, with or without margins.
+    var empty = DataFrame(
+        [
+            frame.column("a"),
+            frame.column("b"),
+            _nullable_floats("v", [0, 0, 0, 0, 0], [n, n, n, n, n]),
+        ]
+    )
+    for margins in [False, True]:
+        var none = empty.crosstab(
+            "a", "b", values="v", aggfunc="mean", margins=margins
+        )
+        assert_equal(none.columns(), ["a"])
+        assert_equal(none.height(), 0)
+        var shares = empty.crosstab(
+            "a",
+            "b",
+            values="v",
+            aggfunc="min",
+            margins=margins,
+            normalize="all",
+        )
+        assert_equal(shares.columns(), ["a"])
+        assert_equal(shares.height(), 0)
+    # A reduction that gives 0 for no values keeps its cells and totals.
+    assert_equal(
+        empty.crosstab(
+            "a", "b", values="v", aggfunc="sum", margins=True
+        ).columns(),
+        ["a", "1", "2", "3", "All"],
+    )

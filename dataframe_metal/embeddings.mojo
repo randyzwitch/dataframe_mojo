@@ -1,0 +1,216 @@
+"""Repeated exact scans of a dense Float32 embedding column on Metal."""
+
+from std.math import isfinite
+from std.memory import bitcast
+from dataframe import Column, DataFrame, DataType, Series
+from .accelerator.gpu.embedding import COSINE, DISTANCE, DOT, score_rows
+from .accelerator.gpu.query_scope import ScopeMemory, checked_add, checked_mul
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.topk import NO_TICKET, TOPK_LANES
+from .accelerator.gpu.typed_storage import (
+    NativeColumn,
+    _NativeReservation,
+    upload_float32,
+)
+from .resident import _new_scope
+from .resident_rank import RankBuffers
+
+
+def _check_value(value: Float32) raises:
+    # Up to 4096 terms keep both squared norms and their product normal.
+    if (
+        not isfinite(value)
+        or abs(value) > 1e6
+        or (value != 0 and abs(value) < 1e-6)
+    ):
+        raise Error(
+            "Expected finite Float32 values, zero or magnitude in [1e-6, 1e6]"
+        )
+
+
+def _score(key: UInt64, descending: Bool) -> Float32:
+    # select_topk_runs sign-extends Int32, flips the UInt64 sign bit and
+    # complements descending keys. Only the low 32 bits carry the score.
+    var word = (~key if descending else key).cast[DType.uint32]()
+    var bits = bitcast[DType.int32](word)
+    return bitcast[DType.float32](bits ^ Int32.max if bits < 0 else bits)
+
+
+struct ResidentEmbeddings(Movable):
+    """Own one immutable device snapshot for independent or batched searches."""
+
+    var _matrix: NativeColumn[DType.float32]
+    var _width: Int
+
+    def __init__(
+        out self, vectors: Series, *, memory_limit_bytes: Int = -1
+    ) raises:
+        var dtype = vectors.dtype()
+        if not dtype.is_array() or dtype.inner() != DataType.FLOAT32:
+            raise Error("Expected a fixed-width Float32 array column")
+        var width = dtype.width()
+        if (
+            width < 1
+            or width > 4096
+            or checked_mul(len(vectors), width) >= Int(Int32.max)
+        ):
+            raise Error("Invalid embedding matrix dimensions")
+        if vectors.null_count():
+            raise Error("Null embedding rows are unsupported")
+        var scope = _new_scope(memory_limit_bytes)
+        _ = scope.check(len(vectors) * width * 4)
+        var lists = vectors.rechunk().list_column()
+        var child = lists.child().slice(lists._start(0), len(vectors) * width)
+        if len(child) != len(vectors) * width or child.null_count():
+            raise Error("Expected dense non-null embedding elements")
+        var values = child.float32()
+        for i in range(len(values)):
+            _check_value(values._get(i))
+        self._matrix = upload_float32(scope, child)
+        self._width = width
+
+    def memory_info(self) -> ScopeMemory:
+        return self._matrix.scope().memory_info()
+
+    def transfers(self) -> Tuple[Int, Int, Int, Int]:
+        """Cumulative upload and download bytes, launches and waits."""
+        return self._matrix.scope().transfers()
+
+    def search(
+        mut self,
+        queries: List[Float32],
+        k: Int,
+        *,
+        metric: String = "cosine",
+        mask: Optional[List[UInt8]] = None,
+    ) raises -> DataFrame:
+        """Search packed queries. Return query, row and score in best-first order.
+
+        A byte mask filters original rows for the entire batch. Cosine omits
+        zero vectors. Equal scores keep source order. No query uploads the
+        matrix again. Each call drains exactly once for nonempty work.
+        """
+        if k < 1 or k > TOPK_LANES:
+            raise Error("Search k must be in [1, 128]")
+        if len(queries) % self._width or len(queries) >= Int(Int32.max):
+            raise Error("Expected complete query vectors")
+        var mode = COSINE
+        if metric == "distance":
+            mode = DISTANCE
+        elif metric == "inner_product":
+            mode = DOT
+        elif metric != "cosine":
+            raise Error("Unknown embedding metric")
+        var rows = self._matrix.length // self._width
+        if mask and len(mask.value()) != rows:
+            raise Error("Expected one mask byte per embedding")
+        for value in queries:
+            _check_value(value)
+        var batch = len(queries) // self._width
+        var limit = min(rows, k)
+        var query_ids = List[Int64]()
+        var row_ids = List[Int64]()
+        var scores = List[Float32]()
+        if rows and batch:
+            var result = self._rank(queries, mask, batch, rows, limit, mode)
+            for i in range(batch):
+                for j in range(limit):
+                    var at = i * limit + j
+                    var row = result[0][at]
+                    if row == NO_TICKET:
+                        break
+                    if Int(row) >= rows:
+                        raise Error("Invalid embedding row from Metal")
+                    query_ids.append(Int64(i))
+                    row_ids.append(Int64(row))
+                    scores.append(_score(result[1][at], mode != DISTANCE))
+        return DataFrame(
+            [
+                Series("query", Column[Int64](query_ids^)),
+                Series("row", Column[Int64](row_ids^)),
+                Series("score", Column[Float32](scores^)),
+            ]
+        )
+
+    def _rank(
+        self,
+        queries: List[Float32],
+        mask: Optional[List[UInt8]],
+        batch: Int,
+        rows: Int,
+        k: Int,
+        mode: Int,
+    ) raises -> Tuple[List[UInt32], List[UInt64]]:
+        comptime if not METAL_TARGET:
+            raise Error("Resident search requires Metal")
+        else:
+            var scope = self._matrix.scope()
+            var count = checked_mul(batch, k)
+            var staging = checked_mul(count, 12)
+            var mask_bytes = rows if mask else 1
+            var scratch = checked_add(8 * rows + mask_bytes, len(queries) * 4)
+            var reservation = _NativeReservation(
+                scope, checked_add(staging, scratch), staging=staging
+            )
+            var ctx = scope.context()
+            var input = ctx.enqueue_create_buffer[DType.float32](len(queries))
+            var allowed = ctx.enqueue_create_buffer[DType.uint8](mask_bytes)
+            var encoded = ctx.enqueue_create_buffer[DType.int32](rows)
+            var selected = ctx.enqueue_create_buffer[DType.uint32](rows)
+            var rank = RankBuffers(scope, rows, k)
+            var tickets = List[UInt32](length=count, fill=NO_TICKET)
+            var ranked = List[UInt64](length=count, fill=0)
+            try:
+                scope.enqueue_upload(ctx, input, queries.unsafe_ptr())
+                if mask:
+                    scope.enqueue_upload(
+                        ctx, allowed, mask.value().unsafe_ptr()
+                    )
+                for q in range(batch):
+                    ctx.enqueue_function[score_rows](
+                        self._matrix.values(),
+                        input,
+                        allowed,
+                        encoded,
+                        selected,
+                        Int32(rows),
+                        Int32(self._width),
+                        Int32(q * self._width),
+                        Int32(mode),
+                        Int32(Bool(mask)),
+                        grid_dim=(rows + TOPK_LANES - 1) // TOPK_LANES,
+                        block_dim=TOPK_LANES,
+                    )
+                    scope.record_launches()
+                    rank.enqueue[DType.int32](
+                        encoded,
+                        allowed,
+                        mode != DISTANCE,
+                        selected=selected.copy(),
+                    )
+                    scope.enqueue_download(
+                        ctx,
+                        rank.ids.create_sub_buffer[DType.uint32](0, k),
+                        tickets.unsafe_ptr().unsafe_offset(q * k),
+                    )
+                    scope.enqueue_download(
+                        ctx,
+                        rank.keys.create_sub_buffer[DType.uint64](0, k),
+                        ranked.unsafe_ptr().unsafe_offset(q * k),
+                    )
+                scope.synchronize()
+            except error:
+                scope.synchronize()
+                _ = (
+                    input^,
+                    allowed^,
+                    encoded^,
+                    selected^,
+                    rank^,
+                    reservation^,
+                    tickets^,
+                    ranked^,
+                )
+                raise error^
+            _ = (input^, allowed^, encoded^, selected^, rank^, reservation^)
+            return (tickets^, ranked^)

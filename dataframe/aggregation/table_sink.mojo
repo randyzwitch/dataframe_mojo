@@ -46,7 +46,7 @@ from dataframe.vector.data_chunk import (
 from dataframe.parallel import Job, Rounds, run_jobs, run_rounds
 from dataframe.vector.expression import VectorExpression
 from dataframe.vector.sink import Sink
-from std.memory import Pointer
+from std.memory import ArcPointer, Pointer
 from dataframe.vector.types import (
     CONSTANT_VECTOR,
     DICTIONARY_VECTOR,
@@ -164,6 +164,8 @@ struct TableSinkLayout(Copyable, Movable):
         self.types = List[DataType](capacity=len(given))
         self.physical = List[Int](capacity=len(given))
         self.reads = List[Bool](capacity=len(given))
+        # The input's columns, shared by every compiled expression.
+        var schema = ArcPointer(empty._columns.copy())
         for i in range(len(given)):
             self.types.append(inputs[i].dtype())
             self.physical.append(storage_physical(inputs[i]))
@@ -184,7 +186,7 @@ struct TableSinkLayout(Copyable, Movable):
                 self.expressions.append(None)
                 continue
             self.columns.append(-1)
-            self.expressions.append(VectorExpression(value, empty._columns))
+            self.expressions.append(VectorExpression(value, schema))
         self.as_columns = _as_columns(layout, len(given))
         self.as_vectors = _as_vectors(layout, len(given))
         var filter_columns = List[Int]()
@@ -209,7 +211,7 @@ struct TableSinkLayout(Copyable, Movable):
                 ):
                     filter_columns[r] = empty._index(predicate._nodes[0].text)
                 else:
-                    filters[r] = VectorExpression(predicate, empty._columns)
+                    filters[r] = VectorExpression(predicate, schema)
             var marked = layout.copy()
             marked.filtered = filtered^
             self.layout = marked^

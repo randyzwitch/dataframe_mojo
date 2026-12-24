@@ -5,6 +5,9 @@ and [#1837](https://github.com/randyzwitch/dataframe_mojo/issues/1837)
 are evaluated by the standalone packed-input experiment
 `benchmarks/metal/bench_analytics.mojo`.
 
+For repeated queries against a dataframe array column, use the
+[resident embedding search](metal-resident.md#search-a-fixed-width-array-column).
+
 ## Implementation and eligibility
 
 Paired moments use two packed Float32 planes and one byte per row for

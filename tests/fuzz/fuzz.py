@@ -828,10 +828,17 @@ def to_pl_expr(e, types):
         return E(1).round(e[2], mode="half_away_from_zero")
     if op in ("std", "var"):
         out = getattr(E(1), op)(e[2])
-        if has_udf(e[1]):
-            # Over a group with no non-null values Polars gives 0.0 when
-            # ddof is 0 and the values come from a map_batches call (null
-            # without the call); DuckDB and we give null.
+        if e[2] == 0:
+            # The spread of no values is undefined, so a group with no
+            # non-null value gives null here (and in DuckDB's var_pop and
+            # stddev_pop). Polars agrees except where it stores a group as
+            # a one-row slice, which it answers 0.0 without reading the
+            # row: a null alone in its group when the key column is
+            # flagged sorted (as a collected aggregate's keys are) or when
+            # the values come from a map_batches call (#1872). The guard
+            # changes the expected value only for a group that counts no
+            # values, where null is the one right answer; any other group
+            # still compares against Polars' own result.
             out = pl.when(E(1).count() > 0).then(out)
         return out
     if op == "quantile":
@@ -1257,6 +1264,11 @@ def pd_crosstab(df, p):
     if margins and kept.height == 0:
         # pandas leaves out the totals of nothing; not compared.
         raise ValueError("crosstab margins of no rows")
+    if margins and "All" in kept[columns].cast(pl.String).to_list():
+        # A column of that name collides with the total column: an error
+        # here and in pandas, which the ranks passed to it below would
+        # hide; not compared.
+        raise ValueError("crosstab label is the margins name")
     kw = dict(margins=margins, margins_name="All", dropna=dropna,
               normalize=normalize or False)
     whole = False
@@ -1328,12 +1340,21 @@ def pandas_corr(df, method):
     return pl.DataFrame(out, schema={n: pl.Float64 for n in names})
 
 
-def settled(windows):
+def settled(windows, index):
     """A time window's result, computed before the steps after it are planned.
     Polars' in-memory engine plans them as if the time column were sorted over
     the whole result, where with group keys it is sorted only within each key,
-    and a later filter or window on it reads the wrong rows (#1796)."""
-    return windows.collect(engine=ORACLE_ENGINE).lazy()
+    and a later filter or window on it reads the wrong rows (#1796). The
+    collected result of a group_by_dynamic with keys still carries that
+    claim as the sorted flag of its label column `index`, and a later
+    group_by on the column then splits a label that appears under two keys
+    into two groups (#1931). The column is rebuilt from its Arrow array,
+    which keeps its values and type and drops the flag."""
+    result = windows.collect(engine=ORACLE_ENGINE)
+    labels = result[index]
+    unflagged = pl.Series(index, labels.to_arrow())
+    assert unflagged.dtype == labels.dtype, (unflagged.dtype, labels.dtype)
+    return result.with_columns(unflagged).lazy()
 
 
 def to_pl_plan(p, srcs):
@@ -1485,7 +1506,7 @@ def to_pl_plan(p, srcs):
             offset=p[4] or None,
             closed=p[5],
             group_by=list(p[6][1:]) or None,
-        ).agg(in_rolling(lambda: [X(e) for e in p[7][1:]])))
+        ).agg(in_rolling(lambda: [X(e) for e in p[7][1:]])), p[2])
     if op == "dynamic":
         # (dynamic P INDEX EVERY PERIOD OFFSET CLOSED LABEL (list KEYS)
         #  (list AGGS))
@@ -1497,7 +1518,7 @@ def to_pl_plan(p, srcs):
             closed=p[6],
             label=p[7],
             group_by=list(p[8][1:]) or None,
-        ).agg([X(e) for e in p[9][1:]]))
+        ).agg([X(e) for e in p[9][1:]]), p[2])
     raise ValueError("unknown plan op " + op)
 
 
@@ -3275,15 +3296,6 @@ def sort_key(row):
         else:
             key.append((4, str(v)))
     return key
-
-
-def has_udf(e):
-    """Whether expression `e` calls a user function."""
-    if not isinstance(e, tuple) or not e:
-        return False
-    if isinstance(e[0], str) and e[0].startswith("udf."):
-        return True
-    return any(has_udf(x) for x in e[1:])
 
 
 def column_rtol(dtype):

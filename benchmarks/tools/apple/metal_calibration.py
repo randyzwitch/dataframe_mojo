@@ -336,13 +336,24 @@ def publish(profile, directory):
     return path
 
 
+def publish_runtime(profile, directory):
+    """Keep raw timings reproducible without indexing them on every cold start."""
+    if "capture_records" not in profile:
+        return publish(profile, directory)
+    evidence = publish(profile, directory / "evidence")
+    runtime = dict(profile)
+    del runtime["capture_records"]
+    runtime["evidence_file"] = "evidence/" + evidence.name
+    return publish(runtime, directory)
+
+
 def install(profile, cache):
     identity = profile["identity"]
     cpu = identity["runtime_build_id"].split(";cpu=", 1)[1].split(";", 1)[0]
     if len(cpu) != 64 or any(c not in "0123456789abcdef" for c in cpu):
         raise ValueError("installation requires a packaged CPU build identity")
     directory = cache / "dataframe-mojo" / "calibration" / cpu / str(identity["workers"])
-    path = publish(profile, directory)
+    path = publish_runtime(profile, directory)
     with NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
         tmp.write(path.name + "\n")
     try:
@@ -516,7 +527,7 @@ def capture_main(argv):
         "workload": args.workload,
         "paired_cold_regions": len(profile["regions"]),
     }
-    path = publish(profile, output / "profiles")
+    path = publish_runtime(profile, output / "profiles")
     print(path)
     return path
 
@@ -544,7 +555,7 @@ def fit_main(argv):
         cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         print(install(profile, cache))
     else:
-        print(publish(profile, args.output_dir))
+        print(publish_runtime(profile, args.output_dir))
 
 
 if __name__ == "__main__":

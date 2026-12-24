@@ -1,6 +1,8 @@
 # Apple Silicon Metal backend
 
 Start with the [example and eligibility table](metal-quickstart.md).
+For repeated numeric summaries, stable ranking or embedding searches, see
+[Reuse a Metal snapshot](metal-resident.md).
 
 Metal runs inside the CPU executor. Apple silicon shares memory between the
 CPU and the GPU, so the executor keeps the query and hands Metal the
@@ -429,8 +431,10 @@ For application workloads, call `dataframe_metal.calibration_capture.capture`
 with a supported `LazyFrame`, independently computed expected `DataFrame`
 and at least three repetitions; save its returned JSON as one line. Capture
 at least three distinct sizes per query/layout key, and pass the JSONL file
-to the same fitter. Check `capture_records` and `skipped` in the resulting
-profile. Query constants, output work, chunk counts and bitmap presence are
+to the same fitter. The runtime profile contains the fitted models and identity.
+Its relative `evidence_file` points to the immutable full profile with
+`capture_records` and `skipped`. Keep that file for reproducibility. Placement
+can load the runtime profile alone. Older combined profiles still work. Query constants, output work, chunk counts and bitmap presence are
 part of the key; calibrating one layout does not measure another.
 
 The fitter estimates time per executor from median samples at each size.

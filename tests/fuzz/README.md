@@ -162,11 +162,16 @@ the oracle is adjusted, or the error is allowed:
   digit; #1591). The oracle uses Polars' definition (normalized weights, no
   `ddof`) computed in two passes (`weighted_rolling_var`).
 
-- A grouped `std`/`var` with `ddof=0` of a group with no non-null values,
-  over the result of a `map_batches` call, is 0.0 in Polars' in-memory
-  engine (null without the call, and null for `ddof=1`). It is null here
-  and in DuckDB (`stddev_pop` of only nulls is NULL); the oracle wraps
-  such a `std`/`var` in `when(x.count() > 0)`.
+- A `std`/`var` with `ddof=0` of a group with no non-null values is null
+  here and in DuckDB (`stddev_pop` of only nulls is NULL). Polars'
+  in-memory engine gives 0.0 for a group it stores as a one-row slice,
+  without reading the row: a null alone in its group when the key column
+  is flagged sorted (the keys of a collected aggregate are, so the same
+  plan gives null in one lazy query and 0.0 after a `rolling` step) or when
+  the values come from a `map_batches` call. It gives null otherwise, and
+  for `ddof=1`. The oracle wraps every `std`/`var` with `ddof=0` in
+  `when(x.count() > 0)`, which changes the expected value only for a group
+  with no values (#1872).
 - A rolling median or quantile between two equal values is that value here,
   as every other median is. Polars' rolling kernels interpolate, so a window
   of two equal infinities gives NaN (#1782); the oracle takes the value when
@@ -194,7 +199,11 @@ the oracle is adjusted, or the error is allowed:
 - The steps after a `rolling` or `group_by_dynamic` run on its collected
   result (`settled`). Planned together, Polars' in-memory engine reads the
   time column as sorted over the whole result, where with group keys it is
-  sorted only within each key, and gives wrong rows (#1796).
+  sorted only within each key, and gives wrong rows (#1796). The collected
+  result of a `group_by_dynamic` with keys still flags its label column as
+  sorted, so a later `group_by` on it splits a label found under two keys
+  into two groups; `settled` rebuilds that column, which drops the flag
+  (#1931).
 - Float columns made by a reduction, window or interpolation (`sum`,
   `mean`, `median`, `std`, `var`, `quantile`, `cum_sum`, `rolling_*`,
   `ewm*`, `interpolate*`, list sums and the like; `noisy_floats`) are not
