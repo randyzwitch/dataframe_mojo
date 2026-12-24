@@ -402,6 +402,8 @@ def layout_keys(
     region: LazyFrame, *, require_calibration: Bool = False
 ) raises -> Tuple[String, String]:
     """One operator/layout key for placement, capture and execution traces."""
+    if plan_rolling_extrema(region):
+        return (String(), String())
     var layout = region._resident_layout(True)
     if layout:
         var cached = layout.value()[].lookup()
@@ -416,8 +418,6 @@ def layout_keys(
 def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
-    if plan_rolling_extrema(region):
-        return (String(), String())
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
     var topk = plan_topk(region)
