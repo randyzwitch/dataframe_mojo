@@ -66,6 +66,8 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .rolling_extrema_plan import plan_rolling_extrema
+from .rolling_extrema_reduce import execute_rolling_extrema
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
@@ -156,6 +158,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_rolling(region))
+            or Bool(plan_rolling_extrema(region))
         ):
             return True
         if (
@@ -244,6 +247,8 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    if plan_rolling_extrema(region):
+        return String("rolling_integer_extrema:v1")
     var distinct = plan_distinct(region)
     if distinct:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -430,6 +435,8 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    if plan_rolling_extrema(region):
+        return (String(), String())
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
@@ -920,6 +927,8 @@ def _impl_execute_timed(
             )
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
+        if plan_rolling_extrema(region):
+            return execute_rolling_extrema(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
