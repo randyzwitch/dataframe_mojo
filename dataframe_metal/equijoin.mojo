@@ -1061,6 +1061,23 @@ def execute_equijoin(
         ] and plan.how == JOIN_RIGHT else _gather(
             right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
         )
+        if plan.how == JOIN_FULL and plan.coalesce:
+            # _join_rows appends right-only rows after all left tickets.
+            # Preserve the matched key's left payload (including NaN bits).
+            # Only gather the missing tail from the right and keep the left
+            # field metadata even when every result came from the right.
+            var split = len(a)
+            while split and a[split - 1] == UInt32.max:
+                split -= 1
+            if split < len(a):
+                var tail = List[Int](capacity=len(a) - split)
+                for i in range(split, len(a)):
+                    tail.append(Int(b[i]))
+                for k in range(len(plan.left_keys)):
+                    var c = left._index(plan.left_keys[k])
+                    var suffix = right.column(plan.right_keys[k]).take(tail)
+                    suffix._field_metadata = left._columns[c]._field_metadata
+                    columns[c] = columns[c].slice(0, split).append(suffix)
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=max(len(a), len(b)))
