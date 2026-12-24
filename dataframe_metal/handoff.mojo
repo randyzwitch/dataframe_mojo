@@ -35,6 +35,7 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
+from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .general_sort_plan import (
     plan_general_sort,
     general_sort_key,
@@ -164,6 +165,8 @@ def supports(
             or Bool(plan_mixed_ordered(region))
         ):
             return True
+        if supports_horizontal(region):
+            return True
         if plan_dictionary_selection(region):
             return True
         var logical = plan_logical(region)
@@ -289,6 +292,8 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_mixed:v1"
         return key^
+    if supports_horizontal(region):
+        return String("integer_horizontal:v1")
     var selected_dictionary = plan_dictionary_selection(region)
     if selected_dictionary:
         return selected_dictionary.value().identity()
@@ -411,6 +416,8 @@ def layout_keys(
 def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
+    if supports_horizontal(region):
+        return (String(), String())
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
     var topk = plan_topk(region)
@@ -924,6 +931,8 @@ def _impl_execute_timed(
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        if supports_horizontal(region):
+            return execute_horizontal_fields(region, zero_copy)
         var selected_dictionary = plan_dictionary_selection(region)
         if selected_dictionary:
             return execute_dictionary_selection(
