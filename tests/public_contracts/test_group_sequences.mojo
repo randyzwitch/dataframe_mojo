@@ -10,6 +10,7 @@ from dataframe import (
     Series,
     col,
     lit,
+    null,
 )
 from tests.support.coverage_compare import assert_frame
 from tests.support.coverage_generators import chunk_layout, offset_layout
@@ -395,3 +396,253 @@ def test_literals_repeat_once_per_group() raises:
     # A literal named like a key is still refused.
     with assert_raises(contains="collides with grouping key"):
         _ = frame.group_by("g").agg(lit(1).alias("g"))
+
+
+def _constant_reductions() raises -> List[Expr]:
+    return [
+        lit(1).sum().alias("sum"),
+        lit(1.5).sum().alias("float_sum"),
+        lit(1).mean().alias("mean"),
+        lit(1).count().alias("count"),
+        lit(1).len().alias("len"),
+        lit(1).std().alias("std"),
+        lit("a").max().alias("text"),
+        null(DataType.INT64).sum().alias("null_sum"),
+        null(DataType.INT64).count().alias("null_count"),
+        null(DataType.INT64).null_count().alias("nulls"),
+        (lit(1) + lit(2)).sum().alias("three"),
+        lit(True).sum().alias("true_sum"),
+        lit(True).any().alias("any"),
+        lit(1).n_unique().alias("distinct"),
+        lit(1).first().alias("first"),
+        lit(7).cast(DataType.INT32).min().alias("narrow"),
+        lit(2).sum().max().alias("twice"),
+        lit(1).median().alias("median"),
+        lit(3).product().alias("product"),
+    ]
+
+
+def _constant_values(rows: Int) raises -> DataFrame:
+    """What `_constant_reductions` give, repeated for `rows` rows: each is
+    the reduction of a column holding the one value."""
+    var one = DataFrame(
+        [
+            Series("sum", Column[Int64]([1])),
+            Series("float_sum", Column[Float64]([1.5])),
+            Series("mean", Column[Float64]([1.0])),
+            Series("count", Column[Int64]([1])),
+            Series("len", Column[Int64]([1])),
+            Series("std", Column[Float64]([0.0], [False])),
+            Series("text", Column[String](["a"])),
+            Series("null_sum", Column[Int64]([0])),
+            Series("null_count", Column[Int64]([0])),
+            Series("nulls", Column[Int64]([1])),
+            Series("three", Column[Int64]([3])),
+            Series("true_sum", Column[UInt32]([1])),
+            Series("any", Column[Bool]([True])),
+            Series("distinct", Column[Int64]([1])),
+            Series("first", Column[Int64]([1])),
+            Series("narrow", Column[Int32]([7])),
+            Series("twice", Column[Int64]([2])),
+            Series("median", Column[Float64]([1.0])),
+            Series("product", Column[Int64]([3])),
+        ]
+    )
+    return one.take(List[Int](length=rows, fill=0))
+
+
+def test_reductions_of_literals_are_of_one_value() raises:
+    # A literal is one value whatever rows the input has, so its reduction
+    # is that of a column holding the one value (#1926): the same for a
+    # frame of any height and for every group.
+    var frame = sequence_frame().select(col("g"), col("x"))
+    var expressions = _constant_reductions()
+    var selected = _constant_values(1)
+    var keys = Series("g", Column[Int64]([0, 1, 2]))
+    var grouped = DataFrame([keys.copy()]).hstack(_constant_values(3))
+    # Beside a reduction of rows, inside arithmetic with one, as a list,
+    # and combined with each row.
+    var mixed: List[Expr] = [
+        col("x").sum().alias("rows"),
+        (col("x").sum() + lit(1).sum()).alias("both"),
+        lit(1).implode().alias("list"),
+    ]
+    var singles = ListColumn(
+        [Int64(0), 1, 2, 3], Series("item", Column[Int64]([1, 1, 1]))
+    )
+    var mixed_groups = DataFrame(
+        [
+            keys.copy(),
+            Series("rows", Column[Int64]([4, 4, 6])),
+            Series("both", Column[Int64]([5, 5, 7])),
+            Series("list", singles.copy()),
+        ]
+    )
+    var mixed_rows = DataFrame(
+        [
+            Series("rows", Column[Int64]([14])),
+            Series("both", Column[Int64]([15])),
+            Series(
+                "list",
+                ListColumn([Int64(0), 1], Series("item", Column[Int64]([1]))),
+            ),
+        ]
+    )
+    var by_row = (col("x") + lit(1).sum()).alias("x")
+    var shifted = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int64](
+                    [2, 0, 4, 5, 0, 7], [True, False, True, True, False, True]
+                ),
+            )
+        ]
+    )
+    var shifted_groups = DataFrame(
+        [
+            keys.copy(),
+            Series(
+                "x",
+                _pairs(
+                    [Int64(2), 4, 0, 5, 0, 7],
+                    [True, True, False, True, False, True],
+                ),
+            ),
+        ]
+    )
+    for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
+        assert_frame(source.select(expressions), selected)
+        assert_frame(source.select(mixed), mixed_rows)
+        assert_frame(source.select(by_row), shifted)
+        assert_frame(
+            source.select(lit(1).sum().alias("sum")), selected.select("sum")
+        )
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(expressions), grouped
+        )
+        assert_frame(source.group_by("g").agg(expressions).sort("g"), grouped)
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(mixed), mixed_groups
+        )
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(by_row),
+            shifted_groups,
+        )
+        # Every row takes the one value.
+        assert_frame(
+            source.select(col("g")).with_columns(lit(1).sum().alias("sum")),
+            DataFrame(
+                [
+                    Series("g", Column[Int64]([0, 1, 0, 1, 2, 2])),
+                    Series("sum", Column[Int64]([1, 1, 1, 1, 1, 1])),
+                ]
+            ),
+        )
+        assert_frame(
+            source.filter(col("x") > lit(3).sum()).select("x"),
+            DataFrame([Series("x", Column[Int64]([4, 6]))]),
+        )
+        for optimize in [False, True]:
+            for batch_size in [1, 1024]:
+                assert_frame(
+                    source.lazy()
+                    .select(expressions)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    selected,
+                )
+                assert_frame(
+                    source.lazy()
+                    .select(mixed)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    mixed_rows,
+                )
+                assert_frame(
+                    source.lazy()
+                    .group_by("g", maintain_order=True)
+                    .agg(expressions)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    grouped,
+                )
+                assert_frame(
+                    source.lazy()
+                    .group_by("g", maintain_order=True)
+                    .agg(mixed)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    mixed_groups,
+                )
+            assert_frame(
+                source.lazy()
+                .group_by("g")
+                .agg(expressions)
+                .sort("g")
+                .collect(engine="cpu", optimize=optimize),
+                grouped,
+            )
+            assert_frame(
+                source.lazy().select(by_row).collect(optimize=optimize), shifted
+            )
+            assert_frame(
+                source.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(by_row)
+                .collect(optimize=optimize),
+                shifted_groups,
+            )
+            assert_frame(
+                source.lazy()
+                .filter(col("x") > lit(3).sum())
+                .select("x")
+                .collect(optimize=optimize),
+                DataFrame([Series("x", Column[Int64]([4, 6]))]),
+            )
+        # No rows: the one value still, and no groups to repeat it for.
+        var none = source.filter(col("g") > 9)
+        assert_frame(none.select(expressions), selected)
+        assert_frame(none.lazy().select(expressions).collect(), selected)
+        assert_frame(none.group_by("g").agg(expressions), grouped.head(0))
+        assert_frame(
+            none.lazy().group_by("g").agg(expressions).collect(),
+            grouped.head(0),
+        )
+
+
+def test_reductions_of_literals_repeat_for_many_groups() raises:
+    # More groups than one batch of rows: one value for each.
+    var count = 5000
+    var keys = List[Int64](capacity=2 * count)
+    for row in range(2 * count):
+        keys.append(Int64(row % count))
+    var frame = DataFrame([Series("g", Column[Int64](keys^))])
+    var expressions: List[Expr] = [
+        lit(1).sum().alias("sum"),
+        lit(2).alias("two"),
+        (col("g").len() + lit(1).max()).alias("more"),
+    ]
+    var eager = frame.group_by("g").agg(expressions)
+    var lazy = frame.lazy().group_by("g").agg(expressions).collect()
+    for result in [eager.copy(), lazy.copy()]:
+        assert_frame(
+            result.select(
+                col("g").len().alias("groups"),
+                col("sum").sum(),
+                col("two").sum(),
+                col("more").sum(),
+            ),
+            DataFrame(
+                [
+                    Series("groups", Column[Int64]([5000])),
+                    Series("sum", Column[Int64]([5000])),
+                    Series("two", Column[Int64]([10000])),
+                    Series("more", Column[Int64]([15000])),
+                ]
+            ),
+        )
