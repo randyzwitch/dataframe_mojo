@@ -41,6 +41,7 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .general_sort_reduce import execute_general_sort
+from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .equijoin import (
     plan_equijoin,
@@ -153,6 +154,7 @@ def supports(
             or Bool(plan_topk(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
+            or Bool(plan_rank_ordinal(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
@@ -240,6 +242,11 @@ def region_key(region: LazyFrame) raises -> String:
     var quantile = plan_quantile(region)
     if quantile:
         return quantile_key(quantile.value())
+    var ordinal = plan_rank_ordinal(region)
+    if ordinal:
+        return String("ordinal_rank:v1:") + general_sort_key(
+            region, ordinal.value().sort
+        )
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
@@ -427,6 +434,8 @@ def _derive_layout_keys(
     var quantile = plan_quantile(region)
     if quantile:
         return shape_keys(region, quantile_key(quantile.value()))
+    if plan_rank_ordinal(region):
+        return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
@@ -891,6 +900,8 @@ def _impl_execute_timed(
         var quantile = plan_quantile(region)
         if quantile:
             return execute_quantile(region, quantile.value(), zero_copy)
+        if plan_rank_ordinal(region):
+            return execute_rank_ordinal(region, zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
         if plan_equijoin(region):
