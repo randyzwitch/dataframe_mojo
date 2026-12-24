@@ -11,6 +11,7 @@ from .accelerator.gpu.typed_storage import (
     NativeColumn,
     _NativeReservation,
     upload_float32,
+    wrap_native,
 )
 from .resident import _new_scope
 from .resident_rank import RankBuffers
@@ -28,6 +29,27 @@ def _check_value(value: Float32) raises:
         )
 
 
+def _check_matrix(values: Column[Float32]) raises:
+    # A positive range check also rejects NaNs. Do not round the last load
+    # up into the next row of a slice or beyond the backing allocation.
+    comptime W = 16
+    var i = 0
+    var data = values.unsafe_values()
+    var low = SIMD[DType.float32, W](1e-6)
+    var high = SIMD[DType.float32, W](1e6)
+    var zeros = SIMD[DType.float32, W](0)
+    while i + W <= len(values):
+        var v = abs(data.unsafe_load[width=W](i))
+        if not (v.eq(zeros) | (v.ge(low) & v.le(high))).reduce_and():
+            raise Error(
+                "Expected finite Float32 values, zero or magnitude in [1e-6, 1e6]"
+            )
+        i += W
+    while i < len(values):
+        _check_value(values._get(i))
+        i += 1
+
+
 def _score(key: UInt64, descending: Bool) -> Float32:
     # select_topk_runs sign-extends Int32, flips the UInt64 sign bit and
     # complements descending keys. Only the low 32 bits carry the score.
@@ -39,11 +61,17 @@ def _score(key: UInt64, descending: Bool) -> Float32:
 struct ResidentEmbeddings(Movable):
     """Own one immutable device snapshot for independent or batched searches."""
 
+    # The mapping is valid only while its host allocation is retained.
+    var _source: Optional[Series]
     var _matrix: NativeColumn[DType.float32]
     var _width: Int
 
     def __init__(
-        out self, vectors: Series, *, memory_limit_bytes: Int = -1
+        out self,
+        vectors: Series,
+        *,
+        memory_limit_bytes: Int = -1,
+        zero_copy: Bool = True,
     ) raises:
         var dtype = vectors.dtype()
         if not dtype.is_array() or dtype.inner() != DataType.FLOAT32:
@@ -64,10 +92,32 @@ struct ResidentEmbeddings(Movable):
         if len(child) != len(vectors) * width or child.null_count():
             raise Error("Expected dense non-null embedding elements")
         var values = child.float32()
-        for i in range(len(values)):
-            _check_value(values._get(i))
-        self._matrix = upload_float32(scope, child)
+        _check_matrix(values)
+        var mapped = Optional[NativeColumn[DType.float32]]()
+        # Foreign buffers may have writable aliases. Only map shared,
+        # immutable dataframe storage and keep its owner through teardown.
+        if zero_copy and len(values) and not values._data.is_borrowed():
+            try:
+                mapped = wrap_native[DType.float32](scope, child)
+            except:
+                # Whole Metal pages can exceed a tight budget even when
+                # the logical matrix fits. The copy checks the same scope.
+                mapped = None
         self._width = width
+        if mapped:
+            self._source = child^
+            self._matrix = mapped.take()
+        else:
+            self._source = None
+            self._matrix = upload_float32(scope, child)
+
+    def __deinit__(deinit self):
+        _ = self._matrix^
+        _ = self._source^
+
+    def is_zero_copy(self) -> Bool:
+        """Whether Metal reads the validated child column in place."""
+        return Bool(self._source)
 
     def memory_info(self) -> ScopeMemory:
         return self._matrix.scope().memory_info()
@@ -158,6 +208,9 @@ struct ResidentEmbeddings(Movable):
             var encoded = ctx.enqueue_create_buffer[DType.int32](rows)
             var selected = ctx.enqueue_create_buffer[DType.uint32](rows)
             var rank = RankBuffers(scope, rows, k)
+            var matrix = self._matrix.values().create_sub_buffer[DType.float32](
+                self._matrix.value_offset, self._matrix.length
+            )
             var tickets = List[UInt32](length=count, fill=NO_TICKET)
             var ranked = List[UInt64](length=count, fill=0)
             try:
@@ -168,7 +221,7 @@ struct ResidentEmbeddings(Movable):
                     )
                 for q in range(batch):
                     ctx.enqueue_function[score_rows](
-                        self._matrix.values(),
+                        matrix,
                         input,
                         allowed,
                         encoded,

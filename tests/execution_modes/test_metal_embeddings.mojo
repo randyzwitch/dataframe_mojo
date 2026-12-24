@@ -21,7 +21,8 @@ def test_metal_resident_embedding_scores_and_mask() raises:
     var vectors = _vectors(
         [9, 9, 1, 0, 1, 0, 0, 1, -2, 0, 0, 0, 9, 9], 2
     ).slice(1, 5)
-    var index = ResidentEmbeddings(vectors)
+    var index = ResidentEmbeddings(vectors, zero_copy=False)
+    assert_true(not index.is_zero_copy())
     var start = index.transfers()
     assert_equal(start[0], 40)
     var hits = index.search([1, 0, 0, 1], 6)
@@ -106,6 +107,7 @@ def test_metal_embedding_validation_and_budget_recovery() raises:
     with assert_raises():
         _ = ResidentEmbeddings(_vectors([1, 1e-9], 2))
     var index = ResidentEmbeddings(vectors, memory_limit_bytes=100)
+    assert_true(not index.is_zero_copy())
     with assert_raises():
         _ = index.search([1], 1)
     with assert_raises():
@@ -142,3 +144,62 @@ def test_metal_embedding_chunks_and_invalid_children() raises:
     )
     with assert_raises():
         _ = ResidentEmbeddings(bad)
+
+
+def _mapped_slice() raises -> ResidentEmbeddings:
+    var vectors = _vectors(
+        [
+            7,
+            9,
+            8,
+            1,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            -1,
+            5,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            9,
+            9,
+            9,
+        ],
+        3,
+    )
+    return ResidentEmbeddings(vectors.slice(1, 6))
+
+
+# requires: metal
+def test_metal_embedding_mapping_lifetime() raises:
+    var index = _mapped_slice()
+    assert_true(index.is_zero_copy())
+    assert_equal(index.transfers()[0], 0)
+    var live = index.memory_info().mapped_input
+    assert_true(live >= 72)
+    var copy = ResidentEmbeddings(
+        _vectors([1, 0, 0, 0, 2, 0, 0, 0, -1, 5, 1, 0, 0, 0, 0, 0, 1, 0], 3),
+        zero_copy=False,
+    )
+    assert_equal(copy.transfers()[0], 72)
+    var queries: List[Float32] = [1, 0, 0, 0, 1, 0]
+    for metric in ["cosine", "distance", "inner_product"]:
+        var mask: List[UInt8] = [1, 0, 1, 1, 1, 1]
+        var expected = copy.search(queries, 6, metric=metric, mask=mask.copy())
+        var actual = index.search(queries, 6, metric=metric, mask=mask.copy())
+        assert_true(actual.equals(expected))
+    assert_equal(index.memory_info().live_reserved, live)
+    for at in [0, 15, 16, 17]:
+        var data = List[Float32](length=18, fill=1)
+        data[at] = nan[DType.float32]()
+        with assert_raises():
+            _ = ResidentEmbeddings(_vectors(data^, 3))
