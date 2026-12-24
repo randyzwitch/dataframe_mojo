@@ -260,10 +260,13 @@ def _sorted_rows[
                     times,
                 )
                 continue
+            var encoding = (
+                field.dtype.physical() if field.dtype.is_temporal() else field.dtype
+            )
             comptime for t in range(len(SORT_DTYPES)):
                 comptime D = SORT_DTYPES[t]
                 comptime if C == DType.uint64 or size_of[Scalar[D]]() <= 4:
-                    if field.dtype == DataType.of(D):
+                    if encoding == DataType.of(D):
                         _encode_field[D, C](
                             scope,
                             ctx,
