@@ -78,10 +78,11 @@ General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
 
-`topk_indices` accepts an Int32 or Int64 key and a limit
+`topk_indices` accepts an Int32, Int64 or Float32 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
-their original order. The indices refer to the complete snapshot.
+their original order. Float32 NaNs rank above numbers, while positive and
+negative zero tie. The indices refer to the complete snapshot.
 
 ## Chain filters before summaries or Top-K
 

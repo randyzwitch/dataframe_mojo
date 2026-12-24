@@ -153,8 +153,8 @@ def test_metal_resident_rank_after_sum() raises:
     )
     assert_equal(snapshot.transfers()[0], uploads)
     assert_equal(snapshot.memory_info().live_reserved, 65)
-    with assert_raises():
-        _ = snapshot.topk_indices("y", 2)
+    assert_equal(snapshot.topk_indices("y", 2), List[Int]([3, 2]))
+    assert_equal(snapshot.transfers()[0], uploads)
     with assert_raises():
         _ = snapshot.topk_indices("missing", 2)
     with assert_raises():
