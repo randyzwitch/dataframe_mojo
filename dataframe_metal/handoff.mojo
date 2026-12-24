@@ -85,6 +85,7 @@ from .row_rolling_reduce import execute_row_rolling
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .integer_bits import plan_bit_counts, execute_bit_counts
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
@@ -185,6 +186,7 @@ def supports(
             return True
         if (
             Bool(plan_distinct(region))
+            or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_mixed_ordered(region))
         ):
@@ -314,6 +316,14 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_classes:v1"
         return key^
+    var bits = plan_bit_counts(region)
+    if bits:
+        return (
+            String("bit_counts:v1:")
+            + bits.value().dtype.name()
+            + ":"
+            + String(bits.value().op)
+        )
     var ordered = plan_ordered(region)
     if ordered:
         var key = ordered_key(ordered.value())
@@ -506,6 +516,8 @@ def _derive_layout_keys(
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
+    if plan_bit_counts(region):
+        return (String(), String())
     var normalized = normalize_region(region)
     if not normalized:
         return (String(), String())
@@ -1015,6 +1027,9 @@ def _impl_execute_timed(
             return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
+        var bits = plan_bit_counts(region)
+        if bits:
+            return execute_bit_counts(region, bits.value(), zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
         var selected_dictionary = plan_dictionary_selection(region)
