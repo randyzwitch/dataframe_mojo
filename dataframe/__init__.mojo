@@ -154,3 +154,5 @@ from .io.shapefile import read_shapefile
 
 from .io.json import read_json, read_ndjson
 from .io.json_write import write_json, write_ndjson
+
+from .io.matrix import FeatureMatrix

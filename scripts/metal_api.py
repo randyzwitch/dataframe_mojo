@@ -83,7 +83,7 @@ DEFAULTS = {
     ),
     "Host": (
         "AnyValue ArrowArray ArrowSchema BoolColumn Column ColumnIterator CsvBuffer "
-        "CsvField CsvOptions CsvSchema DataType Field GeometryBounds GroupIndices "
+        "CsvField CsvOptions CsvSchema DataType FeatureMatrix Field GeometryBounds GroupIndices "
         "ListColumn NamedRowIterator RowIterator RowView Schema SliceIterator "
         "StringBuilder StringColumn StructColumn"
     ),
