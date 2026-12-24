@@ -39,6 +39,7 @@ from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import (
     NumericView,
     numeric_views,
+    resident_view,
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -254,6 +255,7 @@ def _scan[
     mean_proof_mask: UInt32 = UInt32.max,
     physical_floats: Int = float_fields,
     physical_int32s: Int = int32_fields,
+    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
 ) raises -> ComposedScan:
     comptime assert not moments or (mixed and not native_mixed and not fast)
     comptime assert not native_mixed or (
@@ -327,6 +329,7 @@ def _scan[
         program,
         moment_mask,
         mean_proof_mask,
+        resident,
     )
 
 
@@ -344,6 +347,7 @@ def _scan_host(
     program: Optional[PredicateProgram] = None,
     moment_mask: UInt32 = 0,
     mean_proof_mask: UInt32 = UInt32.max,
+    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
 ) raises -> ComposedScan:
     var first_bin = 0 if mode.wide else 3
     var bin_count = 9 if mode.wide else 3
@@ -377,7 +381,8 @@ def _scan_host(
         for field in range(nf):
             extrema_out[field * 4] = Int64.max
             extrema_out[field * 4 + 1] = Int64.min
-    if frame.height() == 0:
+    var rows = resident[bundle.inputs[0]].length if resident else frame.height()
+    if rows == 0:
         return ComposedScan(
             integers^,
             floating^,
@@ -400,7 +405,7 @@ def _scan_host(
         var names = bundle.inputs.copy()
         if bundle.predicate.filter_column not in names:
             names.append(bundle.predicate.filter_column.copy())
-        var batched = zero_copy
+        var batched = zero_copy and not resident
         var fragmented = False
         if batched:
             for name in names:
@@ -412,17 +417,20 @@ def _scan_host(
         batched = batched and fragmented
         var predicate_input = -1
         for name in names:
-            inputs.append(
-                numeric_views(
-                    frame,
-                    name,
-                    scope,
-                    zero_copy,
-                    empty,
-                    owners,
-                    coalesce=batched,
+            if resident:
+                inputs.append([resident_view(resident[name], empty)])
+            else:
+                inputs.append(
+                    numeric_views(
+                        frame,
+                        name,
+                        scope,
+                        zero_copy,
+                        empty,
+                        owners,
+                        coalesce=batched,
+                    )
                 )
-            )
             if name == bundle.predicate.filter_column:
                 predicate_input = len(inputs) - 1
         var lengths = List[List[Int]]()
@@ -441,8 +449,8 @@ def _scan_host(
         var segments = List[List[NumericView]]()
         var starts = List[Int]()
         var consumed = 0
-        while consumed < frame.height():
-            var length = frame.height() - consumed
+        while consumed < rows:
+            var length = rows - consumed
             for i in range(len(inputs)):
                 if positions[i] >= len(lengths[i]):
                     raise Error(
@@ -470,7 +478,7 @@ def _scan_host(
         started = Int(perf_counter_ns())
         var total_parts = 0
         for segment in segments:
-            total_parts += _chunk_partials(segment[0].rows, frame.height())
+            total_parts += _chunk_partials(segment[0].rows, rows)
         var size = checked_mul(total_parts, nf)
         var high_words = checked_mul(
             size,
@@ -531,7 +539,7 @@ def _scan_host(
             ref segment = segments[index]
             var at = prefix + index * META_WORDS
             var predicate = segment[predicate_input].copy()
-            var partials = _chunk_partials(segment[0].rows, frame.height())
+            var partials = _chunk_partials(segment[0].rows, rows)
             words[at] = UInt64(segment[0].rows)
             words[at + 1] = UInt64(partials * BLOCK_SIZE)
             words[at + 2] = UInt64(output_offset)
@@ -652,7 +660,7 @@ def _scan_host(
                         )
                 var predicate = segment[predicate_input].copy()
                 var partials = total_parts if batched else _chunk_partials(
-                    segment[0].rows, frame.height()
+                    segment[0].rows, rows
                 )
                 submit(
                     ctx,
