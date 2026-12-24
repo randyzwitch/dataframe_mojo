@@ -8,6 +8,9 @@ from std.memory import ArcPointer
 from std.math import isnan
 
 
+from tests.support.metal_outcomes import require_metal
+
+
 # requires: metal
 def test_metal_public_lazy_pair_select_matches_cpu_with_nullable_filtered_pairs() raises:
     from dataframe import corr, cov
@@ -34,6 +37,12 @@ def test_metal_public_lazy_pair_select_matches_cpu_with_nullable_filtered_pairs(
             ]
         )
     )
+    var routed = query.profile(accelerator=require_metal())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     var offered = plan_pair_select(query)
     assert_true(Bool(offered))
     var obs = ArcPointer(DeviceObservation())
