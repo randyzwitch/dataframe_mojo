@@ -26,6 +26,12 @@ def test_metal_materialize_float32_projection() raises:
         if typed:
             expr = expr.abs()
         var q = frame.lazy().select(expr.alias("feature"))
+        var routed = q.profile(accelerator=require_metal())
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
         var plan = plan_projection(q)
         assert_true(Bool(plan))
         var expected = DataFrame(
