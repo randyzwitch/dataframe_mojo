@@ -1,12 +1,13 @@
 # Reuse a Metal snapshot on Apple silicon
 
-Use a snapshot when several queries read the same data. By default this copies
+Use a snapshot when several queries read the same data. Creating it copies
 the selected columns into private device buffers once. Each subsequent call
 uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
 
-Use `ResidentFrame(frame, map_input=True)` to map eligible owned, contiguous
+Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
+eligible owned, contiguous
 Int32, Int64 and Float32 buffers on Apple silicon. Mapping retains the backing
 allocation, including through filtered views of a slice. It charges whole
 pages against the memory limit. Chunked, foreign-backed or repeated buffers

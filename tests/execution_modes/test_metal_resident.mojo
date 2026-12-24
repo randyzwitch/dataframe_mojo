@@ -1,7 +1,7 @@
 """Resident snapshots have independent lifetimes and charge one upload."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col
+from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe_metal.resident import ResidentFrame
 
 
@@ -82,7 +82,10 @@ def test_metal_resident_maps_owned_native_columns_and_keeps_backing() raises:
     assert_true(mapped.memory_info().mapped_input > 0)
     assert_equal(len(mapped._backing), 4)
     var subtotal = mapped.select(col("i32").sum())
-    assert_equal(subtotal.column("i32").int32().value(0), Int32(11))
+    assert_equal(subtotal.column("i32").dtype(), DataType.INT32.sum_type())
+    assert_equal(
+        subtotal.column("i32").cast(DataType.INT64).int64().value(0), Int64(11)
+    )
     assert_equal(
         mapped.topk_indices("i32", 3, nulls_last=True), List[Int]([1, 2, 0])
     )
