@@ -43,7 +43,7 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
             return False
         names.append(expr._name.copy())
     var frame = row_scan_frame(region, 0)
-    if not frame.height() or frame.height() >= Int(Int32.max):
+    if frame.height() >= Int(Int32.max):
         return False
     for expr in nodes[1].exprs:
         for i in range(2):
@@ -155,6 +155,13 @@ def execute_horizontal_fields(
         if not supports_horizontal(region):
             raise Error("Expected direct same-width horizontal fields")
         var frame = row_scan_frame(region, 0)
+        if not frame.height():
+            var empty = List[Series]()
+            for expr in region._plan._nodes[1].exprs:
+                empty.append(
+                    frame.column(expr._nodes[0].text).rename(expr._name)
+                )
+            return (DataFrame(empty^), HandoffTimings())
         var times = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(

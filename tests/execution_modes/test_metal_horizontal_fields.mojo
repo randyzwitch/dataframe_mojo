@@ -15,6 +15,9 @@ from dataframe import (
 from dataframe_metal.horizontal_fields import execute_horizontal_fields
 
 
+from tests.support.metal_outcomes import require_metal
+
+
 # requires: metal
 def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
     var source = DataFrame(
@@ -44,6 +47,12 @@ def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
             sum_horizontal([col("x"), col("y")]).alias("wide_sum"),
         ]
     )
+    var routed = query.profile(accelerator=require_metal())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     var expected = DataFrame(
         [
             Series(
