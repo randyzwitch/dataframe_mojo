@@ -48,6 +48,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
+| Dictionary label filters | Categorical prefixes and suffixes, plus literal prefix, suffix and contains on UTF-8 with direct codes. The host matches at most 4,096 immutable labels and 1 MiB of dictionary data. Metal tests the row codes against that set. |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | Ordering | Supported native multi-key sorts and bounded Top-K over resident frames |
