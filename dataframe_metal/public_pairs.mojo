@@ -33,7 +33,7 @@ def plan_pair_select(region: LazyFrame) raises -> Optional[PairSelect]:
     var prefix = region.copy()
     _ = prefix._plan._nodes.pop()
     var frame = row_scan_frame(prefix, 0)
-    if not frame.height() or frame.height() >= Int(Int32.max):
+    if frame.height() >= Int(Int32.max):
         return None
     if last > 1:
         var filter = plan_row_filter(prefix)
