@@ -1,0 +1,108 @@
+# Reuse a Metal snapshot on Apple silicon
+
+Use a snapshot when several queries read the same data. Creating it copies
+the selected columns into private device buffers once. Each subsequent call
+uses those buffers and returns a host result. Changes to the original data
+require a new snapshot. Keep the original row order if you use returned row
+positions to gather other columns.
+
+These experimental types belong to the Apple Metal provider. They are
+explicit, synchronous and intended for one caller at a time. The ordinary
+`LazyFrame.collect(engine="auto")` API still chooses placement independently.
+Use that API for general expressions, automatic CPU fallback or a one-off
+query. A snapshot rejects incompatible inputs, unsupported operations and
+insufficient budgets with an error.
+
+## Repeated summaries and ranking
+
+Save the following as `build/resident_example.mojo` in a checkout.
+
+```mojo
+from dataframe import Column, DataFrame, DataType, ListColumn, Series, col
+from dataframe_metal.resident import ResidentFrame
+from dataframe_metal.embeddings import ResidentEmbeddings
+
+
+def main() raises:
+    var frame = DataFrame([Series("score", Column[Int32]([3, 9, 4]))])
+    var data = ResidentFrame(frame, memory_limit_bytes=16 * 1024 * 1024)
+    for cutoff in [3, 4, 8]:
+        print(data.select(col("score").sum(), predicate=col("score") > cutoff))
+    print(frame.take(data.topk_indices("score", 2)))
+    print(data.transfers())
+    print(data.memory_info().peak_reserved)
+
+    var child = Series("values", Column[Float32]([1, 0, 0, 1, -1, 0]))
+    var vectors = Series("embedding", ListColumn([0, 2, 4, 6], child^))
+    var index = ResidentEmbeddings(
+        vectors.cast(DataType.array(DataType.FLOAT32, 2))
+    )
+    print(index.search([1, 0], 2))
+    print(index.search([1, 0, 0, 1], 2, metric="distance"))
+    print(index.search([1, 0], 2, mask=List[UInt8]([UInt8(0), 1, 1])))
+    print(index.transfers())
+```
+
+```sh
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I . build/resident_example.mojo -o build/resident_example
+build/resident_example
+```
+
+`ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
+just the columns you need before constructing it. `select` accepts a single
+sum, its alias and minimum count, and an optional range predicate on that
+same column. The snapshot uses the provider's existing sum kernels and
+overflow checks. `topk_indices` accepts an Int32 or Int64 key and a limit
+from 1 through 128. It defaults to descending order and nulls first.
+Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
+their original order. The indices refer to the complete snapshot.
+
+## Search a fixed-width array column
+
+Pass a Float32 array series directly, for example
+`ResidentEmbeddings(frame.column("embedding"))`. The snapshot validates and
+uploads it once. Each call accepts a flat list of one or more consecutive
+query vectors of the same width, or an empty list for an empty result.
+The optional mask has one byte per source row. Nonzero bytes include the
+row for all queries in this call. You can derive the mask from metadata.
+
+| Metric | Result order |
+|---|---|
+| `cosine` (default) | Highest similarity first. Zero vectors have no direction and are omitted. |
+| `inner_product` | Highest dot product first. |
+| `distance` | Smallest Euclidean distance first. |
+
+The result contains zero-based `query` and `row` positions and a Float32
+`score`. Each query returns up to 128 hits, limited by K and the eligible
+row count. Ties use ascending source position. A query with no eligible
+rows contributes no records. All eligible candidates are scored. Floating
+point rounding can affect the order of near ties.
+
+Use non-null rows with non-null elements, widths from 1 through 4096 and
+fewer than 2,147,483,647 total elements per matrix or query batch.
+Coordinates must be zero or have finite magnitude between 1e-6 and 1e6.
+These bounds keep the squared norms and their product in Float32 range.
+For other inputs use the ordinary array expressions.
+
+## Lifetime and measurement
+
+Release a snapshot by letting its owner go out of scope. There is no
+global cache of user data. Each snapshot has its own budget. The smaller
+of `memory_limit_bytes` and `DATAFRAME_ACCEL_MEMORY_LIMIT` applies when
+both are set. Size the combined workload for the Mac's available memory.
+`memory_info()` reports logical reservations and process pressure. Host
+dataframe storage and the full physical GPU footprint are separate from
+the snapshot budget. `transfers()` returns cumulative uploaded bytes,
+downloaded bytes, launch count and wait count.
+
+Search reuses ranking scratch across the queries in a batch. It downloads
+only the final K keys and row positions, including padding, with one wait.
+Time construction, first search and subsequent searches separately.
+The [comparison program](../../benchmarks/metal/bench_resident.mojo) checks
+answers against the library's CPU vector fold and a dense CPU loop. It
+also compares repeated filtered sums with rebuilding the snapshot.
+
+```sh
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I . benchmarks/metal/bench_resident.mojo -o build/bench-resident
+DATAFRAME_THREADS=4 build/bench-resident 65536 768 7
+```
