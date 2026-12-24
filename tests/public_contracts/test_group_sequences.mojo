@@ -743,11 +743,7 @@ def test_reductions_read_aggregates_inside_their_input() raises:
     )
     var deviation = expressions[0].copy()
     var partitioned = DataFrame(
-        [
-            Series(
-                "deviation", Column[Float64]([2.0, 0.0, 2.0, 0.0, 0.0, 0.0])
-            )
-        ]
+        [Series("deviation", Column[Float64]([2.0, 0.0, 2.0, 0.0, 0.0, 0.0]))]
     )
     var broadcast = DataFrame(
         [
@@ -758,7 +754,7 @@ def test_reductions_read_aggregates_inside_their_input() raises:
         ]
     )
     for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
-        assert_frame(source.select(expressions), selected)
+        assert_frame(source.select_exprs(expressions), selected)
         assert_frame(
             source.group_by("g", maintain_order=True).agg(expressions), grouped
         )
@@ -777,7 +773,7 @@ def test_reductions_read_aggregates_inside_their_input() raises:
             for batch_size in [1, 1024]:
                 assert_frame(
                     source.lazy()
-                    .select(expressions)
+                    .select_exprs(expressions)
                     .collect(
                         engine="cpu", optimize=optimize, batch_size=batch_size
                     ),
