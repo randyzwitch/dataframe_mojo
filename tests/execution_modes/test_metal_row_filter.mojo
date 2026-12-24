@@ -373,3 +373,39 @@ def test_metal_packed_filter_word_boundaries() raises:
 
     with assert_raises():
         _ = execute_row_filter(selected, False, packed=False)
+
+
+# requires: metal
+def test_metal_row_filter_bounds_predicate_windows_under_device_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    var payload = List[String]()
+    var expected = List[Int]()
+    for i in range(5_003):
+        values.append(Int64(i % 23))
+        valid.append(i % 11 != 0)
+        payload.append("row-" + String(i))
+        if valid[i] and values[i] >= 9:
+            expected.append(i)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int64](values^, valid)),
+            Series("payload", Column[String](payload^)),
+        ]
+    )
+    var query = frame.lazy().filter(col("x") >= 9).select(["payload"])
+    var result = DataFrame([frame.column("payload")]).take(expected)
+    for mapped in [False, True]:
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        query._plan._device_memory_limit = 8192
+        var actual, _ = execute_row_filter(query, mapped)
+        assert_true(actual.equals(result))
+        assert_true(0 < obs[].peak_reserved_bytes.load() <= 8192)
+    query._plan._device_memory_limit = 2
+    with assert_raises(contains="memory budget"):
+        _ = execute_row_filter(query, False)
