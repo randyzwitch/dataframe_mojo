@@ -33,6 +33,7 @@ from .row_filter_plan import (
     row_filter_layout_keys,
 )
 from .row_filter_reduce import execute_row_filter
+from .text_lengths import plan_text_length, execute_text_length
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -165,6 +166,7 @@ def supports(
     try:
         if (
             Bool(plan_row_filter(region))
+            or Bool(plan_text_length(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
@@ -252,6 +254,9 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var length = plan_text_length(region)
+    if length:
+        return String("text_length:v1:") + String(length.value().op)
     var utf8 = plan_utf8_filter(region)
     if utf8:
         return literal_key(utf8.value())
@@ -461,6 +466,8 @@ def _derive_layout_keys(
 ) raises -> Tuple[String, String]:
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
+    if plan_text_length(region):
+        return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
         # an automatic estimate until both are represented in calibration.
@@ -942,6 +949,8 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region):
             return execute_row_filter(region, zero_copy)
+        if plan_text_length(region):
+            return execute_text_length(region)
         var utf8 = plan_utf8_filter(region)
         if utf8:
             return execute_utf8_filter(region, utf8.value())
