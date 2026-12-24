@@ -21,6 +21,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
 from .row_selection_layout import row_scan_frame, gather_supported
+from .text_windows import TextWindow, UTF8_FILTER_WINDOW, text_windows
 
 
 @fieldwise_init
@@ -125,15 +126,17 @@ def _select(
     column: StringColumn,
     plan: LiteralFilter,
     mut times: HandoffTimings,
+    row_start: Int,
+    row_count: Int,
 ) raises -> List[UInt32]:
     comptime if not METAL_TARGET:
         raise Error("UTF-8 filtering requires Metal")
     else:
-        var rows = len(column)
+        var rows = row_count
         if not rows:
             return List[UInt32]()
         var started = Int(perf_counter_ns())
-        var offset = column.validity_offset()
+        var offset = column.validity_offset() + row_start
         var offsets = column.unsafe_offsets().unsafe_offset(offset)
         var first = Int(offsets[])
         var last = Int(offsets[unsafe_offset=rows])
@@ -213,12 +216,38 @@ def execute_utf8_filter(
         observation=region._plan._device_observation,
     )
     var tickets = List[UInt32]()
+    var source = frame.column(plan.column)
+    var windows = List[List[TextWindow]]()
+    var memory = scope.info()
+    var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
+    var literal_bytes = len(plan.literal.as_bytes())
+    # Preflight every source chunk before any launch so one impossible row
+    # cannot fail after earlier chunks have already submitted work.
+    for part in source.chunks():
+        windows.append(
+            text_windows(
+                part._data[StringColumn],
+                available,
+                UTF8_FILTER_WINDOW,
+                literal_bytes,
+            )
+        )
     var base = 0
-    for part in frame.column(plan.column).chunks():
-        var local = _select(scope, part._data[StringColumn], plan, times)
-        for id in local:
-            tickets.append(UInt32(base) + id)
+    var chunk = 0
+    for part in source.chunks():
+        for window in windows[chunk]:
+            var local = _select(
+                scope,
+                part._data[StringColumn],
+                plan,
+                times,
+                window.start,
+                window.rows,
+            )
+            for id in local:
+                tickets.append(UInt32(base + window.start) + id)
         base += len(part)
+        chunk += 1
     var start = Int(perf_counter_ns())
     var columns = List[Series]()
     for i in range(len(plan.sources)):
