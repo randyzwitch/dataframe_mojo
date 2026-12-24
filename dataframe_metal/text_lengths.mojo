@@ -22,6 +22,12 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from std.time import perf_counter_ns
 from dataframe.storage.column import _copy_validity
 from .row_selection_layout import row_scan_frame
+from .text_windows import (
+    TEXT_BYTE_LENGTH_WINDOW,
+    TEXT_CHAR_LENGTH_WINDOW,
+    TextWindow,
+    text_windows,
+)
 
 
 @fieldwise_init
@@ -84,13 +90,15 @@ def _lengths(
     column: StringColumn,
     plan: TextLengthPlan,
     mut times: HandoffTimings,
+    row_start: Int,
+    row_count: Int,
 ) raises -> Series:
     comptime if not METAL_TARGET:
         raise Error("Text length requires Metal")
     else:
         var started = Int(perf_counter_ns())
-        var rows = len(column)
-        var offset = column.validity_offset()
+        var rows = row_count
+        var offset = column.validity_offset() + row_start
         var offsets = column.unsafe_offsets().unsafe_offset(offset)
         var first = Int(offsets[])
         var last = Int(offsets[unsafe_offset=rows])
@@ -178,9 +186,29 @@ def execute_text_length(
     _ = scope.context()
     times.context_ns = Int(perf_counter_ns()) - started
     var parts = List[Series]()
+    var windows = List[List[TextWindow]]()
+    var memory = scope.info()
+    var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
+    var mode = (
+        TEXT_CHAR_LENGTH_WINDOW if plan.op
+        == STR_LEN_CHARS else TEXT_BYTE_LENGTH_WINDOW
+    )
     for part in source.chunks():
-        if len(part):
-            parts.append(_lengths(scope, part._data[StringColumn], plan, times))
+        windows.append(text_windows(part._data[StringColumn], available, mode))
+    var chunk = 0
+    for part in source.chunks():
+        for window in windows[chunk]:
+            parts.append(
+                _lengths(
+                    scope,
+                    part._data[StringColumn],
+                    plan,
+                    times,
+                    window.start,
+                    window.rows,
+                )
+            )
+        chunk += 1
     var result = DataFrame([Series._from_chunks(parts)])
     scope.mark_success()
     return (result^, times^)

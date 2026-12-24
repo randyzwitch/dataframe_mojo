@@ -1,6 +1,6 @@
 """UTF-8 literal matching is byte exact, including non-ASCII and nulls."""
 # contract-group: execution.backends
-from std.testing import assert_true, assert_raises
+from std.testing import assert_true, assert_raises, assert_equal
 from dataframe import Column, DataFrame, Series, StringColumn, col
 from dataframe_metal.utf8_literal_predicate import (
     plan_utf8_filter,
@@ -81,8 +81,38 @@ def test_metal_utf8_literal_predicates_nullable_slices_and_inversion() raises:
     assert_true(not plan_utf8_filter(regex))
     var limited = frame.lazy().filter(expressions[0])
     limited._plan._device_memory_limit = 8
+    var refused = ArcPointer(DeviceObservation())
+    limited._plan._device_observation = refused
     with assert_raises(contains="budget"):
         _ = execute_utf8_filter(limited, plan_utf8_filter(limited).value())
+    assert_equal(refused[].launches.load(), Int64(0))
+
+    var bounded = frame.lazy().filter(expressions[2])
+    bounded._plan._device_memory_limit = 64
+    var bounded_observation = ArcPointer(DeviceObservation())
+    bounded._plan._device_observation = bounded_observation
+    var actual = execute_utf8_filter(
+        bounded, plan_utf8_filter(bounded).value()
+    )[0].copy()
+    assert_true(actual.equals(frame.take(expected[2])))
+    assert_true(actual.equals(bounded.collect(engine="cpu")))
+    assert_true(bounded_observation[].completed_launches.load() > 6)
+    assert_true(bounded_observation[].peak_reserved_bytes.load() <= 64)
+
+    var small = Series("s", StringColumn(["a", "a"]))
+    var wide = Series(
+        "s",
+        StringColumn(
+            ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+        ),
+    )
+    var late = DataFrame([Series._from_chunks([small^, wide^])])
+    var failed = late.lazy().filter(col("s").str().starts_with("a"))
+    failed._plan._device_memory_limit = 64
+    failed._plan._device_observation = refused
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(failed, plan_utf8_filter(failed).value())
+    assert_equal(refused[].launches.load(), Int64(0))
 
     var empty = DataFrame(
         [
