@@ -158,6 +158,11 @@ def _label_membership(
                 Column[Int32]._from_buffers(data, bits, offset, len(part)),
             )
         )
+    # Placement probes an empty schema before materializing input rows.
+    # Categorical dtype retains its dictionary even without a data chunk.
+    if not owner and at == 2 and not len(source):
+        owner = dtype
+        parts.append(Series.full_null(col.text, DataType.INT32, 0))
     if not owner:
         return False
     var labels = owner.value().dictionary()
