@@ -512,8 +512,8 @@ def test_reductions_of_literals_are_of_one_value() raises:
         ]
     )
     for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
-        assert_frame(source.select(expressions), selected)
-        assert_frame(source.select(mixed), mixed_rows)
+        assert_frame(source.select_exprs(expressions), selected)
+        assert_frame(source.select_exprs(mixed), mixed_rows)
         assert_frame(source.select(by_row), shifted)
         assert_frame(
             source.select(lit(1).sum().alias("sum")), selected.select("sum")
@@ -547,7 +547,7 @@ def test_reductions_of_literals_are_of_one_value() raises:
             for batch_size in [1, 1024]:
                 assert_frame(
                     source.lazy()
-                    .select(expressions)
+                    .select_exprs(expressions)
                     .collect(
                         engine="cpu", optimize=optimize, batch_size=batch_size
                     ),
@@ -555,7 +555,7 @@ def test_reductions_of_literals_are_of_one_value() raises:
                 )
                 assert_frame(
                     source.lazy()
-                    .select(mixed)
+                    .select_exprs(mixed)
                     .collect(
                         engine="cpu", optimize=optimize, batch_size=batch_size
                     ),
@@ -606,8 +606,8 @@ def test_reductions_of_literals_are_of_one_value() raises:
             )
         # No rows: the one value still, and no groups to repeat it for.
         var none = source.filter(col("g") > 9)
-        assert_frame(none.select(expressions), selected)
-        assert_frame(none.lazy().select(expressions).collect(), selected)
+        assert_frame(none.select_exprs(expressions), selected)
+        assert_frame(none.lazy().select_exprs(expressions).collect(), selected)
         assert_frame(none.group_by("g").agg(expressions), grouped.head(0))
         assert_frame(
             none.lazy().group_by("g").agg(expressions).collect(),
