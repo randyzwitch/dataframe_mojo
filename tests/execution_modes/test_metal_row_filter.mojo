@@ -332,6 +332,42 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
 
 
 # requires: metal
+def test_metal_filter_device_offsets_and_budget() raises:
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.row_selection import compact_row_flags
+
+    # A partial final block, with the first and last row selected.
+    var rows = 65537
+    var flags = List[UInt32](length=rows, fill=0)
+    var expected = List[UInt32]()
+    for i in range(0, rows, 8):
+        flags[i] = UInt32(7)
+        expected.append(UInt32(i))
+    var blocks = (rows + 255) // 256
+    for tight in [False, True]:
+        var stats = ArcPointer(DeviceObservation())
+        var budget = 4 * (blocks + len(expected)) if tight else -1
+        var scope = Scope(budget=budget, observation=stats)
+        var ctx = scope.context()
+        var device = ctx.enqueue_create_buffer[DType.uint32](rows)
+        ctx.enqueue_copy(device, flags.unsafe_ptr())
+        ctx.synchronize()
+        var tickets = compact_row_flags(
+            ctx, scope, device, rows, device_scan=True
+        )
+        assert_equal(tickets, expected)
+        assert_equal(scope.info()[0], 0)
+        assert_equal(stats[].waits.load(), Int64(2))
+        assert_equal(
+            stats[].upload_bytes.load(), Int64(4 * blocks if tight else 0)
+        )
+        assert_equal(
+            stats[].download_bytes.load(),
+            Int64(4 * len(expected) + (4 * blocks if tight else 8)),
+        )
+
+
+# requires: metal
 def test_metal_packed_filter_word_boundaries() raises:
     from dataframe_metal.row_filter_reduce import execute_row_filter
     from tests.support.metal_outcomes import require_metal
@@ -373,39 +409,3 @@ def test_metal_packed_filter_word_boundaries() raises:
 
     with assert_raises():
         _ = execute_row_filter(selected, False, packed=False)
-
-
-# requires: metal
-def test_metal_filter_device_offsets_and_budget() raises:
-    from dataframe_metal.accelerator.gpu.query_scope import Scope
-    from dataframe_metal.row_selection import compact_row_flags
-
-    # A partial final block, with the first and last row selected.
-    var rows = 65537
-    var flags = List[UInt32](length=rows, fill=0)
-    var expected = List[UInt32]()
-    for i in range(0, rows, 8):
-        flags[i] = UInt32(7)
-        expected.append(UInt32(i))
-    var blocks = (rows + 255) // 256
-    for tight in [False, True]:
-        var stats = ArcPointer(DeviceObservation())
-        var budget = 4 * (blocks + len(expected)) if tight else -1
-        var scope = Scope(budget=budget, observation=stats)
-        var ctx = scope.context()
-        var device = ctx.enqueue_create_buffer[DType.uint32](rows)
-        ctx.enqueue_copy(device, flags.unsafe_ptr())
-        ctx.synchronize()
-        var tickets = compact_row_flags(
-            ctx, scope, device, rows, device_scan=True
-        )
-        assert_equal(tickets, expected)
-        assert_equal(scope.info()[0], 0)
-        assert_equal(stats[].waits.load(), Int64(2))
-        assert_equal(
-            stats[].upload_bytes.load(), Int64(4 * blocks if tight else 0)
-        )
-        assert_equal(
-            stats[].download_bytes.load(),
-            Int64(4 * len(expected) + (4 * blocks if tight else 8)),
-        )
