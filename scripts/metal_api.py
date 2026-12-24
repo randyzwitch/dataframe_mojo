@@ -28,6 +28,8 @@ RULES = {
         "Moments": "std var",
         "Logical": "null_count",
         "Fused": "fill_null fill_nan",
+        "Window": "shift",
+        "Quantile": "median quantile",
         "Host": "sink_csv sink_parquet",
     },
     "LazyGroupBy": {
@@ -40,7 +42,8 @@ RULES = {
         "Plan": "__init__ alias name pipe arr bin cat dt list str struct",
         "Predicate": (
             "__eq__ __ne__ __lt__ __le__ __gt__ __ge__ eq ne eq_missing ne_missing "
-            "__and__ __or__ __invert__ and_ or_ not_ is_null is_not_null is_between is_in"
+            "__and__ __or__ __invert__ and_ or_ not_ is_null is_not_null is_between is_in "
+            "is_nan is_not_nan is_finite is_infinite"
         ),
         "Fused": (
             "__add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ __truediv__ "
@@ -52,8 +55,12 @@ RULES = {
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
         "Distinct": "n_unique",
         "Moments": "std var",
-        "Window": "rolling_mean rolling_sum",
+        "Window": "rolling_mean rolling_sum cum_count cum_sum shift rank",
+        "Quantile": "median quantile",
     },
+    "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
+    "StrNamespace": {"Text": "starts_with ends_with contains"},
+    "CatNamespace": {"Text": "starts_with ends_with"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -68,6 +75,8 @@ RULES = {
             "from_geojson read_shapefile read_json read_ndjson write_json write_ndjson"
         ),
         "Reduction": "min max mean sum",
+        "Quantile": "median",
+        "Paired": "corr cov",
         "Fused": "when coalesce",
         "Logical": "len",
     },
@@ -102,17 +111,31 @@ ROUTES = {
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates or supported Boolean forms. Row gathering can finish on the host.",
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter.",
-    "Fused": "A value inside a supported aggregate or conditional. This does not promise a standalone GPU projection.",
+    "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
     "Ordered": "First/last and positions, including supported drop-null compositions. Includes binary64 comparison.",
     "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
-    "Order": "Eligible numeric/Boolean ticket sort or bounded filtered Top-K. Preserve the original row on ties.",
+    "Order": "Eligible numeric, temporal or Boolean ticket sort or bounded filtered Top-K. Preserve the original row on ties.",
     "Join": "Direct frame equality joins or restricted single-key semi/anti joins. See the shape matrix.",
-    "Window": "Native fixed-row integer windows. Check weights, direction and null policy.",
+    "Window": "Eligible integer rolling sums/means and prefixes, numeric shifts without fill, or one ordinal rank.",
+    "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
+    "Text": "Standalone byte-exact literal filters on UTF-8 or bounded dictionary labels. No general regex coverage.",
+    "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
+    "Quantile": "A single global numeric median or quantile from selected sorted row positions.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
 }
+
+
+def signature_route(key, route, signature):
+    """Exclude overloads that cannot express the candidate shape."""
+    if key == ("Expr", "shift") and "fill_value:" in signature:
+        return "Unmatched"
+    if key == ("LazyFrame", "join") and "on:" not in signature:
+        # The keyless overload requires how="cross".
+        return "Unmatched"
+    return route
 
 
 def inventory(decl):
@@ -146,7 +169,8 @@ def inventory(decl):
         route = overrides.get(key, defaults[owner])
         if "overloads" in item:
             for overload in api.overloads(item):
-                rows.append((*key, route, overload["signature"]))
+                signature = overload["signature"]
+                rows.append((*key, signature_route(key, route, signature), signature))
         else:
             rows.append((*key, route, "comptime " + item["name"] + " = " + item["value"]))
     if stale := overrides.keys() - seen:
@@ -159,13 +183,13 @@ def render(rows):
     grouped = defaultdict(Counter)
     for owner, name, route, _ in rows:
         grouped[owner, route][name] += 1
-    names = sum(map(len, grouped.values()))
+    names = len({(owner, name) for owner, name, _, _ in rows})
     lines = [
         "# Metal routes across the public API",
         "",
         "Generated by `scripts/metal_api.py` from the CPU package's `mojo doc` metadata.",
         f"Includes {names:,} qualified names and {len(rows):,} signatures or module aliases.",
-        "Each name appears once under its owner. A number in parentheses counts overloads.",
+        "A number in parentheses counts overloads in that route. A name may have several routes.",
         "An operation with a Metal route has a candidate shape. This does not certify every overload,",
         "dtype or execution. Counts below are inventory sizes, not GPU coverage percentages.",
         "See the [audit and verification guide](metal-api.md) and [API signatures](../api.md).",

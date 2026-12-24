@@ -70,8 +70,8 @@ test-metal-suite-native = { cmd = "bash scripts/test_metal_suite_checks.sh", dep
 test-metal-cpu-compile = "mkdir -p build && mojo build --target-accelerator=unknown -I . tests/tooling/mojo_gpu_cpu_compile.mojo -o build/cpu-compile && build/cpu-compile"
 check-parquet-abi = { cmd = "mojo run -I . tests/tooling/check_parquet_abi.mojo", depends-on = [{ task = "prepare-native", environment = "default" }] }
 package-smoke = { cmd = "bash tests/tooling/package_smoke.sh", depends-on = [{ task = "prepare-native", environment = "default" }] }
-docs = "mkdir -p build && mojo doc -I providers/cpu -I . dataframe -o build/api.json && python3 scripts/api_docs.py build/api.json docs/api.md"
-docs-check = "mkdir -p build && mojo doc -I providers/cpu -I . dataframe -o build/api.json && python3 scripts/api_docs.py build/api.json --check"
+docs = "mkdir -p build && mojo doc -I providers/cpu -I . dataframe -o build/api.json && python3 scripts/api_docs.py build/api.json docs/api.md && python3 scripts/metal_api.py build/api.json"
+docs-check = "mkdir -p build && mojo doc -I providers/cpu -I . dataframe -o build/api.json && python3 scripts/api_docs.py build/api.json --check && python3 scripts/metal_api.py build/api.json --check"
 
 [feature.oracle.dependencies]
 polars = ">=2.0"
