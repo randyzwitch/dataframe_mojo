@@ -13,6 +13,8 @@ from dataframe.expr import (
     COL,
     IS_NULL,
     IS_NOT_NULL,
+    IS_NAN,
+    IS_INFINITE,
     NOT,
     NE,
     EQ,
@@ -232,6 +234,24 @@ def _emit(
                 FilterSum(input.text.copy(), input.text.copy(), dtype),
                 NULL_CLAUSE,
                 (node.op == IS_NOT_NULL) != inverted,
+            )
+        elif IS_NAN <= node.op <= IS_INFINITE:
+            if node.left < 0 or node.left >= at:
+                return False
+            ref input = expression._nodes[node.left]
+            if (
+                input.op != COL
+                or input.text not in frame.columns()
+                or frame.column(input.text).dtype() != DataType.FLOAT32
+            ):
+                return False
+            leaf = PredicateClause(
+                FilterSum(
+                    input.text.copy(), input.text.copy(), DataType.FLOAT32
+                ),
+                NULL_CLAUSE,
+                inverted,
+                comparison=node.op,
             )
     if not leaf and (
         root.op == GT
