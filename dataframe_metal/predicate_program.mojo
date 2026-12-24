@@ -75,7 +75,7 @@ struct PredicateProgram(Copyable, Movable):
 
 
 def _range(
-    expression: Expr, at: Int, frame: DataFrame
+    expression: Expr, at: Int, frame: DataFrame, allow_temporal: Bool = False
 ) raises -> Optional[FilterSum]:
     var first = at
     while (
@@ -86,8 +86,11 @@ def _range(
     if left < 0 or expression._nodes[left].op != COL:
         return None
     var name = expression._nodes[left].text.copy()
-    if name not in frame.columns() or not supported_dtype(
-        frame.column(name).dtype()
+    if name not in frame.columns():
+        return None
+    var dtype = frame.column(name).dtype()
+    if not supported_dtype(dtype) and not (
+        allow_temporal and dtype.is_temporal()
     ):
         return None
     var plan = FilterSum(name, name, frame.column(name).dtype())
@@ -168,10 +171,19 @@ def _emit(
     mut clauses: List[PredicateClause],
     mut code: List[Int],
     inverted: Bool = False,
+    allow_temporal: Bool = False,
 ) raises -> Bool:
     ref root = expression._nodes[at]
     if root.op == NOT:
-        return _emit(expression, root.left, frame, clauses, code, not inverted)
+        return _emit(
+            expression,
+            root.left,
+            frame,
+            clauses,
+            code,
+            not inverted,
+            allow_temporal,
+        )
     var missing = root.op == EQ_MISSING or root.op == NE_MISSING
     var unequal = root.op == NE or root.op == NE_MISSING
     var equal = expression.copy()
@@ -187,7 +199,9 @@ def _emit(
         equal._nodes[at].left = root.right
         equal._nodes[at].right = root.left
     var membership = compile_membership(expression, at, frame)
-    var bounds = _range(equal if unequal or missing else expression, at, frame)
+    var bounds = _range(
+        equal if unequal or missing else expression, at, frame, allow_temporal
+    )
     var leaf = _missing_literal(
         expression, at, frame, inverted != unequal
     ) if missing else Optional[PredicateClause]()
@@ -278,8 +292,10 @@ def _emit(
     if node.op != AND and node.op != OR:
         return False
     if not _emit(
-        expression, node.left, frame, clauses, code, inverted
-    ) or not _emit(expression, node.right, frame, clauses, code, inverted):
+        expression, node.left, frame, clauses, code, inverted, allow_temporal
+    ) or not _emit(
+        expression, node.right, frame, clauses, code, inverted, allow_temporal
+    ):
         return False
     # Push NOT to leaves. Ordinary comparisons retain UNKNOWN; total missing
     # comparisons remain valid, including their null cases.
