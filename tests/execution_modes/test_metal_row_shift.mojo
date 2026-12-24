@@ -8,6 +8,9 @@ from dataframe_metal.row_shift_plan import plan_row_shift
 from dataframe_metal.row_shift_reduce import execute_row_shift
 
 
+from tests.support.metal_outcomes import require_metal
+
+
 # requires: metal
 def test_metal_row_shift_matches_slices_and_nulls() raises:
     var values = Series(
@@ -23,6 +26,13 @@ def test_metal_row_shift_matches_slices_and_nulls() raises:
     for n in [1, 2, -1, -2, 7, -7]:
         var query = frame.lazy().shift(n)
         assert_true(Bool(plan_row_shift(query)))
+        if n == 1:
+            var routed = query.profile(accelerator=require_metal())
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
         var observation = ArcPointer(DeviceObservation())
         query._plan._device_observation = observation
         for mapped in [True, False]:
@@ -46,6 +56,13 @@ def test_metal_row_shift_matches_slices_and_nulls() raises:
                         )
             assert_true(observation[].completed_launches.load() > 0)
         var lag = frame.lazy().select(col("x").shift(n).alias("lag"))
+        if n == 1:
+            var routed = lag.profile(accelerator=require_metal())
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
         var shifted = execute_row_shift(lag)
         var all_columns = execute_row_shift(query)
         assert_true(
