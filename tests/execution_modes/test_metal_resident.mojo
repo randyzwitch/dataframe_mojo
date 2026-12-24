@@ -311,3 +311,40 @@ def test_metal_resident_pair_statistics() raises:
     with assert_raises():
         _ = small.select(cov(col("x"), col("x")))
     assert_equal(small.memory_info().live_reserved, 8)
+
+
+# requires: metal
+def test_metal_resident_pair_rejects_floating_inputs() raises:
+    from dataframe import corr, cov
+    from std.math import nan
+
+    # Resident Float32 is valid for summaries, including a column with a
+    # NaN. A paired query must reject it before dispatch or integer conversion.
+    var snapshot = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 2, 3])),
+                Series("y", Column[Float32]([1, nan[DType.float32](), 3])),
+            ]
+        )
+    )
+    var before = snapshot.transfers()
+    with assert_raises():
+        _ = snapshot.select(corr(col("x"), col("y")))
+    with assert_raises():
+        _ = snapshot.select(cov(col("y"), col("x")))
+    assert_equal(snapshot.transfers()[2], before[2])
+    assert_equal(snapshot.transfers()[1], before[1])
+
+    # Scaling either input into Float32 would lose the information needed
+    # for the CPU correlation and covariance on the original frame.
+    var original = DataFrame(
+        [
+            Series("x", Column[Float64]([-1e300, 0, 1e300])),
+            Series("y", Column[Float64]([1e-300, 0, -1e-300])),
+        ]
+    )
+    with assert_raises():
+        _ = ResidentFrame(original)
+    assert_equal(original.column("x").float64().value(2), Float64(1e300))
+    assert_equal(original.column("y").float64().value(2), Float64(-1e-300))
