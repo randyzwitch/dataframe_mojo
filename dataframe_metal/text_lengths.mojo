@@ -61,16 +61,14 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if not binary and root.op not in [STR_LEN_CHARS, STR_LEN_BYTES]:
         return None
     var frame = row_scan_frame(region, 0)
-    if (
-        source.text not in frame.columns()
-        or not frame.height()
-        or frame.height() >= Int(Int32.max)
-    ):
+    if source.text not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
     var dtype = frame.column(source.text).dtype()
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
     for part in frame.column(source.text).chunks():
+        if not len(part):
+            continue
         if not part._data.isa[StringColumn]():
             return None
         ref text = part._data[StringColumn]
@@ -176,6 +174,12 @@ def execute_text_length(
         raise Error("Metal text length did not accept this region")
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
+    if not len(source):
+        var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
+        return (
+            DataFrame([Series.full_null(plan.output, dtype, 0)]),
+            HandoffTimings(),
+        )
     var times = HandoffTimings()
     var started = Int(perf_counter_ns())
     var scope = Scope(

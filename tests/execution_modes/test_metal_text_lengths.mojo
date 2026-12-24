@@ -27,6 +27,12 @@ def test_metal_text_length_codepoints_bytes_alias_and_null_slice() raises:
     var bytes_query = frame.lazy().select(
         col("text").str().len_bytes().alias("bytes")
     )
+    var routed = chars_query.profile(accelerator=require_metal())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     assert_true(Bool(plan_text_length(chars_query)))
     assert_true(Bool(plan_text_length(bytes_query)))
     var obs = ArcPointer(DeviceObservation())
