@@ -62,7 +62,12 @@ their original order. The indices refer to the complete snapshot.
 
 Pass a Float32 array series directly, for example
 `ResidentEmbeddings(frame.column("embedding"))`. Construction validates the
-coordinates once. By default Metal maps the pages of an eligible immutable
+coordinates once. For numeric feature columns, use
+`ResidentEmbeddings.from_matrix(FeatureMatrix[DType.float32](frame))`.
+The index reads the dense buffer directly without constructing per-row
+lists or offsets. Each row must be contiguous. A column-major matrix with
+multiple rows and columns raises. Make an explicit row-major matrix first.
+By default Metal maps the pages of an eligible immutable
 child column, and the index holds that storage until the index is released.
 A slice can keep its entire backing allocation alive. Chunked arrays may
 need an initial rechunk. The index copies foreign buffers and falls back
