@@ -42,6 +42,17 @@ def test_metal_integer_bit_counts_all_widths_and_nulls() raises:
         var twelve: List[UInt32] = [2, w - 2, 0, w - 4, 0, 2]
         for i in range(len(exprs)):
             var query = frame.lazy().select(exprs[i].alias("bits"))
+            if i == 0:
+                var routed = query.profile(accelerator=require_metal())
+                ref report = routed[1]
+                var last = report.height() - 1
+                assert_true(report.item(last, "result_used").bool())
+                assert_true(
+                    report.item(last, "result_device").string() == "metal"
+                )
+                assert_true(
+                    report.item(last, "gpu_completed_launches").int64() > 0
+                )
             var accepted = plan_bit_counts(query)
             assert_true(Bool(accepted))
             var obs = ArcPointer(DeviceObservation())

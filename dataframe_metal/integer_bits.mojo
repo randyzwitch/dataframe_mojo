@@ -54,11 +54,7 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
         return None
     ref name = expr._nodes[0].text
     var frame = row_scan_frame(region, 0)
-    if (
-        name not in frame.columns()
-        or not frame.height()
-        or frame.height() >= Int(Int32.max)
-    ):
+    if name not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
@@ -66,6 +62,8 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
         comptime D = WIDTHS[j]
         if dtype == DataType.of(D):
             for chunk in source.chunks():
+                if not len(chunk):
+                    continue
                 if not chunk._data.isa[Column[Scalar[D]]]():
                     return None
                 ref c = chunk._data[Column[Scalar[D]]]
@@ -132,6 +130,11 @@ def execute_bit_counts(
         raise Error("Bit counts require Metal")
     else:
         var source = row_scan_frame(region, 0).column(plan.source)
+        if not len(source):
+            return (
+                DataFrame([Series.full_null(plan.output, DataType.UINT32, 0)]),
+                HandoffTimings(),
+            )
         var times = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(
