@@ -244,8 +244,11 @@ def region_key(region: LazyFrame) raises -> String:
         return quantile_key(quantile.value())
     var ordinal = plan_rank_ordinal(region)
     if ordinal:
-        return String("ordinal_rank:v1:") + general_sort_key(
-            region, ordinal.value().sort
+        return (
+            String("position_sort:v1:")
+            + String(ordinal.value().op)
+            + ":"
+            + general_sort_key(region, ordinal.value().sort)
         )
     var semijoin = plan_semijoin(region)
     if semijoin:
