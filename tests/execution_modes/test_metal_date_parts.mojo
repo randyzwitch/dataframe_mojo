@@ -32,6 +32,12 @@ def test_metal_date_parts_direct_select_leap_negative_null_and_slice() raises:
     var day_query = frame.lazy().select(
         col("d").dt().day().alias("calendar_day")
     )
+    var routed = year_query.profile(accelerator=require_metal())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     var year_plan = plan_date_part(year_query)
     var month_plan = plan_date_part(month_query)
     var day_plan = plan_date_part(day_query)
