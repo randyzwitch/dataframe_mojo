@@ -22,14 +22,16 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Ordered | 12 | First/last and positions, including supported drop-null compositions. Includes binary64 comparison. |
 | Distinct | 2 | Exact bounded distinct counts. This does not implement general frame deduplication. |
 | Moments | 4 | Native variance and standard deviation with CPU adjudication when required. |
-| Order | 14 | Eligible numeric, temporal or Boolean ticket sort or bounded filtered Top-K. Preserve the original row on ties. |
+| Order | 16 | Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties. |
 | Join | 4 | Direct frame equality joins or restricted single-key semi/anti joins. See the shape matrix. |
-| Window | 7 | Eligible integer rolling sums/means and prefixes, numeric shifts without fill, or one ordinal rank. |
+| Window | 9 | Eligible integer rolling sums, means, extrema and prefixes, numeric shifts without fill, or one ordinal rank. |
 | Calendar | 8 | One field on a native Date or timezone-free Datetime. Clock fields require a timestamp. |
-| Text | 5 | Standalone byte-exact literal filters on UTF-8 or bounded dictionary labels. No general regex coverage. |
+| BitCount | 6 | One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved. |
+| Horizontal | 9 | Standalone two-column signed Int32 or Int64 row-wise sum/min/max projections. Inputs must match in type. Null and overflow behavior follows each operation. |
+| Text | 8 | Bounded direct UTF-8 length projections and byte-exact literal filters. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
-| Quantile | 6 | A single global numeric median or quantile from selected sorted row positions. |
-| Unmatched | 517 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. CPU finishes interpolation and each output sorts in sequence. |
+| Unmatched | 495 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -61,9 +63,13 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `BinNamespace`
 
+**Text**
+
+`size`
+
 **Unmatched**
 
-`contains` (2), `decode`, `encode`, `ends_with` (2), `get`, `head`, `size`, `slice`, `starts_with` (2), `tail`
+`contains` (2), `decode`, `encode`, `ends_with` (2), `get`, `head`, `slice`, `starts_with` (2), `tail`
 
 
 ## `BoolColumn`
@@ -159,6 +165,10 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `len`
 
+**Horizontal**
+
+`max_horizontal` (3), `min_horizontal` (3), `sum_horizontal` (3)
+
 **Paired**
 
 `corr`, `cov`
@@ -169,7 +179,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`all_horizontal` (3), `any_horizontal` (3), `arctan2`, `array_cosine_similarity`, `array_distance`, `array_inner_product`, `as_struct`, `business_day_count`, `concat_list`, `concat_str` (3), `date`, `datetime`, `duration`, `element`, `field`, `format` (2), `grouping`, `grouping_id`, `int_range` (2), `list_cosine_similarity`, `list_distance`, `list_inner_product`, `max_horizontal` (3), `mean_horizontal` (3), `min_horizontal` (3), `rolling_corr` (2), `rolling_cov` (2), `sum_horizontal` (3), `time`
+`all_horizontal` (3), `any_horizontal` (3), `arctan2`, `array_cosine_similarity`, `array_distance`, `array_inner_product`, `as_struct`, `business_day_count`, `concat_list`, `concat_str` (3), `date`, `datetime`, `duration`, `element`, `field`, `format` (2), `grouping`, `grouping_id`, `int_range` (2), `list_cosine_similarity`, `list_distance`, `list_inner_product`, `mean_horizontal` (3), `rolling_corr` (2), `rolling_cov` (2), `time`
 
 
 ## `DataType`
@@ -231,9 +241,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `std`, `var`
 
+**Order**
+
+`arg_sort`, `sort`
+
 **Window**
 
-`cum_count`, `cum_sum`, `rank`, `rolling_mean`, `rolling_sum`, `shift`
+`cum_count`, `cum_sum`, `rank`, `rolling_max`, `rolling_mean`, `rolling_min`, `rolling_sum`, `shift`
+
+**BitCount**
+
+`bitwise_count_ones`, `bitwise_count_zeros`, `bitwise_leading_ones`, `bitwise_leading_zeros`, `bitwise_trailing_ones`, `bitwise_trailing_zeros`
 
 **Quantile**
 
@@ -241,7 +259,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`__lshift__`, `__pow__`, `__rand__`, `__rlshift__`, `__ror__`, `__rpow__`, `__rrshift__`, `__rshift__`, `__rxor__`, `__xor__`, `approx_n_unique`, `approx_quantile`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctanh`, `arg_sort`, `backward_fill`, `bin_intervals` (2), `bitwise_and`, `bitwise_count_ones`, `bitwise_count_zeros`, `bitwise_leading_ones`, `bitwise_leading_zeros`, `bitwise_or`, `bitwise_trailing_ones`, `bitwise_trailing_zeros`, `bitwise_xor`, `bottom_k`, `bottom_k_by` (4), `cbrt`, `cos`, `cosh`, `cot`, `cum_max`, `cum_min`, `cum_prod`, `cut`, `degrees`, `diff`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `exp`, `explode`, `extend_constant` (2), `filter` (2), `forward_fill`, `gather` (2), `get`, `has_nulls`, `hash`, `head`, `hist` (2), `implode`, `interpolate`, `interpolate_by`, `is_close`, `is_duplicated`, `is_first_distinct`, `is_last_distinct`, `is_unique`, `kurtosis`, `log` (2), `log10`, `log1p`, `map_batches`, `map_elements`, `max_by` (4), `min_by` (4), `mode` (2), `nan_max`, `nan_min`, `over` (7), `pct_change`, `peak_max`, `peak_min`, `pow`, `product`, `qcut`, `radians`, `repeat_by` (2), `replace` (8), `replace_strict` (13), `reverse`, `rle`, `rle_id`, `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_max`, `rolling_max_by` (2), `rolling_mean_by` (2), `rolling_median`, `rolling_median_by` (2), `rolling_min`, `rolling_min_by` (2), `rolling_quantile`, `rolling_quantile_by` (2), `rolling_rank`, `rolling_rank_by` (2), `rolling_skew`, `rolling_std`, `rolling_std_by` (2), `rolling_sum_by` (2), `rolling_var`, `rolling_var_by` (2), `sample`, `search_sorted` (2), `shift` (4), `shift_left`, `shift_right`, `shuffle`, `sin`, `sinh`, `skew`, `slice`, `sort`, `sort_by` (4), `sqrt`, `tail`, `tan`, `tanh`, `top_k`, `top_k_by` (4), `unique`, `unique_counts`, `value_counts`, `xor`
+`__lshift__`, `__pow__`, `__rand__`, `__rlshift__`, `__ror__`, `__rpow__`, `__rrshift__`, `__rshift__`, `__rxor__`, `__xor__`, `approx_n_unique`, `approx_quantile`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctanh`, `backward_fill`, `bin_intervals` (2), `bitwise_and`, `bitwise_or`, `bitwise_xor`, `bottom_k`, `bottom_k_by` (4), `cbrt`, `cos`, `cosh`, `cot`, `cum_max`, `cum_min`, `cum_prod`, `cut`, `degrees`, `diff`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `exp`, `explode`, `extend_constant` (2), `filter` (2), `forward_fill`, `gather` (2), `get`, `has_nulls`, `hash`, `head`, `hist` (2), `implode`, `interpolate`, `interpolate_by`, `is_close`, `is_duplicated`, `is_first_distinct`, `is_last_distinct`, `is_unique`, `kurtosis`, `log` (2), `log10`, `log1p`, `map_batches`, `map_elements`, `max_by` (4), `min_by` (4), `mode` (2), `nan_max`, `nan_min`, `over` (7), `pct_change`, `peak_max`, `peak_min`, `pow`, `product`, `qcut`, `radians`, `repeat_by` (2), `replace` (8), `replace_strict` (13), `reverse`, `rle`, `rle_id`, `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_max_by` (2), `rolling_mean_by` (2), `rolling_median`, `rolling_median_by` (2), `rolling_min_by` (2), `rolling_quantile`, `rolling_quantile_by` (2), `rolling_rank`, `rolling_rank_by` (2), `rolling_skew`, `rolling_std`, `rolling_std_by` (2), `rolling_sum_by` (2), `rolling_var`, `rolling_var_by` (2), `sample`, `search_sorted` (2), `shift` (4), `shift_left`, `shift_right`, `shuffle`, `sin`, `sinh`, `skew`, `slice`, `sort_by` (4), `sqrt`, `tail`, `tan`, `tanh`, `top_k`, `top_k_by` (4), `unique`, `unique_counts`, `value_counts`, `xor`
 
 
 ## `FeatureMatrix`
@@ -519,11 +537,11 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Text**
 
-`contains`, `ends_with`, `starts_with`
+`contains`, `ends_with`, `len_bytes`, `len_chars`, `starts_with`
 
 **Unmatched**
 
-`contains_any`, `count_matches`, `decode`, `encode`, `escape_regex`, `extract`, `extract_all`, `extract_groups`, `find`, `head`, `join`, `json_decode`, `json_path_match`, `len_bytes`, `len_chars`, `like`, `normalize`, `pad_end`, `pad_start`, `replace`, `replace_all`, `replace_many` (2), `reverse`, `slice`, `split`, `split_exact`, `splitn`, `strip_chars`, `strip_chars_end`, `strip_chars_start`, `strip_prefix`, `strip_suffix`, `strptime` (2), `tail`, `to_date`, `to_datetime`, `to_decimal`, `to_integer`, `to_lowercase`, `to_time`, `to_titlecase`, `to_uppercase`, `zfill`
+`contains_any`, `count_matches`, `decode`, `encode`, `escape_regex`, `extract`, `extract_all`, `extract_groups`, `find`, `head`, `join`, `json_decode`, `json_path_match`, `like`, `normalize`, `pad_end`, `pad_start`, `replace`, `replace_all`, `replace_many` (2), `reverse`, `slice`, `split`, `split_exact`, `splitn`, `strip_chars`, `strip_chars_end`, `strip_chars_start`, `strip_prefix`, `strip_suffix`, `strptime` (2), `tail`, `to_date`, `to_datetime`, `to_decimal`, `to_integer`, `to_lowercase`, `to_time`, `to_titlecase`, `to_uppercase`, `zfill`
 
 
 ## `StructColumn`

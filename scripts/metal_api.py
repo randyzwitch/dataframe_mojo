@@ -55,11 +55,19 @@ RULES = {
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
         "Distinct": "n_unique",
         "Moments": "std var",
-        "Window": "rolling_mean rolling_sum cum_count cum_sum shift rank",
+        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum shift rank",
         "Quantile": "median quantile",
+        "BitCount": (
+            "bitwise_count_ones bitwise_count_zeros bitwise_leading_zeros "
+            "bitwise_trailing_zeros bitwise_leading_ones bitwise_trailing_ones"
+        ),
+        "Order": "sort arg_sort",
     },
     "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
-    "StrNamespace": {"Text": "starts_with ends_with contains"},
+    "StrNamespace": {
+        "Text": "len_chars len_bytes starts_with ends_with contains"
+    },
+    "BinNamespace": {"Text": "size"},
     "CatNamespace": {"Text": "starts_with ends_with"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
@@ -76,6 +84,7 @@ RULES = {
         ),
         "Reduction": "min max mean sum",
         "Quantile": "median",
+        "Horizontal": "sum_horizontal min_horizontal max_horizontal",
         "Paired": "corr cov",
         "Fused": "when coalesce",
         "Logical": "len",
@@ -117,13 +126,15 @@ ROUTES = {
     "Ordered": "First/last and positions, including supported drop-null compositions. Includes binary64 comparison.",
     "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
-    "Order": "Eligible numeric, temporal or Boolean ticket sort or bounded filtered Top-K. Preserve the original row on ties.",
+    "Order": "Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties.",
     "Join": "Direct frame equality joins or restricted single-key semi/anti joins. See the shape matrix.",
-    "Window": "Eligible integer rolling sums/means and prefixes, numeric shifts without fill, or one ordinal rank.",
+    "Window": "Eligible integer rolling sums, means, extrema and prefixes, numeric shifts without fill, or one ordinal rank.",
     "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
-    "Text": "Standalone byte-exact literal filters on UTF-8 or bounded dictionary labels. No general regex coverage.",
+    "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
+    "Horizontal": "Standalone two-column signed Int32 or Int64 row-wise sum/min/max projections. Inputs must match in type. Null and overflow behavior follows each operation.",
+    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
-    "Quantile": "A single global numeric median or quantile from selected sorted row positions.",
+    "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. CPU finishes interpolation and each output sorts in sequence.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
 }
 
