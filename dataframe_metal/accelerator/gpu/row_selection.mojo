@@ -47,3 +47,31 @@ def scatter_row_flags[
         tickets[
             unsafe_offset=Int(starts[unsafe_offset=block_idx.x] + index)
         ] = UInt32(row)
+
+
+def scan_ticket_counts(counts: WriteWords, rows: UInt32):
+    """One group scans contiguous runs, then replaces their counts in place."""
+    var blocks = (Int(rows) + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var width = (blocks + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var begin = thread_idx.x * width
+    var stop = min(begin + width, blocks)
+    # Valid counts sum to at most UInt32.max. Each invalid block instead
+    # contributes one to the high word, with at most 2**24 blocks.
+    var subtotal = UInt64(0)
+    for i in range(begin, stop):
+        var value = counts[unsafe_offset=i]
+        if Int(value) > min(TICKET_BLOCK, Int(rows) - i * TICKET_BLOCK):
+            subtotal += UInt64(1) << 32
+        else:
+            subtotal += UInt64(value)
+    var end = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=False](
+        subtotal
+    )
+    var start = UInt32(end - subtotal)
+    for i in range(begin, stop):
+        var count = counts[unsafe_offset=i]
+        counts[unsafe_offset=i] = start
+        start += count
+    if thread_idx.x == TICKET_BLOCK - 1:
+        counts[unsafe_offset=blocks] = UInt32(end)
+        counts[unsafe_offset=blocks + 1] = UInt32(end >> 32)
