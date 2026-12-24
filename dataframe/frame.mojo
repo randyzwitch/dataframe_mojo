@@ -3767,18 +3767,17 @@ struct DataFrame(Copyable, Sized, Writable):
         The rows are grouped once, by index key and `on` value: the cells.
         A cell's sum, minimum, maximum, first value or row count is all a
         total needs of the cell's rows (the sum of a key's rows is the sum
-        of its cells' sums), and a mean is a sum over a count, which the
-        same grouping reduces beside it. So the pivot spreads the cells
-        out, and each total reduces the cells of its index key, of its
+        of its cells' sums). So the pivot spreads the cells out, and each total reduces the cells of its index key, of its
         `on` value, or all of them: as many values as there are cells,
         however many rows each cell had. The cells come in order of first
         appearance, so the first value of a key's first cell is its first
         row's.
 
-        A median or a last value cannot be made from the cells' own, nor a
-        mean that is not a Float64 of integers or floats (a decimal's or a
-        date's is exact): `_pivot_margins` reduces the rows for those.
-        Nested keys are also left to it."""
+        A median or a last value cannot be made from the cells' own:
+        `_pivot_margins` reduces the rows for those. Nested keys are also
+        left to it, and so is a mean: its total needs a sum and a count of
+        every cell, not the cell's mean, and grouping those two measured
+        slower than reducing the rows again for each total."""
         if aggregate_function not in [
             "sum",
             "min",
@@ -3786,7 +3785,6 @@ struct DataFrame(Copyable, Sized, Writable):
             "len",
             "count",
             "first",
-            "mean",
         ]:
             return None
         if len(index) == 0 or on in values:
@@ -3797,48 +3795,19 @@ struct DataFrame(Copyable, Sized, Writable):
         for name in keys:
             if self._columns[self._index(name)].dtype().is_nested():
                 return None
-        var mean = aggregate_function == "mean"
         # Each total's type is the reduction's over the rows.
         var dtypes = List[DataType](capacity=len(values))
         for v in range(len(values)):
             var bound = bind(aggs[v], self._columns)
-            var dtype = bound.dtypes[len(bound.dtypes) - 1]
-            var source = self._columns[self._index(values[v])].dtype()
-            if mean and not (
-                dtype == DataType.FLOAT64
-                and (source.is_integer() or source.is_float())
-                and not source.is_decimal()
-            ):
-                return None
-            dtypes.append(dtype)
+            dtypes.append(bound.dtypes[len(bound.dtypes) - 1])
         var read = keys.copy()
         read.extend(values.copy())
-        # A mean's sum and count, reduced with the cells.
-        var sums = List[String](capacity=len(values))
-        var counts = List[String](capacity=len(values))
-        var taken = read.copy()
         var reductions = List[Expr](capacity=len(values))
         var rollups = List[Expr](capacity=len(values))
         for v in range(len(values)):
             var value = values[v]
-            if not mean:
-                reductions.append(aggs[v].alias(value))
-            if mean:
-                sums.append(_unused_name("__pivot_sum_" + value, taken))
-                taken.append(sums[v])
-                counts.append(_unused_name("__pivot_count_" + value, taken))
-                taken.append(counts[v])
-                var summed = col(value)
-                if (
-                    self._columns[self._index(value)].dtype()
-                    != DataType.FLOAT64
-                ):
-                    summed = summed.cast(DataType.FLOAT64)
-                reductions.append(summed.sum().alias(sums[v]))
-                reductions.append(col(value).count().alias(counts[v]))
-                rollups.append(col(sums[v]).sum())
-                rollups.append(col(counts[v]).sum())
-            elif aggregate_function in ["sum", "len", "count"]:
+            reductions.append(aggs[v].alias(value))
+            if aggregate_function in ["sum", "len", "count"]:
                 rollups.append(col(value).sum())
             else:
                 rollups.append(_pivot_aggregate(value, aggregate_function))
@@ -3849,18 +3818,6 @@ struct DataFrame(Copyable, Sized, Writable):
             .agg(reductions)
             ._collect(optimize=False, streaming=True, batch_size=65536)
         )
-        if mean:
-            # Each cell's mean is its sum over its count, so the grouping
-            # holds two states a cell, not three.
-            var means = List[Expr](capacity=len(values))
-            for v in range(len(values)):
-                means.append(
-                    when(col(counts[v]) > lit(0))
-                    .then(col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64))
-                    .end()
-                    .alias(values[v])
-                )
-            cells = cells.with_columns(means)
         # The cells are reduced already: the pivot only spreads them out.
         var named = List[String]()
         if labels:
@@ -3888,20 +3845,14 @@ struct DataFrame(Copyable, Sized, Writable):
         var by_key = _rolled_totals(
             cells.group_by(index, maintain_order=True).agg(rollups),
             values,
-            sums,
-            counts,
             dtypes,
         )
         var by_on = _rolled_totals(
             cells.group_by([on], maintain_order=True).agg(rollups),
             values,
-            sums,
-            counts,
             dtypes,
         )
-        var grand = _rolled_totals(
-            cells.select_exprs(rollups), values, sums, counts, dtypes
-        )
+        var grand = _rolled_totals(cells.select_exprs(rollups), values, dtypes)
         # The total row's cells, by the name of the column each is under.
         var on_values = by_on.column(on)
         var last = Dict[String, Series]()
@@ -5475,33 +5426,13 @@ def _pivot_with_totals(
 def _rolled_totals(
     totals: DataFrame,
     values: List[String],
-    sums: List[String],
-    counts: List[String],
     dtypes: List[DataType],
 ) raises -> DataFrame:
     """`totals`, the cells of a pivot reduced again, with each values
     column as the reduction over the rows gives it: typed as `dtypes`
-    (the sum of row counts is a row count), and for a mean, whose sum and
-    count were reduced as `sums` and `counts`, their quotient, null
-    where no value was counted."""
+    (the sum of row counts is a row count)."""
     var columns = List[Series](capacity=totals.width())
     var made = Dict[String, Bool]()
-    if len(sums) > 0:
-        var means = List[Expr](capacity=len(values))
-        for v in range(len(values)):
-            means.append(
-                when(col(counts[v]) > lit(0))
-                .then(col(sums[v]) / col(counts[v]).cast(DataType.FLOAT64))
-                .end()
-                .alias(values[v])
-            )
-            made[sums[v]] = True
-            made[counts[v]] = True
-        var divided = totals.with_columns(means)
-        for column in divided._columns:
-            if column.name() not in made:
-                columns.append(column.copy())
-        return DataFrame(columns^, height=totals.height())
     for v in range(len(values)):
         made[values[v]] = True
     for column in totals._columns:
