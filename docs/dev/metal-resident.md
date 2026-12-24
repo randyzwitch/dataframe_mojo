@@ -88,6 +88,7 @@ their original order. The indices refer to the complete snapshot.
     var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
     print(eligible.select(col("score").mean()))
     print(frame.take(eligible.topk_indices("score", 2)))
+    print(frame.take(eligible.selected_indices()))
 ```
 
 Each `filter` returns a view sharing the original device buffers, budget
@@ -100,6 +101,13 @@ during its scan. Top-K builds a temporary device mask and downloads only
 the bounded row positions. Positions still refer to the original frame.
 The view reruns its predicates on each call. It never materializes the
 filtered table. Unsupported combinations raise at the terminal call.
+
+Use `selected_indices()` when a host frame has text or other payloads
+that you left out of the snapshot. Keep the same row order on both sides.
+The device compacts matching positions in input order. The host receives
+block counts and the selected positions. The mask and ticket array require
+temporary space, and a dense selection can return one index per source row.
+Calling this method without predicates returns all positions on the host.
 
 ## Correlation and covariance
 
