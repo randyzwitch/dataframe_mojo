@@ -60,3 +60,50 @@ def test_metal_ordinal_rank_declines_other_methods_and_expression_trees() raises
             )
         )
     )
+
+
+# requires: metal
+def test_metal_direct_sort_and_arg_sort_preserve_null_modes() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [7, 2, 7, 4, 2, 0, 9],
+                    [True, True, True, False, True, True, True],
+                ),
+            )
+        ]
+    )
+    for descending in [False, True]:
+        for nulls_last in [False, True]:
+            for positions in [False, True]:
+                var expression = (
+                    col("x")
+                    .arg_sort(descending, nulls_last) if positions else col("x")
+                    .sort(descending, nulls_last)
+                )
+                var query = frame.lazy().select(expression.alias("out"))
+                assert_true(Bool(plan_rank_ordinal(query)))
+                var order: List[Int] = [5, 1, 4, 0, 2, 6]
+                if descending:
+                    order = [6, 0, 2, 1, 4, 5]
+                if nulls_last:
+                    order.append(3)
+                else:
+                    order.insert(0, 3)
+                var expected = frame.column("x").take(order).rename("out")
+                if positions:
+                    var ids = List[Int64]()
+                    for row in order:
+                        ids.append(Int64(row))
+                    expected = Series("out", Column[Int64](ids^))
+                var obs = ArcPointer(DeviceObservation())
+                query._plan._device_observation = obs
+                var actual = execute_rank_ordinal(query, False)[0].copy()
+                assert_true(actual.column("out").equals(expected))
+                assert_true(obs[].completed_launches.load() > 0)
+                assert_true(actual.equals(query.collect(engine="cpu")))
