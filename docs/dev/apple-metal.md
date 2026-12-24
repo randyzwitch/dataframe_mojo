@@ -47,6 +47,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
+| Plain UTF-8 filters | One literal prefix, suffix or contains test, optionally negated, on standard large UTF-8 storage. A projection of source columns may follow. Forced execution accepts patterns up to 256 bytes. Regex, native string views and unmeasured automatic placement stay on CPU. |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
