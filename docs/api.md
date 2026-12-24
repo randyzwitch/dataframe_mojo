@@ -2,7 +2,8 @@
 
 Generated from `mojo doc` by `scripts/api_docs.py`; covers every name
 exported by `dataframe/__init__.mojo`. Contracts live in the guides:
-[semantics](semantics.md), [expressions](expressions.md), [csv](csv.md).
+[semantics](dev/semantics.md), [expressions](dev/expressions.md),
+[csv](dev/csv.md).
 
 ## `all`
 
