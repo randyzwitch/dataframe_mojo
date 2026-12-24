@@ -40,6 +40,7 @@ from .general_sort_plan import (
     general_sort_key,
     general_sort_layout_keys,
 )
+from .date_parts import plan_date_part, execute_date_part
 from .general_sort_reduce import execute_general_sort
 from .equijoin import (
     plan_equijoin,
@@ -150,6 +151,7 @@ def supports(
         if (
             Bool(plan_row_filter(region))
             or Bool(plan_topk(region))
+            or Bool(plan_date_part(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
@@ -232,6 +234,9 @@ def region_key(region: LazyFrame) raises -> String:
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    var date_part = plan_date_part(region)
+    if date_part:
+        return String("calendar_field:v1:") + String(date_part.value().part)
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
@@ -419,6 +424,8 @@ def _derive_layout_keys(
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_layout_keys(region, general_sort.value())
+    if plan_date_part(region):
+        return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
@@ -878,6 +885,8 @@ def _impl_execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if plan_date_part(region):
+            return execute_date_part(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
         if plan_semijoin(region):
