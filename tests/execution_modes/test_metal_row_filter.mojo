@@ -2,13 +2,65 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col, lit
+from dataframe import Column, DataFrame, DataType, Series, col, lit
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.row_filter_plan import (
     plan_row_filter,
     row_filter_layout_keys,
 )
 from dataframe_metal.row_selection import gather_row_tickets
+
+
+def _ticks(dtype: DataType) raises -> DataFrame:
+    return DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3])),
+            Series(
+                "t",
+                Column[Int64](
+                    [99, 0, 3, 2, 1], [True, True, False, True, True]
+                ),
+            )
+            .slice(1, 4)
+            .with_dtype(dtype),
+        ]
+    )
+
+
+def test_metal_row_filter_accepts_only_exactly_typed_temporal_literals() raises:
+    var frame = _ticks(DataType.datetime("ms", "UTC"))
+    for invalid in [
+        lit(Int64(1)),
+        lit(Int64(1), DataType.datetime("us", "UTC")),
+        lit(Int64(1), DataType.datetime("ms", "America/New_York")),
+        lit(Int64(1), DataType.DATE),
+    ]:
+        assert_false(
+            Bool(plan_row_filter(frame.lazy().filter(col("t") >= invalid)))
+        )
+
+
+# requires: metal
+def test_metal_row_filter_executes_typed_temporal_literal_with_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms", "UTC"),
+        DataType.duration("ms"),
+        DataType.TIME,
+    ]:
+        var frame = _ticks(dtype)
+        var bound = lit(Int64(1), dtype)
+        var query = frame.lazy().filter(col("t") >= bound)
+        assert_true(Bool(plan_row_filter(query)))
+        var expected = frame.take([2, 3])
+        for mapped in [True, False]:
+            assert_true(execute_row_filter(query, mapped)[0].equals(expected))
+        var negated = frame.lazy().filter(~(col("t") >= bound))
+        assert_true(execute_row_filter(negated)[0].equals(frame.take([0])))
 
 
 def test_metal_row_filter_admission_and_result_work() raises:

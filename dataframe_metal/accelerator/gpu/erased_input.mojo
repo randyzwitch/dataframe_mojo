@@ -70,6 +70,11 @@ def numeric_views(
     coalesce: Bool = False,
 ) raises -> List[NumericView]:
     var dtype = frame.column(name).dtype()
+    # The row filter has already checked the exact temporal literal type.
+    # Use the storage tag for the device comparison and retain the logical
+    # dtype on the owner and the eventual gathered output.
+    if dtype.is_temporal():
+        dtype = dtype.physical()
     if dtype == DataType.BOOL:
         return place_packed_bool(
             frame.column(name), scope, zero_copy, owners, coalesce
