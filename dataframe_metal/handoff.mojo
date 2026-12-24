@@ -421,11 +421,11 @@ def _derive_layout_keys(
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
+    if plan_date_part(region):
+        return (String(), String())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_layout_keys(region, general_sort.value())
-    if plan_date_part(region):
-        return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
