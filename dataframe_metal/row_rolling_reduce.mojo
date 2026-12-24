@@ -290,7 +290,8 @@ def _scan_field[
             )
             scope.record_launches(1)
         times.kernel_ns += Int(perf_counter_ns()) - started
-        comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+        # Match DataType.sum_type for signed and unsigned 32-bit inputs.
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
         for start in range(0, len(indices), width):
             var batch = List[Int]()
             for index in range(start, min(start + width, len(indices))):

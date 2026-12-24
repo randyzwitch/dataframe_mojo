@@ -326,11 +326,26 @@ def test_metal_selected_float_specials_and_integer_faults() raises:
     assert_equal(actual.item(0, "valid").int64(), Int64(3))
     for name in ["i", "l", "f"]:
         assert_true(actual.item(0, name).is_null())
-        assert_equal(actual.column(name).dtype(), source.column(name).dtype())
-    for name in ["i", "l"]:
-        var present = batches.schema.lazy().select(col(name).sum(min_count=3))
-        with assert_raises(contains="overflow"):
-            _ = execute_selection_timed(present._plan, batches)
+        assert_equal(
+            actual.column(name).dtype(), source.column(name).dtype().sum_type()
+        )
+    # The three valid Int32 rows add up past Int32, and their sum is an
+    # Int64 value. The Int64 rows add up past Int64, which raises.
+    var past32 = col("i").sum(min_count=3)
+    var widened = batches.materialize().select_exprs([past32.copy()])
+    assert_equal(widened.item().int64(), Int64(Int32.min) * 2 + 1)
+    assert_true(
+        execute_selection_timed(
+            batches.schema.lazy().select(past32.copy())._plan, batches
+        )[0].equals(widened)
+    )
+    var past64 = col("l").sum(min_count=3)
+    with assert_raises(contains="overflow"):
+        _ = batches.materialize().select_exprs([past64.copy()])
+    with assert_raises(contains="overflow"):
+        _ = execute_selection_timed(
+            batches.schema.lazy().select(past64.copy())._plan, batches
+        )
     var sensitive = batches.schema.lazy().select(col("f").sum(min_count=3))
     with assert_raises(contains="CPU accumulation order"):
         _ = execute_selection_timed(sensitive._plan, batches)

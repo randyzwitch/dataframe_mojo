@@ -176,7 +176,7 @@ def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
             ]
         )
         var out = q.collect(engine="cpu")
-        comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
         assert_equal(out.item(1, "s").numeric[R](), Scalar[R](15))
         assert_equal(out.item(1, "m").float64(), Float64(7.5))
         _assert_device(q, out, True)
