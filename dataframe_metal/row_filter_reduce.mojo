@@ -1,7 +1,10 @@
 """Select stable logical rows on Metal and gather only the projected payload."""
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.row_selection import TICKET_BLOCK
 from dataframe import DataFrame, LazyFrame, Series
+from dataframe.execution_settings import is_device_memory_budget_error
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.query_scope import (
@@ -58,7 +61,9 @@ struct FilterMask(Movable):
     var flags: DeviceBuffer[DType.uint32]
 
 
-def enqueue_filter_mask(
+def enqueue_filter_mask[
+    packed: Bool = False
+](
     ctx: DeviceContext,
     scope: Scope,
     plan: RowFilterPlan,
@@ -68,8 +73,9 @@ def enqueue_filter_mask(
 ) raises -> FilterMask:
     var width = 2 + predicate_words(plan.predicate)
     var size = checked_mul(len(segments), width)
+    var flag_words = (rows + 31) // 32 if packed else rows
     var reservation = _NativeReservation(
-        scope, checked_add(checked_mul(8, size), checked_mul(4, rows))
+        scope, checked_add(checked_mul(8, size), checked_mul(4, flag_words))
     )
     var words = List[UInt64](capacity=size)
     var base = 0
@@ -98,17 +104,21 @@ def enqueue_filter_mask(
     if base != rows:
         raise Error("Metal filter input windows do not cover their frame")
     var descriptor = ctx.enqueue_create_buffer[DType.uint64](size)
-    var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var flags = ctx.enqueue_create_buffer[DType.uint32](flag_words)
     try:
         ctx.enqueue_copy(descriptor, words.unsafe_ptr())
         scope.record_upload(8 * len(words))
         for i in range(len(segments)):
             var inputs = segments[i].copy()
             var length = Int(words[i * width])
+            if length == 0:
+                continue
+            comptime if packed:
+                length += Int(words[i * width + 1]) % 32
             var dummy = NumericView(empty.copy(), empty.copy(), 0, 0, 0, False)
             while len(inputs) < 9:
                 inputs.append(dummy.copy())
-            ctx.enqueue_function[filter_row_flags](
+            ctx.enqueue_function[filter_row_flags[packed]](
                 inputs[0].values,
                 inputs[1].values,
                 inputs[2].values,
@@ -143,8 +153,99 @@ def enqueue_filter_mask(
     return FilterMask(reservation^, words^, descriptor^, flags^)
 
 
+def _filter_tickets[
+    packed: Bool
+](
+    ctx: DeviceContext,
+    scope: Scope,
+    plan: RowFilterPlan,
+    segments: List[List[NumericView]],
+    empty: DeviceBuffer[DType.uint8],
+    rows: Int,
+) raises -> List[UInt32]:
+    var mask = enqueue_filter_mask[packed](
+        ctx, scope, plan, segments, empty, rows
+    )
+    try:
+        var tickets = compact_row_flags[packed](ctx, scope, mask.flags, rows)
+        _ = mask^
+        return tickets^
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = mask^
+        raise error^
+
+
+def _filter_window(
+    ctx: DeviceContext,
+    scope: Scope,
+    plan: RowFilterPlan,
+    frame: DataFrame,
+    zero_copy: Bool,
+    packed: Optional[Bool],
+    empty: DeviceBuffer[DType.uint8],
+    mut timings: HandoffTimings,
+) raises -> Optional[List[UInt32]]:
+    var started = Int(perf_counter_ns())
+    var owners = List[NativeColumnAny]()
+    var views = List[List[NumericView]]()
+    var tickets: List[UInt32]
+    try:
+        for name in plan.inputs:
+            views.append(
+                numeric_views(
+                    frame,
+                    name,
+                    scope,
+                    zero_copy,
+                    empty,
+                    owners,
+                    coalesce=True,
+                )
+            )
+        var segments = intersect_numeric_views(views, frame.height())
+        timings.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var rows = frame.height()
+        var memory = scope.info()
+        # Packing reduces memory at a latency cost. Prefer word flags
+        # whenever they fit even if all rows require output tickets.
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var descriptor = (
+            len(segments) * (2 + predicate_words(plan.predicate)) * 8
+        )
+        var tight = (
+            memory[2] >= 0
+            and memory[2] - memory[0] < descriptor + 4 * blocks + 8 * rows
+        )
+        if WARP_SIZE == 32 and packed.or_else(tight):
+            tickets = _filter_tickets[True](
+                ctx, scope, plan, segments, empty, rows
+            )
+        else:
+            tickets = _filter_tickets[False](
+                ctx, scope, plan, segments, empty, rows
+            )
+        timings.kernel_ns += Int(perf_counter_ns()) - started
+    except error:
+        scope.synchronize()
+        _ = (owners^, views^)
+        if (
+            not Bool(packed)
+            and is_device_memory_budget_error(error)
+            and (zero_copy or frame.height() > 1)
+        ):
+            return None
+        raise error^
+    _ = (owners^, views^)
+    return tickets^
+
+
 def execute_row_filter(
-    region: LazyFrame, zero_copy: Bool = True
+    region: LazyFrame, zero_copy: Bool = True, *, packed: Optional[Bool] = None
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal row selection requires an Apple compilation target")
@@ -180,49 +281,39 @@ def execute_row_filter(
         started = Int(perf_counter_ns())
         var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-        var owners = List[NativeColumnAny]()
-        var views = List[List[NumericView]]()
         var tickets = List[UInt32]()
-        try:
-            for name in plan.inputs:
-                views.append(
-                    numeric_views(
-                        frame,
-                        name,
-                        scope,
-                        zero_copy,
-                        empty,
-                        owners,
-                        coalesce=True,
-                    )
-                )
-            var segments = intersect_numeric_views(views, frame.height())
-            timings.upload_ns = Int(perf_counter_ns()) - started
-            started = Int(perf_counter_ns())
-            var mask = enqueue_filter_mask(
-                ctx, scope, plan, segments, empty, frame.height()
+        var base = 0
+        var size = frame.height()
+        var mapped = zero_copy
+        var predicate_frame = plan.predicate_frame(frame)
+        timings.upload_ns = Int(perf_counter_ns()) - started
+        while base < frame.height():
+            size = min(size, frame.height() - base)
+            # Keep the normal one-shot path, including the packed-mask choice.
+            # Retry only a checked budget refusal. Forced mask modes are used
+            # to measure a single allocation and must not change shape.
+            var window = (
+                predicate_frame.copy() if size
+                == frame.height() else predicate_frame.slice(base, size)
             )
-            try:
-                tickets = compact_row_flags(
-                    ctx, scope, mask.flags, frame.height()
-                )
-            except error:
-                try:
-                    scope.synchronize()
-                except:
-                    pass
-                _ = mask^
-                raise error^
-            _ = mask^
-            timings.kernel_ns = Int(perf_counter_ns()) - started
-        except error:
-            try:
-                scope.synchronize()
-            except:
-                pass
-            _ = (owners^, views^, empty^, dummy^)
-            raise error^
-        _ = (owners^, views^, empty^, dummy^)
+            var attempt = _filter_window(
+                ctx, scope, plan, window, mapped, packed, empty, timings
+            )
+            if not attempt:
+                if mapped:
+                    # A mapped slice can still cost multiple whole pages.
+                    mapped = False
+                else:
+                    size = size // 2
+                continue
+            var local = attempt.take()
+            if not base:
+                tickets = local^
+            else:
+                for ticket in local:
+                    tickets.append(UInt32(base) + ticket)
+            base += size
+        _ = (empty^, dummy^)
         started = Int(perf_counter_ns())
         var result = gather_row_tickets(projected, tickets, True)
         timings.finish_ns += Int(perf_counter_ns()) - started

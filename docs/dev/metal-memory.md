@@ -73,3 +73,18 @@ and idle pool bytes explain logical contributors, including shared input
 mappings which can have overlapping host and GPU views. The diagnostics
 cannot decompose physical footprint exactly into mapped, staging, retained,
 and idle bytes.
+
+## Standalone row filters
+
+A standalone filter first tries the whole predicate input, including a packed
+mask when needed. If a checked device reservation exceeds the limit, it
+drains the outstanding work, releases the window and tries an upload instead
+of a whole-page mapping. Further budget refusals halve the row window.
+Completed windows contribute their original row positions in input order.
+The host gathers the projected payload once after the last successful window.
+
+This bounds device reservations. Host input, selected row positions and the
+final result can still grow with the data. An upload that cannot fit even one
+row propagates the budget refusal to the caller. Other execution errors are
+propagated immediately. Explicit mask-format probes keep a single window so
+their reported allocation remains comparable.
