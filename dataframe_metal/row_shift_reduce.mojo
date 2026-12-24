@@ -110,6 +110,13 @@ def execute_row_shift(
             )
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
+        if not plan.rows:
+            var empty = List[Series]()
+            for i in range(len(plan.columns)):
+                empty.append(
+                    frame.column(plan.columns[i]).rename(plan.outputs[i])
+                )
+            return (DataFrame(empty^), HandoffTimings())
         var timings = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(

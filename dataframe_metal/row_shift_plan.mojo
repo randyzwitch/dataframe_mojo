@@ -27,7 +27,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         return None
     var frame = row_scan_frame(region, 0)
     var rows = frame.height()
-    if rows <= 0 or rows >= Int(Int32.max) or not frame.width():
+    if rows >= Int(Int32.max) or not frame.width():
         return None
     var columns = List[String]()
     var outputs = List[String]()
