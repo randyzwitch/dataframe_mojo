@@ -196,7 +196,7 @@ from .categorical import (
     gather,
     recode,
 )
-from .binding import BoundExpr, bind, ROWS, AGGREGATE, SCALAR
+from .binding import BoundExpr, bind, op_name, ROWS, AGGREGATE, SCALAR
 from .window import window_op, interpolate_by_op, rolling_by_op, ewm_by_op
 from dataframe.kernels.fusion import fused
 from dataframe.kernels.temporal import dt_op, temporal_binary
@@ -5418,32 +5418,124 @@ def _sequence_grouped[
     return result.take(order) if bound.shape() == ROWS else result^
 
 
-def _reduce_constant[
+def _reduces_values(bound: BoundExpr, index: Int) -> Bool:
+    """Whether reduction node `index` reduces values that are not plain
+    rows of the input: a value that no row gives (a literal), one value
+    per group (another reduction's result), or rows that an aggregate
+    takes part in (`x - x.mean()`). `_reduce_values` computes it."""
+    ref node = bound.expr._nodes[index]
+    if (
+        not is_reduction(node.op)
+        or node.left < 0
+        or node.op == EXPR_GET
+        or node.op == EXPR_MAX_BY
+        or node.op == EXPR_MIN_BY
+        or is_pair_reduction(node.op)
+    ):
+        return False
+    return bound.shapes[node.left] != ROWS or bound.aggregated[node.left]
+
+
+def _reduce_values[
     width: Int
 ](
-    bound: BoundExpr, columns: List[Series], index: Int, batch_size: Int
+    bound: BoundExpr,
+    columns: List[Series],
+    index: Int,
+    height: Int,
+    batch_size: Int,
+    grouped: Bool,
+    groups: List[Int],
+    group_count: Int,
+    group_rows: Optional[ArcPointer[GroupRows]],
+    layouts: Int,
 ) raises -> Series:
-    """Reduction node `index` of a value that no row gives (a literal, or
-    steps on literals): the reduction of a column holding that one value.
-    The input's rows and groups play no part, so the result is one value
-    for all of them; it is computed by the reduction of an actual one-row
-    column, so its type, its null handling and its errors are those of
-    any column's."""
+    """Reduction node `index` of an input that is not plain rows
+    (`_reduces_values`), in two steps: the input is evaluated as an
+    expression of its own into a column, and the reduction then runs over
+    that column, so its type, its null handling and its errors are those
+    of any column's.
+
+    What rows the column has follows from what the input is:
+
+    - a value that no row gives (a literal, or steps on literals): one
+      row. The input's rows and groups play no part, and the result is
+      one value for all of them.
+    - a value per row that reads an aggregate, such as `x - x.mean()`:
+      every row, with the aggregate at each row being its group's value
+      (the whole input's without groups), as inside `over()`. The
+      reduction is by the same groups.
+    - one value per group, such as `x.sum()`: one row per group (one row
+      without groups), each a group of its own."""
     var node = bound.expr._nodes[index].copy()
+    if node.right >= 0 or node.extra >= 0:
+        raise Error(
+            op_name(node.op)
+            + " of an aggregate's result takes one input expression"
+        )
     var input = bind(subtree(bound.expr, node.left), columns)
-    var value = evaluate[width](input, columns, 1, batch_size=batch_size)
-    if len(value) != 1:
-        raise Error("A constant aggregate input must be one value")
+    var constant = bound.shapes[index] == SCALAR
+    var value: Series
+    if constant:
+        value = evaluate[width](input, columns, 1, batch_size=batch_size)
+    elif grouped:
+        value = evaluate[width](
+            input,
+            columns,
+            height,
+            batch_size=batch_size,
+            grouped=True,
+            groups=groups,
+            group_count=group_count,
+            layouts=layouts,
+            group_rows=group_rows,
+        )
+    else:
+        value = evaluate[width](
+            input, columns, height, batch_size=batch_size, layouts=layouts
+        )
+    var by_row = not constant and input.shape() == ROWS
+    var rows = height if by_row else (
+        group_count if grouped and not constant else 1
+    )
+    if len(value) != rows:
+        if len(value) != 1:
+            raise Error("An aggregate's input has a different length")
+        value = value._broadcast(rows) if rows > 0 else value.slice(0, 0)
     if value.dtype() != bound.dtypes[node.left]:
         value = value.cast(bound.dtypes[node.left])
-    var name = String("\x1fconstant")
+    var name = String("\x1fvalues")
     node.left = 0
-    var reduction = bind(
-        Expr([_node(COL, text=name), node^], ""), [value.rename(name)]
-    )
-    var result = evaluate[width](
-        reduction, [value.rename(name)], 1, batch_size=batch_size
-    )
+    var held: List[Series] = [value.rename(name)]
+    var reduction = bind(Expr([_node(COL, text=name), node^], ""), held)
+    var result: Series
+    if constant or not grouped:
+        result = evaluate[width](reduction, held, rows, batch_size=batch_size)
+    elif by_row:
+        result = evaluate[width](
+            reduction,
+            held,
+            rows,
+            batch_size=batch_size,
+            grouped=True,
+            groups=groups,
+            group_count=group_count,
+            group_rows=group_rows,
+        )
+    else:
+        # One value per group: each row is a group of its own.
+        var own = List[Int](capacity=rows)
+        for g in range(rows):
+            own.append(g)
+        result = evaluate[width](
+            reduction,
+            held,
+            rows,
+            batch_size=batch_size,
+            grouped=True,
+            groups=own,
+            group_count=group_count,
+        )
     if result.dtype() != bound.dtypes[index]:
         result = result.cast(bound.dtypes[index])
     return result^
@@ -5666,6 +5758,20 @@ def _impl_evaluate[
             ref child = bound.expr._nodes[j]
             for dependency in node_children(child):
                 reachable[dependency] = True
+    # So are the nodes under a reduction of values that are not plain rows
+    # (`_reduce_values`), by that reduction.
+    for i in range(count):
+        if inside_over[i] or not _reduces_values(bound, i):
+            continue
+        var reachable = List[Bool](length=count, fill=False)
+        reachable[bound.expr._nodes[i].left] = True
+        for reverse in range(i):
+            var j = i - 1 - reverse
+            if not reachable[j]:
+                continue
+            inside_over[j] = True
+            for dependency in node_children(bound.expr._nodes[j]):
+                reachable[dependency] = True
     var states = List[Series]()
     for i in range(count):
         states.append(_empty(bound.dtypes[i]))
@@ -5677,10 +5783,22 @@ def _impl_evaluate[
             states[node_index] = reduced[node_index].copy()
             continue
         var node = bound.expr._nodes[node_index].copy()
-        if is_reduction(node.op) and bound.shapes[node_index] == SCALAR:
-            states[node_index] = _reduce_constant[width](
-                bound, prepared_columns, node_index, batch_size
+        if _reduces_values(bound, node_index):
+            var state = _reduce_values[width](
+                bound,
+                columns,
+                node_index,
+                height,
+                batch_size,
+                grouped,
+                groups,
+                group_count,
+                known_rows,
+                layouts,
             )
+            if row_mode and bound.shapes[node_index] != SCALAR:
+                state = _to_group_rows(state, groups, known_rows, height)
+            states[node_index] = state^
         elif node.op == ROW_LEN:
             var counts = List[Int64](
                 length=group_count if grouped else 1, fill=0

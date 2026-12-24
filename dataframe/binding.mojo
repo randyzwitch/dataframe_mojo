@@ -2453,7 +2453,12 @@ def _bind(
                 and not aggregated[node.left]
                 and not is_pair_reduction(node.op)
             )
-            if not constant and (
+            # Any other input is reduced over the rows it has: a value per
+            # row, where an aggregate inside it is its group's value at
+            # each of the group's rows (`x - x.mean()`), or one value per
+            # group (`x.sum().max()`), a column of one row. A pair's two
+            # inputs must each be plain rows.
+            if is_pair_reduction(node.op) and (
                 shapes[node.left] != ROWS or aggregated[node.left]
             ):
                 raise Error(
