@@ -18,6 +18,7 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
 
@@ -143,7 +144,7 @@ struct ResidentFrame(Movable):
                     )
                 root.op = COUNT
                 nulls.append(expr._name.copy())
-        var region = self._schema.lazy()
+        var region = resident_region(self._schema)
         if predicate:
             region = region.filter(predicate.value())
         region = region.select_exprs(requested)
