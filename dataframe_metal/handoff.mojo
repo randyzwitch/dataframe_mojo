@@ -26,6 +26,7 @@ from dataframe.lazy import LazyFrame
 from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
+from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .region_plan import normalize_region
 from .row_filter_plan import (
     plan_row_filter,
@@ -35,7 +36,6 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
-from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .general_sort_plan import (
     plan_general_sort,
     general_sort_key,
