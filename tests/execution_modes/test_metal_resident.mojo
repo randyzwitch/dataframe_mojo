@@ -59,6 +59,49 @@ def test_metal_resident_reuses_owned_columns() raises:
     )
 
 
+def _mapped_snapshot() raises -> ResidentFrame:
+    var source = DataFrame(
+        [
+            Series(
+                "i32", Column[Int32]([9, 2, 7, 4], [True, False, True, True])
+            ).slice(1, 3),
+            Series("other", Column[Int32]([22, 16, 9, 4, 10])).slice(2, 3),
+            Series("i64", Column[Int64]([0, 2, 3, 4])).slice(1, 3),
+            Series("f32", Column[Float32]([0, 2, 3, 4])).slice(1, 3),
+        ]
+    )
+    return ResidentFrame(source, map_input=True)
+
+
+# requires: metal
+def test_metal_resident_maps_owned_native_columns_and_keeps_backing() raises:
+    from dataframe import cov
+
+    var mapped = _mapped_snapshot()
+    assert_equal(mapped.transfers()[0], 0)
+    assert_true(mapped.memory_info().mapped_input > 0)
+    assert_equal(len(mapped._backing), 4)
+    var subtotal = mapped.select(col("i32").sum())
+    assert_equal(subtotal.column("i32").int32().value(0), Int32(11))
+    assert_equal(
+        mapped.topk_indices("i32", 3, nulls_last=True), List[Int]([1, 2, 0])
+    )
+    var stats = mapped.select([cov(col("i32"), col("other")).alias("v")])
+    assert_equal(stats.column("v").float64().value(0), Float64(-9))
+    var filtered = _mapped_snapshot().filter(col("i64") >= 3)
+    var result = filtered.select(col("f32").sum())
+    assert_equal(result.column("f32").float32().value(0), Float32(7))
+    assert_equal(filtered.topk_indices("i64", 3), List[Int]([2, 1]))
+
+    var small_source = DataFrame([Series("x", Column[Int32]([3, 4]))])
+    var small = ResidentFrame(
+        small_source, memory_limit_bytes=8, map_input=True
+    )
+    assert_equal(small.transfers()[0], 8)
+    assert_equal(small.memory_info().live_reserved, 8)
+    assert_equal(len(small._backing), 0)
+
+
 # requires: metal
 def test_metal_resident_empty_pressure_and_overflow() raises:
     var empty = ResidentFrame(
