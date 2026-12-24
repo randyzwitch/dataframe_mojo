@@ -218,3 +218,96 @@ def test_metal_resident_filter_chain() raises:
     with assert_raises():
         _ = kept.filter(col("bad") > 2).topk_indices("z", 1)
     assert_equal(kept.memory_info().live_reserved, 65)
+
+
+# requires: metal
+def test_metal_resident_pair_statistics() raises:
+    from dataframe import Expr, corr, cov
+    from std.math import isnan
+
+    var left = Series._from_chunks(
+        [
+            Series("x", Column[Int32]([0, 1, 2], [True, True, False])).slice(
+                1, 2
+            ),
+            Series("x", Column[Int32]([3, 4, 5])),
+        ]
+    )
+    var right = Series._from_chunks(
+        [
+            Series("y", Column[Int32]([9, 8, 7, 6], [True, True, True, False])),
+            Series("y", Column[Int32]([5])),
+        ]
+    )
+    var frame = ResidentFrame(DataFrame([left^, right^]))
+    var live = frame.memory_info().live_reserved
+    var before = frame.transfers()
+    var measures: List[Expr] = [
+        corr(col("x"), col("y")).alias("r"),
+        cov(col("x"), col("y")).alias("sample"),
+        cov(col("x"), col("y"), ddof=0).alias("population"),
+        cov(col("x"), col("y"), ddof=3).alias("insufficient"),
+    ]
+    var stats = frame.select(measures)
+    assert_equal(frame.transfers()[0], before[0])
+    assert_equal(frame.transfers()[3] - before[3], 1)
+    assert_equal(stats.column("r").float64().value(0), Float64(-1))
+    assert_equal(stats.column("sample").float64().value(0), Float64(-4))
+    assert_equal(stats.column("population").float64().value(0), Float64(-8) / 3)
+    assert_equal(stats.column("insufficient").float64().value(0), Float64(0))
+    var filtered = frame.filter(col("x") > 1).select(measures)
+    assert_equal(filtered.column("sample").float64().value(0), Float64(-2))
+    var empty = frame.filter(col("y") < 0).select(measures)
+    assert_true(isnan(empty.column("r").float64().value(0)))
+    assert_equal(empty.column("sample").null_count(), 1)
+    var one = frame.select(measures, predicate=col("x") > 4)
+    assert_true(isnan(one.column("r").float64().value(0)))
+    assert_equal(one.column("sample").float64().value(0), Float64(0))
+    assert_equal(frame.memory_info().live_reserved, live)
+    with assert_raises():
+        _ = frame.select(corr(col("x"), col("y"), method="spearman"))
+    with assert_raises():
+        _ = frame.select(cov(col("x"), col("y"), ddof=-1))
+    var extreme = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([Int32.min, Int32.max])),
+                Series("y", Column[Int32]([Int32.max, Int32.min])),
+            ]
+        )
+    )
+    var wide = extreme.select(measures)
+    assert_equal(wide.column("r").float64().value(0), Float64(-1))
+    assert_equal(
+        wide.column("sample").float64().value(0),
+        -Float64(4294967295) * Float64(4294967295) / 2,
+    )
+    var offset = ResidentFrame(
+        DataFrame(
+            [
+                Series(
+                    "x",
+                    Column[Int32]([Int32.max, Int32.max - 1, Int32.max - 2]),
+                ),
+                Series("y", Column[Int32]([9, 10, 11])),
+            ]
+        )
+    )
+    assert_equal(
+        offset.select(measures).column("sample").float64().value(0), Float64(-1)
+    )
+    var constant = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 1])),
+                Series("y", Column[Int32]([0, 2])),
+            ]
+        )
+    )
+    assert_true(isnan(constant.select(measures).column("r").float64().value(0)))
+    var small = ResidentFrame(
+        DataFrame([Series("x", Column[Int32]([1, 2]))]), memory_limit_bytes=8
+    )
+    with assert_raises():
+        _ = small.select(cov(col("x"), col("x")))
+    assert_equal(small.memory_info().live_reserved, 8)

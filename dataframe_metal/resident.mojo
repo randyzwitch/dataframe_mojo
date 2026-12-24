@@ -13,7 +13,8 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
-from dataframe.expr import COUNT, NULL_COUNT
+from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
+from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
 from .composition_plan import needs_general_values
 from .moment_plan import plan_moments
@@ -162,6 +163,18 @@ struct ResidentFrame(Movable):
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
         """Compute one row of numeric summaries sharing up to four value fields."""
+        var region = self._region()
+        if predicate:
+            region = region.filter(predicate.value())
+        if (
+            expressions
+            and expressions[0]._nodes
+            and expressions[0]._nodes[len(expressions[0]._nodes) - 1].op
+            in [CORR, COV]
+        ):
+            return resident_pairs(
+                self._scope, self._columns, region, expressions
+            )
         var requested = expressions.copy()
         var nulls = List[String]()
         for idx in range(len(requested)):
@@ -191,9 +204,6 @@ struct ResidentFrame(Movable):
             elif self._columns[name].logical == DataType.INT32:
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
-        var region = self._region()
-        if predicate:
-            region = region.filter(predicate.value())
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame
