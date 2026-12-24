@@ -60,11 +60,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     if not calendar and root.op not in [DT_HOUR, DT_MINUTE, DT_SECOND]:
         return None
     var frame = row_scan_frame(region, 0)
-    if (
-        input.text not in frame.columns()
-        or not frame.height()
-        or frame.height() > Int(Int32.max)
-    ):
+    if input.text not in frame.columns() or frame.height() > Int(Int32.max):
         return None
     var source = frame.column(input.text)
     var dtype = source.dtype()
@@ -73,7 +69,9 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             return None
     elif not dtype.is_datetime() or dtype.time_zone().byte_length():
         return None
-    if source.n_chunks() != 1 or not _physical_predicate_buffers(source):
+    if len(source) and (
+        source.n_chunks() != 1 or not _physical_predicate_buffers(source)
+    ):
         return None
     return DatePartPlan(input.text.copy(), expr._name.copy(), root.op)
 
@@ -89,6 +87,11 @@ def execute_date_part(
             raise Error("Metal date part did not accept this region")
         var plan = matched.take()
         var source = row_scan_frame(region, 0).column(plan.source)
+        if not len(source):
+            return (
+                DataFrame([Series.full_null(plan.output, DataType.INT64, 0)]),
+                HandoffTimings(),
+            )
         var rate = (
             Int64(0) if source.dtype()
             .is_date() else source.dtype()
