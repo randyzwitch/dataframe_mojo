@@ -1,0 +1,105 @@
+"""Direct Metal materialization for two signed integer horizontal fields."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from dataframe.execution_observation import DeviceObservation
+from std.testing import assert_raises, assert_true
+from dataframe import (
+    Column,
+    DataFrame,
+    Series,
+    col,
+    sum_horizontal,
+    min_horizontal,
+    max_horizontal,
+)
+from dataframe_metal.horizontal_fields import execute_horizontal_fields
+
+
+# requires: metal
+def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
+    var source = DataFrame(
+        [
+            Series(
+                "a", Column[Int32]([4, 8, 2, 9], [True, False, True, False])
+            ),
+            Series(
+                "b", Column[Int32]([3, 5, 7, 1], [True, True, False, False])
+            ),
+            Series("x", Column[Int64]([11, -4, 9, 3])),
+            Series(
+                "y", Column[Int64]([2, 7, -8, 6], [True, True, False, True])
+            ),
+        ]
+    )
+    var query = source.lazy().select_exprs(
+        [
+            min_horizontal([col("a"), col("b")]).alias("lo"),
+            max_horizontal([col("a"), col("b")]).alias("hi"),
+            sum_horizontal([col("a"), col("b")]).alias("sum"),
+            sum_horizontal([col("a"), col("b")], ignore_nulls=False).alias(
+                "strict"
+            ),
+            min_horizontal([col("x"), col("y")]).alias("wide_lo"),
+            max_horizontal([col("x"), col("y")]).alias("wide_hi"),
+            sum_horizontal([col("x"), col("y")]).alias("wide_sum"),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "lo", Column[Int32]([3, 5, 2, 0], [True, True, True, False])
+            ),
+            Series(
+                "hi", Column[Int32]([4, 5, 2, 0], [True, True, True, False])
+            ),
+            Series("sum", Column[Int32]([7, 5, 2, 0])),
+            Series(
+                "strict",
+                Column[Int32]([7, 0, 0, 0], [True, False, False, False]),
+            ),
+            Series("wide_lo", Column[Int64]([2, -4, 9, 3])),
+            Series("wide_hi", Column[Int64]([11, 7, 9, 6])),
+            Series("wide_sum", Column[Int64]([13, 3, 9, 9])),
+        ]
+    )
+    assert_true(expected.equals(query.collect(engine="cpu")))
+    for mapped in [True, False]:
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        var actual = execute_horizontal_fields(query, mapped)
+        assert_true(actual[0].equals(expected))
+        assert_true(obs[].completed_launches.load() == 7)
+
+
+# requires: metal
+def test_metal_horizontal_integer_sum_overflow_and_unsupported_shapes() raises:
+    var overflow = DataFrame(
+        [
+            Series("a", Column[Int32]([Int32.max])),
+            Series("b", Column[Int32]([1])),
+        ]
+    )
+    with assert_raises(contains="overflow"):
+        _ = execute_horizontal_fields(
+            overflow.lazy().select(sum_horizontal([col("a"), col("b")]))
+        )
+    var low = DataFrame(
+        [
+            Series("x", Column[Int64]([Int64.min])),
+            Series("y", Column[Int64]([-1])),
+        ]
+    )
+    with assert_raises(contains="overflow"):
+        _ = execute_horizontal_fields(
+            low.lazy().select(sum_horizontal([col("x"), col("y")]))
+        )
+    var mixed = DataFrame(
+        [
+            Series("a", Column[Int32]([1])),
+            Series("b", Column[Int64]([2])),
+        ]
+    )
+    with assert_raises(contains="same-width"):
+        _ = execute_horizontal_fields(
+            mixed.lazy().select(sum_horizontal([col("a"), col("b")]))
+        )

@@ -26,6 +26,7 @@ from dataframe.lazy import LazyFrame
 from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
+from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .region_plan import normalize_region
 from .row_filter_plan import (
     plan_row_filter,
@@ -191,6 +192,8 @@ def supports(
             or Bool(plan_mixed_ordered(region))
         ):
             return True
+        if supports_horizontal(region):
+            return True
         if plan_dictionary_selection(region):
             return True
         var logical = plan_logical(region)
@@ -352,6 +355,8 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_mixed:v1"
         return key^
+    if supports_horizontal(region):
+        return String("integer_horizontal:v1")
     var selected_dictionary = plan_dictionary_selection(region)
     if selected_dictionary:
         return selected_dictionary.value().identity()
@@ -474,6 +479,8 @@ def layout_keys(
 def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
+    if supports_horizontal(region):
+        return (String(), String())
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
     if plan_text_length(region):
@@ -1032,6 +1039,8 @@ def _impl_execute_timed(
             return execute_bit_counts(region, bits.value(), zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        if supports_horizontal(region):
+            return execute_horizontal_fields(region, zero_copy)
         var selected_dictionary = plan_dictionary_selection(region)
         if selected_dictionary:
             return execute_dictionary_selection(
