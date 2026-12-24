@@ -45,6 +45,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
 | Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
+| Exact order statistics | One ungrouped median or quantile of a direct Int32, Int64, Float32 or Float64 column. Metal orders row positions with nulls last. The host reads one or two values and applies the CPU interpolation rules. Sorting still requires device scratch proportional to input size. |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
