@@ -17,12 +17,15 @@ from dataframe.frame import DataFrame
 from dataframe.kernels.gather import GatherRounds
 from dataframe.parallel import Rounds, worker_count
 from dataframe.series import Series
+from dataframe.sorting.run_merge import RunMergeRounds, run_merge_key
 from dataframe.sorting.sort import SortRounds, TopNRounds, top_n
 
 # The round that ran last.
 comptime _KEYS = 0
 comptime _ROWS = 1
 comptime _DONE = 2
+# Before the key sort: reading the key for sorted runs (`RunMergeRounds`).
+comptime _RUNS = 3
 
 
 struct SortSink(Movable, Rounds):
@@ -38,6 +41,14 @@ struct SortSink(Movable, Rounds):
     # The key sort: a full sort, or (`top_n`) a top-N.
     var keys: List[SortRounds]
     var top: List[TopNRounds]
+    # A single number key is first read for sorted runs: at most two are
+    # merged with no sort. With more, the full sort is built from the
+    # fields below.
+    var runs: List[RunMergeRounds]
+    var sort_keys: List[Series]
+    var descending: List[Bool]
+    var nulls_last: List[Bool]
+    var maintain_order: Bool
     var gather: List[GatherRounds]
     var stage: Int
     var result: DataFrame
@@ -61,10 +72,28 @@ struct SortSink(Movable, Rounds):
         self.rows = 0
         self.keys = List[SortRounds]()
         self.top = List[TopNRounds]()
+        self.runs = List[RunMergeRounds]()
+        self.sort_keys = List[Series]()
+        self.descending = descending.copy()
+        self.nulls_last = nulls_last.copy()
+        self.maintain_order = maintain_order
+        self.stage = _KEYS
+        var flat = List[Series]()
         if top_n(input.height(), limit):
             self.top.append(
                 TopNRounds(keys, descending, nulls_last, maintain_order, limit)
             )
+        elif len(keys) == 1 and run_merge_key(keys[0]):
+            # The key is read as one contiguous column; the gather below
+            # gets the same column, so it is not made contiguous twice.
+            flat.append(
+                keys[0].rechunk() if keys[0].is_chunked() else keys[0].copy()
+            )
+            self.runs.append(
+                RunMergeRounds(flat[0], descending[0], nulls_last[0])
+            )
+            self.sort_keys.append(flat[0].copy())
+            self.stage = _RUNS
         else:
             self.keys.append(
                 SortRounds(keys, descending, nulls_last, maintain_order)
@@ -73,11 +102,38 @@ struct SortSink(Movable, Rounds):
             self.input = gathered.value().copy()
         else:
             self.input = input^
+        # Not `gathered`: its columns are a projection's outputs, and one
+        # with the key's name need not be the key.
+        if len(flat) > 0 and not gathered:
+            for c in range(self.input.width()):
+                if self.input._columns[c].name() == by[0]:
+                    self.input._columns[c] = flat[0].copy()
         self.gather = List[GatherRounds]()
-        self.stage = _KEYS
         self.result = DataFrame(List[Series]())
 
     def next_round(mut self) raises -> Int:
+        if self.stage == _RUNS:
+            var tasks = self.runs[0].next_round()
+            if tasks > 0:
+                return tasks
+            var merged = self.runs[0].merged
+            var order = self.runs[0].take_order()
+            _ = self.runs.pop()
+            if merged:
+                if self.limit >= 0 and self.limit < len(order):
+                    order.shrink(self.limit)
+                return self._gather_rows(order^)
+            # More than two runs: sort.
+            self.keys.append(
+                SortRounds(
+                    self.sort_keys,
+                    self.descending,
+                    self.nulls_last,
+                    self.maintain_order,
+                )
+            )
+            self.sort_keys = List[Series]()
+            self.stage = _KEYS
         if self.stage == _KEYS:
             var order: List[Int]
             if len(self.top) > 0:
@@ -94,24 +150,7 @@ struct SortSink(Movable, Rounds):
                 _ = self.keys.pop()
                 if self.limit >= 0 and self.limit < len(order):
                     order.shrink(self.limit)
-            var height = len(order)
-            self.rows = height
-            var workers = worker_count(height)
-            var width = self.input.width()
-            # As `DataFrame.take`: columns gather in parallel with rows to
-            # split, or several columns of a medium height; else here.
-            if width > 0 and (workers > 1 or (height >= 65536 and width >= 4)):
-                self.gather.append(
-                    GatherRounds(self.input._columns, order^, workers)
-                )
-                self.stage = _ROWS
-            else:
-                var columns = List[Series](capacity=width)
-                for column in self.input._columns:
-                    columns.append(column.take(order))
-                self.result = DataFrame(columns^, height=height)
-                self.stage = _DONE
-                return 0
+            return self._gather_rows(order^)
         if self.stage == _ROWS:
             var tasks = self.gather[0].next_round()
             if tasks > 0:
@@ -122,8 +161,32 @@ struct SortSink(Movable, Rounds):
             self.stage = _DONE
         return 0
 
+    def _gather_rows(mut self, var order: List[Int]) raises -> Int:
+        """Start gathering the input's rows in `order`: the tasks of the
+        gather's first round, or 0 when the rows were gathered here."""
+        var height = len(order)
+        self.rows = height
+        var workers = worker_count(height)
+        var width = self.input.width()
+        # As `DataFrame.take`: columns gather in parallel with rows to
+        # split, or several columns of a medium height; else here.
+        if width > 0 and (workers > 1 or (height >= 65536 and width >= 4)):
+            self.gather.append(
+                GatherRounds(self.input._columns, order^, workers)
+            )
+            self.stage = _ROWS
+            return self.next_round()
+        var columns = List[Series](capacity=width)
+        for column in self.input._columns:
+            columns.append(column.take(order))
+        self.result = DataFrame(columns^, height=height)
+        self.stage = _DONE
+        return 0
+
     def round_task(mut self, task: Int) raises:
-        if self.stage == _KEYS:
+        if self.stage == _RUNS:
+            self.runs[0].round_task(task)
+        elif self.stage == _KEYS:
             if len(self.top) > 0:
                 self.top[0].round_task(task)
             else:
