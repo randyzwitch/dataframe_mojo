@@ -62,6 +62,8 @@ from .semijoin import (
     semijoin_layout_keys,
     execute_semijoin,
 )
+from .row_shift_plan import plan_row_shift, row_shift_key
+from .row_shift_reduce import execute_row_shift
 from .row_rolling_plan import (
     plan_row_rolling,
     row_rolling_key,
@@ -158,6 +160,7 @@ def supports(
             or Bool(plan_asof_search(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
+            or Bool(plan_row_shift(region))
             or Bool(plan_row_rolling(region))
         ):
             return True
@@ -244,6 +247,9 @@ def region_key(region: LazyFrame) raises -> String:
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
+    var shifted = plan_row_shift(region)
+    if shifted:
+        return row_shift_key(shifted.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -434,6 +440,8 @@ def _derive_layout_keys(
         return equijoin_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
+    if plan_row_shift(region):
+        return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
@@ -927,6 +935,8 @@ def _impl_execute_timed(
             return execute_equijoin_group(
                 region, joined_group.take(), zero_copy
             )
+        if plan_row_shift(region):
+            return execute_row_shift(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_distinct(region):
