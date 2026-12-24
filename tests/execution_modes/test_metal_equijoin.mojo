@@ -642,12 +642,12 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     for i in range(len(cases)):
         var obs = ArcPointer(DeviceObservation())
         cases[i]._plan._device_observation = obs
-        var total = Int32(19 if i == 0 else (12 if i == 1 else 0))
+        var total = Int64(19 if i == 0 else (12 if i == 1 else 0))
         var expected = DataFrame(
             [
                 Series(
                     "total",
-                    Column[Int32]([total], [i != 2]),
+                    Column[Int64]([total], [i != 2]),
                 )
             ]
         )

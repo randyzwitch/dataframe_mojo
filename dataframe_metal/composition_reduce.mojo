@@ -1311,31 +1311,20 @@ def finish_composition(
                 )
             )
         else:
+            # An Int32 sum is Int64, as an Int64 sum is
+            # (`DataType.sum_type`).
             var total = result[0][field]
-            if dtype == DataType.INT32:
-                if total > Int128(Int32.max) or total < Int128(Int32.min):
-                    raise data_fault("int32 expression sum overflow")
-                columns.append(
-                    Series(
-                        output.name,
-                        Column[Int32](
-                            [total.cast[DType.int32]()],
-                            [count >= output.min_count],
-                        ),
-                    )
+            if total > Int128(Int64.max) or total < Int128(Int64.min):
+                raise data_fault("int64 expression sum overflow")
+            columns.append(
+                Series(
+                    output.name,
+                    Column[Int64](
+                        [total.cast[DType.int64]()],
+                        [count >= output.min_count],
+                    ),
                 )
-            else:
-                if total > Int128(Int64.max) or total < Int128(Int64.min):
-                    raise data_fault("int64 expression sum overflow")
-                columns.append(
-                    Series(
-                        output.name,
-                        Column[Int64](
-                            [total.cast[DType.int64]()],
-                            [count >= output.min_count],
-                        ),
-                    )
-                )
+            )
     return DataFrame(columns^)
 
 

@@ -1407,11 +1407,13 @@ struct Reducer(Movable):
         self.input = input_dtype
         self.logical = logical.value() if logical else input_dtype
         if (op == SUM or op == MEAN) and input_dtype == DataType.BOOL:
-            # A sum of Booleans counts the true values, as a UInt32 sum of
-            # zeros and ones would; the
-            # bits are read as they are, never widened (`_sum_bools`).
+            # A sum of Booleans counts the true values as UInt32 zeros and
+            # ones; the bits are read as they are, never widened
+            # (`_sum_bools`). The logical type stays Bool, which is how a
+            # reducer made from this one's types knows its total is that
+            # UInt32 count and not a UInt32 column's sum (`sum_dtype`).
             self.input = DataType.UINT32
-            self.logical = DataType.UINT32
+            self.logical = DataType.BOOL
         self.dtype = self.logical if _wide(self.logical) else _state_type(
             self.input
         )
@@ -3516,10 +3518,17 @@ struct Reducer(Movable):
             self.logical
         )
 
+    def sum_dtype(self) -> DataType:
+        """The type an integer sum is finished as: UInt32 for a count of
+        true Booleans, else the input's `sum_type`."""
+        if self.logical == DataType.BOOL:
+            return DataType.UINT32
+        return self.input.sum_type()
+
     def _integer_sum(self) raises -> Series:
         """Exact sums of narrow or unsigned integers in their sum type."""
         var n = self.group_count
-        var target = self.input.sum_type()
+        var target = self.sum_dtype()
         var valid = List[Bool](length=n, fill=False)
         for g in range(n):
             valid[g] = self.int_sums[g].count >= Int64(self.min_count)

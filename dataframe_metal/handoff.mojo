@@ -1082,13 +1082,8 @@ def _sum_frame(
             plan.output,
             Column[Float32]([floating.cast[DType.float32]()], [valid]),
         )
-    elif plan.dtype == DataType.INT32:
-        if integer > Int128(Int32.max) or integer < Int128(Int32.min):
-            raise data_fault("int32 expression sum overflow")
-        output = Series(
-            plan.output, Column[Int32]([integer.cast[DType.int32]()], [valid])
-        )
     else:
+        # An Int32 sum is Int64, as an Int64 sum is (`DataType.sum_type`).
         if integer > Int128(Int64.max) or integer < Int128(Int64.min):
             raise data_fault("int64 expression sum overflow")
         output = Series(
