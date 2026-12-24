@@ -66,13 +66,13 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
-from .rolling_extrema_plan import plan_rolling_extrema
-from .rolling_extrema_reduce import execute_rolling_extrema
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
+from .rolling_extrema_plan import plan_rolling_extrema
+from .rolling_extrema_reduce import execute_rolling_extrema
 from .ordered_reduce import execute_ordered
 from .distinct_plan import plan_distinct, distinct_key, chunked_distinct
 from .distinct_properties import cardinality_key
@@ -158,12 +158,12 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_rolling(region))
-            or Bool(plan_rolling_extrema(region))
         ):
             return True
         if (
             Bool(plan_distinct(region))
             or Bool(plan_ordered(region))
+            or Bool(plan_rolling_extrema(region))
             or Bool(plan_mixed_ordered(region))
         ):
             return True
@@ -229,6 +229,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if plan_rolling_extrema(region):
+        return String("rolling_integer_extrema:v1")
     var row_filter = plan_row_filter(region)
     if row_filter:
         return row_filter_key(row_filter.value())
@@ -247,8 +249,6 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
-    if plan_rolling_extrema(region):
-        return String("rolling_integer_extrema:v1")
     var distinct = plan_distinct(region)
     if distinct:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -416,6 +416,8 @@ def layout_keys(
 def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
+    if plan_rolling_extrema(region):
+        return (String(), String())
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
     var topk = plan_topk(region)
@@ -435,8 +437,6 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
-    if plan_rolling_extrema(region):
-        return (String(), String())
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
