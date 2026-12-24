@@ -95,3 +95,70 @@ def test_metal_quantile_nan_endpoints_empty_and_multi_tile() raises:
             query, plan_quantile(query).value(), False
         )[0].copy()
         assert_equal(answer.column("x").float64().value(0), q * 2050)
+
+
+# requires: metal
+def test_metal_quantile_all_sort_widths_and_multiple_columns() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.general_sort_plan import SORT_DTYPES
+    from dataframe import Expr
+
+    _ = require_metal()
+    var columns = List[Series]()
+    var exprs = List[Expr]()
+    comptime for i in range(len(SORT_DTYPES)):
+        comptime D = SORT_DTYPES[i]
+        var name = DataType.of(D).name()
+        columns.append(
+            Series(
+                name,
+                Column[Scalar[D]](
+                    [7, 3, 4, 5, 1], [True, True, False, True, True]
+                ),
+            )
+        )
+        var expr = col(name).median()
+        comptime if D == DType.float32:
+            expr = expr.cast(DataType.FLOAT32)
+        exprs.append(expr^)
+    var frame = DataFrame(columns^)
+    var query = frame.lazy().select_exprs(exprs)
+    var plan = plan_quantile(query)
+    assert_true(Bool(plan))
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var result = execute_quantile(query, plan.value(), True)[0].copy()
+    assert_equal(obs[].download_bytes.load(), Int64(8 * frame.width()))
+    for name in frame.columns():
+        var dtype = frame.column(name).dtype()
+        var expected = (
+            dtype if dtype
+            in [DataType.FLOAT16, DataType.FLOAT32] else DataType.FLOAT64
+        )
+        assert_true(result.column(name).dtype() == expected)
+        assert_equal(
+            result.column(name).cast(DataType.FLOAT64).float64().value(0),
+            Float64(4),
+        )
+    assert_true(query.collect(engine="cpu").equals(result))
+    var high = UInt128(1) << 80
+    var wide = DataFrame(
+        [Series("w", Column[UInt128]([high + 2, 1, high, high - 1, 5]))]
+    )
+    var q = wide.lazy().select(col("w").quantile(0.75, "nearest"))
+    assert_equal(
+        execute_quantile(q, plan_quantile(q).value(), False)[0]
+        .item()
+        .float64(),
+        high.cast[DType.float64](),
+    )
+    var missing = DataFrame([Series.full_null("x", DataType.FLOAT16, 3)])
+    var m = missing.lazy().select(col("x").median())
+    var blank = execute_quantile(m, plan_quantile(m).value(), True)[0].copy()
+    assert_true(blank.column("x").dtype() == DataType.FLOAT16)
+    assert_equal(blank.column("x").null_count(), 1)
+    assert_true(
+        not plan_quantile(
+            frame.lazy().select_exprs([exprs[0].copy(), exprs[0].copy()])
+        )
+    )
