@@ -1,6 +1,6 @@
 """Integer rolling reductions over ordered timestamps."""
 from max.gpu import global_idx
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
 from .asof_search import _bound
 
 
@@ -18,7 +18,8 @@ def rolling_int32_by(
     rows: UInt32,
     extrema_mode: UInt32,
     largest: UInt32,
-    values_out: Pointer[Int64, MutUntrackedOrigin],
+    moments_mode: UInt32,
+    sum_output: Pointer[Int64, MutUntrackedOrigin],
     counts: Pointer[UInt32, MutUntrackedOrigin],
 ):
     var row = global_idx.x
@@ -28,8 +29,9 @@ def rolling_int32_by(
     var count = UInt32(0)
     var found = False
     var best = Int32(0)
-    # Search both endpoints independently so all rows at a duplicate
-    # timestamp see the same window.
+    var square_low = UInt64(0)
+    var square_high = UInt64(0)
+    # Search both endpoints independently so duplicates share the same window.
     var tick = ticks[unsafe_offset=Int(tick_offset) + row]
     var begin = _bound[DType.int64](
         ticks, Int(tick_offset), 0, Int(rows), tick + shift, closed_left == 0
@@ -54,7 +56,21 @@ def rolling_int32_by(
                 best = value
                 found = True
         else:
-            total += value.cast[DType.int64]()
+            var wide = value.cast[DType.int64]()
+            total += wide
+            if moments_mode != 0:
+                # Each Int32 square fits in Int64. Two limbs keep the exact
+                # sum even before host-side centered-moment cancellation.
+                var square = UInt64(wide * wide)
+                var next_low = square_low + square
+                if next_low < square_low:
+                    square_high += 1
+                square_low = next_low
         count += 1
     counts[unsafe_offset=row] = count
-    values_out[unsafe_offset=row] = Int64(best) if extrema_mode else total
+    sum_output[unsafe_offset=row] = Int64(best) if extrema_mode else total
+    if moments_mode:
+        sum_output[unsafe_offset=Int(rows) + row] = bitcast[DType.int64](
+            square_low
+        )
+        sum_output[unsafe_offset=2 * Int(rows) + row] = Int64(square_high)

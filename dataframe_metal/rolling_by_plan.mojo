@@ -1,4 +1,4 @@
-"""Admission for direct sorted Int32 rolling duration sums, means and extrema."""
+"""Admission for direct sorted Int32 rolling temporal reductions."""
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
@@ -6,6 +6,8 @@ from dataframe.expr import (
     ROLLING_MEAN_BY,
     ROLLING_MIN_BY,
     ROLLING_MAX_BY,
+    ROLLING_STD_BY,
+    ROLLING_VAR_BY,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.kernels.temporal import Offset
@@ -27,6 +29,7 @@ struct RollingByPlan(Copyable, Movable):
     var op: Int
     var offset: Int64
     var min_samples: Int
+    var ddof: Int
     var closed_left: Bool
     var closed_right: Bool
     var rows: Int
@@ -56,10 +59,18 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         value.op != COL
         or by.op != COL
         or op.op
-        not in [ROLLING_SUM_BY, ROLLING_MEAN_BY, ROLLING_MIN_BY, ROLLING_MAX_BY]
+        not in [
+            ROLLING_SUM_BY,
+            ROLLING_MEAN_BY,
+            ROLLING_MIN_BY,
+            ROLLING_MAX_BY,
+            ROLLING_STD_BY,
+            ROLLING_VAR_BY,
+        ]
         or op.left != 0
         or op.right != 1
         or op.floating < 0
+        or op.min_count < 0
     ):
         return None
     var frame = row_scan_frame(region, 0)
@@ -127,6 +138,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         op.op,
         shifted.ticks,
         min_samples,
+        op.min_count,
         sides[0],
         sides[1],
         rows,

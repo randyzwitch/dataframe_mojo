@@ -498,6 +498,8 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.offset)
             + ":min="
             + String(plan.min_samples)
+            + ":ddof="
+            + String(plan.ddof)
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))

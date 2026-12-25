@@ -169,3 +169,127 @@ def test_metal_rolling_by_int32_min_max_duplicate_edges_and_empty_windows() rais
         var actual = execute_rolling_by(query)[0].copy()
         assert_true(actual.equals(query.collect(engine="cpu")))
         assert_true(actual._columns[0].null_count() == 2)
+
+
+# requires: metal
+def test_metal_rolling_by_int32_std_var_exact_small_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 0, 2, 2, 4, 4])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "x",
+                Column[Int32](
+                    [Int32.min, Int32.max, -123, 123, 11, 15],
+                    [True, False, True, True, True, True],
+                ),
+            ),
+        ]
+    )
+    for closed in ["right", "left", "both", "none"]:
+        for ddof in [0, 1, 2]:
+            for minimum in [0, 1, 2]:
+                var var_query = frame.lazy().select(
+                    col("x")
+                    .rolling_var_by("t", "1d", closed, minimum, ddof)
+                    .alias("var")
+                )
+                var std_query = frame.lazy().select(
+                    col("x")
+                    .rolling_std_by("t", "1d", closed, minimum, ddof)
+                    .alias("std")
+                )
+                assert_true(Bool(plan_rolling_by(var_query)))
+                assert_true(Bool(plan_rolling_by(std_query)))
+                var variance = execute_rolling_by(var_query)[0].copy()
+                var deviation = execute_rolling_by(std_query)[0].copy()
+                assert_true(variance.equals(var_query.collect(engine="cpu")))
+                assert_true(deviation.equals(std_query.collect(engine="cpu")))
+                assert_true(
+                    var_query.collect(accelerator=runtime).equals(variance)
+                )
+                assert_true(
+                    std_query.collect(accelerator=runtime).equals(deviation)
+                )
+
+
+# requires: metal
+def test_metal_rolling_by_int32_moments_wide_windows_high_limb() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.testing import assert_raises
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 0, 0, 0, 0, 0, 0, 0])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "x",
+                Column[Int32](
+                    [
+                        Int32.min,
+                        Int32.max,
+                        Int32.min,
+                        Int32.max,
+                        Int32.min,
+                        Int32.max,
+                        Int32.min,
+                        Int32.max,
+                    ]
+                ),
+            ),
+        ]
+    )
+    for expr in [
+        col("x").rolling_var_by("t", "1d"),
+        col("x").rolling_std_by(col("t"), "1d", ddof=0),
+    ]:
+        var query = frame.lazy().select(expr)
+        var answer = execute_rolling_by(query, False)[0].copy()
+        var expected = query.collect(engine="cpu")
+        for i in range(8):
+            var x = expected.item(i, "x").float64()
+            assert_true(
+                abs(answer.item(i, "x").float64() - x) <= 1e-14 * abs(x)
+            )
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(answer))
+        assert_true(
+            routed[1].item(routed[1].height() - 1, "result_device").string()
+            == "metal"
+        )
+        query._plan._device_memory_limit = 447
+        with assert_raises(contains="budget"):
+            _ = execute_rolling_by(query, False)
+
+
+# requires: metal
+def test_metal_rolling_by_int32_moments_cancellation_and_window_limit() raises:
+    var clocks = List[Int64]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(4097):
+        clocks.append(0)
+        values.append(Int32.max - Int32(i % 13))
+        valid.append(i % 17 != 0)
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](clocks^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](values^, valid)),
+        ]
+    )
+    var frame = data.slice(0, 4096)
+    var expr = col("x").rolling_var_by("t", "1d", ddof=2)
+    var query = frame.lazy().select(expr)
+    assert_true(Bool(plan_rolling_by(query)))
+    assert_false(Bool(plan_rolling_by(data.lazy().select(expr))))
+    var expected = query.collect(engine="cpu")
+    var actual = execute_rolling_by(query)[0].copy()
+    for i in range(4096):
+        var want = expected.item(i, "x").float64()
+        assert_true(abs(actual.item(i, "x").float64() - want) < 1e-12)
