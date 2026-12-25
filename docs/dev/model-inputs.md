@@ -16,7 +16,6 @@ Build the native IPC library and run the example from the repository root.
 
 ```sh
 pixi run --locked prepare-native
-mkdir -p build/model-inputs
 pixi run --locked mojo run -I providers/cpu -I . examples/model_inputs.mojo
 ```
 
