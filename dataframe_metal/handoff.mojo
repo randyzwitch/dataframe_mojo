@@ -57,6 +57,7 @@ from .text_fill_null import (
 from .text_replace import plan_text_replace, execute_text_replace
 from .text_recode import plan_text_recode, execute_text_recode
 from .parse_decimal import plan_parse_decimal, execute_parse_decimal
+from .json_integer import plan_json_integer, execute_json_integer
 from .string_concat import (
     plan_string_concat,
     string_concat_key,
@@ -305,6 +306,7 @@ def supports(
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
             or Bool(plan_parse_decimal(region))
+            or Bool(plan_json_integer(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
@@ -521,6 +523,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(decimal_plan.value().rows)
         )
+    if plan_json_integer(region):
+        return String("json_integer:v1:i64")
     var concatenation = plan_string_concat(region)
     if concatenation:
         return string_concat_key(concatenation.value())
@@ -1213,6 +1217,7 @@ def _derive_layout_keys(
         or plan_text_fill_null(region)
         or plan_text_recode(region)
         or plan_parse_decimal(region)
+        or plan_json_integer(region)
         or plan_string_concat(region)
         or plan_text_branch(region)
         or plan_text_split(region)
@@ -1793,6 +1798,9 @@ def _impl_execute_timed(
         var decimal_plan = plan_parse_decimal(region)
         if decimal_plan:
             return execute_parse_decimal(region, decimal_plan.value())
+        var integer_json = plan_json_integer(region)
+        if integer_json:
+            return execute_json_integer(region, integer_json.value())
         var concatenation = plan_string_concat(region)
         if concatenation:
             return execute_string_concat(region, concatenation.value())
