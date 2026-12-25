@@ -1,7 +1,14 @@
-"""Restricted standalone fixed-row integer rolling extrema admission."""
+"""Restricted standalone fixed-row integer rolling extrema and order statistics."""
 from dataframe import DataType, LazyFrame
 from .row_rolling_plan import _native_input
-from dataframe.expr import COL, ROLLING_MIN, ROLLING_MAX, rolling_options
+from dataframe.expr import (
+    COL,
+    ROLLING_MIN,
+    ROLLING_MAX,
+    ROLLING_QUANTILE,
+    ROLLING_RANK,
+    rolling_options,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
 
@@ -14,6 +21,9 @@ struct RollingExtremaPlan(Copyable, Movable):
     var needed: Int
     var center: Bool
     var minimum: Bool
+    var quantile: Float64
+    var method: String
+    var rank: String
 
 
 def plan_rolling_extrema(
@@ -39,7 +49,8 @@ def plan_rolling_extrema(
     if (
         source.op != COL
         or window.left != 0
-        or window.op not in [ROLLING_MIN, ROLLING_MAX]
+        or window.op
+        not in [ROLLING_MIN, ROLLING_MAX, ROLLING_QUANTILE, ROLLING_RANK]
         or window.integer < 1
         or window.integer > 128
         or window.floating < -1
@@ -61,6 +72,23 @@ def plan_rolling_extrema(
     var options = rolling_options(window)
     if options.weights:
         return None
+    if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
+        if series.dtype() != DataType.INT32 or window.integer > 16:
+            return None
+        if window.op == ROLLING_QUANTILE:
+            if not (
+                0 <= options.quantile and options.quantile <= 1
+            ) or options.method not in [
+                "nearest",
+                "lower",
+                "higher",
+                "midpoint",
+                "linear",
+                "equiprobable",
+            ]:
+                return None
+        elif options.rank_method not in ["min", "max", "average", "dense"]:
+            return None
     var needed = Int(window.integer)
     if window.floating >= 0:
         needed = Int(window.floating)
@@ -73,4 +101,7 @@ def plan_rolling_extrema(
         needed,
         options.center,
         window.op == ROLLING_MIN,
+        options.quantile,
+        options.method if window.op == ROLLING_QUANTILE else String(),
+        options.rank_method if window.op == ROLLING_RANK else String(),
     )
