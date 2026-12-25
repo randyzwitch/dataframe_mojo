@@ -168,7 +168,7 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     assert_true(not plan_projection(frame.lazy().select(col("x").tan().abs())))
 
     assert_true(Bool(plan_projection(frame.lazy().select(col("x").log10()))))
-    for base in [0.0, -2.0, 1.0, 1.000000001, 0.999999999, 1e100, 1e-60]:
+    for base in [0.0, -2.0, 1.0, 1e100, 1e-60]:
         assert_true(
             not plan_projection(frame.lazy().select(col("x").log(base)))
         )
@@ -540,7 +540,14 @@ def test_metal_log_bases_adjacent_to_one() raises:
         valid.append(i % 31 != 1)
     var frame = DataFrame([Series("x", Column[Float32](values^, valid))])
     var x = col("x")
-    for base in [0.9375, 0.9999999403953552, 1.0000001192092896, 1.0625]:
+    for base in [
+        0.9375,
+        0.9999999403953552,
+        0.999999999,
+        1.000000001,
+        1.0000001192092896,
+        1.0625,
+    ]:
         var query = frame.lazy().select(x.log(base))
         assert_true(Bool(plan_projection(query)))
         var expected = query.collect(engine="cpu").column("x").float32()
@@ -566,5 +573,29 @@ def test_metal_log_bases_adjacent_to_one() raises:
                     abs(got - want)
                     <= Float32(3e-6) * max(Float32(1), abs(want))
                 )
-    for base in [0.999999999, 1.0, 1.000000001]:
-        assert_true(not plan_projection(frame.lazy().select(x.log(base))))
+    assert_true(not plan_projection(frame.lazy().select(x.log(1.0))))
+    # The zero-denominator path can classify even subnormal inputs
+    # without evaluating their logarithms on Metal.
+    var tiny = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float32](
+                    [
+                        bitcast[DType.float32](UInt32(1)),
+                        bitcast[DType.float32](UInt32(0x007FFFFF)),
+                        bitcast[DType.float32](UInt32(0x80000001)),
+                    ]
+                ),
+            )
+        ]
+    )
+    var rounded = tiny.lazy().select(x.log(1.000000001))
+    var got = (
+        execute_projection(rounded, plan_projection(rounded).value(), False)[0]
+        .column("x")
+        .float32()
+    )
+    assert_equal(bitcast[DType.uint32](got.value(0)), UInt32(0xFF800000))
+    assert_equal(bitcast[DType.uint32](got.value(1)), UInt32(0xFF800000))
+    assert_true(isnan(got.value(2)))

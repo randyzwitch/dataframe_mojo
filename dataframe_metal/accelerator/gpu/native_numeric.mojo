@@ -371,6 +371,15 @@ def float32_math_bits(
         return (bitcast[DType.uint32](x * scale), False)
     if op == LOG_BASE:
         var denominator = bitcast[DType.float32](parameter)
+        if parameter == 0:
+            # The CPU casts the base to Float32 before taking its log.
+            # Classify log(x) / +0 without relying on Metal division or
+            # a rounded device log near one. Both signed zeros give -inf.
+            if (sign != 0 and magnitude != 0) or magnitude == 0x3F80_0000:
+                return (UInt32(0x7FC0_0000), False)
+            if magnitude < 0x3F80_0000:
+                return (UInt32(0xFF80_0000), False)
+            return (UInt32(0x7F80_0000), False)
         if magnitude == 0:
             return (
                 UInt32(0x7F80_0000 if denominator < 0 else 0xFF80_0000),
