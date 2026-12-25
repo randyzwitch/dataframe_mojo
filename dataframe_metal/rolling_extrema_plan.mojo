@@ -1,6 +1,6 @@
 """Restricted standalone fixed-row integer rolling extrema admission."""
 from dataframe import DataType, LazyFrame
-from .row_rolling_plan import _native_input
+from .row_rolling_plan import ROW_INTEGER_TYPES, _native_input
 from dataframe.expr import COL, ROLLING_MIN, ROLLING_MAX, rolling_options
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
@@ -51,11 +51,10 @@ def plan_rolling_extrema(
     if frame.height() >= Int(Int32.max) or source.text not in frame.columns():
         return None
     var series = frame.column(source.text)
-    if series.dtype() not in [DataType.INT32, DataType.INT64]:
+    if not series.dtype().is_integer() or series.dtype().bit_width() > 64:
         return None
-    comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
-    comptime for i in range(len(widths)):
-        comptime D = widths[i]
+    comptime for i in range(len(ROW_INTEGER_TYPES)):
+        comptime D = ROW_INTEGER_TYPES[i]
         if series.dtype() == DataType.of(D) and not _native_input[D](series):
             return None
     var options = rolling_options(window)

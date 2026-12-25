@@ -94,3 +94,68 @@ def test_metal_rolling_extrema_int64_trailing_and_empty_windows() raises:
         ]
     )
     assert_true(execute_rolling_extrema(centered, False)[0].equals(want))
+
+
+def _check_rolling_extrema_dtype[
+    D: DType
+](var values: List[Scalar[D]], valid: List[Bool]) raises:
+    var frame = DataFrame([Series("x", Column[Scalar[D]](values^, valid))])
+    for maximum in [False, True]:
+        var expression = (
+            col("x")
+            .rolling_max(3, 1, center=True) if maximum else col("x")
+            .rolling_min(3, 1, center=True)
+        )
+        var query = frame.lazy().select(expression.alias("v"))
+        var cpu = query.collect(engine="cpu")
+        var gpu = execute_rolling_extrema(query, False)
+        assert_true(gpu[0].equals(cpu))
+        assert_true(gpu[0].column("v").dtype() == frame.column("x").dtype())
+
+
+# requires: metal
+def test_metal_rolling_extrema_all_integer_widths_and_extremes() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var validity: List[Bool] = [True, True, False, True, True, True]
+    _check_rolling_extrema_dtype[DType.int8](
+        [Int8.min, Int8.max, 0, -1, 1, Int8.min], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.int16](
+        [Int16.min, Int16.max, 0, -1, 1, Int16.min], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.int32](
+        [Int32.min, Int32.max, 0, -1, 1, Int32.min], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.int64](
+        [Int64.min, Int64.max, 0, -1, 1, Int64.min], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.uint8](
+        [0, UInt8.max, 1, 2, 3, UInt8.max], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.uint16](
+        [0, UInt16.max, 1, 2, 3, UInt16.max], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.uint32](
+        [0, UInt32.max, 1, 2, 3, UInt32.max], validity.copy()
+    )
+    _check_rolling_extrema_dtype[DType.uint64](
+        [0, UInt64.max, 1, 2, 3, UInt64.max], validity.copy()
+    )
+
+
+# requires: metal
+def test_metal_rolling_extrema_declines_int128_and_invalid_min_samples() raises:
+    var wide = DataFrame([Series("x", Column[Int128]([1, 2, 3]))])
+    assert_false(
+        Bool(plan_rolling_extrema(wide.lazy().select(col("x").rolling_min(2))))
+    )
+    var frame = DataFrame([Series("x", Column[Int64]([1, 2, 3]))])
+    assert_false(
+        Bool(
+            plan_rolling_extrema(
+                frame.lazy().select(col("x").rolling_max(2, 3))
+            )
+        )
+    )

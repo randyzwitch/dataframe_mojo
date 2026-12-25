@@ -9,6 +9,7 @@ from .accelerator.gpu.rolling_extrema import rolling_extrema
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .rolling_extrema_plan import RollingExtremaPlan, plan_rolling_extrema
+from .row_rolling_plan import ROW_INTEGER_TYPES
 from .row_selection_layout import row_scan_frame
 
 
@@ -121,14 +122,10 @@ def execute_rolling_extrema(
             return (DataFrame([source.rename(plan.output)]), times^)
         var ctx = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
-        var result: Series
-        if source.dtype() == DataType.INT32:
-            result = _run[DType.int32](
-                ctx, scope, source, plan, zero_copy, times
-            )
-        else:
-            result = _run[DType.int64](
-                ctx, scope, source, plan, zero_copy, times
-            )
+        var result = Optional[Series]()
+        comptime for i in range(len(ROW_INTEGER_TYPES)):
+            comptime D = ROW_INTEGER_TYPES[i]
+            if source.dtype() == DataType.of(D):
+                result = _run[D](ctx, scope, source, plan, zero_copy, times)
         scope.mark_success()
-        return (DataFrame([result^]), times^)
+        return (DataFrame([result.take()]), times^)
