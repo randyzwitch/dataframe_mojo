@@ -1,7 +1,14 @@
 """Extend Int32 payloads and validity on Metal."""
 from std.time import perf_counter_ns
 from .accelerator.gpu.target import MetalContext
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import (
+    StringColumn,
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+)
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.extend_values import extend_values
@@ -29,6 +36,14 @@ def _extend_column(
     )
     # Empty inputs need a nonzero binding even though every lane fills.
     var binding = source.copy()
+    # For strings the kernel extends row indices with a literal sentinel.
+    if source.dtype() == DataType.STRING:
+        var indices = List[Int32](capacity=len(source))
+        var validity = List[Bool](capacity=len(source))
+        for index in range(len(source)):
+            indices.append(Int32(index))
+            validity.append(source._data[StringColumn]._valid(index))
+        binding = Series(plan.source, Column[Int32](indices^, validity))
     if not len(source):
         binding = Series(plan.source, Column[Int32]([0]))
     var input = _place[DType.int32](scope, binding, zero_copy)
@@ -87,9 +102,21 @@ def _extend_column(
         if valid_bytes[row] > 1:
             raise Error("Invalid extension validity byte")
         valid[row] = valid_bytes[row] != 0
-    var result = Series(
-        plan.output, Column[Scalar[DType.int32]](values^, valid)
-    )
+    var result: Series
+    if source.dtype() == DataType.STRING:
+        var strings = List[String](capacity=rows)
+        for row in range(rows):
+            if not valid[row]:
+                strings.append(String())
+            elif values[row] == plan.fill:
+                strings.append(plan.literal.copy())
+            else:
+                strings.append(source.get(Int(values[row])).string())
+        result = Series(plan.output, Column[String](strings^, valid))
+    else:
+        result = Series(
+            plan.output, Column[Scalar[DType.int32]](values^, valid)
+        )
     _ = (
         input^,
         output_values^,
