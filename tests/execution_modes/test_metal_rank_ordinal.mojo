@@ -1,4 +1,4 @@
-"""Direct Metal handoff tests for ungrouped ordinal rank."""
+"""Direct Metal handoff tests for ungrouped ranks."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from dataframe.execution_observation import DeviceObservation
@@ -50,9 +50,11 @@ def test_metal_ordinal_rank_stable_nulls_and_direction() raises:
 
 
 # requires: metal
-def test_metal_ordinal_rank_declines_other_methods_and_expression_trees() raises:
+def test_metal_ordinal_rank_declines_unknown_methods_and_expression_trees() raises:
     var frame = DataFrame([Series("x", Column[Int32]([1, 1, 2]))])
-    assert_false(Bool(plan_rank_ordinal(frame.lazy().select(col("x").rank()))))
+    assert_false(
+        Bool(plan_rank_ordinal(frame.lazy().select(col("x").rank("invalid"))))
+    )
     assert_false(
         Bool(
             plan_rank_ordinal(
@@ -107,3 +109,63 @@ def test_metal_direct_sort_and_arg_sort_preserve_null_modes() raises:
                 assert_true(actual.column("out").equals(expected))
                 assert_true(obs[].completed_launches.load() > 0)
                 assert_true(actual.equals(query.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_tied_ranks_average_dense_min_max_nan_and_zero() raises:
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var a = bitcast[DType.float32](UInt32(0x7FC00011))
+    var b = bitcast[DType.float32](UInt32(0xFFC00123))
+    var z = bitcast[DType.float32](UInt32(0x80000000))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    Series("x", Column[Float32]([a, z, 4])),
+                    Series(
+                        "x",
+                        Column[Float32](
+                            [0, b, 0, -1], [True, True, False, True]
+                        ),
+                    ),
+                ]
+            )
+        ]
+    )
+    var valid: List[Bool] = [True, True, True, True, True, False, True]
+    for method in ["average", "min", "max", "dense"]:
+        for desc in [False, True]:
+            var query = frame.lazy().select(
+                col("x").rank(method, desc).alias("r")
+            )
+            var actual = execute_rank_ordinal(query, desc)[0].copy()
+            assert_true(actual.equals(query.collect(engine="cpu")))
+            if method == "average":
+                var means: List[Float64] = [5.5, 2.5, 4, 2.5, 5.5, 0, 1]
+                if desc:
+                    means = [1.5, 4.5, 3, 4.5, 1.5, 0, 6]
+                assert_true(
+                    actual.column("r").equals(
+                        Series("r", Column[Float64](means^, valid))
+                    )
+                )
+            else:
+                var ranks: List[Int64] = [4, 2, 3, 2, 4, 0, 1]
+                if desc:
+                    ranks = [1, 3, 2, 3, 1, 0, 4]
+                if method == "min":
+                    ranks = [5, 2, 4, 2, 5, 0, 1]
+                    if desc:
+                        ranks = [1, 4, 3, 4, 1, 0, 6]
+                if method == "max":
+                    ranks = [6, 3, 4, 3, 6, 0, 1]
+                    if desc:
+                        ranks = [2, 5, 3, 5, 2, 0, 6]
+                assert_true(
+                    actual.column("r").equals(
+                        Series("r", Column[Int64](ranks^, valid))
+                    )
+                )
