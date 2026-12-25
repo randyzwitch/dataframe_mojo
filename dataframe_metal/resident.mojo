@@ -36,6 +36,7 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .resident_payload import read_ranked
 from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
@@ -261,6 +262,19 @@ struct ResidentFrame(Movable):
             previous = row
         return result^
 
+    def _projected_schema(self, columns: List[String]) raises -> DataFrame:
+        var schema = self._schema.copy()
+        if columns:
+            var fields = List[Series]()
+            var seen = List[String]()
+            for name in columns:
+                if name in seen:
+                    raise Error("Duplicate resident column " + name)
+                fields.append(self._schema.column(name))
+                seen.append(name.copy())
+            schema = DataFrame(fields^)
+        return schema^
+
     def collect(
         self,
         *,
@@ -278,16 +292,7 @@ struct ResidentFrame(Movable):
         """
         if offset < 0 or limit < -1:
             raise Error("Resident collect requires offset >= 0 and limit >= -1")
-        var schema = self._schema.copy()
-        if columns:
-            var fields = List[Series]()
-            var seen = List[String]()
-            for name in columns:
-                if name in seen:
-                    raise Error("Duplicate resident column " + name)
-                fields.append(self._schema.column(name))
-                seen.append(name.copy())
-            schema = DataFrame(fields^)
+        var schema = self._projected_schema(columns)
         var plan = Optional[RowFilterPlan]()
         if self._filters:
             plan = plan_row_filter(self._region())
@@ -627,6 +632,36 @@ struct ResidentFrame(Movable):
         nulls_last: Bool = False,
     ) raises -> List[Int]:
         """Stable original positions for a resident numeric key, suitable for take()."""
+        var fields = List[Series]()
+        return self._ranked(name, k, descending, nulls_last, fields)
+
+    def topk(
+        self,
+        name: String,
+        k: Int,
+        *,
+        columns: List[String] = List[String](),
+        descending: Bool = True,
+        nulls_last: Bool = False,
+    ) raises -> DataFrame:
+        """Gather up to 128 winning rows in stable rank order.
+
+        The sort key and predicate columns may be omitted from the result.
+        An empty projection requests all snapshot columns.
+        """
+        var schema = self._projected_schema(columns)
+        var fields = schema._columns.copy()
+        var rows = self._ranked(name, k, descending, nulls_last, fields)
+        return DataFrame(fields^, height=len(rows))
+
+    def _ranked(
+        self,
+        name: String,
+        k: Int,
+        descending: Bool,
+        nulls_last: Bool,
+        mut fields: List[Series],
+    ) raises -> List[Int]:
         if k < 1 or k > TOPK_LANES:
             raise Error("Resident Top-K requires k in [1, 128]")
         if name not in self._columns:
@@ -638,6 +673,7 @@ struct ResidentFrame(Movable):
                 k,
                 descending,
                 nulls_last,
+                fields,
             )
         if owner.logical == DataType.INT64:
             return self._rank[DType.int64](
@@ -645,6 +681,7 @@ struct ResidentFrame(Movable):
                 k,
                 descending,
                 nulls_last,
+                fields,
             )
         if owner.logical == DataType.FLOAT32:
             return self._rank[DType.float32](
@@ -652,6 +689,7 @@ struct ResidentFrame(Movable):
                 k,
                 descending,
                 nulls_last,
+                fields,
             )
         raise Error("Resident Top-K requires Int32, Int64 or Float32")
 
@@ -663,6 +701,7 @@ struct ResidentFrame(Movable):
         limit: Int,
         descending: Bool,
         nulls_last: Bool,
+        mut fields: List[Series],
     ) raises -> List[Int]:
         var plan = Optional[RowFilterPlan]()
         if self._filters:
@@ -721,7 +760,7 @@ struct ResidentFrame(Movable):
             self._scope.synchronize()
             _ = (inputs^, mask^, bits^, rank^, staging^, ids^)
             raise error^
-        _ = (inputs^, mask^, bits^, rank^, staging^)
+        _ = (inputs^, mask^, bits^, staging^)
         for ticket in ids:
             if ticket == NO_TICKET:
                 continue
@@ -729,4 +768,16 @@ struct ResidentFrame(Movable):
             if row >= column.length:
                 raise Error("Invalid Metal Top-K row")
             result.append(row)
+        # The merge places unused tickets last. Keep rank buffers live
+        # while projected columns gather in the same device order.
+        for i in range(len(fields)):
+            var field = fields[i].copy()
+            fields[i] = read_ranked(
+                self._scope,
+                self._columns[field.name()],
+                field,
+                rank.ids,
+                len(result),
+            )
+        _ = rank^
         return result^

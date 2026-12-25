@@ -1,0 +1,116 @@
+"""Read a bounded projection in the order of device Top-K tickets."""
+from std.sys import size_of
+from max.gpu.host import DeviceBuffer
+from dataframe import Column, DataType, Series
+from dataframe.storage.boolean import BoolColumn
+from .accelerator.gpu.query_scope import Scope
+from .accelerator.gpu.erased_input import resident_view, _native_view
+from .accelerator.gpu.ranked_values import ranked_values
+from .accelerator.gpu.typed_storage import (
+    NativeColumnAny,
+    NativeColumn,
+    _NativeReservation,
+)
+
+
+def _gather[
+    D: DType
+](
+    scope: Scope,
+    owner: NativeColumnAny,
+    field: Series,
+    ids: DeviceBuffer[DType.uint32],
+    count: Int,
+) raises -> Series:
+    var ctx = scope.context()
+    var size = size_of[Scalar[D]]()
+    var total = (size + 1) * count
+    var reservation = _NativeReservation(
+        scope, total * 2, owned=total, staging=total
+    )
+    var data = ctx.enqueue_create_buffer[D](count)
+    var bytes = data.create_sub_buffer[DType.uint8](0, count * size)
+    var mask = ctx.enqueue_create_buffer[DType.uint8](count)
+    var packed = owner.is_packed_bool()
+    var source = resident_view(owner, mask) if packed else _native_view[D](
+        owner._storage[NativeColumn[D]], mask, 0
+    )
+    var values = List[Scalar[D]](length=count, fill=0)
+    var flags = List[UInt8](length=count, fill=0)
+    try:
+        ctx.enqueue_function[ranked_values](
+            ids,
+            source.values,
+            source.bits,
+            UInt32(source.rows),
+            UInt32(count),
+            UInt32(0 if packed else size),
+            UInt32(source.value_bit_offset),
+            UInt64(source.bit_offset),
+            UInt32(source.nullable),
+            bytes,
+            mask,
+            grid_dim=1,
+            block_dim=128,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, data, values.unsafe_ptr())
+        scope.enqueue_download(ctx, mask, flags.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (reservation^, data^, bytes^, mask^, source^, values^, flags^)
+        raise error^
+    _ = (reservation^, data^, bytes^, mask^, source^)
+    var valid = List[Bool](capacity=count)
+    for flag in flags:
+        if flag > 1:
+            raise Error("Invalid resident ranked payload position")
+        valid.append(flag != 0)
+    comptime if D == DType.uint8:
+        if packed:
+            var bools = List[Bool](capacity=count)
+            for v in values:
+                bools.append(v != 0)
+            var booleans = Series(field.name(), BoolColumn(bools^, valid))
+            booleans._field_metadata = field._field_metadata.copy()
+            return booleans^
+    var result = Series(field.name(), Column[Scalar[D]](values^, valid))
+    if result.dtype() != field.dtype():
+        result = result.with_dtype(field.dtype())
+    result._field_metadata = field._field_metadata.copy()
+    return result^
+
+
+def read_ranked(
+    scope: Scope,
+    owner: NativeColumnAny,
+    field: Series,
+    ids: DeviceBuffer[DType.uint32],
+    count: Int,
+) raises -> Series:
+    if count == 0:
+        return field.copy()
+    if count < 0 or count > 128 or count > owner.length or count > len(ids):
+        raise Error("Invalid resident Top-K count")
+    comptime types: Array[DType, 11] = [
+        DType.int8,
+        DType.int16,
+        DType.int32,
+        DType.int64,
+        DType.uint8,
+        DType.uint16,
+        DType.uint32,
+        DType.uint64,
+        DType.float16,
+        DType.float32,
+        DType.float64,
+    ]
+    comptime for j in range(len(types)):
+        comptime D = types[j]
+        if owner._storage.isa[NativeColumn[D]]():
+            return _gather[D](scope, owner, field, ids, count)
+    raise Error("Unsupported resident ranked payload")
