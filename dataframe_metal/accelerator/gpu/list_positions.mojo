@@ -22,6 +22,46 @@ def list_positions(
     output[unsafe_offset=row] = start + at if at >= 0 and at < count else -1
 
 
+def list_bool_membership(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    child_values: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    child_validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    target: UInt32,
+    target_null: UInt32,
+    count_mode: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    # Both bitmaps in the compact upload start at the window's first child.
+    var first = offsets[]
+    var start = offsets[unsafe_offset=row] - first
+    var end = offsets[unsafe_offset=row + 1] - first
+    if start < 0 or end < start or end > Int64(child_rows):
+        output[unsafe_offset=row] = UInt32.max
+        return
+    var matches = UInt32(0)
+    for element in range(Int(start), Int(end)):
+        var mask = UInt8(1) << UInt8(element & 7)
+        var valid = (child_validity[unsafe_offset=element >> 3] & mask) != 0
+        if target_null != 0:
+            if valid:
+                continue
+        else:
+            if not valid:
+                continue
+            var value = (child_values[unsafe_offset=element >> 3] & mask) != 0
+            if value != (target != 0):
+                continue
+        matches += 1
+        if count_mode == 0:
+            break
+    output[unsafe_offset=row] = matches
+
+
 def list_bool_reduce(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     child_values: Pointer[UInt8, UntrackedOrigin[mut=False]],
