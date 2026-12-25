@@ -241,7 +241,10 @@ def test_metal_ascii_case_sliced_nullable_and_empty_strings() raises:
 
 # requires: metal
 def test_metal_unicode_uppercase_expansion_budget() raises:
+    from dataframe_metal.metal import MetalRuntime
     from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
 
     var frame = DataFrame(
         [
@@ -268,7 +271,7 @@ def test_metal_unicode_uppercase_expansion_budget() raises:
     var query = frame.lazy().select(expr)
     assert_true(plan_text_length(query).value().expanded_case)
     query._plan._device_memory_limit = 60
-    var routed = query.profile(accelerator=require_metal())
+    var routed = query.profile(accelerator=MetalRuntime(memory_limit_bytes=60))
     ref report = routed[1]
     var last = report.height() - 1
     assert_true(report.item(last, "result_device").string() == "metal")
@@ -686,9 +689,12 @@ def test_metal_latin1_and_cjk_lowercase() raises:
 
 # requires: metal
 def test_metal_unicode_lowercase_width_changes() raises:
+    from dataframe_metal.metal import MetalRuntime
     from tests.support.metal_outcomes import require_metal
 
-    var runtime = require_metal()
+    _ = require_metal()
+
+    var runtime = MetalRuntime(memory_limit_bytes=80)
     var source = Series(
         "text",
         StringColumn(
