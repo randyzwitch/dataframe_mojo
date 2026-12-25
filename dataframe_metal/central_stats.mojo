@@ -2,7 +2,16 @@
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.aggregation.scalar_states import MomentState
-from dataframe.expr import COL, SKEW, KURTOSIS
+from dataframe.expr import (
+    COL,
+    SKEW,
+    KURTOSIS,
+    ROLLING_SKEW,
+    ROLLING_KURTOSIS,
+    ROLLING_BIAS,
+    ROLLING_FISHER,
+    rolling_options,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.central_stats import TILE, WORDS, central_int32
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
@@ -20,6 +29,9 @@ struct CentralPlan(Copyable, Movable):
     var skew: Bool
     var fisher: Bool
     var bias: Bool
+    var width: Int
+    var needed: Int
+    var before: Int
 
 
 def plan_central(region: LazyFrame) raises -> Optional[CentralPlan]:
@@ -38,7 +50,12 @@ def plan_central(region: LazyFrame) raises -> Optional[CentralPlan]:
     if len(tree) != 2 or tree[0].op != COL:
         return None
     ref agg = tree[1]
-    if agg.op not in [SKEW, KURTOSIS] or agg.left != 0 or agg.right >= 0:
+    var moving = agg.op in [ROLLING_SKEW, ROLLING_KURTOSIS]
+    if (
+        (not moving and agg.op not in [SKEW, KURTOSIS])
+        or agg.left != 0
+        or agg.right >= 0
+    ):
         return None
     var frame = row_scan_frame(region, 0)
     if tree[0].text not in frame.columns():
@@ -49,12 +66,39 @@ def plan_central(region: LazyFrame) raises -> Optional[CentralPlan]:
     for part in source.chunks():
         if len(part) and not _physical_predicate_buffers(part):
             return None
+    if moving:
+        if (
+            source.n_chunks() > 1
+            or agg.integer < 1
+            or agg.integer > TILE
+            or agg.floating < -1
+            or agg.floating > Float64(agg.integer)
+        ):
+            return None
+        var options = rolling_options(agg)
+        if options.weights:
+            return None
+        var width = Int(agg.integer)
+        var needed = width if agg.floating < 0 else Int(agg.floating)
+        return CentralPlan(
+            tree[0].text.copy(),
+            expression._name.copy(),
+            agg.op == ROLLING_SKEW,
+            (agg.min_count & ROLLING_FISHER) != 0,
+            (agg.min_count & ROLLING_BIAS) != 0,
+            width,
+            needed,
+            width // 2 if options.center else width - 1,
+        )
     return CentralPlan(
         tree[0].text.copy(),
         expression._name.copy(),
         agg.op == SKEW,
         (agg.integer & 2) != 0,
         (agg.integer & 1) != 0,
+        0,
+        0,
+        0,
     )
 
 
@@ -65,8 +109,14 @@ def _power(words: List[Int64], pos: Int, digits: Int) -> Float64:
     return result
 
 
-def _combine(mut state: MomentState, mut anchor: Int64, words: List[Int64]):
-    for pos in range(0, len(words), WORDS):
+def _combine(
+    mut state: MomentState,
+    mut anchor: Int64,
+    words: List[Int64],
+    start: Int = 0,
+    end: Int = -1,
+):
+    for pos in range(start, len(words) if end < 0 else end, WORDS):
         if not words[pos]:
             continue
         var tile = MomentState()
@@ -115,11 +165,31 @@ def execute_central(
         var window = 65536
         if info[2] >= 0:
             window = min(window, max(1, (info[2] - 2 * WORDS * 8 - 4) // 12))
+        var values = List[Float64](capacity=len(source) if plan.width else 1)
+        var valid = List[Bool](capacity=len(source) if plan.width else 1)
+        if plan.width:
+            window = 8192
+            if info[2] >= 0:
+                # Overlap covers the history and lookahead at each boundary.
+                window = min(
+                    window,
+                    max(
+                        1, (info[2] - 12 * plan.width - 4) // (12 + 16 * WORDS)
+                    ),
+                )
         for part in source.chunks():
             for start in range(0, len(part), window):
                 started = Int(perf_counter_ns())
-                var chunk = part.slice(start, min(window, len(part) - start))
-                var tiles = (len(chunk) + TILE - 1) // TILE
+                var end = min(start + window, len(part))
+                var left = max(0, start - plan.before)
+                var right = min(
+                    len(part), end + plan.width - plan.before - 1
+                ) if plan.width else end
+                var chunk = part.slice(left, right - left)
+                var tiles = (
+                    end
+                    - start if plan.width else (len(chunk) + TILE - 1) // TILE
+                )
                 var size = checked_mul(tiles * WORDS, 8)
                 var reserved = _NativeReservation(
                     scope, 2 * size + 1, owned=size + 1, staging=size
@@ -143,6 +213,10 @@ def execute_central(
                         Int64(input.validity_bit_offset),
                         UInt32(input.has_validity()),
                         UInt32(len(chunk)),
+                        UInt32(tiles),
+                        UInt32(start - left),
+                        UInt32(plan.width),
+                        UInt32(plan.before),
                         output,
                         grid_dim=(tiles + 63) // 64,
                         block_dim=64,
@@ -159,23 +233,32 @@ def execute_central(
                     raise error^
                 times.kernel_ns += Int(perf_counter_ns()) - started
                 started = Int(perf_counter_ns())
-                _combine(state, anchor, words)
+                if plan.width:
+                    for pos in range(0, len(words), WORDS):
+                        var tile = MomentState()
+                        _combine(tile, anchor, words, pos, pos + WORDS)
+                        var value = tile.skew(
+                            plan.bias
+                        ) if plan.skew else tile.kurtosis(
+                            plan.fisher, plan.bias
+                        )
+                        valid.append(
+                            Bool(value) and tile.count >= Int64(plan.needed)
+                        )
+                        values.append(value.value() if value else Float64(0))
+                else:
+                    _combine(state, anchor, words)
                 times.finish_ns += Int(perf_counter_ns()) - started
                 _ = (input^, bits^, output^, reserved^)
         started = Int(perf_counter_ns())
-        var answer = state.skew(plan.bias) if plan.skew else state.kurtosis(
-            plan.fisher, plan.bias
-        )
+        if not plan.width:
+            var answer = state.skew(plan.bias) if plan.skew else state.kurtosis(
+                plan.fisher, plan.bias
+            )
+            values.append(answer.value() if answer else Float64(0))
+            valid.append(Bool(answer))
         var result = DataFrame(
-            [
-                Series(
-                    plan.output,
-                    Column[Float64](
-                        [answer.value() if answer else Float64(0)],
-                        [Bool(answer)],
-                    ),
-                )
-            ]
+            [Series(plan.output, Column[Float64](values^, valid))]
         )
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
