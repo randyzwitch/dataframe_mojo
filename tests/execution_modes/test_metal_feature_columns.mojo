@@ -89,3 +89,67 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_float64_siblings_preserve_input_and_budget() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+
+    var runtime = MetalRuntime(memory_limit_bytes=256)
+    var source = Series(
+        "x",
+        Column[Float64]([0.5, -2, 3, 4, 5], [True, True, False, True, True]),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([source.slice(0, 2), source.slice(2, 3)]),
+            Series(
+                "y",
+                Column[Float64](
+                    [2, 3, 4, 5, 6], [True, False, True, True, True]
+                ),
+            ),
+            Series("name", StringColumn(["ABC", "İ", "έ", "雪", ""])),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    var features: List[Expr] = [
+        (x + y).alias("x"),
+        x.alias("original"),
+        (x * y).alias("product"),
+        ((x + y) > 0).alias("positive"),
+        x.cast(DataType.FLOAT32).alias("f"),
+        col("name").str().to_lowercase().alias("label"),
+    ]
+    for query in [
+        frame.lazy().select_exprs(features),
+        frame.lazy().with_columns(features),
+    ]:
+        assert_true(supports_features(query))
+        var q = query.copy()
+        q._plan._device_memory_limit = 256
+        var cpu = q.collect(engine="cpu")
+        var direct = execute_features(q, False)[0].copy()
+        assert_true(direct.equals(cpu))
+        assert_equal(direct.item(0, "original").float64(), Float64(0.5))
+        assert_equal(direct.item(0, "product").float64(), Float64(1))
+        assert_true(direct.item(1, "x").is_null())
+        assert_false(direct.item(1, "f").is_null())
+        var observed = q.profile(accelerator=runtime)
+        assert_true(observed[0].equals(cpu))
+        var last = observed[1].height() - 1
+        assert_equal(observed[1].item(last, "result_device").string(), "metal")
+        assert_true(
+            observed[1].item(last, "gpu_completed_launches").int64() >= 5
+        )
+    assert_false(
+        supports_features(
+            frame.lazy().with_columns(
+                [(x + y).alias("sum"), (x + y).log().alias("log_sum")]
+            )
+        )
+    )

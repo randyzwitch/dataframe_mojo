@@ -99,6 +99,11 @@ CPU replay because snapshots reject unsupported requests.
 
 For example, standardize a Float64 feature using training statistics
 with `frame.lazy().select(((col("x") - 1.25) / 0.5).alias("z"))`.
+To keep the original value and compute multiple outputs together, use
+`frame.lazy().with_columns([(col("x") + col("y")).alias("x"), col("x").alias("original"), (col("x") * col("y")).alias("product")])`.
+All expressions read the original columns, even when replacing a name.
+Metal evaluates computed columns in separate launches.
+
 The [Float64 tests](../../tests/execution_modes/test_metal_double_projection.mojo)
 check exact finite results, signed zeros, missing values and budget replay.
 See the [time window](../../tests/execution_modes/test_metal_rolling_by.mojo),
