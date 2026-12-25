@@ -103,6 +103,11 @@ from .gather_values import (
 from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
+from .number_labels import (
+    plan_number_labels,
+    number_labels_key,
+    execute_number_labels,
+)
 from .grouped_quantiles import (
     plan_grouped_quantile,
     execute_grouped_quantile,
@@ -281,6 +286,7 @@ def supports(
             or accepts_frame_gather(region)
             or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
+            or Bool(plan_number_labels(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
             or Bool(plan_merge_ordered(region))
@@ -608,6 +614,9 @@ def region_key(region: LazyFrame) raises -> String:
     var bucket = plan_time_bucket(region)
     if bucket:
         return time_bucket_key(bucket.value())
+    var labels = plan_number_labels(region)
+    if labels:
+        return number_labels_key(labels.value())
     var recode = plan_replace_map(region)
     if recode:
         return replace_map_key(recode.value())
@@ -1040,6 +1049,7 @@ def _derive_layout_keys(
         or accepts_frame_gather(region)
         or plan_list_explode(region)
         or plan_time_bucket(region)
+        or plan_number_labels(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
     ):
@@ -1610,6 +1620,9 @@ def _impl_execute_timed(
             return execute_value_counts(region, counts.value(), zero_copy)
         if plan_time_bucket(region):
             return execute_time_bucket(region, zero_copy)
+        var labels = plan_number_labels(region)
+        if labels:
+            return execute_number_labels(region, labels.value(), zero_copy)
         if plan_replace_map(region):
             return execute_replace_map(region, zero_copy)
         var grouped_quantile = plan_grouped_quantile(region)
