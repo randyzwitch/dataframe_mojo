@@ -109,6 +109,7 @@ from dataframe.planning.model import (
     JOIN,
     PIVOT,
     RANGE_JOIN,
+    ROW_INDEX,
     SCAN_CSV,
     SCAN_FRAME,
     SCAN_IPC,
@@ -988,17 +989,26 @@ def plan_unique_as_aggregate(mut self: QueryContext) raises:
         # Raises for a missing or repeated subset column, or none at all.
         _ = schema._subset_keys(node.names)
         # Validate keep and the subset before offering the original node.
-        # Only a complete, supported two-node plan can bypass lowering.
+        # In forced mode, preserve the entire supported ordered-unique
+        # expansion. Turning its middle UNIQUE into an AGG first would
+        # leave the provider with only the final order restoration.
         # CPU, automatic and unsupported plans retain the group rewrite.
         if (
             self._handoff == HANDOFF_FORCED
-            and count == 2
-            and i == 1
-            and node.left == 0
             and self._nodes[0].kind == SCAN_FRAME
-            and _context_supports(self)
         ):
-            continue
+            var direct = count == 2 and i == 1 and node.left == 0
+            var ordered = count == 3 and i == 2 and self._nodes[1].kind == SORT
+            var restored = (
+                count == 6
+                and i == 3
+                and self._nodes[1].kind == ROW_INDEX
+                and self._nodes[2].kind == SORT
+                and self._nodes[4].kind == SORT
+                and self._nodes[5].kind == DROP
+            )
+            if (direct or ordered or restored) and _context_supports(self):
+                continue
         var columns = schema.columns()
         var keys = node.names.copy() if len(node.names) > 0 else (
             columns.copy()
