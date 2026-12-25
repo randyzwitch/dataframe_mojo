@@ -87,6 +87,8 @@ from .semijoin import (
 )
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
+from .list_sets_plan import plan_list_sets
+from .list_sets_reduce import execute_list_sets
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
 from .peak_plan import plan_peak, peak_key
@@ -203,6 +205,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
+            or Bool(plan_list_sets(region))
             or Bool(plan_list_reverse(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
@@ -351,6 +354,9 @@ def region_key(region: LazyFrame) raises -> String:
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
+    var sets = plan_list_sets(region)
+    if sets:
+        return String("list_sets_int32:v1:") + String(sets.value().mode)
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
         return list_reverse_key(reversed_list.value())
@@ -642,7 +648,7 @@ def _derive_layout_keys(
         return equijoin_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
-    if plan_list_reverse(region):
+    if plan_list_sets(region) or plan_list_reverse(region):
         return (String(), String())
     if plan_row_shift(region) or plan_peak(region) or plan_row_pair(region):
         return (String(), String())
@@ -1171,6 +1177,8 @@ def _impl_execute_timed(
             return execute_equijoin_group(
                 region, joined_group.take(), zero_copy
             )
+        if plan_list_sets(region):
+            return execute_list_sets(region, zero_copy)
         if plan_list_reverse(region):
             return execute_list_reverse(region, zero_copy)
         if plan_row_shift(region):
