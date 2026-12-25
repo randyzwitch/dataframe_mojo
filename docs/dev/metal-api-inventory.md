@@ -15,7 +15,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Digest | 1 | Int32 input up to 65,536 rows. Metal sorts batches of 800 valid values. Host t-digest compression, interpolation and rounding return Int32. Parallel CPU sketches may differ within the published rank bound. |
 | ListWidth | 1 | Int32 lists with lengths matching the requested array width on valid rows. At most 1,048,576 output slots. |
 | ReplaceDate | 1 | Replace one year, month or day on Date with an integer literal. Invalid dates and computed replacements decline. |
-| Localize | 1 | Localize naive Datetime to nonzero fixed offsets or named region/city zones with bounded transition tables. Gap and fold handling uses the requested policy. Previously localized values decline. |
+| Localize | 1 | Replace or remove Datetime zones using bounded transitions for fixed offsets, UTC and named region/city zones. Gap and fold handling uses the requested policy. Metadata-only changes can stay on the host. |
 | ParseDecimal | 1 | Plain decimals on raw string storage. Up to 18 scaled digits, with host syntax checks and widening to Decimal(38, scale). |
 | JsonInteger | 1 | Explicit Int64 output from integer tokens of up to 18 digits and optional minus sign. General JSON syntax stays on CPU. |
 | JsonPath | 1 | Single $.identifier lookup in unescaped flat JSON objects. Host validation and device byte-range selection. At most 4 KiB per row, 16 MiB total. |

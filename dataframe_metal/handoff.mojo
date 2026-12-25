@@ -756,7 +756,13 @@ def region_key(region: LazyFrame) raises -> String:
         if date_part.value().zone:
             ref zone = date_part.value().zone.value()
             return (
-                String("wall_clock:v1:")
+                (
+                    String("wall_clock_reinterpret:v1:source_transitions=")
+                    + String(zone.source_transitions)
+                    + ":target=" if zone.source_transitions else String(
+                        "wall_clock:v1:"
+                    )
+                )
                 + date_part.value().unit
                 + ":policy="
                 + String(zone.policy)
