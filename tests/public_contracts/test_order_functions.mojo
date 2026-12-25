@@ -10,6 +10,7 @@ from dataframe import (
     DataType,
     Expr,
     Series,
+    StringColumn,
     as_struct,
     col,
     lit,
@@ -214,6 +215,14 @@ def test_runs_of_every_type_follow_value_equality() raises:
             as_struct([col("i64"), col("short")], "record"),
         ]
     )
+    # The same strings held as views: a descriptor per row over shared bytes.
+    var viewed = List[Series]()
+    var texts: List[String] = ["short", "long"]
+    for name in texts:
+        var strings = frame.column(name)._data[StringColumn]._as_views()
+        assert_true(strings._is_view_storage())
+        viewed.append(Series(name + "_views", strings^))
+    frame = frame.hstack(viewed)
     var names: List[String] = [
         "i64",
         "i8",
@@ -227,6 +236,8 @@ def test_runs_of_every_type_follow_value_equality() raises:
         "f16",
         "short",
         "long",
+        "short_views",
+        "long_views",
         "category",
         "binary",
         "flags",

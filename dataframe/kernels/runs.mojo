@@ -1,5 +1,6 @@
 """Runs of equal values (rle, rle_id) and local extremes (peak_max,
 peak_min), over one column or partition in row order."""
+from std.memory import Pointer, unsafe_memcmp
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.kernels.binary import validity
 from dataframe.kernels.canonical_labels import canonical_labels
@@ -86,25 +87,60 @@ def _bool_changes(column: BoolColumn, before: List[Int]) -> List[Bool]:
     return changes^
 
 
+def _same_bytes(a: Int, b: Int, length: Int) -> Bool:
+    """Whether `length` bytes at two addresses are the same."""
+    return (
+        length == 0
+        or unsafe_memcmp(
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=a),
+            Pointer[UInt8, ImmAnyOrigin](unsafe_from_address=b),
+            length,
+        )
+        == 0
+    )
+
+
 def _string_changes(column: StringColumn, before: List[Int]) -> List[Bool]:
     """`_numeric_changes` for strings and binary values, equal when their
-    bytes are. Rows stored as offsets into one byte buffer are compared
-    through pointers taken once: lengths first, then bytes up to the first
-    that differs, so neighbours that differ early cost a few bytes."""
+    bytes are. The column's buffers are read through pointers taken once.
+    Lengths are compared first, then the bytes a word at a time, so equal
+    neighbours with long values cost a few instructions per eight bytes.
+    A row held as a view carries its length and first four bytes in its
+    descriptor, and a short value all of its bytes: most neighbours that
+    differ are told apart without reading the value's bytes at all."""
     var n = len(column)
     var changes = List[Bool](unsafe_uninit_length=n)
     var out = changes.unsafe_ptr()
     var adjacent = len(before) == 0
     var prior = before.unsafe_ptr()
     if column._is_view_storage():
+        ref views = column._view_storage.value()
+        var base = column._offset
         for i in range(n):
             var j = i - 1 if adjacent else prior[unsafe_offset=i]
-            out[unsafe_offset=i] = j < 0 or not (
-                column._get(i) == column._get(j)
-            )
+            if j < 0:
+                out[unsafe_offset=i] = True
+                continue
+            var a = views._view_unchecked(base + i)
+            var b = views._view_unchecked(base + j)
+            var differs: Bool
+            if a.length != b.length or a.prefix != b.prefix:
+                differs = True
+            elif a.is_inline():
+                # The rest of a short value's bytes fill these two words.
+                differs = a.buffer_index != b.buffer_index or (
+                    a.offset != b.offset
+                )
+            else:
+                var x = views._get_unchecked(base + i).as_bytes()
+                var y = views._get_unchecked(base + j).as_bytes()
+                differs = not _same_bytes(
+                    Int(x.unsafe_ptr()), Int(y.unsafe_ptr()), len(x)
+                )
+            out[unsafe_offset=i] = differs
         return changes^
     var offsets = column._offsets[].unsafe_ptr().unsafe_offset(column._offset)
-    var bytes = column._bytes[].unsafe_ptr()
+    var bytes = Int(column._bytes[].unsafe_ptr())
     for i in range(n):
         var j = i - 1 if adjacent else prior[unsafe_offset=i]
         if j < 0:
@@ -113,15 +149,9 @@ def _string_changes(column: StringColumn, before: List[Int]) -> List[Bool]:
         var start = Int(offsets[unsafe_offset=i])
         var length = Int(offsets[unsafe_offset=i + 1]) - start
         var other = Int(offsets[unsafe_offset=j])
-        var differs = length != Int(offsets[unsafe_offset=j + 1]) - other
-        if not differs:
-            var a = bytes.unsafe_offset(start)
-            var b = bytes.unsafe_offset(other)
-            for at in range(length):
-                if a[unsafe_offset=at] != b[unsafe_offset=at]:
-                    differs = True
-                    break
-        out[unsafe_offset=i] = differs
+        out[unsafe_offset=i] = length != Int(
+            offsets[unsafe_offset=j + 1]
+        ) - other or not _same_bytes(bytes + start, bytes + other, length)
     return changes^
 
 
