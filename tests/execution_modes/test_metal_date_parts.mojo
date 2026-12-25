@@ -396,3 +396,80 @@ def test_metal_month_edges_preserve_date_and_datetime_time() raises:
             _ = execute_date_part(q)
         with assert_raises(contains="overflows Int64"):
             _ = q.collect(engine="cpu")
+
+
+# requires: metal
+def test_metal_epoch_timestamp_match_cpu() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var source = Series(
+        "t",
+        Column[Int64](
+            [-1, 0, 1, -1001, 1500, 0], [True, True, True, True, True, False]
+        ),
+    ).with_dtype(DataType.datetime("ms", "+05:30"))
+    var frame = DataFrame([source^])
+    var dt = col("t").dt()
+    var expressions = [
+        dt.epoch("d").alias("days"),
+        dt.epoch("s").alias("seconds"),
+        dt.epoch("ms").alias("milliseconds"),
+        dt.epoch("us").alias("microseconds"),
+        dt.epoch("ns").alias("nanoseconds"),
+        dt.timestamp("ms").alias("timestamp_ms"),
+        dt.timestamp("ns").alias("timestamp_ns"),
+    ]
+    for i in range(len(expressions)):
+        var query = frame.lazy().select(expressions[i])
+        var plan = plan_date_part(query)
+        assert_true(Bool(plan))
+        var actual = execute_date_part(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+    var seconds = execute_date_part(
+        frame.lazy().select(dt.epoch("s").alias("seconds"))
+    )[0].copy()
+    assert_equal(seconds.item(0, "seconds").int64(), Int64(-1))
+    assert_equal(seconds.item(3, "seconds").int64(), Int64(-2))
+    var days = execute_date_part(
+        frame.lazy().select(dt.epoch("d").alias("days"))
+    )[0].copy()
+    assert_equal(days.item(0, "days").int64(), Int64(-1))
+    assert_true(seconds.item(5, "seconds").is_null())
+    # Retagging changes metadata only and stays on the host.
+    assert_true(
+        not plan_date_part(frame.lazy().select(dt.with_time_unit("us")))
+    )
+    assert_true(not plan_date_part(frame.lazy().select(dt.timestamp("s"))))
+
+    var dates = Series(
+        "d", Column[Int64]([-1, 0, 1, 0], [True, True, True, False])
+    ).with_dtype(DataType.DATE)
+    var date_frame = DataFrame([dates^])
+    for unit in ["d", "s", "ms", "us", "ns"]:
+        var query = date_frame.lazy().select(
+            col("d").dt().epoch(unit).alias("epoch")
+        )
+        var actual = execute_date_part(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_equal(
+            actual.item(0, "epoch").int64(),
+            Int64(-1) if unit
+            == "d" else Int64(-86400) if unit
+            == "s" else Int64(-86400000) if unit
+            == "ms" else Int64(-86400000000) if unit
+            == "us" else Int64(-86400000000000),
+        )
+
+
+# requires: metal
+def test_metal_epoch_reports_checked_scale_overflow() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = Series(
+        "t", Column[Int64]([Int64.max, 0], [True, False])
+    ).with_dtype(DataType.datetime("ms"))
+    var query = DataFrame([values^]).lazy().select(col("t").dt().epoch("ns"))
+    with assert_raises(contains="overflow"):
+        _ = execute_date_part(query)

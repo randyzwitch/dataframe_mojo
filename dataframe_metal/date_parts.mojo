@@ -3,6 +3,7 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from std.time import perf_counter_ns
 from dataframe.expr import (
     COL,
+    DT_EPOCH,
     DT_DAY,
     DT_MONTH,
     DT_MONTH_START,
@@ -37,7 +38,7 @@ from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.faults import data_fault
-from .accelerator.gpu.date_parts import date_part, duration_total
+from .accelerator.gpu.date_parts import date_part, duration_total, epoch_ticks
 from .row_selection_layout import row_scan_frame
 
 
@@ -95,6 +96,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         DT_DATE,
         DT_TIME,
         DT_TOTAL,
+        DT_EPOCH,
     ]:
         return None
     var frame = row_scan_frame(region, 0)
@@ -102,8 +104,16 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         return None
     var source = frame.column(input.text)
     var dtype = source.dtype()
-    var unit = root.text.copy() if root.op == DT_TOTAL else String()
-    if dtype.is_duration():
+    var unit = root.text.copy() if root.op in [DT_TOTAL, DT_EPOCH] else String()
+    if root.op == DT_EPOCH:
+        if not (dtype.is_date() or dtype.is_datetime()):
+            return None
+        if root.text2 == "timestamp":
+            if unit not in ["ms", "us", "ns"]:
+                return None
+        elif unit not in ["d", "s", "ms", "us", "ns"]:
+            return None
+    elif dtype.is_duration():
         if root.op != DT_TOTAL or unit not in [
             "days",
             "hours",
@@ -163,6 +173,25 @@ def execute_date_part(
         )
         var ticks = source.with_dtype(DataType.INT64)
         var rows = len(ticks)
+        var divisor = Int64(1)
+        var overflow_factor = Int64(0)
+        if plan.part == DT_EPOCH:
+            var target_per = Int64(1)
+            if plan.unit == "ms":
+                target_per = 1000
+            elif plan.unit == "us":
+                target_per = 1000000
+            elif plan.unit == "ns":
+                target_per = 1000000000
+            if source.dtype().is_date():
+                if plan.unit != "d":
+                    overflow_factor = target_per * 86400
+            elif plan.unit == "d":
+                divisor = rate * 86400
+            elif target_per > rate:
+                overflow_factor = target_per // rate
+            else:
+                divisor = rate // target_per
         var times = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(
@@ -183,7 +212,19 @@ def execute_date_part(
         times.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            if plan.part == DT_TOTAL:
+            if plan.part == DT_EPOCH:
+                ctx.enqueue_function[epoch_ticks](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    divisor,
+                    overflow_factor,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.part == DT_TOTAL:
                 var total = TotalUnits(source.dtype(), plan.unit)
                 ctx.enqueue_function[duration_total](
                     input.values().create_sub_buffer[DType.int64](
@@ -221,7 +262,13 @@ def execute_date_part(
         times.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         ref c = ticks._data[Column[Int64]]
-        if plan.part in [DT_MONTH_START, DT_MONTH_END]:
+        if plan.part == DT_EPOCH and overflow_factor > 0:
+            for i in range(rows):
+                if c._valid(i):
+                    var exact = Int128(c._get(i)) * Int128(overflow_factor)
+                    if exact < Int128(Int64.min) or exact > Int128(Int64.max):
+                        raise data_fault("temporal value overflows Int64")
+        elif plan.part in [DT_MONTH_START, DT_MONTH_END]:
             for i in range(rows):
                 if not c._valid(i):
                     continue
