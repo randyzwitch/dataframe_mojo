@@ -1,5 +1,11 @@
-from dataframe import Column, DataType, LazyFrame
-from dataframe.expr import COL, EXPR_EXTEND_CONSTANT, LIT_INT, LIT_NULL
+from dataframe import StringColumn, Column, DataType, LazyFrame
+from dataframe.expr import (
+    COL,
+    EXPR_EXTEND_CONSTANT,
+    LIT_INT,
+    LIT_NULL,
+    LIT_STRING,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
 
@@ -11,6 +17,7 @@ struct ExtendPlan(Copyable, Movable):
     var rows: Int
     var fill: Int32
     var valid: UInt32
+    var literal: String
 
 
 def plan_extend(region: LazyFrame) raises -> Optional[ExtendPlan]:
@@ -39,16 +46,52 @@ def plan_extend(region: LazyFrame) raises -> Optional[ExtendPlan]:
         if tree[1].integer < -2147483648 or tree[1].integer > 2147483647:
             return None
         fill = Int32(tree[1].integer)
-    elif tree[1].op != LIT_NULL:
+    elif tree[1].op != LIT_NULL and tree[1].op != LIT_STRING:
         return None
     var frame = row_scan_frame(region, 0)
     var name = tree[0].text
     if name not in frame.columns():
         return None
     var source = frame.column(name)
-    if source.dtype() != DataType.INT32 or source.is_chunked():
+    if source.is_chunked():
         return None
     if len(source) > 1048576 or tree[2].integer > Int64(1048576 - len(source)):
+        return None
+    if tree[1].op == LIT_STRING:
+        if (
+            source.dtype() != DataType.STRING
+            or not source._data.isa[StringColumn]()
+        ):
+            return None
+        ref text = source._data[StringColumn]
+        if (
+            text._codes
+            or text._bytes.repeats()
+            or text._bits.repeats()
+            or text._offsets.repeats()
+        ):
+            return None
+        var remaining = 16777216
+        var count = Int(tree[2].integer)
+        var width = tree[1].text.byte_length()
+        if count:
+            if width > remaining // count:
+                return None
+            remaining -= width * count
+        for row in range(len(source)):
+            if text._valid(row):
+                remaining -= text._byte_length(row)
+                if remaining < 0:
+                    return None
+        return ExtendPlan(
+            name.copy(),
+            expr._name.copy(),
+            len(source) + count,
+            Int32(len(source)),
+            UInt32(1),
+            tree[1].text.copy(),
+        )
+    if source.dtype() != DataType.INT32:
         return None
     if not source._data.isa[Column[Int32]]():
         return None
@@ -61,4 +104,5 @@ def plan_extend(region: LazyFrame) raises -> Optional[ExtendPlan]:
         len(source) + Int(tree[2].integer),
         fill,
         UInt32(tree[1].op == LIT_INT),
+        String(),
     )
