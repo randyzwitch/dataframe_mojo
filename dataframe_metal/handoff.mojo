@@ -88,6 +88,7 @@ from .equijoin import (
     plan_equijoin_group,
     execute_equijoin_group,
 )
+from .range_search import plan_range_search, execute_range_search
 from .asof_search_plan import plan_asof_search
 from .asof_search_reduce import execute_asof_search
 from .join_filter_sum import (
@@ -225,6 +226,7 @@ def supports(
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
             or Bool(plan_equijoin(region))
+            or Bool(plan_range_search(region))
             or Bool(plan_asof_search(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
@@ -568,6 +570,16 @@ def region_key(region: LazyFrame) raises -> String:
             logical_key(logical.value())
             + underlying if underlying else String()
         )
+    var inequality = plan_range_search(region)
+    if inequality:
+        return (
+            String("range_search:v1:")
+            + inequality.value().dtype.name()
+            + ":"
+            + region._plan._nodes[2].text
+            + ":point_left="
+            + String(Int(inequality.value().point_left))
+        )
     var asof = plan_asof_search(region)
     if asof:
         if asof.value().grouped:
@@ -678,7 +690,7 @@ def layout_keys(
         var cached = layout.value()[].lookup()
         if cached:
             return cached.take()
-    if plan_asof_search(region):
+    if plan_asof_search(region) or plan_range_search(region):
         return (String(), String())
     var keys = _derive_layout_keys(region, require_calibration)
     if layout and keys[0]:
@@ -1282,6 +1294,9 @@ def _impl_execute_timed(
             result[1].kernel_ns += joined[1].kernel_ns
             result[1].finish_ns += filtering_ns + joined[1].finish_ns
             return result^
+        var inequality = plan_range_search(region)
+        if inequality:
+            return execute_range_search(region, inequality.value(), zero_copy)
         if plan_asof_search(region):
             return execute_asof_search(region, zero_copy)
         var joined_group = plan_equijoin_group(region)
