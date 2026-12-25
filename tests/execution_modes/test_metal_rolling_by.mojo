@@ -1,6 +1,6 @@
 """Direct Metal rolling reductions over sorted date keys."""
 # contract-group: execution.backends
-from std.testing import assert_false, assert_true
+from std.testing import assert_false, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe_metal.rolling_by_plan import plan_rolling_by
 from dataframe_metal.rolling_by import execute_rolling_by
@@ -352,6 +352,83 @@ def test_metal_rolling_by_int32_quantiles_interpolation_and_nulls() raises:
     )
     var too_wide = wide.lazy().select(
         col("x").rolling_median_by("t", "1d").alias("median")
+    )
+    assert_false(Bool(plan_rolling_by(too_wide)))
+    assert_true(
+        too_wide.collect(accelerator=runtime).equals(
+            too_wide.collect(engine="cpu")
+        )
+    )
+
+
+# requires: metal
+def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 0, 1, 1, 2, 2, 3, 3])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "x",
+                Column[Int32](
+                    [4, 2, 4, 1, 4, 2, 3, 7],
+                    [True, True, True, False, True, True, True, True],
+                ),
+            ),
+        ]
+    )
+    for closed in ["right", "both"]:
+        for method in ["average", "min", "max", "dense"]:
+            for minimum in [1, 3, 7]:
+                var query = frame.lazy().select(
+                    col("x")
+                    .rolling_rank_by(
+                        "t",
+                        "2d",
+                        method,
+                        min_samples=minimum,
+                        closed=closed,
+                    )
+                    .alias("rank")
+                )
+                assert_true(Bool(plan_rolling_by(query)))
+                var actual = execute_rolling_by(query)[0].copy()
+                assert_true(actual.equals(query.collect(engine="cpu")))
+                assert_true(query.collect(accelerator=runtime).equals(actual))
+
+    var random_rank = frame.lazy().select(
+        col("x").rolling_rank_by("t", "2d", "random", seed=7).alias("rank")
+    )
+    assert_false(Bool(plan_rolling_by(random_rank)))
+    assert_true(
+        random_rank.collect(accelerator=runtime).equals(
+            random_rank.collect(engine="cpu")
+        )
+    )
+
+    var excludes_current = frame.lazy().select(
+        col("x").rolling_rank_by("t", "2d", "min", closed="left").alias("rank")
+    )
+    assert_false(Bool(plan_rolling_by(excludes_current)))
+    with assert_raises(contains="closed must be right or both"):
+        _ = excludes_current.collect(engine="cpu")
+    with assert_raises(contains="closed must be right or both"):
+        _ = excludes_current.collect(accelerator=runtime)
+
+    var too_wide = (
+        DataFrame(
+            [
+                Series(
+                    "t", Column[Int64](List[Int64](length=33, fill=0))
+                ).with_dtype(DataType.DATE),
+                Series("x", Column[Int32](List[Int32](length=33, fill=1))),
+            ]
+        )
+        .lazy()
+        .select(col("x").rolling_rank_by("t", "1d", "dense").alias("rank"))
     )
     assert_false(Bool(plan_rolling_by(too_wide)))
     assert_true(
