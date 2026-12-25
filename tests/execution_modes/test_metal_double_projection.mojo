@@ -510,8 +510,8 @@ def test_metal_binary64_filter_order_chunks_nulls_and_empty_results() raises:
         assert_true(
             execute_double_projection(empty)[0].equals(frame.slice(0, 0))
         )
-    var match = frame.lazy().filter((x - y).abs() <= 0.125)
-    var rows = execute_double_projection(match)[0].copy()
+    var near_rows = frame.lazy().filter((x - y).abs() <= 0.125)
+    var rows = execute_double_projection(near_rows)[0].copy()
     assert_equal(rows.height(), 3)
     assert_equal(rows.item(0, "row").string(), "a")
     assert_equal(rows.item(1, "row").string(), "b")
