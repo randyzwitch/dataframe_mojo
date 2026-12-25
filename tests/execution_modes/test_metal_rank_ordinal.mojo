@@ -495,3 +495,86 @@ def test_metal_stable_unique_rows_counts_modes() raises:
     assert_false(
         Bool(plan_rank_ordinal(frame.lazy().select((col("k") + 1).unique())))
     )
+
+
+# requires: metal
+def test_metal_partition_positions_and_counts() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int32](
+                    [1, 2, 1, 9, 1, 2, 1, 8],
+                    [True, True, True, False, True, True, True, False],
+                ),
+            ),
+            Series("t", Column[Int32]([2, 1, 1, 0, 1, 0, 3, 0])),
+            Series(
+                "x",
+                Column[Int64](
+                    [10, 0, 0, 0, 40, 50, 70, 0],
+                    [True, False, False, False, True, True, True, False],
+                ),
+            ),
+        ]
+    )
+    var x = col("x")
+    var exprs = [
+        x.cum_count(),
+        x.cum_count(True),
+        x.count(),
+        x.len(),
+        x.first(ignore_nulls=True),
+        x.last(),
+    ]
+    var expected = [
+        Series("out", Column[Int64]([2, 1, 0, 0, 1, 1, 3, 0])),
+        Series("out", Column[Int64]([2, 0, 3, 0, 3, 1, 1, 0])),
+        Series("out", Column[Int64]([3, 1, 3, 0, 3, 1, 3, 0])),
+        Series("out", Column[Int64]([4, 2, 4, 2, 4, 2, 4, 2])),
+        Series(
+            "out",
+            Column[Int64](
+                [40, 50, 40, 0, 40, 50, 40, 0],
+                [True, True, True, False, True, True, True, False],
+            ),
+        ),
+        Series(
+            "out",
+            Column[Int64](
+                [70, 0, 70, 0, 70, 0, 70, 0],
+                [True, False, True, False, True, False, True, False],
+            ),
+        ),
+    ]
+    for i in range(len(exprs)):
+        var q = frame.lazy().select(
+            exprs[i].over("g", order_by="t").alias("out")
+        )
+        assert_true(Bool(plan_rank_ordinal(q)))
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        for mapped in [True, False]:
+            var result = execute_rank_ordinal(q, mapped)[0].column("out")
+            assert_true(result.equals(expected[i]))
+        assert_true(obs[].completed_launches.load() > 0)
+        assert_true(q.collect(engine="cpu").column("out").equals(expected[i]))
+    for expr in [
+        x.first().over("g"),
+        x.last(ignore_nulls=True).over(
+            "g", order_by="t", descending=True, nulls_last=True
+        ),
+        x.count().over(["g", "t"]),
+    ]:
+        var q = frame.lazy().select(expr)
+        assert_true(execute_rank_ordinal(q)[0].equals(q.collect(engine="cpu")))
+    for expr in [
+        x.len().over("g", mapping_strategy="join"),
+        x.first().over("g", mapping_strategy="explode"),
+        x.count().over("missing"),
+        x.sum().over("g"),
+    ]:
+        assert_false(Bool(plan_rank_ordinal(frame.lazy().select(expr))))
