@@ -225,10 +225,11 @@ def _sorted_rows[
     zero_copy: Bool,
     mut times: HandoffTimings,
     *,
-    first_rank: Int = 0,
+    ranks: List[Int] = List[Int](),
 ) raises -> List[UInt32]:
-    if first_rank < 0 or first_rank >= limit:
-        raise Error("Invalid first Metal sort rank")
+    for rank in ranks:
+        if rank < 0 or rank >= limit:
+            raise Error("Metal sort rank outside selected prefix")
     var n = frame.height()
     var count = checked_mul(n, plan.planes)
     var capacity = ticket_capacity(n, limit)
@@ -245,7 +246,9 @@ def _sorted_rows[
     var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
     var owners = _SortInputs()
-    var tickets = List[UInt32](length=limit - first_rank, fill=UInt32.max)
+    var tickets = List[UInt32](
+        length=len(ranks) if ranks else limit, fill=UInt32.max
+    )
     try:
         for field in plan.fields:
             if field.dtype == DataType.BOOL:
@@ -282,14 +285,25 @@ def _sorted_rows[
         var result = sort_tickets[C](
             ctx, scope, codes, n, plan.planes, limit, first, second
         )
-        ctx.enqueue_copy(
-            tickets.unsafe_ptr(),
-            result.create_sub_buffer[DType.uint32](
-                first_rank, limit - first_rank
-            ),
-        )
+        if ranks:
+            # Coalesce consecutive ranks but never transfer an unrequested gap.
+            var i = 0
+            while i < len(ranks):
+                var end = i + 1
+                while end < len(ranks) and ranks[end] == ranks[end - 1] + 1:
+                    end += 1
+                ctx.enqueue_copy(
+                    tickets.unsafe_ptr().unsafe_offset(i),
+                    result.create_sub_buffer[DType.uint32](ranks[i], end - i),
+                )
+                i = end
+        else:
+            ctx.enqueue_copy(
+                tickets.unsafe_ptr(),
+                result.create_sub_buffer[DType.uint32](0, limit),
+            )
         scope.synchronize()
-        scope.record_download(4 * (limit - first_rank))
+        scope.record_download(4 * len(tickets))
         times.kernel_ns += Int(perf_counter_ns()) - started
     except error:
         try:
