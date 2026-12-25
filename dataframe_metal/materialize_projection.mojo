@@ -34,7 +34,7 @@ def plan_projection(region: LazyFrame) raises -> Optional[ExpressionTree]:
     var frame = row_scan_frame(region, 0)
     if frame.height() >= Int(Int32.max):
         return None
-    var compiled = compile_typed_expression(expr, frame)
+    var compiled = compile_typed_expression(expr, frame, projection_math=True)
     if not compiled:
         compiled = compile_expression(expr, frame)
     if not compiled:

@@ -9,6 +9,9 @@ from dataframe.expr import (
     MUL,
     FILL_NULL,
     FILL_NAN,
+    SQRT,
+    EXP,
+    LOG,
 )
 from ...expression_format import (
     EXPRESSION_NODE_WORDS,
@@ -28,6 +31,7 @@ from .native_cast import native_cast_bits
 from .native_numeric import (
     numeric_unary,
     float32_unary_bits,
+    float32_math_bits,
     integer_unary_bits,
     native_numeric_binary,
 )
@@ -151,6 +155,13 @@ def typed_expression_value(
                     if descriptor & 1:
                         fault |= 1
                     present = False
+        elif op == UInt32(SQRT) or op == UInt32(EXP) or op == UInt32(LOG):
+            top -= 1
+            present = Bool(validity[top])
+            if present:
+                var math = float32_math_bits(UInt32(values[top]), Int(op))
+                bits = UInt64(math[0])
+                fault |= UInt32(math[1]) << 2
         elif numeric_unary(Int(op)):
             top -= 1
             present = Bool(validity[top])
