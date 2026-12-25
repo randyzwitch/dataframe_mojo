@@ -1,6 +1,6 @@
 """Direct Metal rolling reductions over sorted date keys."""
 # contract-group: execution.backends
-from std.testing import assert_false, assert_true
+from std.testing import assert_false, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe_metal.rolling_by_plan import plan_rolling_by
 from dataframe_metal.rolling_by import execute_rolling_by
@@ -413,11 +413,10 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
         col("x").rolling_rank_by("t", "2d", "min", closed="left").alias("rank")
     )
     assert_false(Bool(plan_rolling_by(excludes_current)))
-    assert_true(
-        excludes_current.collect(accelerator=runtime).equals(
-            excludes_current.collect(engine="cpu")
-        )
-    )
+    with assert_raises(contains="closed must be right or both"):
+        _ = excludes_current.collect(engine="cpu")
+    with assert_raises(contains="closed must be right or both"):
+        _ = excludes_current.collect(accelerator=runtime)
 
     var too_wide = (
         DataFrame(
