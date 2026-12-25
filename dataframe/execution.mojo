@@ -889,7 +889,9 @@ def _eval[
         )
     var left_type = bound.dtypes[node.left]
     var right_type = bound.dtypes[node.right]
-    if bound.dtypes[index].is_list_like():
+    # A fill picks whole lists, row by row; it is not arithmetic on their
+    # elements.
+    if bound.dtypes[index].is_list_like() and node.op != FILL_NULL:
         return list_arithmetic(
             node.op,
             _logical(left, left_type),
