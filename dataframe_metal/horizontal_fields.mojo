@@ -1,13 +1,37 @@
-"""Standalone horizontal features with checked signed addition."""
+"""Standalone integer and Boolean horizontal projections."""
 from std.sys import size_of
 from std.time import perf_counter_ns
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, HORIZONTAL, HORIZONTAL_ARGS, H_SUM, H_MIN, H_MAX
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    Expr,
+    col,
+    any_horizontal,
+    all_horizontal,
+)
+from dataframe.planning.properties import _same_expr
+from dataframe.expr import (
+    COL,
+    HORIZONTAL,
+    HORIZONTAL_ARGS,
+    H_SUM,
+    H_MIN,
+    H_MAX,
+    H_ANY,
+    H_ALL,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
-from .accelerator.gpu.horizontal_fields import horizontal_fields
-from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.horizontal_fields import (
+    horizontal_fields,
+    horizontal_bool_fields,
+)
+from .accelerator.gpu.packed_bool_input import place_packed_bool
+from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.faults import data_fault
 from .row_filter_plan import _physical_predicate_buffers
@@ -28,6 +52,19 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
     var names = List[String]()
     for expr in nodes[1].exprs:
         ref args = expr._nodes
+        if len(args) == 10 and args[9].op == HORIZONTAL:
+            # ignore_nulls=True lowers each argument to a Boolean cast
+            # and a fill with the operator's identity. Check the full tree.
+            if args[0].op != COL or args[4].op != COL or expr._name in names:
+                return False
+            var pair: List[Expr] = [col(args[0].text), col(args[4].text)]
+            var expected = any_horizontal(pair, ignore_nulls=True) if Int(
+                args[9].integer
+            ) == H_ANY else all_horizontal(pair, ignore_nulls=True)
+            if not _same_expr(expr, expected.alias(expr._name)):
+                return False
+            names.append(expr._name.copy())
+            continue
         if (
             len(args) != 4
             or args[3].op != HORIZONTAL
@@ -37,7 +74,7 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
             or args[2].right != 1
             or args[0].op != COL
             or args[1].op != COL
-            or Int(args[3].integer) not in [H_MIN, H_MAX, H_SUM]
+            or Int(args[3].integer) not in [H_MIN, H_MAX, H_SUM, H_ANY, H_ALL]
             or expr._name in names
         ):
             return False
@@ -46,14 +83,21 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
     if frame.height() >= Int(Int32.max):
         return False
     for expr in nodes[1].exprs:
+        var last = len(expr._nodes) - 1
         for i in range(2):
-            ref name = expr._nodes[i].text
+            ref name = expr._nodes[4 * i if last == 9 else i].text
             if name not in frame.columns():
                 return False
             var s = frame.column(name)
+            var kind = Int(expr._nodes[last].integer)
+            var boolean_kind = kind == H_ANY or kind == H_ALL
             if (
-                s.dtype() not in [DataType.INT32, DataType.INT64]
-                or s.dtype() != frame.column(expr._nodes[0].text).dtype()
+                s.dtype() != frame.column(expr._nodes[0].text).dtype()
+                or (boolean_kind and s.dtype() != DataType.BOOL)
+                or (
+                    not boolean_kind
+                    and s.dtype() not in [DataType.INT32, DataType.INT64]
+                )
             ):
                 return False
             for part in s.chunks():
@@ -146,6 +190,94 @@ def _output[
     return column^
 
 
+def _boolean_output(
+    scope: Scope,
+    a: Series,
+    b: Series,
+    name: String,
+    kind: Int32,
+    ignore_nulls: Bool,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var started = Int(perf_counter_ns())
+    var owners = List[NativeColumnAny]()
+    var left_views = place_packed_bool(
+        a, scope, zero_copy and not a.is_chunked(), owners, True
+    )
+    var right_views = place_packed_bool(
+        b, scope, zero_copy and not b.is_chunked(), owners, True
+    )
+    if len(left_views) != 1 or len(right_views) != 1:
+        raise Error("Metal horizontal Boolean upload did not coalesce")
+    ref left = left_views[0]
+    ref right = right_views[0]
+    var rows = len(a)
+    var bytes = checked_mul(rows, 2)
+    var reservation = _NativeReservation(
+        scope, checked_mul(bytes, 2), owned=bytes, staging=bytes
+    )
+    var ctx = scope.context()
+    var output = ctx.enqueue_create_buffer[DType.uint8](rows)
+    var status = ctx.enqueue_create_buffer[DType.uint8](rows)
+    var values = List[UInt8](length=rows, fill=0)
+    var flags = List[UInt8](length=rows, fill=0)
+    var options = (
+        UInt32(left.nullable)
+        | (UInt32(right.nullable) << 1)
+        | (UInt32(ignore_nulls) << 2)
+    )
+    times.upload_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    try:
+        ctx.enqueue_function[horizontal_bool_fields](
+            left.values,
+            right.values,
+            left.bits,
+            right.bits,
+            UInt32(left.value_bit_offset),
+            UInt32(right.value_bit_offset),
+            UInt32(left.bit_offset),
+            UInt32(right.bit_offset),
+            options,
+            kind,
+            UInt32(rows),
+            output,
+            status,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, output, values.unsafe_ptr())
+        scope.enqueue_download(ctx, status, flags.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            owners^,
+            reservation^,
+            output^,
+            status^,
+            values^,
+            flags^,
+        )
+        raise error^
+    _ = (owners^, reservation^, output^, status^)
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var result_values = List[Bool](capacity=rows)
+    var valid = List[Bool](capacity=rows)
+    for row in range(rows):
+        result_values.append(values[row] != 0)
+        valid.append(flags[row] != 0)
+    var result = Series(name, Column[Bool](result_values^, valid))
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
+
+
 def execute_horizontal_fields(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -174,24 +306,39 @@ def execute_horizontal_fields(
         var columns = List[Series]()
         for expr in region._plan._nodes[1].exprs:
             var left = frame.column(expr._nodes[0].text)
-            var right = frame.column(expr._nodes[1].text)
-            ref root = expr._nodes[3]
-            comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
-            comptime for k in range(2):
-                comptime D = widths[k]
-                if left.dtype() == DataType.of(D):
-                    columns.append(
-                        _output[D](
-                            scope,
-                            left,
-                            right,
-                            expr._name,
-                            Int32(root.integer),
-                            Bool(root.min_count),
-                            zero_copy,
-                            times,
-                        )
+            var last = len(expr._nodes) - 1
+            var right = frame.column(expr._nodes[4 if last == 9 else 1].text)
+            ref root = expr._nodes[last]
+            if left.dtype() == DataType.BOOL:
+                columns.append(
+                    _boolean_output(
+                        scope,
+                        left,
+                        right,
+                        expr._name,
+                        Int32(root.integer),
+                        last == 9,
+                        zero_copy,
+                        times,
                     )
+                )
+            else:
+                comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
+                comptime for k in range(2):
+                    comptime D = widths[k]
+                    if left.dtype() == DataType.of(D):
+                        columns.append(
+                            _output[D](
+                                scope,
+                                left,
+                                right,
+                                expr._name,
+                                Int32(root.integer),
+                                Bool(root.min_count),
+                                zero_copy,
+                                times,
+                            )
+                        )
         var result = DataFrame(columns^)
         scope.mark_success()
         return (result^, times^)

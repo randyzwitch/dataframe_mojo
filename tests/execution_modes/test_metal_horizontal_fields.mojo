@@ -1,4 +1,4 @@
-"""Direct Metal materialization for two signed integer horizontal fields."""
+"""Direct Metal materialization for integer and Boolean horizontal fields."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from dataframe.execution_observation import DeviceObservation
@@ -11,6 +11,8 @@ from dataframe import (
     sum_horizontal,
     min_horizontal,
     max_horizontal,
+    any_horizontal,
+    all_horizontal,
 )
 from dataframe_metal.horizontal_fields import execute_horizontal_fields
 
@@ -32,6 +34,18 @@ def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
             Series(
                 "y", Column[Int64]([2, 7, -8, 6], [True, True, False, True])
             ),
+            Series(
+                "p",
+                Column[Bool](
+                    [True, False, False, False], [True, True, False, False]
+                ),
+            ),
+            Series(
+                "q",
+                Column[Bool](
+                    [False, False, True, False], [True, False, True, False]
+                ),
+            ),
         ]
     )
     var query = source.lazy().select_exprs(
@@ -45,6 +59,14 @@ def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
             min_horizontal([col("x"), col("y")]).alias("wide_lo"),
             max_horizontal([col("x"), col("y")]).alias("wide_hi"),
             sum_horizontal([col("x"), col("y")]).alias("wide_sum"),
+            any_horizontal([col("p"), col("q")]).alias("any"),
+            all_horizontal([col("p"), col("q")]).alias("all"),
+            any_horizontal([col("p"), col("q")], ignore_nulls=True).alias(
+                "any_ignore"
+            ),
+            all_horizontal([col("p"), col("q")], ignore_nulls=True).alias(
+                "all_ignore"
+            ),
         ]
     )
     var routed = query.profile(accelerator=require_metal())
@@ -69,6 +91,20 @@ def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
             Series("wide_lo", Column[Int64]([2, -4, 9, 3])),
             Series("wide_hi", Column[Int64]([11, 7, 9, 6])),
             Series("wide_sum", Column[Int64]([13, 3, 9, 9])),
+            Series(
+                "any",
+                Column[Bool](
+                    [True, False, True, False], [True, False, True, False]
+                ),
+            ),
+            Series(
+                "all",
+                Column[Bool](
+                    [False, False, False, False], [True, True, False, False]
+                ),
+            ),
+            Series("any_ignore", Column[Bool]([True, False, True, False])),
+            Series("all_ignore", Column[Bool]([False, False, True, True])),
         ]
     )
     assert_true(expected.equals(query.collect(engine="cpu")))
@@ -77,7 +113,7 @@ def test_metal_horizontal_integer_fields_match_cpu_null_policies() raises:
         query._plan._device_observation = obs
         var actual = execute_horizontal_fields(query, mapped)
         assert_true(actual[0].equals(expected))
-        assert_true(obs[].completed_launches.load() == 7)
+        assert_true(obs[].completed_launches.load() == 11)
 
 
 # requires: metal
