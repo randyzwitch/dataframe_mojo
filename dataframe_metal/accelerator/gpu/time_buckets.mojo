@@ -1,4 +1,5 @@
 """Signed fixed-width temporal bucket arithmetic."""
+from dataframe.time.calendar import civil_from_days
 from max.gpu import global_idx
 from std.memory import Pointer, bitcast
 
@@ -16,6 +17,18 @@ def temporal_bucket(
     if row >= Int(rows):
         return
     var value = values[unsafe_offset=row]
+    if step == 0:
+        # Month start preserves the clock, but truncation returns midnight.
+        var days = value // origin
+        var day = civil_from_days(days)[2]
+        var elapsed = (day - 1) * origin + (value % origin)
+        var start = bitcast[DType.uint64](value) - bitcast[DType.uint64](
+            elapsed
+        )
+        var boundary = bitcast[DType.int64](start)
+        output[unsafe_offset=row] = boundary
+        faults[unsafe_offset=row] = UInt32(boundary > value)
+        return
     # Avoid subtracting the origin from a potentially minimal timestamp.
     # Distances stay in [0, step). Rounding can select a representable upper
     # boundary even when the lower boundary itself is below Int64.min.

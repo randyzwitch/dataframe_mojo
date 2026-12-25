@@ -89,13 +89,63 @@ def test_metal_naive_datetime_fixed_buckets_match_cpu_near_signed_boundaries() r
 
 
 # requires: metal
-def test_metal_temporal_buckets_decline_calendar_and_zoned_periods() raises:
+def test_metal_temporal_buckets_decline_multi_month_and_zoned_periods() raises:
     var date = Series("d", Column[Int64]([0, 1])).with_dtype(DataType.DATE)
     var month = (
-        DataFrame([date.copy()]).lazy().select(col("d").dt().truncate("1mo"))
+        DataFrame([date.copy()]).lazy().select(col("d").dt().truncate("2mo"))
     )
     assert_false(Bool(plan_time_bucket(month)))
     var zone = DataType.datetime("us", "UTC")
     var zoned = Series("ts", Column[Int64]([0, 1])).with_dtype(zone)
     var query = DataFrame([zoned^]).lazy().select(col("ts").dt().round("1h"))
     assert_false(Bool(plan_time_bucket(query)))
+
+
+# requires: metal
+def test_metal_calendar_month_midnight() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms"),
+        DataType.datetime("us"),
+        DataType.datetime("ns"),
+    ]:
+        var day = Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        var dates = (
+            Series(
+                "d",
+                Column[Int64](
+                    [0, -1, -31 * day, 0, 11017 * day - 1, Int64.min],
+                    [True, True, True, True, True, False],
+                ),
+            )
+            .with_dtype(dtype)
+            .slice(1, 5)
+        )
+        var frame = DataFrame([dates^])
+        var expr = col("d").dt().truncate("1mo").alias("month")
+        var query = frame.lazy().select(expr)
+        assert_true(Bool(plan_time_bucket(query)))
+        var cpu = query.collect(engine="cpu")
+        assert_true(execute_time_bucket(query, False)[0].equals(cpu))
+        var routed = query.profile(accelerator=require_metal())
+        assert_true(routed[0].equals(cpu))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        assert_false(
+            Bool(
+                plan_time_bucket(
+                    frame.lazy().select(col("d").dt().round("1mo"))
+                )
+            )
+        )
+    var aware = Series("d", Column[Int64]([0])).with_dtype(
+        DataType.datetime("us", "UTC")
+    )
+    var zoned = DataFrame([aware^]).lazy().select(col("d").dt().truncate("1mo"))
+    assert_false(Bool(plan_time_bucket(zoned)))
