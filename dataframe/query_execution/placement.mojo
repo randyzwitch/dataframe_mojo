@@ -31,6 +31,7 @@ from dataframe.planning.graph import (
 )
 from dataframe.planning.model import (
     AGG,
+    DROP,
     ASOF,
     RANGE_JOIN,
     FILL_NULL_STRATEGY,
@@ -121,10 +122,10 @@ def _handoff_kind(kind: Int) -> Bool:
 
 
 def _whole_selection(self: QueryContext) -> Bool:
-    # Offer group edges and row cardinality as complete linear plans
+    # Offer group edges, ordered unique and cardinality as linear plans
     # before splitting off a sort or unique producer. The provider
     # checks the exact expressions and key types.
-    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [4, 6]:
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [3, 4, 6]:
         return False
     # Collection initializes the memo before executing the root. A populated
     # memo can represent an already evaluated stage that must not be repeated.
@@ -144,6 +145,10 @@ def _whole_selection(self: QueryContext) -> Bool:
         SORT,
         SELECT,
     ] if len(self._nodes) == 6 else [SELECT, UNIQUE, SELECT]
+    if len(self._nodes) == 3:
+        chain = [SORT, UNIQUE]
+    elif len(self._nodes) == 6 and self._nodes[5].kind == DROP:
+        chain = [ROW_INDEX, SORT, UNIQUE, SORT, DROP]
     for i in range(len(chain)):
         ref stage = self._nodes[i + 1]
         if stage.kind != chain[i] or stage.left != i or stage.right >= 0:
@@ -191,8 +196,6 @@ def plan_handoff_region(
     it would have; otherwise counted once the input has run, and the CPU
     then runs the node on those columns, so nothing runs twice."""
     var kind = self._nodes[index].kind
-    if not _handoff_kind(kind):
-        return None
     if kind == SORT and self._handoff == HANDOFF_FORCED:
         var merge_offer = _direct_merge_sorted_context(self, index)
         if merge_offer:
@@ -213,24 +216,32 @@ def plan_handoff_region(
                     streaming,
                     batch_size,
                 )
+    # The final drop only participates in the exact ordered unique chain.
     if (
         index == len(self._nodes) - 1
-        and kind == SELECT
+        and kind in [SELECT, UNIQUE, DROP]
         and _whole_selection(self)
     ):
         var region = self.copy()
         region._handoff = HANDOFF_OFF
         var source = self._execute(0, False, streaming, batch_size)
+        var algorithm = String("handoff ordered unique")
+        if kind == SELECT:
+            algorithm = (
+                "handoff window selection" if index
+                == 5 else "handoff row cardinality"
+            )
         return _execute_handoff(
             self,
             index,
             region^,
             source.height(),
-            "handoff window selection" if index
-            == 5 else "handoff row cardinality",
+            algorithm,
             streaming,
             batch_size,
         )
+    if not _handoff_kind(kind):
+        return None
     if (
         kind in [SELECT, AGG]
         and not streaming

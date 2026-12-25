@@ -315,6 +315,17 @@ def test_metal_string_expr_shift_with_literal_fill_preserves_nulls_and_slices() 
         var actual = execute_row_shift(query)[0].copy()
         assert_true(actual.equals(cpu))
         if n == 1:
+            var schema = (
+                frame.slice(0, 0)
+                .lazy()
+                .select(col("text").shift(n, "fill").alias("moved"))
+            )
+            assert_true(Bool(plan_row_shift(schema)))
+            assert_true(
+                execute_row_shift(schema)[0].equals(
+                    schema.collect(engine="cpu")
+                )
+            )
             var routed = query.profile(accelerator=require_metal())
             ref report = routed[1]
             var last = report.height() - 1
