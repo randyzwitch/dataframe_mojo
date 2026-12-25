@@ -12,9 +12,18 @@ from dataframe.expr import (
     NOT,
     SHIFT_LEFT,
     SHIFT_RIGHT,
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
 )
 from std.sys import size_of
-from .accelerator.gpu.integer_bits import count_bits, transform_bits, COUNTS
+from .accelerator.gpu.integer_bits import (
+    count_bits,
+    transform_bits,
+    reduce_bits,
+    merge_bits,
+    COUNTS,
+)
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
@@ -42,6 +51,9 @@ struct CountPlan(Copyable, Movable):
     var literal: Int64
     var transform: Bool
 
+    def reduces(self) -> Bool:
+        return self.op in [BITWISE_AND, BITWISE_OR, BITWISE_XOR]
+
 
 def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
     ref nodes = region._plan._nodes
@@ -63,7 +75,10 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
     var column_index = 0
     var literal = Int64(0)
     if len(args) == 2:
-        if root.left != 0 or (op != NOT and op not in materialize[COUNTS]()):
+        if root.left != 0 or (
+            op not in [NOT, BITWISE_AND, BITWISE_OR, BITWISE_XOR]
+            and op not in materialize[COUNTS]()
+        ):
             return None
     else:
         if root.left != 0 or root.right != 1:
@@ -179,6 +194,87 @@ def _counts[
     return result^
 
 
+def _reduce[
+    D: DType
+](
+    scope: Scope,
+    source: Series,
+    plan: CountPlan,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> Series:
+    """Merge bounded device partials, skipping lanes with no valid input."""
+    var ctx = scope.context()
+    var result = Scalar[D](0)
+    var found = False
+    for part in source.chunks():
+        var rows = len(part)
+        if not rows:
+            continue
+        var started = Int(perf_counter_ns())
+        var input = _place[D](scope, part, zero_copy)
+        # At most 4096 values and presence bytes, even for a very long column.
+        var lanes = min(4096, (rows + 7) // 8)
+        var bytes = checked_mul(lanes, size_of[Scalar[D]]() + 1)
+        var reservation = _NativeReservation(
+            scope, 2 * bytes + 1, owned=bytes + 1, staging=bytes
+        )
+        var validity = input.validity()
+        var bits = validity.take() if validity else ctx.enqueue_create_buffer[
+            DType.uint8
+        ](1)
+        var output = ctx.enqueue_create_buffer[D](lanes)
+        var states = ctx.enqueue_create_buffer[DType.uint8](lanes)
+        var values = List[Scalar[D]](length=lanes, fill=0)
+        var occupied = List[UInt8](length=lanes, fill=0)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        try:
+            ctx.enqueue_function[reduce_bits[D]](
+                input.values().create_sub_buffer[D](input.value_offset, rows),
+                bits,
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(rows),
+                Int32(plan.op),
+                UInt32(lanes),
+                output,
+                states,
+                grid_dim=(lanes + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, values.unsafe_ptr())
+            scope.enqueue_download(ctx, states, occupied.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                reservation^,
+                input^,
+                bits^,
+                output^,
+                states^,
+                values^,
+                occupied^,
+            )
+            raise error^
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        for j in range(lanes):
+            if occupied[j]:
+                result = merge_bits[D](
+                    result, values[j], Int32(plan.op)
+                ) if found else values[j]
+                found = True
+        _ = (reservation^, input^, bits^, output^, states^, values^, occupied^)
+        times.finish_ns += Int(perf_counter_ns()) - started
+    return Series(plan.output, Column[Scalar[D]]([result], [found]))
+
+
 def execute_bit_counts(
     region: LazyFrame, plan: CountPlan, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -193,7 +289,7 @@ def execute_bit_counts(
                         Series.full_null(
                             plan.output,
                             plan.dtype if plan.transform else DataType.UINT32,
-                            0,
+                            1 if plan.reduces() else 0,
                         )
                     ]
                 ),
@@ -212,6 +308,12 @@ def execute_bit_counts(
         comptime for j in range(len(WIDTHS)):
             comptime D = WIDTHS[j]
             if plan.dtype == DataType.of(D):
+                if plan.reduces():
+                    var reduced = _reduce[D](
+                        scope, source, plan, zero_copy, times
+                    )
+                    scope.mark_success()
+                    return (DataFrame([reduced^]), times^)
                 for part in source.chunks():
                     if len(part):
                         if plan.transform:
