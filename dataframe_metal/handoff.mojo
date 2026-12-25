@@ -163,6 +163,8 @@ from .list_concat import plan_list_concat, execute_list_concat
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
 from .entropy_plan import plan_entropy, entropy_key
+from .list_gather_plan import plan_list_gather, list_gather_key
+from .list_gather_reduce import execute_list_gather
 from .peak_plan import plan_peak, peak_key
 from .entropy_reduce import execute_entropy
 from .peak_reduce import execute_peak
@@ -332,6 +334,7 @@ def supports(
             or Bool(plan_list_concat(region))
             or Bool(plan_list_reverse(region))
             or Bool(plan_entropy(region))
+            or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
             or Bool(plan_close(region))
             or Bool(plan_row_pair(region))
@@ -756,6 +759,9 @@ def region_key(region: LazyFrame) raises -> String:
         return list_reverse_key(reversed_list.value())
     if plan_extend(region):
         return String("extend_int32:v1")
+    var gathered_list = plan_list_gather(region)
+    if gathered_list:
+        return list_gather_key(gathered_list.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
@@ -1173,6 +1179,7 @@ def _derive_layout_keys(
         or plan_list_concat(region)
         or plan_list_reverse(region)
         or plan_list_sets(region)
+        or plan_list_gather(region)
         or plan_int_bins(region)
     ):
         return (String(), String())
@@ -1816,6 +1823,8 @@ def _impl_execute_timed(
             return execute_list_reverse(region, zero_copy)
         if plan_extend(region):
             return execute_extend(region, zero_copy)
+        if plan_list_gather(region):
+            return execute_list_gather(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
         if plan_entropy(region):
