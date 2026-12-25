@@ -1,5 +1,6 @@
 """Lengths and indexed bytes from window-relative offsets."""
 from max.gpu import global_idx
+from .text_padding import count_utf8
 from std.memory import Pointer
 
 
@@ -34,10 +35,7 @@ def text_lengths(
             )
         return
     if characters:
-        count = 0
-        for at in range(Int(start - first), Int(end - first)):
-            if (data[unsafe_offset=at] & 0xC0) != 0x80:
-                count += 1
+        count = count_utf8(data, Int(start - first), Int(end - first))
     output[unsafe_offset=row] = count
 
 
