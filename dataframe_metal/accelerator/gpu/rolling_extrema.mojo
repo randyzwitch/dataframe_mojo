@@ -74,8 +74,9 @@ def rolling_order(
     output: Pointer[Int32, MutUntrackedOrigin],
     status: Pointer[UInt8, MutUntrackedOrigin],
 ):
-    """Each lane orders at most sixteen integers. Zero count denotes null."""
+    """Each lane orders at most 64 integers. Zero count denotes null."""
     from std.memory import unsafe_stack_allocation
+    from std.bit import pop_count
 
     var row = Int(global_idx.x)
     if row >= Int(rows):
@@ -83,7 +84,7 @@ def rolling_order(
     var after = 1 if centered == 0 else (Int(width) + 1) // 2
     var lo = max(0, row + after - Int(width))
     var hi = min(Int(rows), row + after)
-    var ordered = unsafe_stack_allocation[16, Int32]()
+    var ordered = unsafe_stack_allocation[64, Int32]()
     var n = 0
     var current = Int32(0)
     var found = False
@@ -109,8 +110,12 @@ def rolling_order(
     if n < Int(needed) or n == 0 or (rank != 0 and not found):
         n = 0
     elif rank == 0:
-        # A nibble for each possible count, starting at one valid value.
-        var start = Int((picks >> UInt64(4 * (n - 1))) & 15)
+
+        # One bit for every increment from count 1 through count n.
+        var steps = picks & ((UInt64(1) << UInt64(n - 1)) - 1)
+        var start = Int(pop_count(UInt32(steps))) + Int(
+            pop_count(UInt32(steps >> 32))
+        )
         first = ordered[unsafe_offset=start]
         second = ordered[unsafe_offset=min(start + 1, n - 1)]
     else:

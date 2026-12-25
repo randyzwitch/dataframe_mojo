@@ -42,9 +42,17 @@ def _run[
         rank = UInt32(rank_method_code(plan.rank) + 1)
     elif plan.method:
         method = _method_code(plan.method)
-        for count in range(1, plan.width + 1):
+        # For q in [0,1], every interpolation rule advances its lower
+        # rank by zero or one as the count increases. Encode the steps
+        # instead of a four-bit absolute position for every possible count.
+        var previous = 0
+        for count in range(2, plan.width + 1):
             var start = _positions(count, plan.quantile, method)[0]
-            picks |= UInt64(start) << UInt64(4 * (count - 1))
+            if start != previous:
+                if start != previous + 1:
+                    raise Error("Invalid rolling quantile rank step")
+                picks |= UInt64(1) << UInt64(count - 2)
+            previous = start
     var reservation = _NativeReservation(
         scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
     )
