@@ -173,9 +173,40 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             STR_COUNT_MATCHES if extraction == STR_EXTRACT_ALL else STR_FIND
         ) << 8
     elif at == 1 and op.op in [STR_FIND, STR_COUNT_MATCHES]:
-        if not project or invert or op.integer != 1:
+        if not project or invert:
             return None
         mode = op.op << 8
+        if op.op == STR_FIND and op.integer == 0:
+            var size = literal.byte_length()
+            if size < 2 or size > 256:
+                return None
+            var pattern = literal.as_bytes()
+            if pattern[size - 1] != 46:
+                return None
+            # A nonempty literal prefix fixes both UTF-8 boundaries. Reject
+            # escapes and all regex operators before the final dot.
+            for i in range(size - 1):
+                if Int(pattern[i]) in [
+                    46,
+                    94,
+                    36,
+                    42,
+                    43,
+                    63,
+                    40,
+                    41,
+                    91,
+                    93,
+                    123,
+                    125,
+                    124,
+                    92,
+                ]:
+                    return None
+                needle.append(pattern[i])
+            mode |= 1
+        elif op.integer != 1:
+            return None
     elif at == 1 and op.op == STR_CONTAINS_ANY:
         # An empty set is a binding error. A set containing "" is encoded
         # as "0:" and matches every present row, including an empty row.
@@ -261,7 +292,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     if binary:
         needle = _pattern(literal)
     else:
-        if extraction != STR_EXTRACT_GROUPS:
+        if extraction != STR_EXTRACT_GROUPS and not needle:
             needle.extend(literal.as_bytes())
     return LiteralFilter(
         name.copy(),

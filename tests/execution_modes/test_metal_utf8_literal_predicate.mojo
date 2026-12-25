@@ -507,3 +507,49 @@ def test_metal_literal_extraction() raises:
         s.extract_all("a+"),
     ]:
         assert_true(not plan_utf8_filter(frame.lazy().select(unsupported)))
+
+
+# requires: metal
+def test_metal_find_trailing_dot() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var text = Series(
+        "s",
+        StringColumn(
+            ["skip", "éab", "abab", "ab", "", "a", "a\na🙂", "a\r", "aé", "ab"],
+            [True, True, True, True, True, True, True, True, True, False],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([text.slice(1, 4), text.slice(5, 5)])]
+    )
+    var s = col("s").str()
+    for pattern in ["a.", "é.", "ab."]:
+        var query = frame.lazy().select(s.find(pattern).alias("offset"))
+        var plan = plan_utf8_filter(query)
+        assert_true(Bool(plan))
+        var expected = query.collect(engine="cpu")
+        assert_true(
+            execute_utf8_filter(query, plan.value())[0].equals(expected)
+        )
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    for unsupported in [
+        "a",
+        ".",
+        "a..",
+        "a\\.",
+        "^a.",
+        "(?s)a.",
+        "[a].",
+        "a+.",
+    ]:
+        assert_true(
+            not plan_utf8_filter(frame.lazy().select(s.find(unsupported)))
+        )
