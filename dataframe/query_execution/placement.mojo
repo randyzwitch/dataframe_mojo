@@ -133,7 +133,7 @@ def _whole_selection(self: QueryContext) -> Bool:
     # Offer group edges, ordered unique and cardinality as linear plans
     # before splitting off a sort or unique producer. The provider
     # checks the exact expressions and key types.
-    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [3, 4, 6]:
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [3, 4, 6, 9]:
         return False
     # Collection initializes the memo before executing the root. A populated
     # memo can represent an already evaluated stage that must not be repeated.
@@ -146,6 +146,16 @@ def _whole_selection(self: QueryContext) -> Bool:
         or plan_computed_slot(self, scan.source_slot())
     ):
         return False
+    if len(self._nodes) == 9:
+        # Only offer a two-scan positional update as an intact selection.
+        ref right = self._nodes[2]
+        return (
+            self._nodes[8].kind == DROP
+            and right.kind == SCAN_FRAME
+            and not right.source_failure
+            and not plan_computed_slot(self, right.source_slot())
+            and _context_supports(self)
+        )
     var chain: List[Int] = [
         ROW_INDEX,
         WITH_COLUMNS,
@@ -224,7 +234,7 @@ def plan_handoff_region(
                     streaming,
                     batch_size,
                 )
-    # The final drop only participates in the exact ordered unique chain.
+    # A trailing drop can complete an ordered unique or positional update.
     if (
         index == len(self._nodes) - 1
         and kind in [SELECT, UNIQUE, DROP]
@@ -233,7 +243,9 @@ def plan_handoff_region(
         var region = self.copy()
         region._handoff = HANDOFF_OFF
         var source = self._execute(0, False, streaming, batch_size)
-        var algorithm = String("handoff ordered unique")
+        var algorithm = String(
+            "handoff positional update"
+        ) if index == 8 else String("handoff ordered unique")
         if kind == SELECT:
             algorithm = (
                 "handoff window selection" if index

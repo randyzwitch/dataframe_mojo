@@ -125,6 +125,7 @@ from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .unpivot import plan_unpivot, execute_unpivot
+from .update_rows import plan_update_rows, execute_update_rows
 from .cross_join import plan_cross_join, execute_cross_join
 from .equijoin import (
     plan_equijoin,
@@ -319,6 +320,7 @@ def supports(
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
             or Bool(plan_unpivot(region))
+            or Bool(plan_update_rows(region))
             or Bool(plan_cross_join(region))
             or Bool(plan_equijoin(region))
             or Bool(plan_range_search(region))
@@ -723,6 +725,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(len(unpivot.value().measures))
         )
+    if plan_update_rows(region):
+        return String("update_rows_int32:v1")
     if plan_cross_join(region):
         return String("cross_join_int32:v1")
     var equijoin = plan_equijoin(region)
@@ -1762,6 +1766,8 @@ def _impl_execute_timed(
             return execute_features(region, zero_copy)
         if plan_unpivot(region):
             return execute_unpivot(region, zero_copy)
+        if plan_update_rows(region):
+            return execute_update_rows(region, zero_copy)
         if plan_cross_join(region):
             return execute_cross_join(region, zero_copy)
         if plan_equijoin(region):
