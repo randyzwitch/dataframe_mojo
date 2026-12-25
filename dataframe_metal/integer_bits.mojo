@@ -1,10 +1,21 @@
-"""Materialize one bit count on a native signed or unsigned integer column."""
+"""Bit counts and literal masks on a native integer column."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.storage.column import _copy_validity
+from dataframe.promotion import promoted_operands
 from dataframe.lazy import SCAN_FRAME, SELECT
-from dataframe.expr import COL
-from .accelerator.gpu.integer_bits import count_bits, COUNTS
+from dataframe.expr import (
+    COL,
+    LIT_INT,
+    AND,
+    OR,
+    XOR,
+    NOT,
+    SHIFT_LEFT,
+    SHIFT_RIGHT,
+)
+from std.sys import size_of
+from .accelerator.gpu.integer_bits import count_bits, transform_bits, COUNTS
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
@@ -29,8 +40,12 @@ struct CountPlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var op: Int
+    var literal: Int64
+    var transform: Bool
+    var widen: Bool
 
 
+@no_inline
 def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
     ref nodes = region._plan._nodes
     if (
@@ -43,21 +58,55 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
     ):
         return None
     ref expr = nodes[1].exprs[0]
-    if (
-        len(expr._nodes) != 2
-        or expr._nodes[0].op != COL
-        or expr._nodes[1].left != 0
-    ):
+    ref args = expr._nodes
+    if len(args) != 2 and len(args) != 3:
         return None
-    var op = expr._nodes[1].op
-    if op not in materialize[COUNTS]():
+    ref root = args[len(args) - 1]
+    var op = root.op
+    var column_index = 0
+    var literal = Int64(0)
+    if len(args) == 2:
+        if root.left != 0 or (op != NOT and op not in materialize[COUNTS]()):
+            return None
+    else:
+        if root.left != 0 or root.right != 1:
+            return None
+        if op == AND or op == OR or op == XOR:
+            if args[0].op == LIT_INT:
+                column_index = 1
+        elif op != SHIFT_LEFT and op != SHIFT_RIGHT:
+            return None
+        ref number = args[1 - column_index]
+        if number.op != LIT_INT or number.text2.byte_length():
+            return None
+        literal = number.integer
+        if op == SHIFT_LEFT or op == SHIFT_RIGHT:
+            if len(number.dtypes) or number.text.byte_length() or literal < 0:
+                return None
+    if args[column_index].op != COL:
         return None
-    ref name = expr._nodes[0].text
+    ref name = args[column_index].text
     var frame = row_scan_frame(region, 0)
     if name not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
+    var widen = False
+    if op in [AND, OR, XOR]:
+        ref mask = args[1 - column_index]
+        if len(mask.dtypes):
+            if not mask.dtypes[0] or mask.dtypes[0].value() != dtype:
+                return None
+        elif mask.text.byte_length():
+            return None
+        else:
+            # lit(3) is typed Int64 even if its value fits Int8.
+            # UInt64 combined with Int64 needs an unsupported Int128.
+            var common = promoted_operands(dtype, DataType.INT64, False)
+            if common:
+                if common.value()[0] != DataType.INT64:
+                    return None
+                widen = True
     comptime for j in range(len(WIDTHS)):
         comptime D = WIDTHS[j]
         if dtype == DataType.of(D):
@@ -69,12 +118,20 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
                 ref c = chunk._data[Column[Scalar[D]]]
                 if c._data.repeats() or c._bits.repeats():
                     return None
-            return CountPlan(name.copy(), expr._name.copy(), dtype, op)
+            return CountPlan(
+                name.copy(),
+                expr._name.copy(),
+                dtype,
+                op,
+                literal,
+                op not in materialize[COUNTS](),
+                widen,
+            )
     return None
 
 
 def _counts[
-    D: DType
+    D: DType, transform: Bool, widen: Bool = False
 ](
     scope: Scope,
     part: Series,
@@ -85,24 +142,36 @@ def _counts[
     var rows = len(part)
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
-    var bytes = checked_mul(rows, 4)
+    comptime O = DType.int64 if widen else (D if transform else DType.uint32)
+    var bytes = checked_mul(rows, size_of[Scalar[O]]())
     var reservation = _NativeReservation(
         scope, 2 * bytes, owned=bytes, staging=bytes
     )
     var input = _place[D](scope, part, zero_copy)
-    var output = ctx.enqueue_create_buffer[DType.uint32](rows)
-    var counts = List[UInt32](length=rows, fill=0)
+    var output = ctx.enqueue_create_buffer[O](rows)
+    var counts = List[Scalar[O]](length=rows, fill=0)
     times.upload_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     try:
-        ctx.enqueue_function[count_bits[D]](
-            input.values().create_sub_buffer[D](input.value_offset, rows),
-            UInt32(rows),
-            Int32(plan.op),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        comptime if transform:
+            ctx.enqueue_function[transform_bits[D, O]](
+                input.values().create_sub_buffer[D](input.value_offset, rows),
+                UInt32(rows),
+                Int32(plan.op),
+                plan.literal,
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[count_bits[D]](
+                input.values().create_sub_buffer[D](input.value_offset, rows),
+                UInt32(rows),
+                Int32(plan.op),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, counts.unsafe_ptr())
         scope.synchronize()
@@ -118,7 +187,9 @@ def _counts[
     started = Int(perf_counter_ns())
     ref c = part._data[Column[Scalar[D]]]
     var bits = _copy_validity(c._bits[], c._offset, rows)
-    var result = Series(plan.output, Column[UInt32](values=counts^, bits=bits^))
+    var result = Series(
+        plan.output, Column[Scalar[O]](values=counts^, bits=bits^)
+    )
     times.finish_ns += Int(perf_counter_ns()) - started
     return result^
 
@@ -132,7 +203,17 @@ def execute_bit_counts(
         var source = row_scan_frame(region, 0).column(plan.source)
         if not len(source):
             return (
-                DataFrame([Series.full_null(plan.output, DataType.UINT32, 0)]),
+                DataFrame(
+                    [
+                        Series.full_null(
+                            plan.output,
+                            DataType.INT64 if plan.widen else (
+                                plan.dtype if plan.transform else DataType.UINT32
+                            ),
+                            0,
+                        )
+                    ]
+                ),
                 HandoffTimings(),
             )
         var times = HandoffTimings()
@@ -150,9 +231,24 @@ def execute_bit_counts(
             if plan.dtype == DataType.of(D):
                 for part in source.chunks():
                     if len(part):
-                        parts.append(
-                            _counts[D](scope, part, plan, zero_copy, times)
-                        )
+                        if plan.widen:
+                            parts.append(
+                                _counts[D, True, True](
+                                    scope, part, plan, zero_copy, times
+                                )
+                            )
+                        elif plan.transform:
+                            parts.append(
+                                _counts[D, True](
+                                    scope, part, plan, zero_copy, times
+                                )
+                            )
+                        else:
+                            parts.append(
+                                _counts[D, False](
+                                    scope, part, plan, zero_copy, times
+                                )
+                            )
         var result = DataFrame([Series._from_chunks(parts)])
         scope.mark_success()
         return (result^, times^)
