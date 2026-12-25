@@ -10,9 +10,10 @@ pixi run --locked mojo build -j 1 -O3 --target-accelerator=metal:1 -I . examples
 DATAFRAME_HANDOFF_CALIBRATION="" build/apple_metal 196613
 ```
 
-The example checks a filtered sum against a scalar answer, runs a median on
-CPU, then requests counts, means and extrema for three columns in one lazy
-projection. It derives missing counts from the input height and valid counts.
+The example checks a filtered sum, a median and nullable Float64 totals.
+It shows an explicit-base logarithm falling back to CPU, then requests
+counts, means and extrema for three columns in one lazy projection.
+It derives missing counts from the input height and valid counts.
 To profile your own numeric fields, give the file type, path and column names.
 The file is loaded into memory first. The summary runs with automatic placement
 and prints the observed device, launch count and reason for each step.
@@ -62,8 +63,10 @@ The first run suppresses calibration for that process. The second checks
 the build, device and worker identity and fails if the profile is absent
 or stale. Compare the auto result and fallback reason in both runs.
 A matching profile is necessary but the model also checks layout, row range,
-and CPU costs including the cost of starting the GPU. The example's median
-remains on CPU. The calibration audit in `audit.json` checks held-out
+and CPU costs including the cost of starting the GPU.
+The example checks a Metal result for the requested Int32 median and
+a CPU result with zero launches for the explicit-base Float64 logarithm.
+The calibration audit in `audit.json` checks held-out
 queries. The [full guide](apple-metal.md)
 explains calibration identity, numerical replay and device limits.
 
@@ -85,7 +88,8 @@ CPU replay because snapshots reject unsupported requests.
 | Count, mean and extrema in one projection | Up to four compatible value fields, including arithmetic on supported native inputs | Extra fields, median or percentile expressions |
 | Float64 projections | One expression over up to two columns and literals using addition, subtraction, multiplication, division, square root, negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding. Device arithmetic uses UInt64 encodings. | Mixed dtypes, decimal places other than zero and general Float64 arithmetic |
 | Float64 comparisons | A computed expression can end in a comparison, `is_close` or a [NaN or infinity check](metal-api.md#classifying-float64-results). [Standalone filters](metal-api.md#float64-filters) use a Metal predicate and gather flat payloads on the CPU. | Mixed-precision operands and arbitrary Boolean combinations |
-| Float64 selection | Min, max, first, last, arg-min, arg-max and exact distinct count preserve binary64 comparisons | General Float64 sum, product and ungrouped mean stay on CPU |
+| Float64 selection | Min, max, first, last, arg-min, arg-max and exact distinct count preserve binary64 comparisons | Unsupported ordering keys or aggregate combinations |
+| Float64 totals | Direct unfiltered sum and mean, optionally with counts, on up to four native Float64 fields. See the [order-independence check](metal-api.md#float64-sums-and-means). | Products and computed inputs. Non-finite values and many decimal fractions can require CPU replay. |
 | Ordered grouped means | `frame.lazy().group_by("k").agg(col("d").mean())` with a single Int32 or Int64 key and up to four distinct direct Int32, Int64, Float32 or Float64 inputs, including at least one float. This path adds values in source order within each group | A Float64 mean over an expression, a filter in the same region or an additional group key |
 | Grouped summaries | Up to four supported native keys, or one or two dictionary-backed string keys, with up to 65,536 groups | Raw string grouping, nested keys, unsupported aggregate combinations or excess groups |
 | `n_unique()` | Up to four native inputs, bounded to 1,048,576 distinct group/value pairs per input | Excess capacity or probe limit |
@@ -104,6 +108,8 @@ To keep the original value and compute multiple outputs together, use
 All expressions read the original columns, even when replacing a name.
 Metal evaluates computed columns in separate launches.
 
+The [Float64 reduction tests](../../tests/execution_modes/test_metal_double_reduce.mojo)
+check chunk boundaries, minimum counts, empty inputs and CPU replay.
 The [Float64 tests](../../tests/execution_modes/test_metal_double_projection.mojo)
 check exact finite results, signed zeros, missing values and budget replay.
 See the [time window](../../tests/execution_modes/test_metal_rolling_by.mojo),

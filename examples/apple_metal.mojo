@@ -36,12 +36,16 @@ def compare(plan: LazyFrame, expected: DataFrame, require_gpu: Bool) raises:
         assert_true(result[0].equals(expected))
         ref report = result[1]
         var used_metal = False
+        var used_cpu = False
+        var launches = Int64(0)
         print(engine, "verified in", elapsed, "ms")
         for i in range(report.height()):
             var device = report.item(i, "result_device").string()
             var completed = report.item(i, "gpu_completed_launches").int64()
             var used = report.item(i, "result_used").bool()
             var status = report.item(i, "device_status").string()
+            launches += report.item(i, "gpu_launches").int64()
+            used_cpu |= used and device == "cpu"
             if used and device == "metal":
                 assert_true(status == "completed" and completed > 0)
                 used_metal = True
@@ -86,6 +90,8 @@ def compare(plan: LazyFrame, expected: DataFrame, require_gpu: Bool) raises:
                     )
         if engine == "accel":
             assert_equal(used_metal, require_gpu)
+            if not require_gpu:
+                assert_true(used_cpu and launches == 0)
 
 
 def main() raises:
@@ -169,9 +175,44 @@ def main() raises:
     # A sum of Int32 values is Int64.
     compare(query, DataFrame([Series("sum", Column[Int64]([total]))]), True)
 
-    print("Median (CPU)")
+    print("Median")
     var median = frame.lazy().select(col("i").median().alias("middle"))
-    compare(median, median.collect(engine="cpu"), False)
+    compare(median, median.collect(engine="cpu"), True)
+
+    var measurements = DataFrame(
+        [
+            Series(
+                "d",
+                Column[Float64](
+                    [1.25, 2.0, 2.5, 4.75], [True, False, True, True]
+                ),
+            ),
+        ]
+    )
+    print("Float64 totals")
+    var d = col("d")
+    var totals = measurements.lazy().select_exprs(
+        [
+            d.sum().alias("total"),
+            d.mean().alias("average"),
+            d.count().alias("present"),
+        ]
+    )
+    compare(
+        totals,
+        DataFrame(
+            [
+                Series("total", Column[Float64]([8.5])),
+                Series("average", Column[Float64]([Float64(8.5) / 3])),
+                Series("present", Column[Int64]([3])),
+            ]
+        ),
+        True,
+    )
+
+    print("Explicit-base Float64 logarithm (CPU fallback)")
+    var logarithm = measurements.lazy().select(d.log(10.0))
+    compare(logarithm, logarithm.collect(engine="cpu"), False)
 
     print("Exploratory profile")
     var nullable = frame.with_column(
