@@ -329,6 +329,18 @@ def check_features() raises -> Int:
         "double_keep_finite", doubles.lazy().filter((db / da).is_finite())
     )
     fails += check("double_keep_nan", doubles.lazy().filter((da / da).is_nan()))
+    fails += check(
+        "double_features",
+        doubles.lazy().with_columns(
+            [
+                (da + db).alias("a"),
+                da.alias("original_a"),
+                (da * db).alias("product"),
+                (da + db).is_finite().alias("finite"),
+                da.cast(DataType.FLOAT32).alias("f"),
+            ]
+        ),
+    )
     fails += check("double_sqrt", doubles.lazy().select(da.sqrt()))
     fails += check(
         "double_distance_norm",

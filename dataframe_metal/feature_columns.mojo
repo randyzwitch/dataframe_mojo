@@ -6,6 +6,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .row_selection_layout import row_scan_frame
 from .cast_columns import plan_cast_column, execute_cast_column
 from .date_parts import plan_date_part, execute_date_part
+from .double_projection import plan_double_projection, execute_double_projection
 from .materialize_projection import plan_projection, execute_projection
 from .text_lengths import plan_text_length, execute_text_length
 from .utf8_literal_predicate import plan_utf8_filter, execute_utf8_filter
@@ -58,6 +59,7 @@ def supports_features(region: LazyFrame) raises -> Bool:
             or plan_date_part(one)
             or plan_list_position(one)
             or plan_cast_column(one)
+            or plan_double_projection(one)
             or plan_projection(one)
         ):
             return False
@@ -80,6 +82,8 @@ def _evaluate_feature(
     var cast = plan_cast_column(one)
     if cast:
         return execute_cast_column(one, cast.value(), zero_copy)
+    if plan_double_projection(one):
+        return execute_double_projection(one, zero_copy)
     var projection = plan_projection(one)
     if projection:
         return execute_projection(one, projection.value(), zero_copy)
