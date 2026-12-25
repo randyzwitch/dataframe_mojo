@@ -107,3 +107,49 @@ def latin_pairs[
             extra = pair[1]
     output[unsafe_offset=2 * i] = first
     output[unsafe_offset=2 * i + 1] = extra
+
+
+def latin_compose(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    extent: Int64,
+    output: Pointer[UInt8, MutUntrackedOrigin],
+):
+    # Stay within one row. E.g. an e at the end of one row cannot combine
+    # with a mark in the next. 0xFF is impossible in well-formed UTF-8.
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var first = offsets[]
+    var left = offsets[unsafe_offset=row]
+    var right = offsets[unsafe_offset=row + 1]
+    if left < first or right < left or right - first > extent:
+        return
+    var i = Int(left - first)
+    var end = Int(right - first)
+    while i < end:
+        var b = data[unsafe_offset=i]
+        if b < 128 and i + 2 < end and data[unsafe_offset=i + 1] == 0xCC:
+            var accent = data[unsafe_offset=i + 2]
+            var lead = UInt8(0xC3)
+            var tail = UInt8(0)
+            if b == 73 and accent == 0x87:
+                lead = 0xC4
+                tail = 0xB0
+            else:
+                # Invert the same Latin-1 decomposition table as NFD.
+                var start = 0x80 + Int(b & 32)
+                for j in range(start, start + 32):
+                    var pair = _latin_pair(UInt8(j))
+                    if pair[0] == b and pair[1] == accent:
+                        tail = UInt8(j)
+                        break
+            if tail:
+                output[unsafe_offset=i] = lead
+                output[unsafe_offset=i + 1] = tail
+                output[unsafe_offset=i + 2] = 0xFF
+                i += 3
+                continue
+        output[unsafe_offset=i] = b
+        i += 1

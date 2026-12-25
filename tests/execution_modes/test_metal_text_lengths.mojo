@@ -540,9 +540,7 @@ def test_metal_latin_nfd() raises:
     assert_true(
         report.item(report.height() - 1, "gpu_completed_launches").int64() > 0
     )
-    assert_true(
-        not Bool(plan_text_length(frame.lazy().select(x.normalize("NFC"))))
-    )
+    assert_true(Bool(plan_text_length(frame.lazy().select(x.normalize("NFC")))))
     var complex_frame = DataFrame([Series("s", StringColumn(["é", "東京"]))])
     assert_true(
         not Bool(
@@ -744,3 +742,50 @@ def test_metal_dotted_i_lowercase_and_decomposition() raises:
     assert_true(lower.value(0) == "i̇")
     assert_true(lower.value(1) == "ii̇i̇i")
     assert_true(lower.value(5) == "a\x00i̇")
+
+
+# requires: metal
+def test_metal_nfc_latin_composition_and_row_boundaries() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe.text.unicode.normalization import normalize_series
+
+    var runtime = require_metal()
+    var bytes = List[UInt8]()
+    for i in range(256):
+        if i < 128:
+            bytes.append(UInt8(i))
+        else:
+            bytes.append(UInt8(192 + i // 64))
+            bytes.append(UInt8(128 + i % 64))
+    var all_chars = String(unsafe_from_utf8=Span(bytes)) + "İ雪"
+    var original = Series("s", StringColumn([all_chars.copy()]))
+    var input = normalize_series(original, "NFD").rename("s")
+    var expr = col("s").str().normalize("NFC")
+    var roundtrip = DataFrame([input^]).lazy().select(expr)
+    assert_true(execute_text_length(roundtrip)[0].column("s").equals(original))
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", "é", "ñİ", "åö", "雪", "́", "", "çÛ", "İé", "ÿ"],
+            [True, True, True, True, True, False, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(1, 4), source.slice(5, 5)])]
+    )
+    var query = frame.lazy().select(expr.alias("nfc"))
+    var expected = query.collect(engine="cpu")
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    query._plan._device_memory_limit = 48
+    assert_true(execute_text_length(query)[0].equals(expected))
+    assert_true(obs[].completed_launches.load() > 2)
+    assert_true(obs[].peak_reserved_bytes.load() <= 48)
+    var routed = query.profile(accelerator=runtime)
+    assert_true(routed[0].equals(expected))
+    var last = routed[1].height() - 1
+    assert_true(routed[1].item(last, "result_device").string() == "metal")
+    assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)
+    for unsupported in ["́", "á̀", "Ế", "a̧", "ë́", "가", "Ā", "ẏ"]:
+        var other = DataFrame([Series("s", StringColumn(["e", unsupported]))])
+        assert_true(not Bool(plan_text_length(other.lazy().select(expr))))

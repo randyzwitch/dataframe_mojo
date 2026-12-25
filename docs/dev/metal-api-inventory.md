@@ -20,7 +20,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | JsonInteger | 1 | Explicit Int64 output from integer tokens of up to 18 digits and optional minus sign. General JSON syntax stays on CPU. |
 | JsonPath | 1 | Single $.identifier lookup in unescaped flat JSON objects. Host validation and device byte-range selection. At most 4 KiB per row, 16 MiB total. |
 | Capture | 1 | One unnamed literal capture in a nonempty literal pattern. Metal locates matches. The host constructs a nullable struct. |
-| Normalize | 1 | NFD for strings containing only U+0000 through U+00FF, U+0130 and U+4E00 through U+9FFF. Device decomposition and host compaction, without general combining-mark reordering. |
+| Normalize | 1 | NFD for strings containing only U+0000 through U+00FF, U+0130 and U+4E00 through U+9FFF. NFC also accepts single marks on ASCII letters composing to Latin-1 or U+0130. Device transformation and host compaction, without general combining-mark reordering. |
 | EncodeRecord | 1 | One or two Int32 fields with short, unescaped printable ASCII keys. Device formatting into 96-byte slots with host compaction. |
 | BuildRecord | 2 | Pack two supported Float32 feature projections on the host in field order, with optional renaming. Metal computes the features. |
 | UpdateRecord | 2 | Add one Int32 literal to a named Int32 field on the device. The host preserves parent validity and untouched fields. |

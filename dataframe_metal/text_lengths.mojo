@@ -36,7 +36,11 @@ from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
 from .accelerator.gpu.base64_encode import base64_rows
-from .accelerator.gpu.text_escape import escape_bytes, latin_pairs
+from .accelerator.gpu.text_escape import (
+    escape_bytes,
+    latin_pairs,
+    latin_compose,
+)
 from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -86,6 +90,9 @@ struct TextLengthPlan(Copyable, Movable):
     var length: Int
     var fill: String
     var expanding_lower: Bool
+
+    def composes(self) -> Bool:
+        return self.op == STR_NORMALIZE and self.fill == "NFC"
 
 
 comptime _CODE_DTYPES: Array[DType, 3] = [
@@ -223,8 +230,26 @@ def _category_lengths[
         return result^
 
 
+def _composable_letter(base: UInt8, tail: UInt8) -> Bool:
+    # Allow exactly one mark after an ASCII base, only for pairs yielding
+    # Latin-1 or U+0130. Other marks may require ordering or further merges.
+    var letter = Int(base | 32)
+    var mark = Int(tail) - 128
+    if letter == 97:
+        return mark in [0, 1, 2, 3, 8, 10]
+    if letter == 99:
+        return mark == 39
+    if letter in [101, 105, 117]:
+        return mark in [0, 1, 2, 8] or (base == 73 and mark == 7)
+    if letter == 110:
+        return mark == 3
+    if letter == 111:
+        return mark in [0, 1, 2, 3, 8]
+    return letter == 121 and (mark == 1 or (base == 121 and mark == 8))
+
+
 def _text_scalars_supported(
-    part: Series, allow_latin_cjk: Bool, mut dotted: Bool
+    part: Series, allow_latin_cjk: Bool, compose: Bool, mut dotted: Bool
 ) -> Bool:
     if not len(part):
         return True
@@ -256,6 +281,14 @@ def _text_scalars_supported(
                 var width = unsafe_codepoint_width(lead)
                 if at + width > len(raw):
                     return False
+                if (
+                    compose
+                    and lead == 0xCC
+                    and at > 0
+                    and _composable_letter(raw[at - 1], raw[at + 1])
+                ):
+                    at += width
+                    continue
                 if lead == 0xC4 and raw[at + 1] == 0xB0:
                     dotted = True
                     at += width
@@ -393,7 +426,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             return None
     var dtype = frame.column(source.text).dtype()
     if root.op == STR_NORMALIZE:
-        if dtype != DataType.STRING or root.text != "NFD":
+        if dtype != DataType.STRING or root.text not in ["NFD", "NFC"]:
             return None
     var case_op = root.op in [STR_UPPER, STR_LOWER, STR_TITLECASE]
     if case_op or root.op == STR_NORMALIZE:
@@ -402,7 +435,10 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         var dotted = False
         for part in frame.column(source.text).chunks():
             if not _text_scalars_supported(
-                part, root.op in [STR_LOWER, STR_NORMALIZE], dotted
+                part,
+                root.op in [STR_LOWER, STR_NORMALIZE],
+                root.op == STR_NORMALIZE and root.text == "NFC",
+                dotted,
             ):
                 return None
         return TextLengthPlan(
@@ -413,7 +449,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             0,
             False,
             0,
-            String(),
+            root.text.copy() if root.op == STR_NORMALIZE else String(),
             dotted and root.op == STR_LOWER,
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
@@ -564,6 +600,16 @@ def _byte_projection(
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
+        elif plan.composes():
+            ctx.enqueue_function[latin_compose](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         elif plan.op == STR_NORMALIZE:
             ctx.enqueue_function[latin_pairs[False]](
                 data,
@@ -650,7 +696,19 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
-    if plan.op == STR_NORMALIZE or plan.expanding_lower:
+    if plan.composes():
+        var written = 0
+        var start = 0
+        for row in range(1, len(result_offsets)):
+            var end = Int(result_offsets[row])
+            for slot in range(start, end):
+                if host_bytes[slot] != 0xFF:
+                    host_bytes[written] = host_bytes[slot]
+                    written += 1
+            result_offsets[row] = Int64(written)
+            start = end
+        host_bytes.resize(written, fill=0)
+    elif plan.op == STR_NORMALIZE or plan.expanding_lower:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -975,7 +1033,12 @@ def execute_text_length(
     if plan.expanding_lower:
         # Same two-slot reservation and host compaction as decomposition.
         mode = HEX_ENCODE_WINDOW
-    elif plan.op in [STR_UPPER, STR_LOWER, STR_TITLECASE, STR_REVERSE]:
+    elif plan.composes() or plan.op in [
+        STR_UPPER,
+        STR_LOWER,
+        STR_TITLECASE,
+        STR_REVERSE,
+    ]:
         mode = TEXT_CASE_WINDOW
     elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX, STR_NORMALIZE]:
         mode = BASE64_WINDOW if plan.fill == "base64" else HEX_ENCODE_WINDOW
