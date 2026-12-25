@@ -183,3 +183,96 @@ def test_metal_uniform_list_metrics_and_ragged_decline() raises:
     )
     var mixed = DataFrame([a^, ragged^])
     assert_false(Bool(plan_array_metrics(mixed.lazy().select(exprs[0]))))
+
+
+# requires: metal
+def test_metal_list_positions_ragged_nullable_sliced_and_array_bounds() raises:
+    from dataframe_metal.list_positions import (
+        execute_list_position,
+        plan_list_position,
+    )
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
+    from std.memory import ArcPointer
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var child = Series(
+        "item",
+        Column[Int32](
+            [10, 11, 12, 13, 14, 15, 16, 17],
+            [True, True, False, True, True, True, True, True],
+        ),
+    )
+    var data = Series(
+        "x", ListColumn([0, 1, 3, 3, 4, 5, 8], child.copy(), [55])
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([data.slice(1, 3), data.slice(4, 2)])]
+    )
+    var xs = col("x").list()
+    var exprs = [
+        xs.len(),
+        xs.first(),
+        xs.last(),
+        xs.get(1),
+        xs.get(-2),
+        xs.get(Int.min),
+    ]
+    var picks: List[List[Int]] = [
+        [1, -1, -1, 4, 5],
+        [2, -1, -1, 4, 7],
+        [2, -1, -1, -1, 6],
+        [1, -1, -1, -1, 6],
+        [-1, -1, -1, -1, -1],
+    ]
+    for i in range(len(exprs)):
+        var q = frame.lazy().select(exprs[i].alias("out"))
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        q._plan._device_memory_limit = 56
+        var actual = execute_list_position(q)
+        var expected = Series(
+            "out",
+            Column[Int64]([2, 0, 0, 1, 3], [True, True, False, True, True]),
+        )
+        if i:
+            expected = child.take_or_null(picks[i - 1]).rename("out")
+        assert_true(actual[0].equals(DataFrame([expected^])))
+        assert_true(actual[0].equals(q.collect(engine="cpu")))
+        assert_true(obs[].completed_launches.load() == 3)
+        assert_true(obs[].peak_reserved_bytes.load() <= 56)
+    var tiny = frame.lazy().select(xs.len())
+    tiny._plan._device_memory_limit = 31
+    with assert_raises(contains=DEVICE_MEMORY_BUDGET_ERROR):
+        _ = execute_list_position(tiny)
+    var empty = frame.clear()
+    assert_true(
+        execute_list_position(empty.lazy().select(xs.last()))[0]
+        .column("x")
+        .dtype()
+        == DataType.INT32
+    )
+    var fixed = DataFrame(
+        [
+            Series("x", ListColumn([0, 2, 4, 6, 8], child.copy())).cast(
+                DataType.array(DataType.INT32, 2)
+            )
+        ]
+    )
+    var array = col("x").arr()
+    for expr in [
+        array.len(),
+        array.first(),
+        array.last(),
+        array.get(1),
+        array.get(-2),
+        array.get(2, null_on_oob=True),
+    ]:
+        var q = fixed.lazy().select(expr)
+        assert_true(Bool(plan_list_position(q)))
+        var actual = execute_list_position(q)
+        assert_true(actual[0].equals(q.collect(engine="cpu")))
+        assert_true(actual[0].height() == 4)
+    assert_false(Bool(plan_list_position(fixed.lazy().select(array.get(2)))))
+    assert_false(Bool(plan_list_position(frame.lazy().select(array.first()))))
