@@ -53,6 +53,7 @@ from .text_fill_null import (
 )
 from .text_replace import plan_text_replace, execute_text_replace
 from .text_recode import plan_text_recode, execute_text_recode
+from .json_member import plan_json_member, json_member_key, execute_json_member
 from .string_concat import (
     plan_string_concat,
     string_concat_key,
@@ -291,6 +292,7 @@ def supports(
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
+            or Bool(plan_json_member(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
@@ -486,6 +488,9 @@ def region_key(region: LazyFrame) raises -> String:
             + (":strict" if string_mapping.value().strict else ":replace")
             + (":default" if string_mapping.value().has_default else "")
         )
+    var member = plan_json_member(region)
+    if member:
+        return json_member_key(member.value())
     var concatenation = plan_string_concat(region)
     if concatenation:
         return string_concat_key(concatenation.value())
@@ -1149,6 +1154,7 @@ def _derive_layout_keys(
         or plan_text_like(region)
         or plan_text_fill_null(region)
         or plan_text_recode(region)
+        or plan_json_member(region)
         or plan_string_concat(region)
         or plan_text_branch(region)
         or plan_text_split(region)
@@ -1714,6 +1720,9 @@ def _impl_execute_timed(
         var string_mapping = plan_text_recode(region)
         if string_mapping:
             return execute_text_recode(region, string_mapping.value())
+        var member = plan_json_member(region)
+        if member:
+            return execute_json_member(region, member.value())
         var concatenation = plan_string_concat(region)
         if concatenation:
             return execute_string_concat(region, concatenation.value())
