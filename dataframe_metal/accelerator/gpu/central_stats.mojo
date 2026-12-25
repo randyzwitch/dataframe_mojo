@@ -25,13 +25,20 @@ def central_int32(
     bit_offset: Int64,
     has_bits: UInt32,
     rows: UInt32,
+    outputs: UInt32,
+    first: UInt32,
+    width: UInt32,
+    before: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
 ):
     var lane = global_idx.x
-    var start = lane * TILE
-    if start >= Int(rows):
+    if lane >= Int(outputs):
         return
-    var end = min(Int(rows), start + TILE)
+    # A global tile covers 128 consecutive values. A rolling tile covers
+    # a window around one output, clipped at either end of the source.
+    var left = lane * TILE if width == 0 else Int(first) + lane - Int(before)
+    var start = max(0, left)
+    var end = min(Int(rows), left + (TILE if width == 0 else Int(width)))
     var n = Int64(0)
     var total = Int64(0)
     for i in range(start, end):
