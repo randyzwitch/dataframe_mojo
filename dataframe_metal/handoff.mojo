@@ -99,6 +99,8 @@ from .semijoin import (
 )
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
+from .search_sorted_plan import plan_search_sorted, search_sorted_key
+from .search_sorted_reduce import execute_search_sorted
 from .peak_plan import plan_peak, peak_key
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
@@ -217,6 +219,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
+            or Bool(plan_search_sorted(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
@@ -372,6 +375,9 @@ def region_key(region: LazyFrame) raises -> String:
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
+    var searched = plan_search_sorted(region)
+    if searched:
+        return search_sorted_key(searched.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
@@ -661,7 +667,11 @@ def _derive_layout_keys(
     var quantile = plan_quantile(region)
     if quantile:
         return shape_keys(region, quantile_key(quantile.value()))
-    if plan_rank_ordinal(region) or plan_group_edges(region):
+    if (
+        plan_rank_ordinal(region)
+        or plan_group_edges(region)
+        or plan_search_sorted(region)
+    ):
         return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
@@ -1213,6 +1223,8 @@ def _impl_execute_timed(
             return execute_equijoin_group(
                 region, joined_group.take(), zero_copy
             )
+        if plan_search_sorted(region):
+            return execute_search_sorted(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
