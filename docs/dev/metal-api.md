@@ -220,7 +220,7 @@ The tests linked below are representative contracts for each family.
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 430 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 446 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -246,7 +246,7 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Fourteen controls
-use the CPU on the combined branches through #2191. They cover Float64
+use the CPU on the combined branches through #2200. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month

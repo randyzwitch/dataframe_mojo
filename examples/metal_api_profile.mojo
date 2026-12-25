@@ -5,6 +5,10 @@ from dataframe.storage.nested import StructColumn
 from dataframe import concat_list
 from dataframe import (
     Expr,
+    grouping,
+    grouping_id,
+    element,
+    arctan2,
     Column,
     ListColumn,
     DataFrame,
@@ -61,6 +65,7 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "arcsin",
             "arccos",
             "arctan",
+            "two_angles",
             "sinh",
             "cosh",
             "arcsinh",
@@ -86,6 +91,12 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         <= Float32(3e-6) * max(Float32(1), abs(want))
                         and abs(want) <= Float32.max_finite
                     )
+        if label in ["level_rollup", "level_cube", "level_sets"]:
+            var by = expected.columns()
+            var ordered = expected.sort(by)
+            same = ordered.equals(automatic[0].sort(by)) and ordered.equals(
+                result[0].sort(by)
+            )
         if label == "cross_pairs" or label == "cross_suffix":
             # The public cross join leaves pair order unspecified. Sorting
             # all fields preserves each pair and its multiplicity.
@@ -1851,6 +1862,93 @@ def check_partitions() raises -> Int:
         sorted_words.lazy().select(
             col("s").str().replace_many(["a", "c"], "A", leftmost=True)
         ),
+    )
+    var vec = DataFrame(
+        [
+            Series("x", Column[Float32]([1.0, -1.0, 2.0, -3.0])),
+            Series("y", Column[Float32]([2.0, -2.0, -1.0, 1.0])),
+        ]
+    )
+    fails += check(
+        "two_angles", vec.lazy().select(arctan2(x, col("y")).alias("x"))
+    )
+    fails += check("ewm_sum", vec.lazy().select(x.ewm_sum(alpha=0.5)))
+    fails += check(
+        "ewm_mean", vec.lazy().select(x.ewm_mean(alpha=0.5, adjust=False))
+    )
+    fails += check(
+        "pivot_first",
+        times.lazy().pivot(
+            "t",
+            ["0", "1", "2"],
+            index=["g"],
+            values="x",
+            aggregate_function="first",
+        ),
+    )
+    fails += check(
+        "list_eval", seq.lazy().select(x.list().eval(element() > lit(Int64(0))))
+    )
+    fails += check(
+        "list_filter",
+        seq.lazy().select(x.list().filter(element() > lit(Int64(1)))),
+    )
+    fails += check("list_agg", seq.lazy().select(x.list().agg(element().sum())))
+    fails += check(
+        "escape_text", pair_text.lazy().select(col("s").str().escape_regex())
+    )
+    fails += check(
+        "named_elements",
+        seq.lazy().select(x.list().to_struct(["first", "second"])),
+    )
+    fails += check(
+        "named_array_elements",
+        array_seq.lazy().select(x.arr().to_struct(["head", "next", "third"])),
+    )
+    var grid = DataFrame(
+        [
+            Series("day", Column[Int64]([-1, 1, 4])).with_dtype(DataType.DATE),
+            Series("x", Column[Int32]([2, 3, 4])),
+        ]
+    )
+    fails += check("daily_grid", grid.lazy().upsample("day", every="1d"))
+    var stamps = DataFrame(
+        [
+            grid.column("day"),
+            Series(
+                "clock", Column[Int64]([0, 123456789, 43200000000000])
+            ).with_dtype(DataType.TIME),
+        ]
+    )
+    fails += check(
+        "date_combine",
+        stamps.lazy().select(col("day").dt().combine(col("clock"))),
+    )
+    fails += check(
+        "date_combine_ns",
+        stamps.lazy().select(col("day").dt().combine(col("clock"), "ns")),
+    )
+    var level_names: List[String] = ["g", "t"]
+    var roll_values: List[Expr] = [
+        x.sum(),
+        grouping("g").alias("total_g"),
+        grouping_id(level_names).alias("level"),
+    ]
+    fails += check(
+        "level_rollup",
+        times.lazy().group_by_rollup(level_names).agg(roll_values),
+    )
+    fails += check(
+        "level_cube", times.lazy().group_by_cube(level_names).agg(roll_values)
+    )
+    var level_sets: List[List[String]] = [
+        level_names.copy(),
+        [String("g")],
+        List[String](),
+    ]
+    fails += check(
+        "level_sets",
+        times.lazy().group_by_grouping_sets(level_sets).agg(x.count()),
     )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
