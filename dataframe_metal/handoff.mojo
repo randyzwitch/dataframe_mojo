@@ -308,7 +308,10 @@ def region_key(region: LazyFrame) raises -> String:
             logical_key(logical.value())
             + underlying if underlying else String()
         )
-    if plan_asof_search(region):
+    var asof = plan_asof_search(region)
+    if asof:
+        if asof.value().grouped:
+            return String("asof_search:v1:by=i32")
         return String("asof_search:v1")
     var moments = plan_moments(region)
     if moments:

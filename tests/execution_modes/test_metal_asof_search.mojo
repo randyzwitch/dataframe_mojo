@@ -119,7 +119,7 @@ def test_metal_asof_search_declines_unverified_shapes() raises:
     var by_right = DataFrame(
         [Series("k", Column[Int32]([1, 2])), Series("g", Column[Int32]([1, 1]))]
     )
-    assert_false(
+    assert_true(
         Bool(
             plan_asof_search(
                 by_left.lazy().join_asof(by_right.lazy(), on="k", by=["g"])
@@ -240,4 +240,172 @@ def test_metal_asof_nearest_strict_ties_and_extreme_distance() raises:
     )
     assert_true(
         execute_asof_search(strict)[0].equals(strict.collect(engine="cpu"))
+    )
+
+
+# requires: metal
+def test_metal_grouped_asof_strategies_duplicates_tolerance_and_profile() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int32](
+                    [1, 2, 1, 2, 3, 0, 1],
+                    [True, True, True, True, True, False, True],
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int32](
+                    [2, 2, 3, 4, 1, 2, 0],
+                    [True, True, True, True, True, True, False],
+                ),
+            ),
+            Series("id", Column[Int32]([10, 20, 30, 40, 50, 60, 70])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("g", Column[Int32]([2, 1, 2, 1, 1])),
+            Series("k", Column[Int32]([1, 1, 3, 3, 3])),
+            Series("v", Column[Int32]([21, 11, 23, 13, 14])),
+        ]
+    )
+    var backward = left.lazy().join_asof(
+        right.lazy(), on="k", by=["g"], strategy="backward"
+    )
+    assert_true(Bool(plan_asof_search(backward)))
+    var explicit = DataFrame(
+        [
+            Series(
+                "g",
+                Column[Int32](
+                    [1, 2, 1, 2, 3, 0, 1],
+                    [True, True, True, True, True, False, True],
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int32](
+                    [2, 2, 3, 4, 1, 2, 0],
+                    [True, True, True, True, True, True, False],
+                ),
+            ),
+            Series("id", Column[Int32]([10, 20, 30, 40, 50, 60, 70])),
+            Series(
+                "v",
+                Column[Int32](
+                    [11, 21, 14, 23, 0, 0, 0],
+                    [True, True, True, True, False, False, False],
+                ),
+            ),
+        ]
+    )
+    var actual = execute_asof_search(backward)[0].copy()
+    assert_true(actual.equals(explicit))
+    assert_true(
+        actual.equals(
+            backward.collect(engine="cpu", optimize=False, streaming=False)
+        )
+    )
+    var profiled = backward.profile(accelerator=runtime)
+    assert_true(profiled[0].equals(explicit))
+    ref report = profiled[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+    for strategy in ["backward", "forward", "nearest"]:
+        for exact in [True, False]:
+            var query = left.lazy().join_asof(
+                right.lazy(),
+                on="k",
+                by=["g"],
+                strategy=strategy,
+                allow_exact_matches=exact,
+            )
+            assert_true(Bool(plan_asof_search(query)))
+            assert_true(
+                execute_asof_search(query)[0].equals(
+                    query.collect(engine="cpu", optimize=False, streaming=False)
+                )
+            )
+    var zero_tolerance = left.lazy().join_asof(
+        right.lazy(),
+        on="k",
+        by=["g"],
+        strategy="backward",
+        allow_exact_matches=False,
+        tolerance=0,
+    )
+    assert_true(Bool(plan_asof_search(zero_tolerance)))
+    assert_true(
+        execute_asof_search(zero_tolerance)[0].equals(
+            zero_tolerance.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_grouped_asof_declines_unverified_group_shapes() raises:
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2])),
+            Series("g", Column[Int32]([1, 2])),
+            Series("h", Column[Int32]([1, 1])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2])),
+            Series("g", Column[Int32]([1, 2])),
+            Series("h", Column[Int32]([1, 1])),
+        ]
+    )
+    assert_false(
+        Bool(
+            plan_asof_search(
+                left.lazy().join_asof(right.lazy(), on="k", by=["g", "h"])
+            )
+        )
+    )
+    var wide_groups = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2])),
+            Series("g", Column[Int64]([1, 2])),
+        ]
+    )
+    assert_false(
+        Bool(
+            plan_asof_search(
+                wide_groups.lazy().join_asof(
+                    wide_groups.lazy(), on="k", by=["g"]
+                )
+            )
+        )
+    )
+    var unsorted = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1])),
+            Series("g", Column[Int32]([1, 1])),
+        ]
+    )
+    var one_group = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2])),
+            Series("g", Column[Int32]([1, 1])),
+        ]
+    )
+    assert_false(
+        Bool(
+            plan_asof_search(
+                one_group.lazy().join_asof(unsorted.lazy(), on="k", by=["g"])
+            )
+        )
     )
