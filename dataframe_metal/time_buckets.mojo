@@ -1,4 +1,4 @@
-"""Fixed-period temporal truncate and round on Metal."""
+"""Fixed-period and monthly temporal truncate and round on Metal."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, DT_ROUND, DT_TRUNCATE
 from dataframe.kernels.temporal import Truncation
@@ -65,7 +65,13 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
         truncation = Truncation(dtype, operation.text)
     except:
         return None
-    if truncation.months != 0 or truncation.step <= 0:
+    # A zero step identifies the calendar kernel path. Its origin stores
+    # ticks per day so the device can discard the entire time of day.
+    if truncation.months == 1 and operation.op == DT_TRUNCATE:
+        truncation.origin = (
+            Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        )
+    elif truncation.months != 0 or truncation.step <= 0:
         return None
     for part in source.chunks():
         if len(part) and (
