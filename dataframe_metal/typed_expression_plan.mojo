@@ -118,6 +118,9 @@ def compile_typed_expression(
                 or expression._nodes[0].op != COL
                 or (
                     expression._nodes[i].op == LOG_BASE
+                    # Exact integer bases avoid rounding a Float64 base
+                    # near one to a zero logarithm on the device.
+                    and expression._nodes[i].floating != 2.0
                     and expression._nodes[i].floating != 10.0
                 )
             ):
