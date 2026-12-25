@@ -757,8 +757,22 @@ def region_key(region: LazyFrame) raises -> String:
     var quantile = plan_quantile(region)
     if quantile:
         return quantile_key(quantile.value())
+    from dataframe.planning.model import UNIQUE
+
     var ordinal = plan_rank_ordinal(region)
     if ordinal:
+        if (
+            len(region._plan._nodes) == 2
+            and region._plan._nodes[1].kind == UNIQUE
+        ):
+            var input_frame = row_scan_frame(region, 0)
+            if (
+                input_frame.column(ordinal.value().column).dtype()
+                == DataType.STRING
+            ):
+                return String("string_unique_first:v1:") + String(
+                    input_frame._index(ordinal.value().column)
+                )
         return (
             String("position_sort:v1:")
             + String(ordinal.value().op)
