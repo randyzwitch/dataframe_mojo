@@ -356,6 +356,8 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
         p.max_by("k"),
         p.min_by("missing"),
         p.max_by("missing"),
+        p.max_by([col("k"), col("s")]),
+        p.min_by(["missing", "s"]),
         p.first("k"),
         p.last("k"),
         p.first("k", ignore_nulls=True),
@@ -376,6 +378,8 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
     picks.append([0])
     picks.append([-1])
     picks.append([-1])
+    picks.append([0])
+    picks.append([2])
     picks.append([3])
     picks.append([5])
     picks.append([1])
@@ -383,6 +387,7 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
     picks.append([0])
     picks.append([4, 2, 1])
     picks.append(List[Int]())
+    assert_equal(len(picks), len(expressions))
     for i in range(len(expressions)):
         var query = frame.lazy().select(expressions[i].alias("out"))
         var expected = DataFrame(
@@ -400,7 +405,7 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
         p.top_k(-1),
         p.top_k_by("k", -2),
         p.sort_by(col("k") + 1),
-        p.min_by(["k", "s"]),
+        p.max_by([col("k") + 1, col("s")]),
         (p + 1).max_by("k"),
     ]:
         assert_false(Bool(plan_rank_ordinal(frame.lazy().select(bad))))
