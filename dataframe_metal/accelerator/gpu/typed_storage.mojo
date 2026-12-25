@@ -11,6 +11,7 @@ from std.memory import ArcPointer, Pointer
 from std.sys import size_of
 from std.utils import Variant
 from dataframe import Column, DataType, Series
+from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import _copy_bits
 from dataframe_metal.accelerator.faults import data_fault
 from .query_scope import Scope, checked_add, checked_mul
@@ -394,11 +395,23 @@ struct NativeColumnAny(Copyable):
         self.value_offset = column.value_offset
         self.validity_bit_offset = column.validity_bit_offset
 
+    def is_packed_bool(self) -> Bool:
+        return (
+            self.logical == DataType.BOOL
+            and self._storage.isa[NativeColumn[DType.uint8]]()
+        )
+
     def view(self, offset: Int, length: Int) raises -> Self:
         if offset < 0 or length < 0 or offset > self.length:
             raise Error("Mojo GPU typed column slice is invalid")
         if length > self.length - offset:
             raise Error("Mojo GPU typed column slice is outside its view")
+        if self.is_packed_bool():
+            var result = self.copy()
+            result.value_offset += offset
+            result.validity_bit_offset += offset
+            result.length = length
+            return result^
         if self._storage.isa[NativeColumn[DType.int64]]():
             return Self(
                 self._storage[NativeColumn[DType.int64]].view(offset, length),
@@ -578,6 +591,13 @@ struct NativeColumnAny(Copyable):
         return self._storage[NativeColumn[DType.float32]].retained_bytes()
 
     def readback_bytes(self) raises -> Int:
+        if self.is_packed_bool():
+            return (
+                4
+                * (
+                    (self.value_offset % 8 + self.length + 7) // 8
+                ) if self.length else 0
+            )
         if self._storage.isa[NativeColumn[DType.int64]]():
             return _native_readback_bytes[DType.int64](
                 self._storage[NativeColumn[DType.int64]]
@@ -712,13 +732,49 @@ struct NativeColumnAny(Copyable):
             Pointer(to=self._storage[NativeColumn[DType.float32]]._owner[])
         )
 
+    def _readback_bitmap(self, field: Series) raises -> Series:
+        if not self.length:
+            return field.copy()
+        ref column = self._storage[NativeColumn[DType.uint8]]
+        var scope = column.scope()
+        var bytes = self.readback_bytes()
+        var reservation = _NativeReservation(scope, bytes, staging=bytes)
+        var first = self.value_offset // 8
+        var skip = self.value_offset % 8
+        var count = (skip + self.length + 7) // 8
+        var data = column.values().create_sub_buffer[DType.uint8](first, count)
+        var bits = (
+            column.validity()
+            .value()
+            .create_sub_buffer[DType.uint8](first, count)
+        )
+        var payload = List[UInt8](length=count, fill=0)
+        var valid = List[UInt8](length=count, fill=0)
+        var ctx = scope.context()
+        try:
+            scope.enqueue_download(ctx, data, payload.unsafe_ptr())
+            scope.enqueue_download(ctx, bits, valid.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            scope.synchronize()
+            raise error
+        var result = Series(
+            field.name(),
+            BoolColumn(
+                values=_copy_bits(Span(payload), skip, self.length),
+                bits=_copy_bits(Span(valid), skip, self.length),
+                length=self.length,
+            ),
+        )
+        result._field_metadata = field._field_metadata.copy()
+        return result^
+
     def readback_series(self, field: Series) raises -> Series:
         """Materialize this typed view with the schema's logical metadata."""
         if field.dtype() != self.logical:
             raise Error("Native readback schema dtype differs from its owner")
-        # Bool values are bit-packed on the host. Until the bitmap-to-native
-        # upload and native-to-bitmap readback kernels are present, refuse the
-        # transport explicitly instead of expanding or repacking row by row.
+        if self.is_packed_bool():
+            return self._readback_bitmap(field)
         if self.logical == DataType.BOOL:
             raise Error("Native Bool transport is not implemented")
         var result: Series

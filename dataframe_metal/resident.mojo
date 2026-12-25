@@ -11,6 +11,7 @@ from dataframe import (
 )
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
+from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
@@ -80,7 +81,8 @@ struct ResidentFrame(Movable):
     """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
-    schema has no host rows. Destruction releases the buffers and context.
+    Packed Boolean values and validity are always copied, including when
+    map_input is requested. The schema has no host rows. Destruction releases the buffers and context.
     """
 
     var _scope: Scope
@@ -137,6 +139,8 @@ struct ResidentFrame(Movable):
                 comptime D = types[i]
                 if physical == DataType.of(D):
                     owners[name] = _store[D](scope, source, map_input, backing)
+            if dtype == DataType.BOOL:
+                owners[name] = upload_resident_bitmap(scope, source)
             if name not in owners:
                 raise Error("Unsupported resident column type for " + name)
             var field = Series.full_null(name, dtype, 0)
