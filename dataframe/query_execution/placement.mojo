@@ -48,6 +48,7 @@ from dataframe.planning.model import (
     TAIL,
     GATHER_EVERY,
     SHIFT,
+    ROLLING,
     SORT,
     WITH_COLUMNS,
 )
@@ -107,6 +108,7 @@ def _handoff_kind(kind: Int) -> Bool:
         TAIL,
         GATHER_EVERY,
         SHIFT,
+        ROLLING,
         ASOF,
         RANGE_JOIN,
         UNIQUE,

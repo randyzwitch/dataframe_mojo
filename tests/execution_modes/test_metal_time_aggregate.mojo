@@ -1,0 +1,111 @@
+"""Ungrouped temporal aggregations route as one frame operation."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from std.testing import assert_equal, assert_true, assert_false, assert_raises
+from dataframe import Column, DataFrame, Series, DataType, col, Expr
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.time_aggregate import (
+    plan_time_aggregate,
+    execute_time_aggregate,
+)
+
+
+def _clock_frame() raises -> DataFrame:
+    return DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1, 1, 2, 6, 10])).with_dtype(
+                DataType.datetime("ms")
+            ),
+            Series(
+                "v",
+                Column[Int32](
+                    [1, 3, 4, 8, 0, 2], [True, True, True, True, False, True]
+                ),
+            ),
+        ]
+    )
+
+
+# requires: metal
+def test_metal_time_aggregate_closed_bounds_ties_and_placement() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = _clock_frame()
+    var v = col("v")
+    var aggregates: List[Expr] = [
+        v.sum().alias("sum"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+        v.mean().alias("avg"),
+        v.sum(min_count=2).alias("two"),
+    ]
+    for closed in [String("right"), "left", "both", "none"]:
+        var query = (
+            frame.lazy().rolling("t", "2ms", closed=closed).agg(aggregates)
+        )
+        var stats = ArcPointer(DeviceObservation())
+        query._plan._device_observation = stats
+        assert_true(Bool(plan_time_aggregate(query)))
+        var result = execute_time_aggregate(query, False)[0].copy()
+        assert_true(result.column("t").equals(frame.column("t")))
+        assert_equal(stats[].completed_launches.load(), Int64(5))
+        if closed == "right":
+            var expected: List[Int64] = [1, 8, 8, 15, 0, 2]
+            assert_true(
+                result.column("sum").equals(
+                    Series("sum", Column[Int64](expected^))
+                )
+            )
+            assert_true(result.item(4, "avg").is_null())
+            assert_true(result.item(5, "two").is_null())
+            assert_equal(result.item(3, "low").int32(), Int32(3))
+            assert_equal(result.item(3, "high").int32(), Int32(8))
+        var cpu = query.collect(engine="cpu")
+        assert_true(result.equals(cpu))
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(cpu))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() >= 5)
+
+
+# requires: metal
+def test_metal_time_aggregate_limits_and_declines() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = _clock_frame()
+    var v = col("v")
+    var limited = frame.lazy().rolling("t", "2ms").agg(v.sum())
+    limited._plan._device_memory_limit = 1
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(limited)
+    var empty = frame.slice(0, 0)
+    var q = empty.lazy().rolling("t", "2ms").agg(v.sum())
+    assert_true(Bool(plan_time_aggregate(q)))
+    assert_equal(execute_time_aggregate(q)[0].height(), 0)
+    assert_false(
+        Bool(
+            plan_time_aggregate(
+                frame.lazy().rolling("t", "2ms", offset="0ms").agg(v.sum())
+            )
+        )
+    )
+    assert_false(
+        Bool(
+            plan_time_aggregate(
+                frame.lazy()
+                .rolling("t", "2ms", group_by="v")
+                .agg(v.sum().alias("total"))
+            )
+        )
+    )
+    assert_false(
+        Bool(
+            plan_time_aggregate(
+                frame.lazy().rolling("t", "2ms").agg(v.median())
+            )
+        )
+    )

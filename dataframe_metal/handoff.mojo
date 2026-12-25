@@ -123,6 +123,7 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
 from .interpolation import plan_interpolation, execute_interpolation
@@ -249,6 +250,7 @@ def supports(
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
+            or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
@@ -479,6 +481,9 @@ def region_key(region: LazyFrame) raises -> String:
         return String("rolling_int32_pair_exact:v1")
     if plan_run_projection(region):
         return String("integer_run_projection:v1")
+    var temporal = plan_time_aggregate(region)
+    if temporal:
+        return temporal.value().key.copy()
     var rolling_by = plan_rolling_by(region)
     if rolling_by:
         ref plan = rolling_by.value()
@@ -817,7 +822,7 @@ def _derive_layout_keys(
         or plan_int_bins(region)
     ):
         return (String(), String())
-    if plan_rolling_by(region):
+    if plan_time_aggregate(region) or plan_rolling_by(region):
         return (String(), String())
     if plan_interpolation(region):
         return (String(), String())
@@ -1385,6 +1390,8 @@ def _impl_execute_timed(
             return execute_row_pair(region, zero_copy)
         if plan_run_projection(region):
             return execute_run_projection(region, zero_copy)
+        if plan_time_aggregate(region):
+            return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
         var interpolated = plan_interpolation(region)
