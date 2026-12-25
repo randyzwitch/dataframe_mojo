@@ -414,6 +414,7 @@ def region_key(region: LazyFrame) raises -> String:
     if string_mapping:
         return (
             String("text_recode:v1:")
+            + ("i64:" if string_mapping.value().codes else "")
             + String(len(string_mapping.value().keys))
             + (":strict" if string_mapping.value().strict else ":replace")
             + (":default" if string_mapping.value().has_default else "")
