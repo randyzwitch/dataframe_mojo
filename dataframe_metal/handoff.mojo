@@ -178,6 +178,7 @@ from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
 from .interpolation import plan_interpolation, execute_interpolation
+from .angles import plan_angles, execute_angles
 from .close_columns import plan_close, execute_close
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
@@ -336,6 +337,7 @@ def supports(
             or Bool(plan_entropy(region))
             or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
+            or plan_angles(region)
             or Bool(plan_close(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
@@ -771,6 +773,8 @@ def region_key(region: LazyFrame) raises -> String:
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
+    if plan_angles(region):
+        return String("arctan2_f32:v1")
     var close_plan = plan_close(region)
     if close_plan:
         return String("column_is_close:v1:") + close_plan.value().dtype.name()
@@ -1172,6 +1176,7 @@ def _derive_layout_keys(
         or plan_row_shift(region)
         or plan_entropy(region)
         or plan_peak(region)
+        or plan_angles(region)
         or plan_close(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
@@ -1831,6 +1836,8 @@ def _impl_execute_timed(
             return execute_entropy(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
+        if plan_angles(region):
+            return execute_angles(region, zero_copy)
         var close_plan = plan_close(region)
         if close_plan:
             return execute_close(region, close_plan.value(), zero_copy)
