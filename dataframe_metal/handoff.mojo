@@ -115,6 +115,8 @@ from .search_sorted_plan import plan_search_sorted, search_sorted_key
 from .search_sorted_reduce import execute_search_sorted
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
+from .list_gather_plan import plan_list_gather, list_gather_key
+from .list_gather_reduce import execute_list_gather
 from .peak_plan import plan_peak, peak_key
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
@@ -246,6 +248,7 @@ def supports(
             or Bool(plan_row_shift(region))
             or Bool(plan_search_sorted(region))
             or Bool(plan_list_reverse(region))
+            or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
@@ -469,6 +472,9 @@ def region_key(region: LazyFrame) raises -> String:
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
         return list_reverse_key(reversed_list.value())
+    var gathered_list = plan_list_gather(region)
+    if gathered_list:
+        return list_gather_key(gathered_list.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
@@ -814,6 +820,7 @@ def _derive_layout_keys(
         or plan_row_pair(region)
         or plan_run_projection(region)
         or plan_list_reverse(region)
+        or plan_list_gather(region)
         or plan_int_bins(region)
     ):
         return (String(), String())
@@ -1377,6 +1384,8 @@ def _impl_execute_timed(
             return execute_int_bins(region, bins.value(), zero_copy)
         if plan_list_reverse(region):
             return execute_list_reverse(region, zero_copy)
+        if plan_list_gather(region):
+            return execute_list_gather(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
