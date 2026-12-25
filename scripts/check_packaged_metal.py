@@ -49,6 +49,12 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin_pairs",
         "test_metal_filtered_topk_budget_replays_after_partial_ranking":
             "tests.execution_modes.test_metal_topk",
+        "test_metal_binary64_reductions_chunked_and_bounded":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_binary64_reductions_empty_null_and_subnormal":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_binary64_reductions_replay_sensitive_totals":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_binary64_projection_values_and_chunk_alignment":
             "tests.execution_modes.test_metal_double_projection",
         "test_metal_binary64_close_tolerance_neighbors":

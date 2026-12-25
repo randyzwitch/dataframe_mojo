@@ -1466,6 +1466,30 @@ def check_partitions() raises -> Int:
     fails += check(
         "cast_to_double", times.lazy().select(x.cast(DataType.FLOAT64))
     )
+    var measures = DataFrame(
+        [
+            Series(
+                "value",
+                Column[Float64](
+                    [1.25, -2, 2.5, 4.75], [True, False, True, True]
+                ),
+            ),
+        ]
+    )
+    var measure = col("value")
+    fails += check("double_total", measures.lazy().select(measure.sum()))
+    fails += check("double_mean", measures.lazy().select(measure.mean()))
+    fails += check(
+        "double_bundle",
+        measures.lazy().select_exprs(
+            [
+                measure.sum(min_count=4).alias("missing"),
+                measure.sum().alias("sum"),
+                measure.mean().alias("mean"),
+                measure.count().alias("n"),
+            ]
+        ),
+    )
     var wide_features = DataFrame(
         [Series("x", Column[Float64]([1e100, -1.25, 0, 9.5]))]
     )
