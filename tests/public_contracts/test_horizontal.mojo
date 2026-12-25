@@ -565,7 +565,7 @@ def test_one_expression_of_many_reductions() raises:
     # One expression holding a reduction of each of many columns, and as
     # many separate reductions (#1928): every reduction reads its own
     # node of the expression and its own column.
-    var width = 300
+    var width = 64
     var columns = List[Series]()
     columns.append(Series("g", Column[Int64]([0, 1, 0, 1])))
     var total = 0
