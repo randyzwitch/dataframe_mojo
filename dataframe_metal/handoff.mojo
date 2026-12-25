@@ -153,6 +153,8 @@ from .search_sorted_plan import plan_search_sorted, search_sorted_key
 from .search_sorted_reduce import execute_search_sorted
 from .list_sets_plan import plan_list_sets
 from .list_sets_reduce import execute_list_sets
+from .nested_join_plan import plan_nested_join
+from .nested_join import execute_nested_join
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
 from .peak_plan import plan_peak, peak_key
@@ -316,6 +318,7 @@ def supports(
             or Bool(plan_row_shift(region))
             or Bool(plan_search_sorted(region))
             or Bool(plan_list_sets(region))
+            or Bool(plan_nested_join(region))
             or Bool(plan_list_reverse(region))
             or Bool(plan_peak(region))
             or Bool(plan_close(region))
@@ -715,6 +718,16 @@ def region_key(region: LazyFrame) raises -> String:
     var sets = plan_list_sets(region)
     if sets:
         return String("list_sets_int32:v1:") + String(sets.value().mode)
+    var joined = plan_nested_join(region)
+    if joined:
+        return (
+            String("nested_join:v1:")
+            + joined.value().dtype.name()
+            + ":"
+            + String(joined.value().strict)
+            + ":"
+            + joined.value().separator
+        )
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
         return list_reverse_key(reversed_list.value())
@@ -1120,6 +1133,7 @@ def _derive_layout_keys(
         or plan_close(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
+        or plan_nested_join(region)
         or plan_list_reverse(region)
         or plan_list_sets(region)
         or plan_int_bins(region)
@@ -1754,6 +1768,8 @@ def _impl_execute_timed(
             return execute_int_bins(region, bins.value(), zero_copy)
         if plan_list_sets(region):
             return execute_list_sets(region, zero_copy)
+        if plan_nested_join(region):
+            return execute_nested_join(region)
         if plan_list_reverse(region):
             return execute_list_reverse(region, zero_copy)
         if plan_row_shift(region):
