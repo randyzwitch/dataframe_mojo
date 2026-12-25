@@ -1,7 +1,9 @@
 """Admission and calendar preparation for direct business-day projections."""
-from dataframe import DataType, LazyFrame, Series
+from dataframe import Column, DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
+    CAST,
+    DT_ADD_BUSINESS_DAYS,
     DT_IS_BUSINESS_DAY,
     DT_BUSINESS_DAY_COUNT,
     STRUCT_PACK,
@@ -95,6 +97,54 @@ def plan_business_day(region: LazyFrame) raises -> Optional[BusinessDayPlan]:
             per_day,
             week_mask,
             holidays^,
+        )
+    if len(nodes) == 5:
+        ref cast_node = nodes[2]
+        ref offset = nodes[4]
+        if (
+            nodes[0].op != COL
+            or nodes[1].op != COL
+            or cast_node.op != CAST
+            or cast_node.left != 1
+            or cast_node.text != DataType.INT64.name()
+            or nodes[3].op != STRUCT_PACK
+            or offset.op != DT_ADD_BUSINESS_DAYS
+            or offset.left != 3
+            or offset.text2 != "1111100"
+            or (offset.text != "forward" and offset.text != "backward")
+            or nodes[0].text not in frame.columns()
+            or nodes[1].text not in frame.columns()
+        ):
+            return None
+        var fields = struct_pack_children(nodes[3])
+        if len(fields) != 2 or fields[0] != 0 or fields[1] != 2:
+            return None
+        var dates = frame.column(nodes[0].text)
+        var amounts = frame.column(nodes[1].text)
+        if (
+            dates.dtype() != DataType.DATE
+            or amounts.dtype() != DataType.INT64
+            or not _eligible_date_series(dates)
+            or not _eligible_date_series(amounts)
+        ):
+            return None
+        for series in [dates^, amounts^]:
+            if not len(series):
+                continue
+            ref column = series._data[Column[Int64]]
+            for row in range(len(series)):
+                if column._get(row) < Int64(Int32.min) or column._get(
+                    row
+                ) > Int64(Int32.max):
+                    return None
+        return BusinessDayPlan(
+            nodes[0].text.copy(),
+            nodes[1].text.copy(),
+            expr._name.copy(),
+            offset.op,
+            0,
+            UInt8(31 if offset.text == "forward" else 0),
+            List[Int64](),
         )
     if len(nodes) != 4:
         return None

@@ -214,3 +214,122 @@ def test_metal_quantile_shares_sorts_for_sparse_interleaved_ranks() raises:
     assert_equal(selected.item(0, "b").float64(), Float64(4092))
     assert_true(selected.equals(tail.collect(engine="cpu")))
     assert_equal(tail_obs[].download_bytes.load(), Int64(8))
+
+
+# requires: metal
+def test_metal_digest_unit_centroids() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [10, 0, 80, 20, 99], [True, True, True, True, False]
+                ),
+            )
+        ]
+    )
+    var query = frame.lazy().select(col("x").approx_quantile(0.25))
+    var plan = plan_quantile(query)
+    assert_true(Bool(plan))
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var direct = execute_quantile(query, plan.value(), True)[0].copy()
+    assert_true(obs[].download_bytes.load() > 0)
+    assert_equal(direct.item(0, "x").int32(), Int32(5))
+    var expected = query.collect(engine="cpu")
+    assert_true(direct.equals(expected))
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var large = DataFrame(
+        [Series("x", Column[Int32](List[Int32](length=65537, fill=1)))]
+    )
+    assert_true(
+        not plan_quantile(large.lazy().select(col("x").approx_quantile(0.5)))
+    )
+    assert_true(
+        not plan_quantile(frame.lazy().select(col("x").approx_quantile(-0.1)))
+    )
+    var wide = DataFrame([Series("x", Column[Int64]([1, 2]))])
+    assert_true(
+        not plan_quantile(wide.lazy().select(col("x").approx_quantile(0.5)))
+    )
+
+
+# requires: metal
+def test_metal_digest_batches() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe.kernels.tdigest import TDigest
+    from tests.public_contracts.test_approx_quantile import _within
+
+    _ = require_metal()
+    for size in [1, 63, 64, 799, 800, 801, 3581, 65536]:
+        var entries = List[Int32]()
+        var valid = List[Bool]()
+        var sketch = TDigest()
+        var sorted = List[Float64]()
+        for i in range(size):
+            var v = Int32((i * 683) % 1999 - 968)
+            if i == 0:
+                v = Int32.max
+            elif i == 1:
+                v = Int32.min
+            entries.append(v)
+            var keep = size <= 801 or i % 7 != 3
+            valid.append(keep)
+            if keep:
+                sketch.add(Float64(v))
+                sorted.append(Float64(v))
+        sort(sorted)
+        var raw = Series("x", Column[Int32](entries^, valid))
+        var frame = DataFrame(
+            [
+                Series._from_chunks(
+                    [
+                        raw.slice(0, size // 2),
+                        raw.slice(size // 2, size - size // 2),
+                    ]
+                )
+            ]
+        )
+        var query = frame.lazy().select(
+            col("x").approx_quantile(0.39).alias("p"),
+            col("x").approx_quantile(0.98).alias("q"),
+        )
+        var plan = plan_quantile(query)
+        assert_true(Bool(plan))
+        var direct = execute_quantile(query, plan.value(), True)[0].copy()
+        assert_equal(
+            direct.item(0, "p").int32(), Int32(round(sketch.quantile(0.39)))
+        )
+        assert_equal(
+            direct.item(0, "q").int32(), Int32(round(sketch.quantile(0.98)))
+        )
+        # Metal sorts the batches of a single CPU sketch and must match
+        # that sketch exactly. The public CPU scheduler can merge several
+        # partial sketches in a different order. Check the documented rank
+        # bound for both results against the original sorted sample.
+        var reference = query.collect(engine="cpu")
+        for result in [direct.copy(), reference.copy()]:
+            assert_true(result.columns() == List[String](["p", "q"]))
+            assert_equal(result.height(), 1)
+            for name in ["p", "q"]:
+                assert_true(result.column(name).dtype() == DataType.INT32)
+                var q = 0.39 if name == "p" else 0.98
+                _within(sorted, q, Float64(result.item(0, name).int32()), name)
+        if size < 64:
+            assert_true(direct.equals(reference))
+    var nulls = DataFrame([Series.full_null("x", DataType.INT32, 5)])
+    var empty = nulls.lazy().select(col("x").approx_quantile(0.5))
+    var output = execute_quantile(empty, plan_quantile(empty).value(), True)[
+        0
+    ].copy()
+    assert_true(output.column("x").dtype() == DataType.INT32)
+    assert_true(output.item(0, "x").is_null())

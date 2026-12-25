@@ -13,6 +13,7 @@ Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
 from std.memory import bitcast
+from dataframe.expr import QCUT
 from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
@@ -28,6 +29,7 @@ from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
+from .cast_columns import promotion_side, execute_promotion
 from .feature_columns import supports_features, execute_features
 from dataframe.expr import LIST_CONTAINS
 from .nested_fields import plan_nested_fields, execute_nested_fields
@@ -45,6 +47,7 @@ from .row_filter_plan import (
 )
 from .row_filter_reduce import execute_row_filter
 from .text_split import plan_text_split, execute_text_split
+from .join_text import plan_join_text, execute_join_text
 from .text_lengths import plan_text_length, execute_text_length
 from .text_like import plan_text_like, execute_text_like
 from .text_fill_null import (
@@ -53,6 +56,9 @@ from .text_fill_null import (
 )
 from .text_replace import plan_text_replace, execute_text_replace
 from .text_recode import plan_text_recode, execute_text_recode
+from .parse_decimal import plan_parse_decimal, execute_parse_decimal
+from .json_integer import plan_json_integer, execute_json_integer
+from .json_member import plan_json_member, json_member_key, execute_json_member
 from .string_concat import (
     plan_string_concat,
     string_concat_key,
@@ -108,6 +114,7 @@ from .gather_values import (
     execute_frame_gather,
 )
 from .repeat_values import plan_repeat, execute_repeat
+from .list_sample import plan_list_sample, execute_list_sample
 from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
@@ -130,6 +137,7 @@ from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .pivot import plan_pivot, execute_pivot
 from .unpivot import plan_unpivot, execute_unpivot
+from .update_rows import plan_update_rows, execute_update_rows
 from .cross_join import plan_cross_join, execute_cross_join
 from .equijoin import (
     plan_equijoin,
@@ -174,6 +182,8 @@ from .peak_plan import plan_peak, peak_key
 from .entropy_reduce import execute_entropy
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
+    plan_frame_mean,
+    row_rolling_frame,
     plan_row_rolling,
     row_rolling_key,
     row_rolling_layout_keys,
@@ -182,6 +192,7 @@ from .row_rolling_reduce import execute_row_rolling
 from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .clock_ewm import plan_clock_ewm, execute_clock_ewm
 from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
 from .angles import plan_angles, execute_angles
@@ -193,7 +204,12 @@ from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .json_records import supports_json, execute_json
+from .build_record import record_fields, record_key, execute_record
+from .record_update import supports_update, execute_update
 from .struct_field import supports_field, execute_field
+from .approx_distinct import plan_approx_distinct, execute_approx_distinct
+from .hash_rows import plan_hash_rows, execute_hash_rows
 from .integer_bits import plan_bit_counts, execute_bit_counts
 from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
 from .reverse_shift_reduce import execute_reverse_shift
@@ -286,11 +302,15 @@ def supports(
         if (
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_split(region))
+            or plan_join_text(region)
             or Bool(plan_text_length(region))
             or Bool(plan_text_like(region))
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
+            or Bool(plan_parse_decimal(region))
+            or Bool(plan_json_integer(region))
+            or Bool(plan_json_member(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
@@ -315,6 +335,7 @@ def supports(
             or Bool(plan_text_integer(region))
             or accepts_frame_gather(region)
             or Bool(plan_repeat(region))
+            or Bool(plan_list_sample(region))
             or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_number_labels(region))
@@ -330,6 +351,7 @@ def supports(
             or Bool(plan_pair_select(region))
             or plan_pivot(region)
             or Bool(plan_unpivot(region))
+            or Bool(plan_update_rows(region))
             or Bool(plan_cross_join(region))
             or Bool(plan_equijoin(region))
             or Bool(plan_range_search(region))
@@ -353,20 +375,28 @@ def supports(
             or Bool(plan_run_projection(region))
             or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_clock_ewm(region))
             or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
+            or Bool(plan_frame_mean(region))
             or Bool(plan_row_rolling(region))
             or accepts_product(region)
             or Bool(plan_cum_product(region))
             or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
+            or promotion_side(region) >= 0
             or supports_features(region)
         ):
             return True
         if (
             Bool(plan_distinct(region))
             or Bool(plan_reverse_shift(region))
+            or supports_json(region)
+            or len(record_fields(region)) > 0
+            or supports_update(region)
             or supports_field(region)
+            or Bool(plan_approx_distinct(region))
+            or Bool(plan_hash_rows(region))
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -443,6 +473,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if promotion_side(region) >= 0:
+        return String("concat_int32_int64:v1")
     if supports_features(region):
         return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
@@ -472,6 +504,8 @@ def region_key(region: LazyFrame) raises -> String:
         )
     if plan_text_split(region):
         return String("text_split:v1")
+    if plan_join_text(region):
+        return String("join_text:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -486,6 +520,19 @@ def region_key(region: LazyFrame) raises -> String:
             + (":strict" if string_mapping.value().strict else ":replace")
             + (":default" if string_mapping.value().has_default else "")
         )
+    var decimal_plan = plan_parse_decimal(region)
+    if decimal_plan:
+        return (
+            String("parse_decimal:v1:")
+            + String(decimal_plan.value().scale)
+            + ":"
+            + String(decimal_plan.value().rows)
+        )
+    if plan_json_integer(region):
+        return String("json_integer:v1:i64")
+    var member = plan_json_member(region)
+    if member:
+        return json_member_key(member.value())
     var concatenation = plan_string_concat(region)
     if concatenation:
         return string_concat_key(concatenation.value())
@@ -592,6 +639,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":children="
             + String(repeated.value().total)
         )
+    if plan_list_sample(region):
+        return String("list_sample:v1:int32")
     var exploded = plan_list_explode(region)
     if exploded:
         return (
@@ -679,6 +728,13 @@ def region_key(region: LazyFrame) raises -> String:
         return String("date_offset:v1")
     var date_part = plan_date_part(region)
     if date_part:
+        if date_part.value().replacement != 0:
+            return (
+                String("calendar_replace:v1:")
+                + date_part.value().unit
+                + ":"
+                + String(date_part.value().replacement)
+            )
         return String("calendar_field:v1:") + String(date_part.value().part)
     var counts = plan_value_counts(region)
     if counts:
@@ -704,8 +760,22 @@ def region_key(region: LazyFrame) raises -> String:
     var quantile = plan_quantile(region)
     if quantile:
         return quantile_key(quantile.value())
+    from dataframe.planning.model import UNIQUE
+
     var ordinal = plan_rank_ordinal(region)
     if ordinal:
+        if (
+            len(region._plan._nodes) == 2
+            and region._plan._nodes[1].kind == UNIQUE
+        ):
+            var input_frame = row_scan_frame(region, 0)
+            if (
+                input_frame.column(ordinal.value().column).dtype()
+                == DataType.STRING
+            ):
+                return String("string_unique_first:v1:") + String(
+                    input_frame._index(ordinal.value().column)
+                )
         return (
             String("position_sort:v1:")
             + String(ordinal.value().op)
@@ -756,6 +826,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(len(unpivot.value().measures))
         )
+    if plan_update_rows(region):
+        return String("update_rows_int32:v1")
     if plan_cross_join(region):
         return String("cross_join_int32:v1")
     var equijoin = plan_equijoin(region)
@@ -766,12 +838,14 @@ def region_key(region: LazyFrame) raises -> String:
         return search_sorted_key(searched.value())
     var bins = plan_int_bins(region)
     if bins:
-        return (
-            String("int32_explicit_bins:v1:edges=")
-            + String(len(bins.value().thresholds))
-            + ":output="
-            + bins.value().dtype.name()
+        var name = String("int32_explicit_bins:v1:edges=") + String(
+            len(bins.value().thresholds)
         )
+        if region._plan._nodes[1].exprs[0]._nodes[1].op == QCUT:
+            name = String("int32_quantile_bins:v1:specs=") + String(
+                len(bins.value().breaks)
+            )
+        return name + ":output=" + bins.value().dtype.name()
     var sets = plan_list_sets(region)
     if sets:
         return String("list_sets_int32:v1:") + String(sets.value().mode)
@@ -836,15 +910,23 @@ def region_key(region: LazyFrame) raises -> String:
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
         )
+    var clock = plan_clock_ewm(region)
+    if clock:
+        return String(
+            "ewm_sum_by_f32:v1" if clock.value().summed else "ewm_mean_by_f32:v1"
+        )
     var weighted = plan_ewm(region)
     if weighted:
-        return String(
-            "ewm_sum_f32:v1" if weighted.value().summed else "ewm_mean_f32:v1"
-        )
+        return String("ewm_" + weighted.value().kind + "_f32:v1")
     var interpolated = plan_interpolation(region)
     if interpolated:
         return String(
             "interpolate_int32_nearest:v1" if interpolated.value().nearest else "interpolate_int32_linear:v1"
+        )
+    var fill_key = plan_frame_mean(region)
+    if fill_key:
+        return String("frame_mean_int32:v1:") + String(
+            row_rolling_frame(region)._index(fill_key.value())
         )
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -880,8 +962,18 @@ def region_key(region: LazyFrame) raises -> String:
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return reverse_shift_key(reflected_shift.value())
+    if supports_json(region):
+        return String("struct_json:i32:v1")
+    if len(record_fields(region)):
+        return record_key(region)
+    if supports_update(region):
+        return String("record_update:i32:v1")
     if supports_field(region):
         return String("struct_field:i32:v1")
+    if plan_approx_distinct(region):
+        return String("approx_distinct:v1:int32")
+    if plan_hash_rows(region):
+        return String("hash_rows:v1:int32")
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -1132,7 +1224,8 @@ def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
     if (
-        supports_features(region)
+        promotion_side(region) >= 0
+        or supports_features(region)
         or supports_horizontal(region)
         or plan_array_dot(region)
         or plan_array_metrics(region)
@@ -1143,12 +1236,16 @@ def _derive_layout_keys(
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
     if (
-        plan_text_length(region)
+        plan_join_text(region)
+        or plan_text_length(region)
         or plan_text_replace(region)
         or plan_text_integer(region)
         or plan_text_like(region)
         or plan_text_fill_null(region)
         or plan_text_recode(region)
+        or plan_parse_decimal(region)
+        or plan_json_integer(region)
+        or plan_json_member(region)
         or plan_string_concat(region)
         or plan_text_branch(region)
         or plan_text_split(region)
@@ -1181,6 +1278,7 @@ def _derive_layout_keys(
         or plan_gather_values(region)
         or accepts_frame_gather(region)
         or plan_repeat(region)
+        or plan_list_sample(region)
         or plan_list_explode(region)
         or plan_time_bucket(region)
         or plan_number_labels(region)
@@ -1233,9 +1331,11 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_time_aggregate(region) or plan_rolling_by(region):
         return (String(), String())
-    if plan_ewm(region):
+    if plan_ewm(region) or plan_clock_ewm(region):
         return (String(), String())
     if plan_interpolation(region):
+        return (String(), String())
+    if plan_frame_mean(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1257,7 +1357,16 @@ def _derive_layout_keys(
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return shape_keys(region, reverse_shift_key(reflected_shift.value()))
-    if supports_field(region) or plan_bit_counts(region):
+    if (
+        supports_json(region)
+        or len(record_fields(region))
+        or supports_update(region)
+        or supports_field(region)
+        or plan_approx_distinct(region)
+        or plan_hash_rows(region)
+    ):
+        return (String(), String())
+    if plan_bit_counts(region):
         return (String(), String())
     var normalized = normalize_region(region)
     if not normalized:
@@ -1450,6 +1559,47 @@ def _integer_launch[
             raise error^
         _check_ran(count_parts)
         return (first_parts^, second_parts^, count_parts^)
+
+
+def _execute_frame_mean(
+    region: LazyFrame, name: String, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
+    var frame = row_rolling_frame(region)
+    var source = frame.column(name)
+    var times = HandoffTimings()
+    if not frame.height():
+        return (frame^, times^)
+    var started = Int(perf_counter_ns())
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    _ = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    var plan = FilterSum(name.copy(), name.copy(), DataType.INT32)
+    var reduced = _integer_sum[DType.int32](
+        plan, source, scope, zero_copy, times
+    )
+    scope.mark_success()
+    var count = reduced[1]
+    if count == 0 or count == frame.height():
+        return (frame^, times^)
+    started = Int(perf_counter_ns())
+    # Match the scalar mean cast, including truncation toward zero.
+    var average = Float64(Int64(reduced[0])) / Float64(count)
+    var filled = List[Int32](capacity=len(source))
+    for chunk in source.chunks():
+        ref column = chunk._data[Column[Int32]]
+        for row in range(len(chunk)):
+            filled.append(
+                column._get(row) if column._valid(row) else Int32(average)
+            )
+    var result = frame.with_column(Series(name, Column[Int32](filled^)))
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return (result^, times^)
 
 
 def _integer_sum[
@@ -1706,6 +1856,8 @@ def _impl_execute_timed(
             return execute_text_like(region, zero_copy)
         if plan_text_split(region):
             return execute_text_split(region)
+        if plan_join_text(region):
+            return execute_join_text(region)
         if plan_text_length(region):
             return execute_text_length(region)
         var text_fill = plan_text_fill_null(region)
@@ -1714,6 +1866,15 @@ def _impl_execute_timed(
         var string_mapping = plan_text_recode(region)
         if string_mapping:
             return execute_text_recode(region, string_mapping.value())
+        var decimal_plan = plan_parse_decimal(region)
+        if decimal_plan:
+            return execute_parse_decimal(region, decimal_plan.value())
+        var integer_json = plan_json_integer(region)
+        if integer_json:
+            return execute_json_integer(region, integer_json.value())
+        var member = plan_json_member(region)
+        if member:
+            return execute_json_member(region, member.value())
         var concatenation = plan_string_concat(region)
         if concatenation:
             return execute_string_concat(region, concatenation.value())
@@ -1748,6 +1909,8 @@ def _impl_execute_timed(
             return execute_frame_gather(region, zero_copy)
         if plan_repeat(region):
             return execute_repeat(region)
+        if plan_list_sample(region):
+            return execute_list_sample(region, zero_copy)
         if plan_list_explode(region):
             return execute_list_explode(region, zero_copy)
         if plan_gather_values(region):
@@ -1815,12 +1978,17 @@ def _impl_execute_timed(
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)
+        var side = promotion_side(region)
+        if side >= 0:
+            return execute_promotion(region, side, zero_copy)
         if supports_features(region):
             return execute_features(region, zero_copy)
         if plan_pivot(region):
             return execute_pivot(region, zero_copy)
         if plan_unpivot(region):
             return execute_unpivot(region, zero_copy)
+        if plan_update_rows(region):
+            return execute_update_rows(region, zero_copy)
         if plan_cross_join(region):
             return execute_cross_join(region, zero_copy)
         if plan_equijoin(region):
@@ -1903,12 +2071,18 @@ def _impl_execute_timed(
             return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var clock = plan_clock_ewm(region)
+        if clock:
+            return execute_clock_ewm(region, clock.value())
         var weighted = plan_ewm(region)
         if weighted:
             return execute_ewm(region, weighted.value())
         var interpolated = plan_interpolation(region)
         if interpolated:
             return execute_interpolation(region, interpolated.value())
+        var fill_key = plan_frame_mean(region)
+        if fill_key:
+            return _execute_frame_mean(region, fill_key.value(), zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):
@@ -1918,8 +2092,20 @@ def _impl_execute_timed(
         var reflected_shift = plan_reverse_shift(region)
         if reflected_shift:
             return execute_reverse_shift(region, zero_copy)
+        if supports_json(region):
+            return execute_json(region)
+        if len(record_fields(region)):
+            return execute_record(region, zero_copy)
+        if supports_update(region):
+            return execute_update(region)
         if supports_field(region):
             return execute_field(region)
+        var sketch = plan_approx_distinct(region)
+        if sketch:
+            return execute_approx_distinct(region, sketch.value(), zero_copy)
+        var hashes = plan_hash_rows(region)
+        if hashes:
+            return execute_hash_rows(region, hashes.value(), zero_copy)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)

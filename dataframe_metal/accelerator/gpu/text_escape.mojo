@@ -25,3 +25,67 @@ def escape_bytes(
     )
     output[unsafe_offset=2 * i] = UInt8(92 if meta else 0)
     output[unsafe_offset=2 * i + 1] = b
+
+
+# In U+00C0..U+00FF the accented capital and small letters are offset by
+# 32. Each canonical decomposition is ASCII plus a single U+03xx mark.
+# No combining character in the input range needs canonical reordering.
+def _latin_pair(tail: UInt8) -> Tuple[UInt8, UInt8]:
+    var index = Int(tail) & 31
+    var lower = Int(tail) & 32
+    var base = 0
+    var mark = 0
+    if index <= 5:
+        base = 65
+        mark = 10 if index == 5 else index
+    elif index == 7:
+        base = 67
+        mark = 39
+    elif 8 <= index <= 15:
+        base = 69 if index < 12 else 73
+        mark = index & 3
+        if mark == 3:
+            mark = 8
+    elif index == 17:
+        base = 78
+        mark = 3
+    elif 18 <= index <= 22:
+        base = 79
+        mark = index - 18
+    elif 25 <= index <= 28:
+        base = 85
+        mark = 8 if index == 28 else index - 25
+    elif index == 29 or (index == 31 and lower != 0):
+        base = 89
+        mark = 1 if index == 29 else 8
+    else:
+        return (UInt8(0), UInt8(0))
+    if mark == 4:
+        mark = 8
+    return (UInt8(base + lower), UInt8(128 + mark))
+
+
+# Each input byte owns two output slots. A decomposed lead emits the
+# base letter, and the continuation emits both bytes of the mark.
+def latin_nfd(
+    data: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    extent: Int64,
+    output: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var i = global_idx.x
+    if i >= Int(extent):
+        return
+    var b = data[unsafe_offset=i]
+    var first = b
+    var extra = UInt8(0)
+    if b == 195 and i + 1 < Int(extent):
+        var pair = _latin_pair(data[unsafe_offset=i + 1])
+        if pair[0] != 0:
+            first = pair[0]
+    elif i > 0 and data[unsafe_offset=i - 1] == 195:
+        var pair = _latin_pair(b)
+        if pair[0] != 0:
+            first = 204
+            extra = pair[1]
+    output[unsafe_offset=2 * i] = first
+    output[unsafe_offset=2 * i + 1] = extra

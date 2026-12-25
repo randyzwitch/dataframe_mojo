@@ -1,7 +1,7 @@
 """Bounded direct row-wise concatenation of two raw UTF8 columns."""
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
-from dataframe.expr import COL, FILL_NULL, LIT_STRING, STR_CONCAT
+from dataframe.expr import CAST, COL, FILL_NULL, LIT_STRING, STR_CONCAT
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.concat_utf8 import concat_utf8
 from .accelerator.gpu.query_scope import (
@@ -26,6 +26,9 @@ struct StringConcatPlan(Copyable, Movable):
     var right: String
     var output: String
     var separator: String
+    var prefix_bytes: Int
+    var suffix_bytes: Int
+    var formatted: Bool
     var ignore_nulls: Bool
     var rows: Int
     var output_bytes: Int
@@ -89,13 +92,64 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
         or concat.right >= len(tree)
         or (not ignore_nulls and concat.integer != 0)
         or (ignore_nulls and concat.integer != 1)
-        or tree[concat.left].op != COL
-        or tree[concat.right].op != COL
     ):
         return None
+    # format lowers to a left fold of literals and strict string casts.
+    var left_index = concat.left
+    var right_index = concat.right
+    var prefix = String()
+    var separator = concat.text.copy()
+    var suffix = String()
+    var formatted = tree[left_index].op != COL or tree[right_index].op != COL
+    if formatted:
+        if ignore_nulls or separator.byte_length() or len(tree) > 11:
+            return None
+        var terms = List[Int]()
+        var index = concat_index
+        while tree[index].op == STR_CONCAT:
+            ref join = tree[index]
+            if (
+                join.integer != 0
+                or join.text.byte_length() != 0
+                or join.left < 0
+                or join.left >= index
+                or join.right < 0
+                or join.right >= index
+            ):
+                return None
+            terms.append(join.right)
+            index = join.left
+        terms.append(index)
+        var columns = 0
+        for i in range(len(terms)):
+            ref term = tree[terms[len(terms) - i - 1]]
+            if term.op == LIT_STRING:
+                if columns == 0:
+                    prefix += term.text
+                elif columns == 1:
+                    separator += term.text
+                else:
+                    suffix += term.text
+            elif (
+                term.op == CAST
+                and term.integer == 1
+                and term.text == DataType.STRING.name()
+                and term.left >= 0
+                and term.left < len(tree)
+                and tree[term.left].op == COL
+            ):
+                if columns == 0:
+                    left_index = term.left
+                else:
+                    right_index = term.left
+                columns += 1
+            else:
+                return None
+        if columns != 2:
+            return None
     var frame = row_scan_frame(region, 0)
-    var left_name = tree[concat.left].text.copy()
-    var right_name = tree[concat.right].text.copy()
+    var left_name = tree[left_index].text.copy()
+    var right_name = tree[right_index].text.copy()
     if (
         left_name not in frame.columns()
         or right_name not in frame.columns()
@@ -104,7 +158,9 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
         return None
     var left = frame.column(left_name)
     var right = frame.column(right_name)
-    var separator = concat.text.copy()
+    var prefix_bytes = prefix.byte_length()
+    var suffix_bytes = suffix.byte_length()
+    separator = prefix + separator + suffix
     if separator.byte_length() > MAX_CONCAT_SEPARATOR_BYTES:
         return None
     # Placement probes a schema with no rows or byte buffers. Execution
@@ -117,6 +173,9 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
             right_name^,
             expression._name.copy(),
             separator^,
+            prefix_bytes,
+            suffix_bytes,
+            formatted,
             ignore_nulls,
             0,
             0,
@@ -184,6 +243,9 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
         right_name^,
         expression._name.copy(),
         separator^,
+        prefix_bytes,
+        suffix_bytes,
+        formatted,
         ignore_nulls,
         frame.height(),
         output_bytes,
@@ -192,7 +254,11 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
 
 def string_concat_key(plan: StringConcatPlan) -> String:
     return (
-        String("string_concat_utf8:v1:rows=")
+        (
+            String("format_pair_utf8:v1:rows=") if plan.formatted else String(
+                "string_concat_utf8:v1:rows="
+            )
+        )
         + String(plan.rows)
         + ":ignore_nulls="
         + String(Int(plan.ignore_nulls))
@@ -410,6 +476,8 @@ def execute_string_concat(
                 UInt32(left_validity),
                 UInt32(right_validity),
                 UInt32(separator_size),
+                UInt32(plan.prefix_bytes),
+                UInt32(plan.suffix_bytes),
                 UInt32(plan.ignore_nulls),
                 Int64(left_bytes),
                 Int64(right_bytes),

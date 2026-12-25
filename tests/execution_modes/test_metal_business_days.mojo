@@ -130,3 +130,66 @@ def test_metal_business_day_datetime_floor_and_zone_rejection() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_add_business_days() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "d",
+                Column[Int64](
+                    [-4, 2, 3, 1, 4, 0], [True, True, True, True, False, True]
+                ),
+            ).with_dtype(DataType.DATE),
+            Series(
+                "n",
+                Column[Int64](
+                    [-6, 0, 11, 1, 2, 3], [True, True, True, True, True, False]
+                ),
+            ),
+        ]
+    )
+    for roll in ["forward", "backward"]:
+        var expr = col("d").dt().add_business_days(col("n"), roll=roll)
+        var query = frame.lazy().select(expr.alias("out"))
+        assert_true(Bool(plan_business_day(query)))
+        var expected = query.collect(engine="cpu")
+        assert_true(execute_business_day(query)[0].equals(expected))
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        query._plan._device_memory_limit = 128
+        assert_true(execute_business_day(query, False)[0].equals(expected))
+        var blank = frame.slice(0, 0)
+        var empty = blank.lazy().select(expr.alias("out"))
+        assert_true(
+            execute_business_day(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+    assert_false(
+        Bool(
+            plan_business_day(
+                frame.lazy().select(col("d").dt().add_business_days(col("n")))
+            )
+        )
+    )
+    assert_false(
+        Bool(
+            plan_business_day(
+                frame.lazy().select(
+                    col("d")
+                    .dt()
+                    .add_business_days(
+                        col("n"), holidays=["2024-01-01"], roll="forward"
+                    )
+                )
+            )
+        )
+    )

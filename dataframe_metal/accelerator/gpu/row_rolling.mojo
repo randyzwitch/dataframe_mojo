@@ -188,8 +188,8 @@ def rolling_pair_int32(
     var lo = max(0, row - Int(window) + 1)
     var sx = Int64(0)
     var sy = Int64(0)
-    # A single Int32 product fits Int64. A sum over 128 pairs can
-    # need seventy bits. Carry a signed high word for each product sum.
+    # A single Int32 product fits Int64. A sum over 1024 pairs can
+    # need 73 magnitude bits. Carry a signed high word for each product sum.
     var sxx = UInt64(0)
     var syy = UInt64(0)
     var sxy = UInt64(0)

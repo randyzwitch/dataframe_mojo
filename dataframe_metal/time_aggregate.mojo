@@ -1,7 +1,12 @@
 """Lower ungrouped trailing and tumbling frame windows to bounded Metal projections."""
 from dataframe import Column, DataType, DataFrame, LazyFrame, Series, Expr, col
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
-from dataframe.planning.model import SCAN_FRAME, ROLLING, SELECT, GROUP_BY_DYNAMIC
+from dataframe.planning.model import (
+    SCAN_FRAME,
+    ROLLING,
+    SELECT,
+    GROUP_BY_DYNAMIC,
+)
 from dataframe.expr import STRUCT_PACK, ROLLING_AGG, split_names, decode_nodes
 from dataframe.planning.properties import _same_expr
 from dataframe.kernels.temporal import Truncation
@@ -20,6 +25,7 @@ struct TimeAggregate(Copyable, Movable):
     var include_index: Bool
     var buckets: Optional[Series]
     var representatives: List[Int]
+    var groups: List[LazyFrame]
 
 
 def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
@@ -79,7 +85,103 @@ def plan_time_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         return None
     if nodes[1].kind == SELECT:
         return _rolling_projection(region)
+    if (
+        nodes[1].kind in [ROLLING, GROUP_BY_DYNAMIC]
+        and len(nodes[1].window_columns()) == 2
+    ):
+        return _partition_time(region)
     return _plan_frame_aggregate(region)
+
+
+def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
+    ref root = region._plan._nodes[1]
+    ref name = root.window_columns()[1]
+    ref index = root.window_columns()[0]
+    var frame = row_scan_frame(region, 0)
+    if (
+        name == index
+        or name not in frame.columns()
+        or index not in frame.columns()
+    ):
+        return None
+    var keys = frame.column(name)
+    if (
+        keys.dtype() != DataType.INT32
+        or keys.is_chunked()
+        or len(keys) > 65536
+        or (len(keys) and keys.null_count())
+        or not root.exprs
+        or len(root.exprs) > 16
+    ):
+        return None
+    var sources: List[String] = [index.copy()]
+    for expr in root.exprs:
+        if (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._name == name
+        ):
+            return None
+        ref source = expr._nodes[0].text
+        if source in [name, index] or source not in frame.columns():
+            return None
+        var values = frame.column(source)
+        if values.dtype() != DataType.INT32 or values.is_chunked():
+            return None
+        if source not in sources:
+            sources.append(source.copy())
+    var clock = frame.column(index)
+    if clock.is_chunked() or not (
+        clock.dtype().is_date() or clock.dtype().is_datetime()
+    ):
+        return None
+    # Stable first occurrence order, with bounded host partition storage.
+    var distinct = List[Int32]()
+    var rows = List[List[Int]]()
+    ref codes = keys._data[Column[Int32]]
+    for row in range(len(keys)):
+        var code = codes._get(row)
+        var slot = 0
+        while slot < len(distinct) and distinct[slot] != code:
+            slot += 1
+        if slot == len(distinct):
+            if slot == 8:
+                return None
+            distinct.append(code)
+            rows.append(List[Int]())
+        rows[slot].append(row)
+    # The placement pass first offers a zero-row schema. Validate its
+    # aggregate and clock through the same unpartitioned planner.
+    if not rows:
+        rows.append(List[Int]())
+    var groups = List[LazyFrame]()
+    var signature = String("partitioned_time:v1")
+    for ids in rows:
+        var columns = List[Series]()
+        for source in sources:
+            if not ids:
+                columns.append(frame.column(source))
+            else:
+                columns.append(frame.column(source).take(ids))
+        var query = region.copy()
+        _ = query._plan._nodes[1].names.pop()
+        query._plan._frames.replace(
+            region._plan._nodes[0].source_slot(), DataFrame(columns^)
+        )
+        var offer = _plan_frame_aggregate(query)
+        if not offer:
+            return None
+        signature += ":" + offer.value().key
+        groups.append(query^)
+    return TimeAggregate(
+        name.copy(),
+        List[LazyFrame](),
+        signature^,
+        True,
+        Optional[Series](),
+        List[Int](),
+        groups^,
+    )
 
 
 def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
@@ -192,8 +294,9 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             ref source = expr._nodes[0].text
             if source == index or source not in frame.columns():
                 return None
-            prefix._plan._frames[nodes[0].source_slot()] = DataFrame(
-                [buckets.value().copy(), frame.column(source)]
+            prefix._plan._frames.replace(
+                nodes[0].source_slot(),
+                DataFrame([buckets.value().copy(), frame.column(source)]),
             )
         var query = prefix.select(projection.alias(expr._name))
         var offer = plan_rolling_by(query)
@@ -208,7 +311,13 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         names.append(expr._name.copy())
         accepted.append(query^)
     return TimeAggregate(
-        index.copy(), accepted^, key^, True, buckets^, representatives^
+        index.copy(),
+        accepted^,
+        key^,
+        True,
+        buckets^,
+        representatives^,
+        List[LazyFrame](),
     )
 
 
@@ -221,6 +330,58 @@ def execute_time_aggregate(
             "Metal requires sorted trailing or tumbling timestamp windows and direct Int32 aggregates"
         )
     var plan = offered.take()
+    var times = HandoffTimings()
+    var frame = row_scan_frame(region, 0)
+    var columns = List[Series]()
+    if plan.groups:
+        var chunks = List[List[Series]]()
+        ref root = region._plan._nodes[1]
+        for _ in range(len(root.exprs) + 2):
+            chunks.append(List[Series]())
+        var seen = List[Int32]()
+        var keys = frame.column(plan.index)
+        if not len(keys):
+            ref query = plan.groups[0]
+            var child = _plan_frame_aggregate(query)
+            var part, elapsed = _execute_frame_time(
+                query, child.take(), zero_copy
+            )
+            columns.append(keys^)
+            for value in part._columns:
+                columns.append(value.copy())
+            return (DataFrame(columns^), elapsed^)
+        ref codes = keys._data[Column[Int32]]
+        for row in range(len(keys)):
+            var code = codes._get(row)
+            if code in seen:
+                continue
+            ref query = plan.groups[len(seen)]
+            var child = _plan_frame_aggregate(query)
+            var part, elapsed = _execute_frame_time(
+                query, child.take(), zero_copy
+            )
+            seen.append(code)
+            chunks[0].append(
+                Series(
+                    plan.index,
+                    Column[Int32](List[Int32](length=part.height(), fill=code)),
+                )
+            )
+            for c in range(len(part._columns)):
+                chunks[c + 1].append(part._columns[c].copy())
+            times.context_ns += elapsed.context_ns
+            times.upload_ns += elapsed.upload_ns
+            times.kernel_ns += elapsed.kernel_ns
+            times.finish_ns += elapsed.finish_ns
+        for batch in chunks:
+            columns.append(Series._from_chunks(batch).rechunk())
+        return (DataFrame(columns^), times^)
+    return _execute_frame_time(region, plan^, zero_copy)
+
+
+def _execute_frame_time(
+    region: LazyFrame, var plan: TimeAggregate, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
     var times = HandoffTimings()
     var frame = row_scan_frame(region, 0)
     var columns = List[Series]()

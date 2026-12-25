@@ -7,6 +7,7 @@ from dataframe.expr import (
     DIV,
     EXPR_REVERSE,
     SHIFT as EXPR_SHIFT,
+    SHIFT_IGNORE_NULLS,
     IS_NULL,
     IS_NOT_NULL,
     CUM_COUNT,
@@ -69,6 +70,7 @@ struct RowShiftPlan(Copyable, Movable):
     var text_fill: Bool
     var string_fill: String
     var output_bytes: Int
+    var skip_nulls: Bool
 
 
 def _literal_shift(expr: Expr) -> Bool:
@@ -142,6 +144,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     var columns = List[String]()
     var outputs = List[String]()
     var n: Int
+    var skip_nulls = False
     var difference = False
     var relative = False
     var fill = Optional[Expr]()
@@ -234,10 +237,13 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             if (
                 shift.op != EXPR_SHIFT
                 or shift.left != 0
-                or shift.min_count != 0
+                or shift.min_count not in [0, SHIFT_IGNORE_NULLS]
             ):
                 return None
             n = Int(shift.integer)
+            skip_nulls = shift.min_count == SHIFT_IGNORE_NULLS
+            if skip_nulls and (n not in [-1, 1] or rows > 4096):
+                return None
         elif _literal_shift(expr):
             n = Int(expr._nodes[6].integer)
             # Expression fills follow WHEN promotion, unlike frame casts.
@@ -274,6 +280,8 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         if name not in names:
             return None
         var column = frame.column(name)
+        if skip_nulls and column.dtype() != DataType.INT32:
+            return None
         if text_fill:
             if rows > MAX_SHIFT_STRING_ROWS or not _raw_string_rows(column):
                 return None
@@ -336,6 +344,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         text_fill,
         string_fill^,
         output_bytes,
+        skip_nulls,
     )
 
 
@@ -357,6 +366,8 @@ def row_shift_key(plan: RowShiftPlan) -> String:
         + ":columns="
         + String(len(plan.columns))
     )
+    if plan.skip_nulls:
+        key += ":skip_nulls"
     if plan.relative:
         key += ":relative"
     if plan.fill:

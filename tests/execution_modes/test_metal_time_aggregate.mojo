@@ -158,8 +158,10 @@ def test_metal_dynamic_tumbling_placement() raises:
     ]
     var query = frame.lazy().group_by_dynamic("t", "2ms").agg(aggregates)
     assert_true(Bool(plan_time_aggregate(query)))
+    assert_true(query._plan._frames[0].equals(frame))
     var cpu = query.collect(engine="cpu")
     var direct = execute_time_aggregate(query, False)[0].copy()
+    assert_true(query._plan._frames[0].equals(frame))
     assert_equal(direct.height(), 4)
     assert_true(
         direct.column("total").equals(
@@ -188,3 +190,51 @@ def test_metal_dynamic_tumbling_placement() raises:
         frame.lazy().group_by_dynamic("t", "2ms", closed="right").agg(v.sum())
     )
     assert_false(Bool(plan_time_aggregate(right)))
+
+
+# requires: metal
+def test_metal_partitioned_time() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var base = _clock_frame()
+    var frame = DataFrame(
+        [
+            base.column("t"),
+            Series("g", Column[Int32]([9, -1, 9, -1, 9, -1])),
+            base.column("v"),
+        ]
+    )
+    var reductions: List[Expr] = [
+        col("v").sum(min_count=1).alias("total"),
+        col("v").mean().alias("average"),
+    ]
+    var rolling = frame.lazy().rolling("t", "2ms", group_by="g").agg(reductions)
+    var dynamic = (
+        frame.lazy().group_by_dynamic("t", "2ms", group_by="g").agg(reductions)
+    )
+    for query in [rolling^, dynamic^]:
+        assert_true(Bool(plan_time_aggregate(query)))
+        assert_true(query._plan._frames[0].equals(frame))
+        var cpu = query.collect(engine="cpu")
+        assert_true(execute_time_aggregate(query, False)[0].equals(cpu))
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(cpu))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_equal(
+            report.item(last, "result_device").string(), String("metal")
+        )
+        assert_true(report.item(last, "gpu_completed_launches").int64() >= 4)
+    var blank = frame.slice(0, 0)
+    var empty = blank.lazy().rolling("t", "2ms", group_by="g").agg(reductions)
+    assert_true(Bool(plan_time_aggregate(empty)))
+    assert_true(
+        execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
+    )
+    var collision = (
+        frame.lazy()
+        .rolling("t", "2ms", group_by="g")
+        .agg(col("v").sum().alias("g"))
+    )
+    assert_false(Bool(plan_time_aggregate(collision)))

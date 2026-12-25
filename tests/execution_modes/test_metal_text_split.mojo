@@ -62,3 +62,47 @@ def test_metal_split_boundaries() raises:
     assert_true(report.item(last, "result_used").bool())
     assert_true(report.item(last, "result_device").string() == "metal")
     assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+
+def test_fixed_split_declines() raises:
+    var frame = DataFrame([Series("s", StringColumn(["a,b"]))])
+    for expr in [
+        col("s").str().split_exact("é", 1),
+        col("s").str().splitn("", 2),
+        col("s").str().splitn(",", 0),
+        col("s").str().split_exact(",", 16),
+    ]:
+        assert_true(not plan_text_split(frame.lazy().select(expr)))
+
+
+# requires: metal
+def test_fixed_split_fields() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", ",é,,🙂,", "", "null", "abc", ",", "a,b,c,d"],
+            [True, True, True, False, True, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(1, 2), source.slice(3, 4)])]
+    )
+    for expr in [
+        col("s").str().split_exact(",", 0),
+        col("s").str().split_exact(",", 2),
+        col("s").str().split_exact(",", 4, inclusive=True),
+        col("s").str().splitn(",", 1),
+        col("s").str().splitn(",", 3),
+    ]:
+        var query = frame.lazy().select(expr.alias("parts"))
+        var expected = query.collect(engine="cpu")
+        assert_true(execute_text_split(query)[0].equals(expected))
+        var routed = query.profile(accelerator=require_metal())
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)

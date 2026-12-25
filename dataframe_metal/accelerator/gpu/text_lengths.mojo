@@ -119,6 +119,7 @@ def ascii_case(
     rows: UInt32,
     extent: Int64,
     uppercase: UInt32,
+    titlecase: UInt32,
     output: Pointer[UInt8, MutUntrackedOrigin],
 ):
     var row = global_idx.x
@@ -129,11 +130,16 @@ def ascii_case(
     var end = offsets[unsafe_offset=row + 1]
     if start < first or end < start or end - first > extent:
         return
+    var previous_letter = False
     for at in range(Int(start - first), Int(end - first)):
         var byte = data[unsafe_offset=at]
-        if uppercase != 0 and byte >= 97 and byte <= 122:
+        var upper = uppercase != 0 or (titlecase != 0 and not previous_letter)
+        previous_letter = (byte >= 65 and byte <= 90) or (
+            byte >= 97 and byte <= 122
+        )
+        if upper and byte >= 97 and byte <= 122:
             byte -= 32
-        elif uppercase == 0 and byte >= 65 and byte <= 90:
+        elif not upper and byte >= 65 and byte <= 90:
             byte += 32
         output[unsafe_offset=at] = byte
 

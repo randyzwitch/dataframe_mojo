@@ -154,6 +154,20 @@ from std.memory import (
 
 
 def plan_optimized(self: QueryContext) raises -> QueryContext:
+    # A provider accepting the complete bounded update has already
+    # checked the exact join, writes, restoration sort and hidden fields.
+    # Projection pushdown would split this into independently placed nodes.
+    if (
+        self._handoff == HANDOFF_FORCED
+        and len(self._nodes) == 9
+        and self._nodes[8].kind == DROP
+        and self._nodes[0].kind == SCAN_FRAME
+        and self._nodes[1].kind == ROW_INDEX
+        and self._nodes[2].kind == SCAN_FRAME
+        and self._nodes[3].kind == ROW_INDEX
+        and _context_supports(self)
+    ):
+        return self.copy()
     var plan = self.copy()
     plan_order_enums(plan)
     plan_fold_casts(plan)

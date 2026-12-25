@@ -72,7 +72,7 @@ def plan_rolling_extrema(
     if options.weights:
         return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
-        if series.dtype() != DataType.INT32 or window.integer > 16:
+        if series.dtype() != DataType.INT32 or window.integer > 64:
             return None
         if window.op == ROLLING_QUANTILE:
             if not (
