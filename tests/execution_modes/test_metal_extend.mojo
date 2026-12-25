@@ -75,6 +75,8 @@ def test_metal_extend_text() raises:
             var direct = execute_extend(query, mapped)
             assert_true(direct[0].equals(expected))
             assert_true(direct[0].item(1, "extended").is_null())
+            assert_true(direct[0].item(0, "extended").string() == "é")
+            assert_true(direct[0].item(2, "extended").string() == "")
             assert_true(direct[0].item(259, "extended").string() == fill)
         var routed = query.profile(accelerator=require_metal())
         assert_true(routed[0].equals(expected))

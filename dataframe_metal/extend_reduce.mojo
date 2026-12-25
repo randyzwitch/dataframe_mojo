@@ -46,6 +46,8 @@ def _extend_column(
         binding = Series(plan.source, Column[Int32](indices^, validity))
     if not len(source):
         binding = Series(plan.source, Column[Int32]([0]))
+    # Mapped values and validity borrow the generated index column through
+    # synchronization, including when a later command fails.
     var input = _place[DType.int32](scope, binding, zero_copy)
     var output_values = ctx.enqueue_create_buffer[DType.int32](rows)
     var output_validity = ctx.enqueue_create_buffer[DType.uint8](rows)
@@ -86,6 +88,7 @@ def _extend_column(
         except:
             pass
         _ = (
+            binding^,
             input^,
             output_values^,
             output_validity^,
@@ -118,6 +121,7 @@ def _extend_column(
             plan.output, Column[Scalar[DType.int32]](values^, valid)
         )
     _ = (
+        binding^,
         input^,
         output_values^,
         output_validity^,
