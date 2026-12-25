@@ -182,6 +182,8 @@ from .peak_plan import plan_peak, peak_key
 from .entropy_reduce import execute_entropy
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
+    plan_frame_mean,
+    row_rolling_frame,
     plan_row_rolling,
     row_rolling_key,
     row_rolling_layout_keys,
@@ -376,6 +378,7 @@ def supports(
             or Bool(plan_clock_ewm(region))
             or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
+            or Bool(plan_frame_mean(region))
             or Bool(plan_row_rolling(region))
             or accepts_product(region)
             or Bool(plan_cum_product(region))
@@ -920,6 +923,11 @@ def region_key(region: LazyFrame) raises -> String:
         return String(
             "interpolate_int32_nearest:v1" if interpolated.value().nearest else "interpolate_int32_linear:v1"
         )
+    var fill_key = plan_frame_mean(region)
+    if fill_key:
+        return String("frame_mean_int32:v1:") + String(
+            row_rolling_frame(region)._index(fill_key.value())
+        )
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -1327,6 +1335,8 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_interpolation(region):
         return (String(), String())
+    if plan_frame_mean(region):
+        return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
@@ -1549,6 +1559,47 @@ def _integer_launch[
             raise error^
         _check_ran(count_parts)
         return (first_parts^, second_parts^, count_parts^)
+
+
+def _execute_frame_mean(
+    region: LazyFrame, name: String, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
+    var frame = row_rolling_frame(region)
+    var source = frame.column(name)
+    var times = HandoffTimings()
+    if not frame.height():
+        return (frame^, times^)
+    var started = Int(perf_counter_ns())
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    _ = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    var plan = FilterSum(name.copy(), name.copy(), DataType.INT32)
+    var reduced = _integer_sum[DType.int32](
+        plan, source, scope, zero_copy, times
+    )
+    scope.mark_success()
+    var count = reduced[1]
+    if count == 0 or count == frame.height():
+        return (frame^, times^)
+    started = Int(perf_counter_ns())
+    # Match the scalar mean cast, including truncation toward zero.
+    var average = Float64(Int64(reduced[0])) / Float64(count)
+    var filled = List[Int32](capacity=len(source))
+    for chunk in source.chunks():
+        ref column = chunk._data[Column[Int32]]
+        for row in range(len(chunk)):
+            filled.append(
+                column._get(row) if column._valid(row) else Int32(average)
+            )
+    var result = frame.with_column(Series(name, Column[Int32](filled^)))
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return (result^, times^)
 
 
 def _integer_sum[
@@ -2029,6 +2080,9 @@ def _impl_execute_timed(
         var interpolated = plan_interpolation(region)
         if interpolated:
             return execute_interpolation(region, interpolated.value())
+        var fill_key = plan_frame_mean(region)
+        if fill_key:
+            return _execute_frame_mean(region, fill_key.value(), zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):

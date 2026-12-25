@@ -79,6 +79,34 @@ def _native_input[D: DType](source: Series) raises -> Bool:
     return True
 
 
+def plan_frame_mean(region: LazyFrame) raises -> Optional[String]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref root = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or root.kind != FILL_NULL_STRATEGY
+        or root.left != 0
+        or root.text != "mean"
+        or root.fill_limit() != -1
+        or len(root.names) != 1
+    ):
+        return None
+    var frame = row_rolling_frame(region)
+    ref name = root.names[0]
+    # Every prefix sum is exactly representable as Float64 at this bound.
+    if name not in frame.columns() or frame.height() > 4_194_304:
+        return None
+    var source = frame.column(name)
+    if source.dtype() != DataType.INT32 or not _native_input[DType.int32](
+        source
+    ):
+        return None
+    return name.copy()
+
+
 def _plan_directional_fill(
     region: LazyFrame, frame: DataFrame
 ) raises -> Optional[RowRolling]:
