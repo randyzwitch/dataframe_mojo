@@ -108,11 +108,11 @@ def _whole_window_selection(self: QueryContext) -> Bool:
     # A windowed row selection can require both its original indices and
     # the final sort. Offer the complete linear frame plan before treating
     # the sort as an independent producer. The provider checks expressions.
-    if (
-        self._handoff != HANDOFF_FORCED
-        or len(self._nodes) != 6
-        or self._prefetched
-    ):
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) != 6:
+        return False
+    # Collection initializes the memo before executing the root. A populated
+    # memo can represent an already evaluated stage that must not be repeated.
+    if self._prefetched and len(self._prefetched.value()[]) > 0:
         return False
     ref scan = self._nodes[0]
     if (

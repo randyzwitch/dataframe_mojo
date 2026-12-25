@@ -169,7 +169,7 @@ def execute_group_edges(
             var started = Int(perf_counter_ns())
             _ = scope.context()
             times.context_ns = Int(perf_counter_ns()) - started
-            var sorted = List[UInt32]()
+            var sorted: List[UInt32]
             if plan.sort.compact:
                 sorted = _sorted_rows[DType.uint32](
                     scope, frame, plan.sort, frame.height(), zero_copy, times
