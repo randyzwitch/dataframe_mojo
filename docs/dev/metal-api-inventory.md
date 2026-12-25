@@ -14,7 +14,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Plan | 134 | Builds or inspects a query, name or type. No device work implied. |
 | Dispatch | 6 | Can request the provider. Actual execution is per region, including under forced execution. |
 | Region | 16 | Groups expressions. Eligibility depends on the entire region and its input layout. |
-| Filter | 3 | Native numeric predicates or supported Boolean forms. Row gathering can finish on the host. |
+| Filter | 4 | Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host. |
 | Predicate | 35 | Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. |
 | Projection | 3 | Float32 sqrt, exp or natural log in an eligible materialized projection. Exceptional inputs can require checked CPU evaluation. |
 | Fused | 50 | A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. |
@@ -26,14 +26,15 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Order | 16 | Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties. |
 | Join | 10 | Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix. |
 | Window | 12 | Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, or direct average, min, max, dense or ordinal ranks. |
-| Mask | 4 | One eligible sort key. Stable GPU tickets and CPU equality produce duplicate, unique and first or last distinct Boolean masks. |
+| Mask | 6 | Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key. |
 | Calendar | 8 | One field on a native Date or timezone-free Datetime. Clock fields require a timestamp. |
 | BitCount | 6 | One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved. |
-| Horizontal | 9 | Standalone two-column signed Int32 or Int64 row-wise sum/min/max projections. Inputs must match in type. Null and overflow behavior follows each operation. |
+| Horizontal | 15 | Two matched Int32 or Int64 inputs for row-wise sum/min/max, or two Boolean inputs for any/all. Null policy follows the operator. |
+| Vector | 6 | Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math. |
 | Text | 8 | Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
 | Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation. |
-| Unmatched | 479 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Unmatched | 464 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -169,7 +170,11 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Horizontal**
 
-`max_horizontal` (3), `min_horizontal` (3), `sum_horizontal` (3)
+`all_horizontal` (3), `any_horizontal` (3), `max_horizontal` (3), `min_horizontal` (3), `sum_horizontal` (3)
+
+**Vector**
+
+`array_cosine_similarity`, `array_distance`, `array_inner_product`, `list_cosine_similarity`, `list_distance`, `list_inner_product`
 
 **Paired**
 
@@ -181,7 +186,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`all_horizontal` (3), `any_horizontal` (3), `arctan2`, `array_cosine_similarity`, `array_distance`, `array_inner_product`, `as_struct`, `business_day_count`, `concat_list`, `concat_str` (3), `date`, `datetime`, `duration`, `element`, `field`, `format` (2), `grouping`, `grouping_id`, `int_range` (2), `list_cosine_similarity`, `list_distance`, `list_inner_product`, `mean_horizontal` (3), `rolling_corr` (2), `rolling_cov` (2), `time`
+`arctan2`, `as_struct`, `business_day_count`, `concat_list`, `concat_str` (3), `date`, `datetime`, `duration`, `element`, `field`, `format` (2), `grouping`, `grouping_id`, `int_range` (2), `mean_horizontal` (3), `rolling_corr` (2), `rolling_cov` (2), `time`
 
 
 ## `DataType`
@@ -334,7 +339,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Filter**
 
-`drop_nulls`, `filter` (2)
+`drop_nans`, `drop_nulls`, `filter` (2)
 
 **Fused**
 
@@ -364,13 +369,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `shift`
 
+**Mask**
+
+`is_duplicated`, `is_unique`
+
 **Quantile**
 
 `median`, `quantile`
 
 **Unmatched**
 
-`cast` (4), `clear`, `concat`, `describe`, `drop` (3), `drop_nans`, `explode` (3), `gather` (2), `gather_every`, `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `head`, `insert_column`, `is_duplicated`, `is_unique`, `join`, `join_asof` (3), `join_where`, `limit`, `map_batches` (2), `merge_sorted` (2), `n_unique`, `pivot` (3), `product`, `rename` (3), `reverse`, `rolling` (3), `slice`, `tail`, `unique` (2), `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (3)
+`cast` (4), `clear`, `concat`, `describe`, `drop` (3), `explode` (3), `gather` (2), `gather_every`, `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `head`, `insert_column`, `join`, `join_asof` (3), `join_where`, `limit`, `map_batches` (2), `merge_sorted` (2), `n_unique`, `pivot` (3), `product`, `rename` (3), `reverse`, `rolling` (3), `slice`, `tail`, `unique` (2), `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (3)
 
 
 ## `LazyGroupBy`
