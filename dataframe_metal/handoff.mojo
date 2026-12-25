@@ -399,6 +399,12 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var position = plan_list_position(region)
     if position:
+        if position.value().membership:
+            return (
+                String("list_int32_membership:v1:")
+                + String(position.value().membership)
+                + (":null" if position.value().target_null else ":value")
+            )
         if position.value().reduction:
             return String("list_int32_reduction:v1:") + String(
                 position.value().reduction
