@@ -92,6 +92,7 @@ from .gather_values import (
     accepts_frame_gather,
     execute_frame_gather,
 )
+from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -265,6 +266,7 @@ def supports(
             or Bool(plan_gather_values(region))
             or Bool(plan_text_integer(region))
             or accepts_frame_gather(region)
+            or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -473,6 +475,14 @@ def region_key(region: LazyFrame) raises -> String:
         return String("row_index:v1:int64")
     if accepts_frame_gather(region):
         return String("gather_frame:v1")
+    var exploded = plan_list_explode(region)
+    if exploded:
+        return (
+            String("list_explode:v1:")
+            + exploded.value().dtype.name()
+            + ":flags="
+            + String(exploded.value().flags)
+        )
     var gather = plan_gather_values(region)
     if gather:
         return (
@@ -940,6 +950,7 @@ def _derive_layout_keys(
         or plan_row_index(region)
         or plan_gather_values(region)
         or accepts_frame_gather(region)
+        or plan_list_explode(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -1482,6 +1493,8 @@ def _impl_execute_timed(
             return execute_row_index(region)
         if accepts_frame_gather(region):
             return execute_frame_gather(region, zero_copy)
+        if plan_list_explode(region):
+            return execute_list_explode(region, zero_copy)
         if plan_gather_values(region):
             return execute_gather_values(region, zero_copy)
         if plan_text_integer(region):
