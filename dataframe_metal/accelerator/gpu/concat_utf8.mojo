@@ -31,6 +31,8 @@ def concat_utf8(
     left_has_validity: UInt32,
     right_has_validity: UInt32,
     separator_bytes: UInt32,
+    prefix_bytes: UInt32,
+    suffix_bytes: UInt32,
     ignore_nulls: UInt32,
     left_input_bytes: Int64,
     right_input_bytes: Int64,
@@ -84,12 +86,26 @@ def concat_utf8(
     if expected != destination_end - destination:
         return
     var cursor = destination
+    if left_valid and right_valid:
+        for i in range(Int(prefix_bytes)):
+            output[unsafe_offset=cursor + i] = separator[unsafe_offset=i]
+        cursor += Int(prefix_bytes)
     if left_valid:
         _copy_bytes(left_data, left_start, left_length, output, cursor)
         cursor += left_length
     if left_valid and right_valid:
-        for i in range(Int(separator_bytes)):
-            output[unsafe_offset=cursor + i] = separator[unsafe_offset=i]
-        cursor += Int(separator_bytes)
+        var middle = separator_length - Int(prefix_bytes + suffix_bytes)
+        for i in range(middle):
+            output[unsafe_offset=cursor + i] = separator[
+                unsafe_offset=Int(prefix_bytes) + i
+            ]
+        cursor += middle
     if right_valid:
         _copy_bytes(right_data, right_start, right_length, output, cursor)
+        cursor += right_length
+    if left_valid and right_valid:
+        var start = separator_length - Int(suffix_bytes)
+        for i in range(Int(suffix_bytes)):
+            output[unsafe_offset=cursor + i] = separator[
+                unsafe_offset=start + i
+            ]
