@@ -68,6 +68,7 @@ from .value_counts import (
 )
 from .business_days_plan import plan_business_day
 from .business_days import execute_business_day
+from .central_stats import plan_central, execute_central
 from .histogram import plan_histogram, execute_histogram
 from .category_codes import (
     plan_category_code_compare,
@@ -224,6 +225,7 @@ def supports(
             or Bool(plan_business_day(region))
             or Bool(plan_date_part(region))
             or Bool(plan_value_counts(region))
+            or Bool(plan_central(region))
             or Bool(plan_histogram(region))
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
@@ -378,6 +380,11 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.per_day)
         )
         return key^
+    var central = plan_central(region)
+    if central:
+        return String("central:v1:int32:") + (
+            "skew" if central.value().skew else "kurtosis"
+        )
     var histogram = plan_histogram(region)
     if histogram:
         return (
@@ -777,6 +784,7 @@ def _derive_layout_keys(
         plan_business_day(region)
         or plan_date_part(region)
         or plan_value_counts(region)
+        or plan_central(region)
         or plan_histogram(region)
         or plan_category_code_compare(region)
         or plan_row_index(region)
@@ -1287,6 +1295,8 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_business_day(region):
             return execute_business_day(region, zero_copy)
+        if plan_central(region):
+            return execute_central(region, zero_copy)
         if plan_histogram(region):
             return execute_histogram(region, zero_copy)
         if plan_category_code_compare(region):
