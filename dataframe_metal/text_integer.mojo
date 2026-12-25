@@ -14,6 +14,7 @@ from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.iso_date_text import iso_date_text
+from .accelerator.gpu.iso_time_text import iso_time_text
 from .accelerator.gpu.parse_integer_text import parse_integer_text
 from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
@@ -28,6 +29,7 @@ struct TextIntegerPlan(Copyable, Movable):
     var output: String
     var base: Int
     var date: Bool
+    var time: Bool
     var strict: Bool
     var rows: Int
 
@@ -53,12 +55,21 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
         and operation.text2 == "date"
         and not operation.text
     )
+    var time = (
+        operation.op == DT_STRPTIME
+        and operation.text2 == "time"
+        and not operation.text
+    )
     if operation.left != 0 or operation.right >= 0:
         return None
-    if not date and (
-        operation.op != STR_TO_INTEGER
-        or operation.min_count < 2
-        or operation.min_count > 36
+    if (
+        not date
+        and not time
+        and (
+            operation.op != STR_TO_INTEGER
+            or operation.min_count < 2
+            or operation.min_count > 36
+        )
     ):
         return None
     var frame = row_scan_frame(region, 0)
@@ -86,8 +97,9 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
     return TextIntegerPlan(
         source_node.text.copy(),
         expr._name.copy(),
-        operation.min_count,
+        operation.min_count if not date and not time else 0,
         date,
+        time,
         operation.integer == 1,
         len(source),
     )
@@ -100,6 +112,7 @@ def _parse_window(
     rows: Int,
     base: Int,
     date: Bool,
+    time: Bool,
     mut times: HandoffTimings,
 ) raises -> Tuple[List[Int64], List[Bool], Int, Int]:
     var row_offset = column.validity_offset() + start
@@ -156,6 +169,21 @@ def _parse_window(
         started = Int(perf_counter_ns())
         if date:
             ctx.enqueue_function[iso_date_text](
+                device_offsets,
+                device_data,
+                device_validity,
+                UInt32(row_offset % 8),
+                UInt32(has_null),
+                UInt32(rows),
+                Int64(byte_count),
+                output,
+                output_validity,
+                failure_buffer,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        elif time:
+            ctx.enqueue_function[iso_time_text](
                 device_offsets,
                 device_data,
                 device_validity,
@@ -278,6 +306,7 @@ def execute_text_integer(
                     window.rows,
                     plan.base,
                     plan.date,
+                    plan.time,
                     times,
                 )
                 started = Int(perf_counter_ns())
@@ -287,13 +316,16 @@ def execute_text_integer(
                 parts.append(Series(plan.output, Column[Int64](values^, valid)))
                 times.finish_ns += Int(perf_counter_ns()) - started
         if plan.strict and failures > 0:
-            if plan.date:
-                # Recover the CPU diagnostic for the first invalid row.
+            if plan.date or plan.time:
+                # Preserve the CPU parser diagnostic for the first invalid row.
                 try:
-                    _ = parse(first_failure, DataType.DATE)
+                    _ = parse(
+                        first_failure,
+                        DataType.DATE if plan.date else DataType.TIME,
+                    )
                 except error:
                     raise data_fault(String(error))
-                raise data_fault("ISO date requires CPU evaluation")
+                raise data_fault("ISO temporal value requires CPU evaluation")
             raise data_fault(
                 "strict integer parsing failed for "
                 + String(failures)
@@ -305,6 +337,8 @@ def execute_text_integer(
         var result = Series._from_chunks(parts)
         if plan.date:
             result = result.with_dtype(DataType.DATE)
+        elif plan.time:
+            result = result.with_dtype(DataType.TIME)
         scope.mark_success()
         times.finish_ns += Int(perf_counter_ns()) - started
         return (DataFrame([result^]), times^)
