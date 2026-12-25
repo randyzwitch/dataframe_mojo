@@ -1,4 +1,4 @@
-"""Lengths from offsets with optional UTF-8 scalar counting."""
+"""Lengths and indexed bytes from window-relative offsets."""
 from max.gpu import global_idx
 from std.memory import Pointer
 
@@ -8,6 +8,8 @@ def text_lengths(
     data: Pointer[UInt8, UntrackedOrigin[mut=False]],
     rows: UInt32,
     characters: UInt32,
+    get_byte: UInt32,
+    index: Int64,
     extent: Int64,
     output: Pointer[Int64, MutUntrackedOrigin],
 ):
@@ -21,6 +23,16 @@ def text_lengths(
         output[unsafe_offset=row] = -1
         return
     var count = end - start
+    if get_byte:
+        # Add only for negative indices so both Int64 endpoints are safe.
+        var at = count + index if index < 0 else index
+        if at < 0 or at >= count:
+            output[unsafe_offset=row] = -2
+        else:
+            output[unsafe_offset=row] = Int64(
+                data[unsafe_offset=Int(start - first + at)]
+            )
+        return
     if characters:
         count = 0
         for at in range(Int(start - first), Int(end - first)):
