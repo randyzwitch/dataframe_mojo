@@ -1,6 +1,13 @@
 """Unweighted fixed-row windows on native integer columns."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, ROLLING_SUM, ROLLING_MEAN, rolling_options
+from dataframe.expr import (
+    COL,
+    ROLLING_SUM,
+    ROLLING_MEAN,
+    ROLLING_VAR,
+    ROLLING_STD,
+    rolling_options,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.typed_storage import coalesced_native_chunks
 
@@ -25,6 +32,9 @@ struct RowWindow(Copyable, Movable):
     var needed: Int
     var center: Bool
     var mean: Bool
+    var moment: Bool
+    var std: Bool
+    var ddof: Int
 
 
 @fieldwise_init
@@ -86,7 +96,16 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         if len(expr._nodes) == 1:
             outputs.append(
                 RowWindow(
-                    leaf.text.copy(), expr._name.copy(), -1, 0, 0, False, False
+                    leaf.text.copy(),
+                    expr._name.copy(),
+                    -1,
+                    0,
+                    0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    0,
                 )
             )
             continue
@@ -94,7 +113,8 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         var dtype = frame.column(leaf.text).dtype()
         if (
             node.left != 0
-            or node.op not in [ROLLING_SUM, ROLLING_MEAN]
+            or node.op
+            not in [ROLLING_SUM, ROLLING_MEAN, ROLLING_VAR, ROLLING_STD]
             or not dtype.is_integer()
             or dtype.bit_width() > 64
             or node.integer < 1
@@ -104,11 +124,23 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
             or Float64(Int(node.floating)) != node.floating
         ):
             return None
+        var moment = node.op == ROLLING_VAR or node.op == ROLLING_STD
+        if moment and (
+            dtype != DataType.INT32
+            or node.integer > 128
+            or root.kind != SELECT
+            or len(root.exprs) != 1
+            or node.min_count < 0
+            or node.min_count > Int(Int32.max)
+        ):
+            return None
         var opts = rolling_options(node)
         if opts.weights:
             return None
         if leaf.text not in fields:
             var source = frame.column(leaf.text)
+            if moment and source.n_chunks() != 1:
+                return None
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if dtype == DataType.of(D) and not _native_input[D](source):
@@ -125,6 +157,9 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 size if node.floating < 0 else Int(node.floating),
                 opts.center,
                 node.op == ROLLING_MEAN,
+                moment,
+                node.op == ROLLING_STD,
+                Int(node.min_count),
             )
         )
     if not fields:
@@ -140,6 +175,18 @@ def row_rolling_key(plan: RowRolling) -> String:
     for o in plan.outputs:
         if o.field < 0:
             key += ":pass"
+        elif o.moment:
+            key += (
+                ":f"
+                + String(o.field)
+                + ("v" if not o.std else "d")
+                + String(o.size)
+                + "/"
+                + String(o.needed)
+                + "/ddof="
+                + String(o.ddof)
+                + ("c" if o.center else "t")
+            )
         else:
             key += (
                 ":f"
