@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from dataframe.execution_observation import DeviceObservation
-from std.testing import assert_false, assert_true
+from std.testing import assert_false, assert_true, assert_equal
 from dataframe import Column, DataFrame, Series, col
 from dataframe_metal.rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 
@@ -169,3 +169,99 @@ def test_metal_tied_ranks_average_dense_min_max_nan_and_zero() raises:
                         Series("r", Column[Int64](ranks^, valid))
                     )
                 )
+
+
+# requires: metal
+def test_metal_rank_ordinal_distinct_masks_match_cpu_and_known_flags() raises:
+    from dataframe import Expr
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 2, 1, 3, 2, 0, 4, 0],
+                    [True, True, True, True, True, False, True, False],
+                ),
+            )
+        ]
+    )
+    var expressions: List[Expr] = [
+        col("x").is_duplicated().alias("duplicated"),
+        col("x").is_unique().alias("unique"),
+        col("x").is_first_distinct().alias("first"),
+        col("x").is_last_distinct().alias("last"),
+    ]
+    var expected: List[List[Bool]] = [
+        [True, True, True, False, True, True, False, True],
+        [False, False, False, True, False, False, True, False],
+        [True, True, False, True, False, True, True, False],
+        [False, False, True, True, True, False, True, True],
+    ]
+    for operation in range(len(expressions)):
+        var query = frame.lazy().select(expressions[operation])
+        assert_true(Bool(plan_rank_ordinal(query)))
+        var actual = execute_rank_ordinal(query, operation % 2 == 0)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        for row in range(frame.height()):
+            assert_equal(
+                actual.item(row, expressions[operation]._name).bool(),
+                expected[operation][row],
+            )
+
+
+# requires: metal
+def test_metal_rank_ordinal_distinct_float_nan_zero_and_null_equality() raises:
+    from std.memory import bitcast
+    from dataframe import Expr
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var raw: List[UInt32] = [
+        0x00000000,
+        0x80000000,
+        0x7FC00001,
+        0x7FC00002,
+        0x3F800000,
+        0,
+        0x7FC00003,
+        0,
+    ]
+    var values = List[Float32]()
+    for bits in raw:
+        values.append(bitcast[DType.float32](bits))
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float32](
+                    values^,
+                    [True, True, True, True, True, False, True, False],
+                ),
+            )
+        ]
+    )
+    var expressions: List[Expr] = [
+        col("x").is_duplicated().alias("duplicated"),
+        col("x").is_unique().alias("unique"),
+        col("x").is_first_distinct().alias("first"),
+        col("x").is_last_distinct().alias("last"),
+    ]
+    var expected: List[List[Bool]] = [
+        [True, True, True, True, False, True, True, True],
+        [False, False, False, False, True, False, False, False],
+        [True, False, True, False, True, True, False, False],
+        [False, True, False, False, True, False, True, True],
+    ]
+    for operation in range(len(expressions)):
+        var query = frame.lazy().select(expressions[operation])
+        assert_true(Bool(plan_rank_ordinal(query)))
+        var actual = execute_rank_ordinal(query, operation % 2 == 1)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        for row in range(frame.height()):
+            assert_equal(
+                actual.item(row, expressions[operation]._name).bool(),
+                expected[operation][row],
+            )
