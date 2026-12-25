@@ -1065,6 +1065,37 @@ def test_metal_dense_left_calibration_requires_exact_build_range() raises:
     assert_equal(layout_keys(declined)[0], String())
 
 
+def _assert_used_key_operator(
+    report: DataFrame, operation: String, label: String
+) raises:
+    # A physical join can be followed by a projection restoring the
+    # public column order. Check the operator that owns the key work.
+    var used = 0
+    for row in range(report.height()):
+        if (
+            report.item(row, "operator").string().startswith(operation)
+            and report.item(row, "result_used").bool()
+        ):
+            used += 1
+            var launches = report.item(row, "gpu_launches").int64()
+            var completed = report.item(row, "gpu_completed_launches").int64()
+            if (
+                report.item(row, "result_device").string() != "metal"
+                or report.item(row, "device_status").string() != "completed"
+                or launches == 0
+                or completed != launches
+            ):
+                raise Error(
+                    label,
+                    report.item(row, "operator").string(),
+                    report.item(row, "device_status").string(),
+                    report.item(row, "fallback_reason").string(),
+                    launches,
+                    completed,
+                )
+    assert_true(used == 1, label)
+
+
 # requires: metal
 def test_metal_narrow_signed_tuple_keys_in_joins_and_groups() raises:
     from dataframe import col
@@ -1111,12 +1142,10 @@ def test_metal_narrow_signed_tuple_keys_in_joins_and_groups() raises:
                 assert_true(result[0].sort(order, nulls_last=True).equals(cpu))
             var observed = q.profile(accelerator=runtime)
             assert_true(observed[0].sort(order, nulls_last=True).equals(cpu))
-            var last = observed[1].height() - 1
-            assert_equal(
-                observed[1].item(last, "result_device").string(), "metal"
-            )
-            assert_true(
-                observed[1].item(last, "gpu_completed_launches").int64() > 0
+            _assert_used_key_operator(
+                observed[1],
+                "JOIN ",
+                String(how) + " " + keys[0] + String(len(keys)),
             )
         var groups = (
             left.lazy()
@@ -1125,9 +1154,36 @@ def test_metal_narrow_signed_tuple_keys_in_joins_and_groups() raises:
         )
         var answer = groups.profile(accelerator=runtime)
         assert_true(answer[0].equals(groups.collect(engine="cpu")))
-        var last = answer[1].height() - 1
-        assert_equal(answer[1].item(last, "result_device").string(), "metal")
+        _assert_used_key_operator(
+            answer[1], "GROUP_BY ", keys[0] + String(len(keys))
+        )
         for key in keys:
             assert_equal(
                 answer[0].column(key).dtype(), left.column(key).dtype()
             )
+
+
+# requires: metal
+def test_metal_requested_join_survives_plain_projection() raises:
+    from dataframe import col
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2, 2])),
+            Series("id", Column[Int32]([1, 2, 3])),
+        ]
+    )
+    var right = DataFrame(
+        [Series("k", Column[Int32]([2, 4])), Series("p", Column[Int32]([5, 6]))]
+    )
+    var query = (
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="left")
+        .select_exprs([col("p").alias("result"), col("id")])
+    )
+    var actual = query.profile(accelerator=runtime)
+    assert_true(
+        actual[0].sort("id").equals(query.collect(engine="cpu").sort("id"))
+    )
+    _assert_used_key_operator(actual[1], "JOIN ", "projected left join")
