@@ -12,7 +12,7 @@ from .row_selection_layout import row_scan_frame
 
 from dataframe.planning.model import UPSAMPLE
 from dataframe import DataType
-from dataframe.time.upsample import upsampled_time
+from dataframe.time.upsample import upsampled_time, _group_order
 
 
 def accepts_time_grid(region: LazyFrame) raises -> Bool:
@@ -28,11 +28,12 @@ def accepts_time_grid(region: LazyFrame) raises -> Bool:
         node.kind != UPSAMPLE
         or node.left != 0
         or node.text != "1d"
-        or len(node.names) != 1
+        or len(node.names) not in [1, 2]
+        or (len(node.names) == 2 and not node.maintain_order)
     ):
         return False
     var frame = row_scan_frame(region, 0)
-    if frame.width() != 2 or frame.height() > 65536:
+    if frame.width() != len(node.names) + 1 or frame.height() > 65536:
         return False
     var name = node.upsample_time()
     if name not in frame.columns():
@@ -43,18 +44,29 @@ def accepts_time_grid(region: LazyFrame) raises -> Bool:
     var axis = frame.column(name)
     if axis.dtype() != DataType.DATE or axis.null_count():
         return False
-    if not frame.height():
-        return True
+    var groups = node.upsample_groups()
+    for key in groups:
+        if (
+            key == name
+            or key not in frame.columns()
+            or frame.column(key).null_count()
+        ):
+            return False
+    var layout = _group_order(frame, groups)
     var dates = axis.rechunk()
     ref days = dates._data[Column[Int64]]
-    for i in range(1, frame.height()):
-        if days._get(i) <= days._get(i - 1):
+    var previous = List[Int64](length=len(layout[1]), fill=-2147483648)
+    var total = 0
+    for i in range(frame.height()):
+        var g = layout[0][i]
+        var day = days._get(i)
+        if day <= previous[g] or day >= 2147483647:
             return False
-    return (
-        days._get(0) > -2147483648
-        and days._get(frame.height() - 1) < 2147483647
-        and days._get(frame.height() - 1) - days._get(0) < 65536
-    )
+        total += 1 if i == layout[1][g] else Int(day - previous[g])
+        if total > 65536:
+            return False
+        previous[g] = day
+    return True
 
 
 def execute_time_grid(
@@ -75,13 +87,29 @@ def execute_time_grid(
         var times = HandoffTimings()
         var grid = List[Int64]()
         var order = List[Int]()
-        if n:
+        var groups = region._plan._nodes[1].upsample_groups()
+        var layout = _group_order(frame, groups)
+        var members = List[List[Int]]()
+        for _ in layout[1]:
+            members.append(List[Int]())
+        for i in range(n):
+            members[layout[0][i]].append(i)
+        var representatives = List[Int]()
+        var offsets = List[Int32](capacity=n)
+        var indices = List[Int](capacity=n)
+        for group in members:
             ref days = axis._data[Column[Int64]]
-            var first = days._get(0)
-            var rows = Int(days._get(n - 1) - first) + 1
-            var offsets = List[Int32](capacity=n)
-            for i in range(n):
-                offsets.append(Int32(days._get(i) - first))
+            var first = days._get(group[0])
+            var span = Int(days._get(group[len(group) - 1]) - first) + 1
+            var base = len(grid)
+            for index in group:
+                offsets.append(Int32(base + Int(days._get(index) - first)))
+                indices.append(index)
+            for j in range(span):
+                grid.append(first + Int64(j))
+                representatives.append(group[0])
+        var rows = len(grid)
+        if n:
             var picks = List[Int32](length=rows, fill=-1)
             var started = Int(perf_counter_ns())
             var scope = Scope(
@@ -124,13 +152,19 @@ def execute_time_grid(
             _ = (source^, output^, offsets^, reservation^)
             scope.mark_success()
             for i in range(rows):
-                grid.append(first + Int64(i))
-                order.append(Int(picks[i]))
+                var pick = Int(picks[i])
+                order.append(indices[pick] if pick >= 0 else -1)
         var assembled = Int(perf_counter_ns())
         var columns = List[Series]()
-        columns.append(upsampled_time(axis, grid^))
+        if not len(groups):
+            columns.append(upsampled_time(axis, grid.copy()))
         for column in frame._columns:
-            if column.name() != axis.name():
+            if column.name() in groups:
+                columns.append(column.take_or_null(representatives))
+            elif column.name() == axis.name():
+                if len(groups):
+                    columns.append(upsampled_time(axis, grid.copy()))
+            else:
                 columns.append(column.take_or_null(order))
         var answer = DataFrame(columns^)
         times.finish_ns = Int(perf_counter_ns()) - assembled
