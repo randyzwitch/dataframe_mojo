@@ -669,7 +669,7 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
         "a+(b)+",
         "(ab)+?",
         "a*b",
-        "[ab]+",
+        "[ab]+?",
         "^a+",
         "a+?",
         "a|b",
@@ -708,3 +708,156 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
     var last = routed[1].height() - 1
     assert_true(routed[1].item(last, "result_device").string() == "metal")
     assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)
+
+
+# requires: metal
+def test_metal_ascii_class_regex_groups_anchors_and_suffixes() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.utf8_literal_predicate import literal_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var text = Series(
+        "s",
+        StringColumn(
+            [
+                "ignore",
+                "",
+                "123",
+                "12323",
+                "🙂123é４",
+                "not-a-match",
+                "a_bb9",
+                "a\n",
+                "abcabc",
+                "éaZé",
+                "a12a23",
+                "a123x23",
+                "１２",
+                "abab",
+                "🙂123é🙂45é",
+                "é1",
+                "99923999",
+                "abc",
+                "0",
+                "1é",
+                "xx1abxx2ab",
+            ],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+            ],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [text.slice(1, 6), text.slice(7, 9), text.slice(16, 5)]
+            )
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "[ab]+",
+        "[0-9]",
+        "[0-9]+",
+        "[[:digit:]]+",
+        "^[A-Za-z0-9_]+$",
+        "^[a-z]",
+        "[a-z]+$",
+        "é[A-Za-z]+é",
+        "🙂[0-9]+é",
+        "[0-9]+23",
+        "[0-9]+23$",
+        "[ab]+ab",
+        "a[0-9]+23",
+        "[ab]ab",
+        "xx[0-9]+ab",
+        "[a-z&&b-d]+",
+        "[a-zA-Z_]+",
+        "[0-9]+é",
+        "[0-9]+9",
+        "a[0-9]a",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.count_matches(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern, strict=False),
+        ]:
+            var query = frame.lazy().select(expr.alias("result"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan), pattern)
+            assert_true(literal_key(plan.value()).startswith("utf8_class:v1:"))
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            query._plan._device_memory_limit = 96
+            var answer = execute_utf8_filter(query, plan.value())[0].copy()
+            assert_true(answer.equals(query.collect(engine="cpu")), pattern)
+            assert_true(obs[].peak_reserved_bytes.load() <= 96)
+            assert_true(obs[].completed_launches.load() > 3)
+    for query in [
+        frame.lazy().filter(s.contains("^[A-Za-z0-9_]+$")),
+        frame.lazy().filter(~s.contains("[0-9]+23")),
+        frame.lazy().select(s.find("[ab]+ab")),
+        frame.lazy().select(s.count_matches("[0-9]+")),
+        frame.lazy().select(s.contains("🙂[0-9]+é")),
+    ]:
+        var profile = query.profile(accelerator=runtime)
+        assert_true(profile[0].equals(query.collect(engine="cpu")))
+        var last = profile[1].height() - 1
+        assert_true(profile[1].item(last, "result_used").bool())
+        assert_equal(profile[1].item(last, "result_device").string(), "metal")
+        assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 0)
+    for unsupported in [
+        "[",
+        "[]",
+        "[z-a]",
+        "[^a]",
+        "[0-9]*",
+        "[0-9]?",
+        "[ab]+?",
+        "[a][b]",
+        "[é]+",
+        "[ab]|a",
+        "(?m)^[a-z]+$",
+        "a[0-9]+.",
+    ]:
+        assert_true(
+            not plan_utf8_filter(frame.lazy().select(s.find(unsupported))),
+            unsupported,
+        )
+    var literal = frame.lazy().select(s.find("[0-9]+", literal=True))
+    var plain = plan_utf8_filter(literal).value().copy()
+    assert_true(
+        execute_utf8_filter(literal, plain)[0].equals(
+            literal.collect(engine="cpu")
+        )
+    )
+    var refused = frame.lazy().select(s.find("[0-9]+"))
+    var stats = ArcPointer(DeviceObservation())
+    refused._plan._device_observation = stats
+    refused._plan._device_memory_limit = 32
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(refused, plan_utf8_filter(refused).value())
+    assert_equal(stats[].launches.load(), Int64(0))

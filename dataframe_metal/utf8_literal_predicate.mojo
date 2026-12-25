@@ -107,10 +107,84 @@ def _terminal_group(
     return 3
 
 
+def _ascii_class(pattern: String, mut needle: List[UInt8]) -> Int:
+    """Compile one ASCII class between literals using the CPU regex parser."""
+    from regex_mojo.syntax import (
+        parse,
+        NODE_CLASS,
+        NODE_CONCAT,
+        NODE_LITERAL,
+        NODE_LOOK,
+        NODE_REPEAT,
+        LOOK_START_TEXT,
+        LOOK_END_TEXT,
+    )
+    from unicode_mojo.utf8 import unsafe_append_codepoint
+
+    try:
+        var tree = parse(pattern)
+        var root = tree.root
+        var concat = tree.kind[root] == NODE_CONCAT
+        var nodes = tree.count[root] if concat else 1
+        var literals = List[UInt8]()
+        var flags = UInt8(0)
+        var prefix = -1
+        var bitmap = List[UInt8](length=16, fill=0)
+        for i in range(nodes):
+            var node = tree.kid(root, i) if concat else root
+            var kind = tree.kind[node]
+            if kind == NODE_LITERAL:
+                unsafe_append_codepoint(literals, tree.a[node])
+                continue
+            if kind == NODE_LOOK:
+                if i == 0 and tree.a[node] == Int(LOOK_START_TEXT):
+                    flags |= 2
+                elif i == nodes - 1 and tree.a[node] == Int(LOOK_END_TEXT):
+                    flags |= 4
+                else:
+                    return -1
+                continue
+            if prefix >= 0:
+                return -1
+            if kind == NODE_REPEAT:
+                if (
+                    tree.a[node] != 1
+                    or tree.b[node] != -1
+                    or not tree.greedy[node]
+                ):
+                    return -1
+                flags |= 1
+                node = tree.kid(node, 0)
+            if tree.kind[node] != NODE_CLASS:
+                return -1
+            prefix = len(literals)
+            ref ranges = tree.classes[tree.a[node]]
+            if not ranges or ranges[len(ranges) - 1] > 127:
+                return -1
+            for j in range(0, len(ranges), 2):
+                for cp in range(Int(ranges[j]), Int(ranges[j + 1]) + 1):
+                    bitmap[cp >> 3] |= UInt8(1) << UInt8(cp & 7)
+        if prefix < 0 or prefix > 255:
+            return -1
+        # Mode 3 with zero atom width is distinct from a nonempty group.
+        # A 16-byte bitmap covers exactly the ASCII scalar values.
+        needle.append(UInt8(prefix))
+        needle.append(0)
+        needle.append(flags)
+        needle.extend(bitmap^)
+        needle.extend(literals^)
+        return 3
+    except:
+        # Keep malformed patterns on the CPU for its strict/null handling.
+        return -1
+
+
 def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
-    """Literal (0), dot (1), scalar run (2), group run (3) or unsupported (-1)."""
+    """Literal (0), dot (1), scalar run (2), group run or class (3) or unsupported (-1)."""
     if pattern.byte_length() > 256:
         return -1
+    if "[" in pattern:
+        return _ascii_class(pattern, needle)
     var raw = pattern.as_bytes()
     var kind = 0
     var cut = 0
@@ -388,6 +462,18 @@ def literal_key(plan: LiteralFilter) -> String:
         )
     var op = Int(plan.options >> 8)
     if op in [STR_CONTAINS, STR_FIND, STR_COUNT_MATCHES] and (plan.options & 3):
+        if (plan.options & 3) == 3 and plan.literal[1] == 0:
+            return (
+                String("utf8_class:v1:")
+                + String(plan.options)
+                + ":flags="
+                + String(Int(plan.literal[2]))
+                + ":prefix="
+                + String(Int(plan.literal[0]))
+                + ":width="
+                + String(len(plan.literal))
+                + (":select" if plan.project else ":filter")
+            )
         return (
             (
                 String("utf8_group:v1:atom=")

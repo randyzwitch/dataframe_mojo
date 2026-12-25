@@ -2561,6 +2561,18 @@ def check_partitions() raises -> Int:
     )
     fails += check("unicode_upper", upper_cases.lazy().select(s.to_uppercase()))
     fails += check("unicode_lower", extended.lazy().select(s.to_lowercase()))
+    fails += check("regex_ascii_class", text.lazy().select(s.find("[a-z]+b")))
+    fails += check(
+        "regex_class_runs", text.lazy().select(s.count_matches("[ab]+"))
+    )
+    fails += check(
+        "regex_class_filter", text.lazy().filter(s.contains("^[a-z]+$"))
+    )
+    fails += check(
+        "regex_class_unicode_cpu",
+        text.lazy().select(s.contains("[éa]+")),
+        False,
+    )
     fails += check("regex_repeat", text.lazy().select(s.find("a+")))
     fails += check(
         "regex_count_runs", text.lazy().select(s.count_matches("a+"))

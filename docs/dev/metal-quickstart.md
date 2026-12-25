@@ -98,7 +98,7 @@ CPU replay because snapshots reject unsupported requests.
 | Fixed windows | Integer sums, means and extrema. Int32 median, quantile and deterministic rank can use an index for wide windows. | Weights, unsupported layouts or too little scratch space |
 | Time windows | Direct Int32 median, quantile and deterministic rank on sorted Date or naive Datetime. Wide spans and inputs above 65,536 rows use an index. Sum, mean and extrema have smaller limits. | Null or unsorted time keys, arbitrary calendar periods and random ranks |
 | Time zones | Change or remove a Datetime zone while preserving the local time, including named zones with bounded transition tables. | Time-unit retagging, unsupported zone data or timestamps near Int64 limits |
-| Strings | Byte or character lengths, literal search, selected case conversions and bounded regular expressions on native UTF-8. | General regex, full Unicode normalization and unsupported views |
+| Strings | Byte or character lengths, literal search, selected case conversions and bounded regular expressions on native UTF-8. For example, `col("s").str().count_matches("[0-9]+")` counts runs of ASCII digits. | General regex, full Unicode normalization and unsupported views |
 | Repeated pages | A numeric filter can keep positions on the device until the selected String and Binary bytes are gathered. | Text as a snapshot ranking key, or a packed field larger than 2,147,483,647 bytes |
 
 For example, standardize a Float64 feature using training statistics
