@@ -1,9 +1,10 @@
-"""Direct Int32 list slices, strides and List/Array reversal over flat children."""
+"""Direct Int32 list slices, strides, null compaction and List/Array reversal."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
 from dataframe.expr import (
     ARR_FROM_LIST,
     ARR_TO_LIST,
     COL,
+    LIST_DROP_NULLS,
     LIST_GATHER_EVERY,
     LIST_REVERSE,
     LIST_SLICE,
@@ -18,6 +19,7 @@ struct ListReversePlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var rows: Int
+    var compact: Bool
     var sliced: Bool
     var offset: Int
     var length: Int
@@ -38,6 +40,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref expr = root.exprs[0]
     ref tree = expr._nodes
     var array = False
+    var compact = False
     var sliced = False
     var offset = 0
     var length = -1
@@ -46,12 +49,20 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         ref root_op = tree[1]
         if (
             tree[0].op != COL
-            or root_op.op not in [LIST_REVERSE, LIST_SLICE, LIST_GATHER_EVERY]
+            or root_op.op
+            not in [
+                LIST_REVERSE,
+                LIST_SLICE,
+                LIST_GATHER_EVERY,
+                LIST_DROP_NULLS,
+            ]
             or root_op.left != 0
             or root_op.right >= 0
         ):
             return None
-        if root_op.op == LIST_SLICE:
+        if root_op.op == LIST_DROP_NULLS:
+            compact = True
+        elif root_op.op == LIST_SLICE:
             # head and tail are lowered to literal LIST_SLICE expressions.
             sliced = True
             step = 1
@@ -121,6 +132,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         expr._name.copy(),
         dtype,
         len(source),
+        compact,
         sliced,
         offset,
         length,
@@ -129,6 +141,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.compact:
+        return String("list_drop_nulls_int32:v1")
     if plan.sliced:
         return (
             String("list_slice_int32:v1:offset=")
