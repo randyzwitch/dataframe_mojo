@@ -1,9 +1,10 @@
-"""Lower ungrouped trailing frame windows to bounded Metal projections."""
-from dataframe import DataFrame, LazyFrame, Series, Expr, col
+"""Lower ungrouped trailing and tumbling frame windows to bounded Metal projections."""
+from dataframe import Column, DataType, DataFrame, LazyFrame, Series, Expr, col
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
-from dataframe.planning.model import SCAN_FRAME, ROLLING, SELECT
+from dataframe.planning.model import SCAN_FRAME, ROLLING, SELECT, GROUP_BY_DYNAMIC
 from dataframe.expr import STRUCT_PACK, ROLLING_AGG, split_names, decode_nodes
 from dataframe.planning.properties import _same_expr
+from dataframe.kernels.temporal import Truncation
 from dataframe.time.windows import negate_period
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
@@ -17,6 +18,8 @@ struct TimeAggregate(Copyable, Movable):
     var queries: List[LazyFrame]
     var key: String
     var include_index: Bool
+    var buckets: Optional[Series]
+    var representatives: List[Int]
 
 
 def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
@@ -89,7 +92,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         return None
     ref root = nodes[1]
     if (
-        root.kind != ROLLING
+        root.kind not in [ROLLING, GROUP_BY_DYNAMIC]
         or root.left != 0
         or root.right >= 0
         or len(root.window_columns()) != 1
@@ -101,17 +104,66 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         return None
     ref index = root.window_columns()[0]
     ref period = root.window_period()
-    ref closed = root.window_closed()
-    if (
-        root.window_offset() != negate_period(period)
-        or root.window_label() != "datapoint"
-    ):
-        return None
+    var closed = root.window_closed().copy()
     var prefix = region.copy()
     _ = prefix._plan._nodes.pop()
     var accepted = List[LazyFrame]()
     var names: List[String] = [index.copy()]
     var key = String("rolling_frame:v1:") + period + ":" + closed
+    var buckets = Optional[Series]()
+    var representatives = List[Int]()
+    var frame = row_scan_frame(region, 0)
+    if root.kind == GROUP_BY_DYNAMIC:
+        if (
+            root.window_every() != period
+            or root.window_offset() != "0d"
+            or root.window_label() != "left"
+            or closed != "left"
+            or index not in frame.columns()
+        ):
+            return None
+        var time = frame.column(index)
+        var dtype = time.dtype()
+        if (
+            not (dtype.is_date() or dtype.is_datetime())
+            or (dtype.is_datetime() and dtype.time_zone() != "")
+            or time.is_chunked()
+            or len(time) > 65536
+            or (len(time) and time.null_count() != 0)
+        ):
+            return None
+        var grid = Truncation(dtype, period)
+        if grid.months or grid.step <= 0:
+            return None
+        var physical = time.with_dtype(DataType.INT64)
+        ref clock = physical._data[Column[Int64]]
+        var labels = List[Int64](capacity=len(time))
+        for row in range(len(time)):
+            var tick = clock._get(row)
+            if row and tick < clock._get(row - 1):
+                return None
+            if Int128(tick) < Int128(Int64.min) + Int128(
+                grid.step
+            ) * 2 + Int128(grid.origin) or Int128(tick) > Int128(
+                Int64.max
+            ) - Int128(
+                grid.step
+            ):
+                return None
+            var label = grid.apply(tick)
+            if not row or label != labels[row - 1]:
+                representatives.append(row)
+            labels.append(label)
+        # Equal labels are peers. The right-closed trailing span at each
+        # label excludes the previous bucket and includes every peer.
+        buckets = Series(index, Column[Int64](labels^)).with_dtype(dtype)
+        closed = "right"
+        key = String("dynamic_frame:v1:") + period
+    elif (
+        root.window_offset() != negate_period(period)
+        or root.window_label() != "datapoint"
+    ):
+        return None
     for expr in root.exprs:
         if (
             len(expr._nodes) != 2
@@ -136,6 +188,13 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             projection = x.rolling_mean_by(index, period, closed=closed)
         else:
             return None
+        if buckets:
+            ref source = expr._nodes[0].text
+            if source == index or source not in frame.columns():
+                return None
+            prefix._plan._frames[nodes[0].source_slot()] = DataFrame(
+                [buckets.value().copy(), frame.column(source)]
+            )
         var query = prefix.select(projection.alias(expr._name))
         var offer = plan_rolling_by(query)
         if not offer:
@@ -148,7 +207,9 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         )
         names.append(expr._name.copy())
         accepted.append(query^)
-    return TimeAggregate(index.copy(), accepted^, key^, True)
+    return TimeAggregate(
+        index.copy(), accepted^, key^, True, buckets^, representatives^
+    )
 
 
 def execute_time_aggregate(
@@ -157,7 +218,7 @@ def execute_time_aggregate(
     var offered = plan_time_aggregate(region)
     if not offered:
         raise Error(
-            "Metal requires sorted trailing timestamp windows and direct Int32 aggregates"
+            "Metal requires sorted trailing or tumbling timestamp windows and direct Int32 aggregates"
         )
     var plan = offered.take()
     var times = HandoffTimings()
@@ -165,9 +226,14 @@ def execute_time_aggregate(
     var columns = List[Series]()
     if plan.include_index:
         columns.append(frame.column(plan.index))
+    if plan.buckets:
+        columns[0] = plan.buckets.value().take(plan.representatives)
     for query in plan.queries:
         var output, elapsed = execute_rolling_by(query, zero_copy)
-        columns.append(output._columns[0].copy())
+        if plan.buckets:
+            columns.append(output._columns[0].take(plan.representatives))
+        else:
+            columns.append(output._columns[0].copy())
         times.context_ns += elapsed.context_ns
         times.upload_ns += elapsed.upload_ns
         times.kernel_ns += elapsed.kernel_ns
