@@ -88,7 +88,8 @@ class Frame:
 
 
 QUERY = """
-SELECT region, SUM(amount) AS total, COUNT(amount) AS purchases
+SELECT region, SUM(amount) AS total, COUNT(amount) AS purchases,
+       AVG(price) AS mean_price
 FROM sales
 GROUP BY region
 ORDER BY region NULLS LAST
@@ -98,29 +99,57 @@ EXPECTED = {
     "region": ["east", "west", None],
     "total": [5, 7, None],
     "purchases": [2, 1, 0],
+    "mean_price": [1.5, 3.0, 0.25],
 }
+
+# to_pydict() compares values only. The schema check pins the Arrow types
+# the result arrives with.
+EXPECTED_SCHEMA = pa.schema([
+    ("region", pa.large_string()),
+    ("total", pa.int64()),
+    ("purchases", pa.int64()),
+    ("mean_price", pa.float64()),
+])
 
 
 def make_batch():
+    # Strings, integers and floats, each with a null. The first and last
+    # rows are padding: the slice leaves them in the buffers but outside
+    # the batch, so every column starts at offset 1.
     batch = pa.record_batch([
         pa.array(["padding", "east", "west", "east", "west", None, "padding"],
                  type=pa.large_string()),
         pa.array([100, 2, None, 3, 7, None, 100], type=pa.int64()),
-    ], names=["region", "amount"])
+        pa.array([100.0, 1.5, 2.0, None, 4.0, 0.25, 100.0], type=pa.float64()),
+    ], names=["region", "amount", "price"])
     return batch.slice(1, 5)
 
 
 def example(bridge, *, copy):
-    # The producer's Python RecordBatch is temporary. Compatible borrowed
-    # buffers remain valid through the transferred Arrow release callback.
+    # PyArrow counts the bytes its own buffers hold. The count shows who
+    # keeps the producer's buffers alive after the Python batch is gone.
+    baseline = pa.total_allocated_bytes()
     batch = make_batch()
     producer = weakref.ref(batch)
     with Frame(bridge, batch, copy=copy) as frame:
         del batch
         gc.collect()
         assert producer() is None
+        held = pa.total_allocated_bytes() - baseline
+        if copy:
+            # Mojo copied the values and released the producer's buffers
+            # during the import.
+            assert held == 0
+        else:
+            # Mojo reads the producer's buffers in place. Its frame holds
+            # the Arrow release callback, which keeps them allocated.
+            assert held > 0
         result = frame.query(QUERY)
-    # The exported Arrow result must remain valid after destroying the Mojo frame.
+    # Closing the frame released the last borrowed buffer.
+    assert pa.total_allocated_bytes() == baseline
+    # The result owns its own buffers. It stays valid after the producer
+    # and the Mojo frame are both gone.
+    assert result.schema.equals(EXPECTED_SCHEMA)
     assert result.to_pydict() == EXPECTED
     return result
 

@@ -164,17 +164,29 @@ this field-metadata contract.
 Run registered/unknown extension and field-metadata contracts with
 `pixi run test --contracts io.arrow`.
 
-## Python notebook with Mojo SQL
+## Python and PyArrow round trip
 
-The [Arrow SQL notebook](../../examples/notebook/arrow_sql.ipynb) creates a
-sliced PyArrow RecordBatch with nullable string keys and integer values,
-imports it into Mojo, runs the library's `sql()` API and returns an ordered
-grouped result as a PyArrow RecordBatch. The notebook checks both copy and
-borrow imports after the producer's Python object is destroyed, and checks the
-returned data after closing the Mojo input frame.
+The files in [`examples/notebook`](../../examples/notebook) move a table
+from Python into Mojo, compute a result there and return it to PyArrow.
+Nothing is serialized on the way: both sides read the same Arrow buffers
+through the C Data Interface.
 
-From the root of the checkout, build the example bridge and run the same
-checks without a notebook server.
+| File | Role |
+|---|---|
+| [`arrow_sql.mojo`](../../examples/notebook/arrow_sql.mojo) | The bridge: three C functions that import a batch, run a query and release the frame. |
+| [`arrow_sql.py`](../../examples/notebook/arrow_sql.py) | Loads the bridge with `ctypes`, sends a PyArrow RecordBatch and checks the result. |
+| [`test_arrow_sql.py`](../../examples/notebook/test_arrow_sql.py) | Unit tests for both import modes and for error recovery. |
+| [`arrow_sql.ipynb`](../../examples/notebook/arrow_sql.ipynb) | The same steps as a notebook. |
+
+### Setup and run
+
+Python is needed only for this example. The library itself, and every Mojo
+program that uses it, runs without Python. The `oracle` Pixi environment
+adds Python and PyArrow next to the Mojo toolchain; the default environment
+does not have them.
+
+From the root of the checkout, build the bridge as a shared library, then
+run the example and its tests:
 
 ```sh
 mkdir -p build/notebook
@@ -184,10 +196,80 @@ pixi run --locked -e oracle python examples/notebook/arrow_sql.py build/notebook
 pixi run --locked -e oracle python examples/notebook/test_arrow_sql.py build/notebook/arrow_sql.so
 ```
 
+The example prints the result once per import mode:
+
+```text
+copy=True: {'region': ['east', 'west', None], 'total': [5, 7, None], 'purchases': [2, 1, 0], 'mean_price': [1.5, 3.0, 0.25]}
+copy=False: {'region': ['east', 'west', None], 'total': [5, 7, None], 'purchases': [2, 1, 0], 'mean_price': [1.5, 3.0, 0.25]}
+```
+
 To run interactively, open `examples/notebook/arrow_sql.ipynb` in a Jupyter
 environment using a Python kernel with PyArrow installed. Run all cells with
-the notebook directory as the working directory. The bridge uses Python's
-standard `ctypes` and Arrow's C Data structs; no Python bindings package or
-serialization step is needed. Keep the loaded shared library alive while
-exported batches remain live, since their Arrow release callbacks execute
-code in that library.
+the notebook directory as the working directory.
+
+### What moves, and who owns it
+
+The input batch has a string column, an integer column and a float column.
+Each has a null. The batch is a slice: its first and last rows are padding
+that stays in the buffers but lies outside the batch, so every column starts
+at offset 1.
+
+1. **Python exports.** `batch._export_to_c` fills an `ArrowArray` and an
+   `ArrowSchema` struct. The structs hold pointers to PyArrow's buffers and
+   a `release` callback. Nothing is copied.
+2. **Mojo imports.** `import_arrow(array, schema, copy=...)` takes over both
+   structs. From here Mojo is responsible for calling `release`, and Python
+   must not call it again. The example asserts that both `release` fields
+   are cleared after the call.
+   - With `copy=True`, the default, Mojo copies every column into its own
+     buffers and calls `release` before `import_arrow` returns. The frame
+     does not depend on Python afterwards.
+   - With `copy=False`, Mojo reads PyArrow's buffers in place and keeps the
+     `release` callback. It calls it when the last column, slice or
+     exported view that uses those buffers is destroyed.
+3. **The Python batch goes away.** The example deletes its RecordBatch and
+   checks through a weak reference that the object is gone. With
+   `copy=False` the buffers are still allocated, because the `release`
+   callback Mojo holds keeps them alive. The example shows this with
+   `pa.total_allocated_bytes()`: after the batch is deleted the count is
+   back to its starting value for a copying import and above it for a
+   borrowing one. It returns to the starting value when the frame is
+   closed.
+4. **Mojo computes.** The bridge runs a grouped SQL query with `sql()`.
+5. **Mojo exports.** `export_arrow` fills two structs that Python owns. The
+   result's buffers are reference-counted and stay alive until PyArrow
+   calls `release`, even though the Mojo frame is destroyed first.
+   `RecordBatch._import_from_c` takes over the structs.
+6. **Python checks.** After the producer and the Mojo frame are both gone,
+   the example compares the result's schema and its values with the
+   expected ones.
+
+The result's `release` callback is code inside the shared library. Keep the
+library loaded for as long as any batch it returned is alive.
+
+### When a conversion allocates
+
+`copy=True` always allocates: one new buffer per column buffer.
+
+`copy=False` allocates nothing for the columns in this example. Mojo stores
+these layouts the same way Arrow does:
+
+| Column | Arrow type | With `copy=False` |
+|---|---|---|
+| `region` | `large_string` | bytes, 64-bit offsets and validity read in place |
+| `amount` | `int64` | values and validity read in place |
+| `price` | `float64` | values and validity read in place |
+
+The slice costs nothing either: the offset is kept and the padding rows are
+skipped.
+
+A borrowing import still allocates where the layouts differ. The common
+case from Python is `pa.string()`, whose offsets are 32-bit: Mojo widens
+them into a new 64-bit offsets buffer and still reads the string bytes in
+place. The example uses `pa.large_string()` to avoid that. The full list is
+at the top of this page.
+
+Exporting the result does not copy fixed-width columns: the exported
+structs point at the frame's buffers. A string column that Mojo holds as
+views is first written out as offsets and bytes, as the Types table above
+says.
