@@ -2225,9 +2225,8 @@ def check_partitions() raises -> Int:
         "indexed_max", offsets.lazy().select(x.rolling_max(511, 1, center=True))
     )
     fails += check(
-        "dense_rank_limit_cpu",
+        "indexed_dense_rank",
         offsets.lazy().select(x.rolling_rank(256, "dense", min_samples=1)),
-        False,
     )
     var samples = List[Int32]()
     var observed = List[Bool]()

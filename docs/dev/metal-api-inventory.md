@@ -47,7 +47,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Buckets | 2 | Fixed periods and positive calendar month truncation on Date or zone-free Datetime. Truncation floors, rounding moves ties forward and whole weeks align to Monday. |
 | Epoch | 2 | Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant. |
 | Duration | 8 | One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero. |
-| LocalOrder | 5 | Direct Int32 peak comparisons or unweighted fixed Int32 windows for quantiles, medians and average, min or max ranks. Dense rank is limited to 255 rows. Float64 interpolation runs on the CPU. |
+| LocalOrder | 5 | Direct Int32 peak comparisons or unweighted fixed Int32 windows for quantiles, medians and average, min, max or dense ranks. Wide dense rank indexes three planes of at most 715,827,882 source rows. Float64 interpolation runs on the CPU. |
 | Calendar | 22 | One calendar field or month boundary on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp. |
 | BitMask | 9 | One integer projection. Shifts require a nonnegative literal on the right. Masks accept a matching-width literal or Int64 on either side when the common width is at most 64 bits. |
 | BitReduction | 3 | One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes. |

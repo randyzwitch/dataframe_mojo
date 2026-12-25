@@ -6,9 +6,77 @@ from std.memory import Pointer, bitcast
 from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 
 comptime INDEX_LEVELS = 33
+comptime INDEX_DENSE = UInt32(4)
 comptime INDEX_MIN = UInt32(5)
 comptime INDEX_MAX = UInt32(6)
 comptime SIGN = UInt32(0x80000000)
+
+
+def dense_codes(
+    source: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    length: UInt32,
+    codes: WriteWords,
+):
+    var row = global_idx.x
+    if row >= Int(length):
+        return
+    var bit = Int(bit_offset) + row
+    var missing = (
+        nullable != 0
+        and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1) == 0
+    )
+    codes[unsafe_offset=row] = UInt32(missing)
+    var key = UInt32(0)
+    if not missing:
+        key = (
+            bitcast[DType.uint32](source[unsafe_offset=Int(value_offset) + row])
+            ^ SIGN
+        )
+    codes[unsafe_offset=Int(length) + row] = key
+
+
+def dense_events(
+    codes: WriteWords,
+    order: ReadWords,
+    length: UInt32,
+    width: UInt32,
+):
+    # Stable sort makes the neighbors of each row the previous and next
+    # occurrence of its value, provided their keys (and validity) match.
+    # For a fixed width, occurrences at most width apart have touching or
+    # overlapping lifetimes. Keep only the first entry and last exit.
+    var i = global_idx.x
+    var n = Int(length)
+    if i >= n:
+        return
+    var row = Int(order[unsafe_offset=i])
+    var at = 2 * n + row
+    if codes[unsafe_offset=row]:
+        codes[unsafe_offset=at] = 0
+        return
+    var key = codes[unsafe_offset=n + row]
+    var flags = UInt32(3)
+    if i > 0:
+        var prev = Int(order[unsafe_offset=i - 1])
+        if (
+            codes[unsafe_offset=prev] == 0
+            and codes[unsafe_offset=n + prev] == key
+            and row - prev <= Int(width)
+        ):
+            flags -= 1
+    if i + 1 < n:
+        var following = Int(order[unsafe_offset=i + 1])
+        if (
+            codes[unsafe_offset=following] == 0
+            and codes[unsafe_offset=n + following] == key
+            and following - row <= Int(width)
+        ):
+            flags -= 2
+    codes[unsafe_offset=at] = flags
 
 
 def partition_window_keys[
@@ -21,6 +89,8 @@ def partition_window_keys[
     nullable: UInt32,
     rows: UInt32,
     level: UInt32,
+    length: UInt32,
+    events: ReadWords,
     keys: ReadWords,
     next_keys: WriteWords,
     counts: WriteWords,
@@ -33,19 +103,30 @@ def partition_window_keys[
     var one = UInt32(0)
     if row < Int(rows):
         if level == 0:
-            var bit = Int(bit_offset) + row
-            if (
-                nullable != 0
-                and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1) == 0
-            ):
-                one = 1
-            elif scatter:
-                key = (
-                    bitcast[DType.uint32](
-                        source[unsafe_offset=Int(value_offset) + row]
+            # Dense ranks append two virtual planes to the raw observations.
+            # All three use the same signed keys and different presence bits.
+            if row >= Int(length):
+                var plane = row // Int(length)
+                var offset = row - plane * Int(length)
+                var flags = events[unsafe_offset=2 * Int(length) + offset]
+                one = 1 - ((flags >> UInt32(plane - 1)) & 1)
+                if scatter:
+                    key = events[unsafe_offset=Int(length) + offset]
+            else:
+                var bit = Int(bit_offset) + row
+                if (
+                    nullable != 0
+                    and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1)
+                    == 0
+                ):
+                    one = 1
+                elif scatter:
+                    key = (
+                        bitcast[DType.uint32](
+                            source[unsafe_offset=Int(value_offset) + row]
+                        )
+                        ^ SIGN
                     )
-                    ^ SIGN
-                )
         else:
             key = keys[unsafe_offset=row]
             one = (key >> (32 - level)) & 1
@@ -116,6 +197,31 @@ def _kth(
     return key ^ SIGN
 
 
+@always_inline
+def _rank_range(
+    directory: ReadWords,
+    rows: Int,
+    stride: Int,
+    var lo: Int,
+    var hi: Int,
+    key: UInt32,
+) -> Tuple[Int, Int]:
+    var below = 0
+    for level in range(1, INDEX_LEVELS):
+        var base = level * stride
+        var a = _ones(directory, base, lo, rows)
+        var b = _ones(directory, base, hi, rows)
+        if (key >> UInt32(32 - level)) & 1:
+            below += hi - lo - (b - a)
+            var split = rows - Int(directory[unsafe_offset=base])
+            lo = split + a
+            hi = split + b
+        else:
+            lo -= a
+            hi -= b
+    return (below, hi - lo)
+
+
 def read_window_order(
     source: Pointer[Int32, UntrackedOrigin[mut=False]],
     value_offset: UInt64,
@@ -129,13 +235,16 @@ def read_window_order(
     result: WriteWords,
 ):
     var row = global_idx.x
-    var rows = Int(length)
-    if row >= rows:
+    var source_rows = Int(length)
+    var rows = 3 * source_rows if rank == INDEX_DENSE else source_rows
+    if row >= source_rows:
         return
     var stride = 2 * ((rows + 31) // 32) + 1
     var after = 1 if centered == 0 else (Int(width) + 1) // 2
     var lo = max(0, row - (Int(width) - after))
-    var hi = row + min(rows - row, after)
+    var hi = row + min(source_rows - row, after)
+    var start = lo
+    var stop = hi
     lo -= _ones(directory, 0, lo, rows)
     hi -= _ones(directory, 0, hi, rows)
     var n = hi - lo
@@ -169,19 +278,33 @@ def read_window_order(
         bitcast[DType.uint32](source[unsafe_offset=Int(value_offset) + row])
         ^ SIGN
     )
-    var below = 0
-    for level in range(1, INDEX_LEVELS):
-        var base = level * stride
-        var a = _ones(directory, base, lo, rows)
-        var b = _ones(directory, base, hi, rows)
-        if (key >> UInt32(32 - level)) & 1:
-            below += hi - lo - (b - a)
-            var split = rows - Int(directory[unsafe_offset=base])
-            lo = split + a
-            hi = split + b
-        else:
-            lo -= a
-            hi -= b
+    if rank == INDEX_DENSE:
+        # In [start, stop), count entries before stop minus exits before
+        # start. An occurrence at start still belongs to the window.
+        var a = source_rows
+        var b = 2 * source_rows
+        var entries = _rank_range(
+            directory,
+            rows,
+            stride,
+            a - _ones(directory, 0, a, rows),
+            a + stop - _ones(directory, 0, a + stop, rows),
+            key,
+        )[0]
+        var exits = _rank_range(
+            directory,
+            rows,
+            stride,
+            b - _ones(directory, 0, b, rows),
+            b + start - _ones(directory, 0, b + start, rows),
+            key,
+        )[0]
+        var dense = UInt32(1 + entries - exits)
+        result[unsafe_offset=out_at + 1] = dense
+        result[unsafe_offset=out_at + 2] = dense
+        return
+    var pair = _rank_range(directory, rows, stride, lo, hi, key)
+    var below = pair[0]
     # Return the first and last one-based rank of this tie group.
     result[unsafe_offset=out_at + 1] = UInt32(below + 1)
-    result[unsafe_offset=out_at + 2] = UInt32(below + hi - lo)
+    result[unsafe_offset=out_at + 2] = UInt32(below + pair[1])

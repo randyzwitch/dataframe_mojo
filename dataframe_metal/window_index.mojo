@@ -15,10 +15,14 @@ from .accelerator.gpu.window_index import (
     INDEX_LEVELS,
     INDEX_MIN,
     INDEX_MAX,
+    INDEX_DENSE,
+    dense_codes,
+    dense_events,
     partition_window_keys,
     read_window_order,
 )
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .ticket_sort import sort_tickets
 from .rolling_extrema_plan import RollingExtremaPlan
 
 
@@ -33,12 +37,14 @@ def indexed_window(
     var ctx = scope.context()
     var input = _place[DType.int32](scope, source, zero_copy)
     var rows = input.length
-    var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
-    var words = (rows + 31) // 32
+    var indexed = 3 * rows if plan.rank == "dense" else rows
+    var blocks = (indexed + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var output_blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var words = (indexed + 31) // 32
     var directory_size = checked_mul(INDEX_LEVELS, 2 * words + 1)
     var lookup = min(rows, plan.width) + 1 if plan.method else 1
     var device = 1 + checked_mul(
-        4, 5 * rows + blocks + 2 + directory_size + lookup
+        4, 3 * rows + 2 * indexed + blocks + 2 + directory_size + lookup
     )
     var staging = checked_mul(4, 3 * rows + lookup)
     var hold = _NativeReservation(
@@ -57,8 +63,8 @@ def indexed_window(
             picks[count] = UInt32(_positions(count, plan.quantile, method)[0])
     var positions = ctx.enqueue_create_buffer[DType.uint32](lookup)
     var directory = ctx.enqueue_create_buffer[DType.uint32](directory_size)
-    var current = ctx.enqueue_create_buffer[DType.uint32](rows)
-    var next_keys = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var current = ctx.enqueue_create_buffer[DType.uint32](indexed)
+    var next_keys = ctx.enqueue_create_buffer[DType.uint32](indexed)
     var counts = ctx.enqueue_create_buffer[DType.uint32](blocks + 2)
     var result = ctx.enqueue_create_buffer[DType.uint32](3 * rows)
     var host = List[UInt32](length=3 * rows, fill=0)
@@ -71,6 +77,33 @@ def indexed_window(
         scope.enqueue_upload(ctx, positions, picks.unsafe_ptr())
         timings.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
+        if rank == INDEX_DENSE:
+            # Use the two partition buffers as sort scratch, then recycle
+            # the three output words per row after the event masks are read.
+            ctx.enqueue_function[dense_codes](
+                values,
+                bits,
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(rows),
+                result,
+                grid_dim=output_blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            scope.record_launches()
+            var order = sort_tickets[DType.uint32](
+                ctx, scope, result, rows, 2, rows, current, next_keys
+            )
+            ctx.enqueue_function[dense_events](
+                result,
+                order,
+                UInt32(rows),
+                UInt32(plan.width),
+                grid_dim=output_blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            scope.record_launches()
         for level in range(INDEX_LEVELS):
             ctx.enqueue_function[partition_window_keys[False]](
                 values,
@@ -78,8 +111,10 @@ def indexed_window(
                 UInt64(input.value_offset),
                 UInt64(input.validity_bit_offset),
                 UInt32(input.has_validity()),
-                UInt32(rows),
+                UInt32(indexed),
                 UInt32(level),
+                UInt32(rows),
+                result,
                 current,
                 next_keys,
                 counts,
@@ -90,7 +125,7 @@ def indexed_window(
             scope.record_launches()
             ctx.enqueue_function[scan_ticket_counts](
                 counts,
-                UInt32(rows),
+                UInt32(indexed),
                 grid_dim=1,
                 block_dim=TICKET_BLOCK,
             )
@@ -101,8 +136,10 @@ def indexed_window(
                 UInt64(input.value_offset),
                 UInt64(input.validity_bit_offset),
                 UInt32(input.has_validity()),
-                UInt32(rows),
+                UInt32(indexed),
                 UInt32(level),
+                UInt32(rows),
+                result,
                 current,
                 next_keys,
                 counts,
@@ -124,7 +161,7 @@ def indexed_window(
             UInt32(plan.center),
             rank,
             result,
-            grid_dim=blocks,
+            grid_dim=output_blocks,
             block_dim=TICKET_BLOCK,
         )
         scope.record_launches()

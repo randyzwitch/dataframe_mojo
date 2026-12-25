@@ -264,17 +264,24 @@ The tests linked below are representative contracts for each family.
 
 For a single native Int32 column, Metal builds a wavelet matrix once per
 query for unweighted extrema wider than 128 rows and for medians, quantiles
-and average, minimum or maximum ranks wider than 255 rows. Centered and
-trailing windows use the same index. Dense ranks still require a width of
-255 rows or less. Weights use the CPU.
+and average, minimum, maximum or dense ranks wider than 255 rows. Centered and
+trailing windows use the same index. Weights use the CPU.
 
 The index separates nulls, then partitions the remaining signed values by
 bit. Each output searches the index for its own range. The CPU calculates
-quantile positions and finishes interpolation in Float64. The index requires
+quantile positions and finishes interpolation in Float64. The basic index requires
 100 kernel launches including the final lookup, scratch space proportional to
 the input length and a 12-byte readback per row. The memory limit covers the
 index, working buffers and transfer staging. Automatic placement requires
 calibration for the requested window. Small queries can favor the CPU.
+
+For wide dense ranks, Metal first sorts row positions by value. Equal values
+that occur at most one window width apart count as a single run. Two extra
+index planes record the first and last occurrence in each run. Subtracting
+runs that expired before the window from runs that started before its end
+counts each smaller value once. The original plane still determines nulls
+and minimum sample counts. These three planes limit wide dense ranks to
+715,827,882 input rows. Their storage and sort scratch share the same budget.
 
 ## Run the public routing checks
 
@@ -311,9 +318,9 @@ the reported terminal operators. They exclude unused intermediate attempts.
 Use the example source and executable from the same checkout.
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Eight controls
+submitted and completed launches for each candidate. Seven controls
 use the CPU with these routes. They cover Float64
-natural log, a metadata-only time unit change, a 256-row dense rank,
+natural log, a metadata-only time unit change,
 a log base near one, NFC composition,
 an expanding lowercase mapping, regex repetition and a named time zone.
 Float32 math projections compare
