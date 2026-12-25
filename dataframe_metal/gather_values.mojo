@@ -59,8 +59,9 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
             return None
         var rows = 1 if gather.op == EXPR_GET else gather.min_count
         # Literal lists are encoded in the plan. Bound host decoding separately
-        # from the device budget and leave empty-source errors to CPU.
-        if rows < 0 or rows > 4096 or (rows and not len(values)):
+        # from the device budget. Placement first offers an empty schema,
+        # so source bounds can only be checked after materialization.
+        if rows < 0 or rows > 4096:
             return None
         return GatherValuesPlan(
             value.text.copy(),
@@ -238,6 +239,8 @@ def execute_gather_values(
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
         var values = frame.column(plan.values)
+        if plan.literal and plan.rows and not len(values):
+            raise data_fault("Expression index out of bounds")
         var scope = Scope(
             budget=region._plan.device_memory_limit(),
             service=shared_service(),
