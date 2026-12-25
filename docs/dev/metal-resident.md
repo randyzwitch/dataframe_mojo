@@ -117,8 +117,10 @@ filtered table. Unsupported combinations raise at the terminal call.
 Use `selected_indices()` when a host frame has text or other payloads
 that you left out of the snapshot. Keep the same row order on both sides.
 The device compacts matching positions in input order. The host receives
-block counts and the selected positions. The mask and ticket array require
-temporary space, and a dense selection can return one index per source row.
+counts and the selected positions. Filtering uses windows of up to
+4,194,304 rows, reduced to fit the snapshot's remaining device budget.
+Positions refer to the original snapshot, even after several windows or
+filters. The final host list can still contain one index per source row.
 Calling this method without predicates returns all positions on the host.
 
 ## Correlation and covariance
