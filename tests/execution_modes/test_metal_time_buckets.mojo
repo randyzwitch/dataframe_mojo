@@ -89,10 +89,10 @@ def test_metal_naive_datetime_fixed_buckets_match_cpu_near_signed_boundaries() r
 
 
 # requires: metal
-def test_metal_temporal_buckets_decline_multi_month_and_zoned_periods() raises:
+def test_metal_temporal_buckets_decline_calendar_round_and_zoned_periods() raises:
     var date = Series("d", Column[Int64]([0, 1])).with_dtype(DataType.DATE)
     var month = (
-        DataFrame([date.copy()]).lazy().select(col("d").dt().truncate("2mo"))
+        DataFrame([date.copy()]).lazy().select(col("d").dt().round("2mo"))
     )
     assert_false(Bool(plan_time_bucket(month)))
     var zone = DataType.datetime("us", "UTC")
@@ -149,3 +149,55 @@ def test_metal_calendar_month_midnight() raises:
     )
     var zoned = DataFrame([aware^]).lazy().select(col("d").dt().truncate("1mo"))
     assert_false(Bool(plan_time_bucket(zoned)))
+
+
+# requires: metal
+def test_metal_multi_month_calendar_buckets() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms"),
+        DataType.datetime("us"),
+        DataType.datetime("ns"),
+    ]:
+        var day = Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        var dates = Series(
+            "d",
+            Column[Int64](
+                [-366 * day, -1, 0, 59 * day, 11017 * day - 1, Int64.min],
+                [True, True, True, True, True, False],
+            ),
+        ).with_dtype(dtype)
+        var frame = DataFrame([dates^])
+        for interval in ["2mo", "1q", "1y", "7mo"]:
+            var query = frame.lazy().select(
+                col("d").dt().truncate(interval).alias("period")
+            )
+            assert_true(Bool(plan_time_bucket(query)))
+            var expected = query.collect(engine="cpu")
+            assert_true(execute_time_bucket(query, False)[0].equals(expected))
+        var quarterly = frame.lazy().select(col("d").dt().truncate("1q"))
+        var routed = quarterly.profile(accelerator=runtime)
+        assert_true(routed[0].equals(quarterly.collect(engine="cpu")))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+
+# requires: metal
+def test_metal_calendar_bucket_underflow_replays() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.testing import assert_raises
+
+    _ = require_metal()
+    var dates = Series("d", Column[Int64]([Int64.min])).with_dtype(
+        DataType.datetime("ns")
+    )
+    var query = DataFrame([dates^]).lazy().select(col("d").dt().truncate("1y"))
+    assert_true(Bool(plan_time_bucket(query)))
+    with assert_raises():
+        _ = execute_time_bucket(query)
