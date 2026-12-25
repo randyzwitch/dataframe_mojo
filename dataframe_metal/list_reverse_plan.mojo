@@ -15,6 +15,7 @@ from dataframe.expr import (
     LIST_GATHER_EVERY,
     LIST_REVERSE,
     LIST_SHIFT,
+    LIST_TO_ARRAY,
     LIST_SLICE,
     LIST_SORT,
 )
@@ -31,6 +32,7 @@ struct ListReversePlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var rows: Int
+    var to_array: Bool
     var compact: Bool
     var predicate: Bool
     var evaluate: Bool
@@ -57,6 +59,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref expr = root.exprs[0]
     ref tree = expr._nodes
     var array = False
+    var to_array = False
     var compact = False
     var predicate = False
     var evaluate = False
@@ -74,6 +77,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             or root_op.op
             not in [
                 LIST_REVERSE,
+                LIST_TO_ARRAY,
                 LIST_EVAL,
                 LIST_SLICE,
                 LIST_GATHER_EVERY,
@@ -86,7 +90,12 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             or root_op.right >= 0
         ):
             return None
-        if root_op.op == LIST_DROP_NULLS:
+        if root_op.op == LIST_TO_ARRAY:
+            to_array = True
+            length = Int(root_op.integer)
+            if length <= 0 or length > 1048576:
+                return None
+        elif root_op.op == LIST_DROP_NULLS:
             compact = True
         elif root_op.op == LIST_EVAL:
             var body = decode_nodes(root_op.text)
@@ -186,6 +195,13 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         for row in range(len(lists)):
             if lists._end(row) - lists._start(row) > LIST_SORT_LIMIT:
                 return None
+    if to_array:
+        if len(source) > 1048576 // length:
+            return None
+        for row in range(len(lists)):
+            if lists._valid(row) and lists.element_count(row) != length:
+                return None
+        dtype = DataType.array(DataType.INT32, length)
     if array and shifted:
         # Null parents may carry hidden children or no physical children.
         # Only visible rows must retain the declared fixed width.
@@ -205,6 +221,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         expr._name.copy(),
         dtype,
         len(source),
+        to_array,
         compact,
         predicate,
         evaluate,
@@ -219,6 +236,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.to_array:
+        return String("list_to_array_int32:v1:width=") + String(plan.length)
     if plan.predicate:
         var operation = String("eval") if plan.evaluate else String("filter")
         return (
