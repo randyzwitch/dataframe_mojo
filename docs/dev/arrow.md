@@ -180,10 +180,10 @@ through the C Data Interface.
 
 ### Setup and run
 
-Python is needed only for this example. The library itself, and every Mojo
-program that uses it, runs without Python. The `oracle` Pixi environment
-adds Python and PyArrow next to the Mojo toolchain; the default environment
-does not have them.
+Only this example needs PyArrow. The library itself, and every Mojo program
+that uses it, runs without Python. The `oracle` Pixi environment adds
+PyArrow next to the Mojo toolchain; the default environment does not have
+it.
 
 From the root of the checkout, build the bridge as a shared library, then
 run the example and its tests:
