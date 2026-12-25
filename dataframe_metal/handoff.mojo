@@ -177,6 +177,7 @@ from .row_rolling_reduce import execute_row_rolling
 from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
 from .close_columns import plan_close, execute_close
 from .row_pair_plan import plan_row_pair
@@ -341,6 +342,7 @@ def supports(
             or Bool(plan_run_projection(region))
             or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
             or accepts_product(region)
@@ -801,6 +803,11 @@ def region_key(region: LazyFrame) raises -> String:
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
         )
+    var weighted = plan_ewm(region)
+    if weighted:
+        return String(
+            "ewm_sum_f32:v1" if weighted.value().summed else "ewm_mean_f32:v1"
+        )
     var interpolated = plan_interpolation(region)
     if interpolated:
         return String(
@@ -1184,6 +1191,8 @@ def _derive_layout_keys(
     ):
         return (String(), String())
     if plan_time_aggregate(region) or plan_rolling_by(region):
+        return (String(), String())
+    if plan_ewm(region):
         return (String(), String())
     if plan_interpolation(region):
         return (String(), String())
@@ -1842,6 +1851,9 @@ def _impl_execute_timed(
             return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var weighted = plan_ewm(region)
+        if weighted:
+            return execute_ewm(region, weighted.value())
         var interpolated = plan_interpolation(region)
         if interpolated:
             return execute_interpolation(region, interpolated.value())
