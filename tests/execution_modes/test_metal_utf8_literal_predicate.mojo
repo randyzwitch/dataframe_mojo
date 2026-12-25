@@ -396,3 +396,64 @@ def test_metal_utf8_literal_occurrences_slices_nonoverlap_and_empty() raises:
     )
     for regex in [s.find("."), s.count_matches("a+")]:
         assert_true(not plan_utf8_filter(frame.lazy().select(regex)))
+
+
+# requires: metal
+def test_metal_contains_any_packed_literals_and_ascii_folding() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", "xABC", "abc", "É", "é", "", "1:a", "ABC", "🙂!", "a.a"],
+            [True, True, True, True, True, True, True, False, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(1, 4), source.slice(5, 5)])]
+    )
+    var s = col("s").str()
+    var patterns: List[String] = ["abc", "É", "1:", "🙂", ".", "abc"]
+    var folded = s.contains_any(patterns, ascii_case_insensitive=True)
+    var cases = [
+        s.contains_any(patterns),
+        folded.copy(),
+        ~folded,
+        s.contains_any(["no", ""]),
+        s.contains_any(["bc", "abc", "ab"]),
+    ]
+    var rows: List[List[Int]] = [
+        [1, 2, 5, 7, 8],
+        [0, 1, 2, 5, 7, 8],
+        [3, 4],
+        [0, 1, 2, 3, 4, 5, 7, 8],
+        [1],
+    ]
+    for i in range(len(cases)):
+        var query = frame.lazy().select(cases[i].alias("hit"))
+        var plan = plan_utf8_filter(query)
+        assert_true(Bool(plan))
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        query._plan._device_memory_limit = 72
+        var projected = execute_utf8_filter(query, plan.value())[0].copy()
+        assert_true(projected.equals(query.collect(engine="cpu")))
+        assert_true(projected.item(6, "hit").is_null())
+        assert_true(observed[].completed_launches.load() > 2)
+        assert_true(observed[].peak_reserved_bytes.load() <= 72)
+        var filtered = frame.lazy().filter(cases[i])
+        var selected = plan_utf8_filter(filtered)
+        assert_true(Bool(selected))
+        var actual = execute_utf8_filter(filtered, selected.value())[0].copy()
+        assert_true(actual.equals(frame.take(rows[i])))
+    assert_true(
+        not plan_utf8_filter(
+            frame.lazy().select(s.contains_any(List[String]()))
+        )
+    )
+    # Include each byte-length prefix in the shared literal budget.
+    var many = List[String](length=86, fill="x")
+    assert_true(not plan_utf8_filter(frame.lazy().filter(s.contains_any(many))))
