@@ -386,3 +386,121 @@ def test_metal_list_and_array_boolean_truth_reductions() raises:
     var empty_actual = execute_list_position(empty_query)[0].copy()
     assert_true(empty_actual.column("truth").dtype() == DataType.BOOL)
     assert_true(empty_actual.equals(empty_query.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_array_dot_int32_float32_nulls_and_slices() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.array_dot_plan import plan_array_dot
+    from dataframe_metal.array_dot import execute_array_dot
+
+    _ = require_metal()
+    var ints_a: List[Series] = [
+        Series("item", Column[Int32]([1, 2, 3])),
+        Series("item", Column[Int32]([9, 8, 7])),
+        Series("item", Column[Int32]([4, 5, 6])),
+        Series("item", Column[Int32]([0, 0, 0])),
+    ]
+    var ints_b: List[Series] = [
+        Series("item", Column[Int32]([4, 5, 6], [True, False, True])),
+        Series("item", Column[Int32]([1, 1, 1])),
+        Series("item", Column[Int32]([7, 8, 9])),
+        Series("item", Column[Int32]([3, 2, 1])),
+    ]
+    var int_frame = DataFrame(
+        [
+            Series(
+                "a",
+                ListColumn.from_lists(
+                    ints_a, DataType.INT32, [True, False, True, True]
+                ),
+            ).cast(DataType.array(DataType.INT32, 3)),
+            Series(
+                "b",
+                ListColumn.from_lists(
+                    ints_b, DataType.INT32, [True, True, True, True]
+                ),
+            ).cast(DataType.array(DataType.INT32, 3)),
+        ]
+    )
+    var int_query = int_frame.lazy().select(
+        col("a").arr().dot(col("b")).alias("dot")
+    )
+    assert_true(Bool(plan_array_dot(int_query)))
+    var int_expected = int_query.collect(engine="cpu")
+    for mapped in [True, False]:
+        var int_actual = execute_array_dot(int_query, mapped)[0].copy()
+        assert_true(int_actual.column("dot").dtype() == DataType.INT64)
+        assert_true(int_actual.equals(int_expected))
+    var float_rows_a: List[Series] = [
+        Series("item", Column[Float32]([1, 2, 3])),
+        Series("item", Column[Float32]([2, 4, 8])),
+        Series("item", Column[Float32]([3, 5, 7])),
+        Series("item", Column[Float32]([0, 0, 0])),
+    ]
+    var float_rows_b: List[Series] = [
+        Series("item", Column[Float32]([4, 5, 6], [True, False, True])),
+        Series("item", Column[Float32]([1, 1, 1])),
+        Series("item", Column[Float32]([7, 8, 9])),
+        Series("item", Column[Float32]([3, 2, 1])),
+    ]
+    var float_frame = DataFrame(
+        [
+            Series(
+                "a",
+                ListColumn.from_lists(
+                    float_rows_a, DataType.FLOAT32, [True, False, True, True]
+                ),
+            ).cast(DataType.array(DataType.FLOAT32, 3)),
+            Series(
+                "b",
+                ListColumn.from_lists(
+                    float_rows_b, DataType.FLOAT32, [True, True, True, True]
+                ),
+            ).cast(DataType.array(DataType.FLOAT32, 3)),
+        ]
+    )
+    var float_query = float_frame.lazy().select(
+        col("a").arr().dot(col("b")).alias("dot")
+    )
+    assert_true(Bool(plan_array_dot(float_query)))
+    var float_expected = float_query.collect(engine="cpu")
+    for mapped in [True, False]:
+        var float_actual = execute_array_dot(float_query, mapped)[0].copy()
+        assert_true(float_actual.column("dot").dtype() == DataType.FLOAT32)
+        assert_true(float_actual.equals(float_expected))
+    var sliced = (
+        int_frame.slice(1, 3)
+        .lazy()
+        .select(col("a").arr().dot(col("b")).alias("dot"))
+    )
+    sliced._plan._device_memory_limit = 96
+    assert_true(execute_array_dot(sliced)[0].equals(int_expected.slice(1, 3)))
+    var empty = (
+        float_frame.clear()
+        .lazy()
+        .select(col("a").arr().dot(col("b")).alias("dot"))
+    )
+    assert_true(execute_array_dot(empty)[0].equals(float_expected.clear()))
+
+
+# requires: metal
+def test_metal_array_dot_checked_integer_and_unsupported_width() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.array_dot_plan import plan_array_dot
+    from dataframe_metal.array_dot import execute_array_dot
+
+    _ = require_metal()
+    var vector = Series(
+        "a", ListColumn([0, 2], Series("v", Column[Int32]([50000, 2])))
+    ).cast(DataType.array(DataType.INT32, 2))
+    var short = Series(
+        "b", ListColumn([0, 1], Series("v", Column[Int32]([1])))
+    ).cast(DataType.array(DataType.INT32, 1))
+    var frame = DataFrame([vector^, short^])
+    var a = col("a").arr()
+    var query = frame.lazy().select(a.dot(col("a")))
+    assert_true(Bool(plan_array_dot(query)))
+    with assert_raises(contains="checked CPU"):
+        _ = execute_array_dot(query)
+    assert_false(Bool(plan_array_dot(frame.lazy().select(a.dot(col("b"))))))

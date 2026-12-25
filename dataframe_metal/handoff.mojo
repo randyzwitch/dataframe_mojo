@@ -30,6 +30,8 @@ from .row_selection_layout import row_scan_frame
 from .feature_columns import supports_features, execute_features
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
+from .array_dot_plan import plan_array_dot
+from .array_dot import execute_array_dot
 from .array_metrics import execute_array_metrics
 from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .region_plan import normalize_region
@@ -227,6 +229,7 @@ def supports(
             return True
         if (
             supports_horizontal(region)
+            or plan_array_dot(region)
             or plan_array_metrics(region)
             or plan_list_position(region)
         ):
@@ -459,6 +462,14 @@ def region_key(region: LazyFrame) raises -> String:
         return String("list_position:v1:") + (
             "len" if position.value().lengths else "get"
         )
+    var dot = plan_array_dot(region)
+    if dot:
+        return (
+            String("array_dot:v1:width=")
+            + String(dot.value().width)
+            + ":dtype="
+            + dot.value().dtype.name()
+        )
     var metric = plan_array_metrics(region)
     if metric:
         return (
@@ -611,6 +622,7 @@ def _derive_layout_keys(
     if (
         supports_features(region)
         or supports_horizontal(region)
+        or plan_array_dot(region)
         or plan_array_metrics(region)
         or plan_list_position(region)
     ):
@@ -1207,6 +1219,8 @@ def _impl_execute_timed(
             return execute_bit_counts(region, bits.value(), zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        if plan_array_dot(region):
+            return execute_array_dot(region, zero_copy)
         if plan_list_position(region):
             return execute_list_position(region)
         if plan_array_metrics(region):
