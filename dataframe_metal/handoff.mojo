@@ -142,6 +142,8 @@ from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .integer_bits import plan_bit_counts, execute_bit_counts
+from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
+from .reverse_shift_reduce import execute_reverse_shift
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
@@ -277,6 +279,7 @@ def supports(
             return True
         if (
             Bool(plan_distinct(region))
+            or Bool(plan_reverse_shift(region))
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -575,6 +578,9 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_classes:v1"
         return key^
+    var reflected_shift = plan_reverse_shift(region)
+    if reflected_shift:
+        return reverse_shift_key(reflected_shift.value())
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -898,6 +904,9 @@ def _derive_layout_keys(
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
+    var reflected_shift = plan_reverse_shift(region)
+    if reflected_shift:
+        return shape_keys(region, reverse_shift_key(reflected_shift.value()))
     if plan_bit_counts(region):
         return (String(), String())
     var normalized = normalize_region(region)
@@ -1478,6 +1487,9 @@ def _impl_execute_timed(
             return execute_rolling_extrema(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
+        var reflected_shift = plan_reverse_shift(region)
+        if reflected_shift:
+            return execute_reverse_shift(region, zero_copy)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)
