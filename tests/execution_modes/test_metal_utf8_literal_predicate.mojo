@@ -394,7 +394,7 @@ def test_metal_utf8_literal_occurrences_slices_nonoverlap_and_empty() raises:
             )
         )
     )
-    for regex in [s.find(".*"), s.count_matches("(a)+")]:
+    for regex in [s.find(".*"), s.count_matches("(a|b)+")]:
         assert_true(not plan_utf8_filter(frame.lazy().select(regex)))
 
 
@@ -614,6 +614,13 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
         "a+",
         "a+b",
         "a+aab",
+        "(a)+",
+        "(ab)+",
+        "(aba)+",
+        "(?:aa)+",
+        "éa(🙂)+",
+        "a(?:ba)+",
+        "(中)+",
         "ba+ba",
         "a+aaabaa",
         "🙂+",
@@ -636,7 +643,12 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
             query._plan._device_memory_limit = 96
             var got = execute_utf8_filter(query, plan.value())[0].copy()
             assert_true(got.equals(query.collect(engine="cpu")), pattern)
-    for expr in [s.contains("a+b"), ~s.contains("a.a")]:
+    for expr in [
+        s.contains("a+b"),
+        ~s.contains("a.a"),
+        s.contains("(ab)+"),
+        ~s.contains("a(?:🙂)+"),
+    ]:
         var query = frame.lazy().filter(expr)
         var plan = plan_utf8_filter(query)
         assert_true(Bool(plan))
@@ -646,7 +658,16 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
             )
         )
     for pattern in [
-        "(a)+",
+        "(a)+b",
+        "()+",
+        "(?:)+",
+        "(a|b)+",
+        "((ab))+",
+        "(ab)*",
+        "(a+)+",
+        "a.(ab)+",
+        "a+(b)+",
+        "(ab)+?",
         "a*b",
         "[ab]+",
         "^a+",
@@ -671,6 +692,17 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
         literal_key(plan_utf8_filter(runs).value())
         != literal_key(plan_utf8_filter(dot).value())
     )
+    var group = frame.lazy().select(s.count_matches("(ab)+"))
+    var prefixed = frame.lazy().select(s.count_matches("a(b)+"))
+    assert_true(
+        literal_key(plan_utf8_filter(group).value())
+        != literal_key(plan_utf8_filter(prefixed).value())
+    )
+    var grouped = group.profile(accelerator=runtime)
+    assert_true(grouped[0].equals(group.collect(engine="cpu")))
+    var end = grouped[1].height() - 1
+    assert_equal(grouped[1].item(end, "result_device").string(), "metal")
+    assert_true(grouped[1].item(end, "gpu_completed_launches").int64() > 0)
     var routed = runs.profile(accelerator=runtime)
     assert_true(routed[0].equals(runs.collect(engine="cpu")))
     var last = routed[1].height() - 1

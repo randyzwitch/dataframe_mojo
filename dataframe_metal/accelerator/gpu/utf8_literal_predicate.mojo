@@ -97,7 +97,7 @@ def _regex_result(
     op: Int,
 ) -> UInt32:
     # A literal prefix (including the required occurrences of a repeated
-    # scalar), then one non-LF scalar or zero or more extra copies, then
+    # scalar or terminal literal group), then one non-LF scalar or zero or more extra copies, then
     # a literal suffix. We only inspect complete UTF-8 scalars.
     var prefix = Int(literal[unsafe_offset=0])
     var atom = Int(literal[unsafe_offset=1])
