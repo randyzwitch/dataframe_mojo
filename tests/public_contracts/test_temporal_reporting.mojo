@@ -619,3 +619,58 @@ def test_date_constructor_int32_columns_preserves_calendar_values_and_nulls() ra
     assert_true(
         frame.lazy().select(expr).collect(engine="cpu").equals(expected)
     )
+
+
+def test_time_constructor_int32_columns_and_literal_defaults() raises:
+    var frame = DataFrame(
+        [
+            Series("h", Column[Int32]([23, 0, 12, 8, 9])),
+            Series("m", Column[Int32]([59, 0, 30, 15, 0])),
+            Series("s", Column[Int32]([59, 0, 1, 0, 0])),
+            Series(
+                "us",
+                Column[Int32](
+                    [999999, 0, 500001, 42, 7], [True, True, True, True, False]
+                ),
+            ),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "time",
+                Column[Int64](
+                    [
+                        86399999999000,
+                        0,
+                        45001500001000,
+                        29700000042000,
+                        0,
+                    ],
+                    [True, True, True, True, False],
+                ),
+            ).with_dtype(DataType.TIME)
+        ]
+    )
+    assert_true(
+        frame.select(time(col("h"), col("m"), col("s"), col("us"))).equals(
+            expected
+        )
+    )
+    var defaulted = DataFrame(
+        [
+            Series(
+                "time",
+                Column[Int64](
+                    [
+                        86340000000000,
+                        0,
+                        45000000000000,
+                        29700000000000,
+                        32400000000000,
+                    ]
+                ),
+            ).with_dtype(DataType.TIME)
+        ]
+    )
+    assert_true(frame.select(time(col("h"), col("m"))).equals(defaulted))
