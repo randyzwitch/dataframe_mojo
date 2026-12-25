@@ -5,7 +5,11 @@ from .accelerator.gpu.target import MetalContext
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
-from .accelerator.gpu.rolling_extrema import rolling_extrema, rolling_order
+from .accelerator.gpu.rolling_extrema import (
+    rolling_extrema,
+    rolling_order,
+    rolling_order_tile,
+)
 from dataframe.window_quantile import (
     _positions,
     _method_code,
@@ -35,7 +39,7 @@ def _run[
     var order = Bool(plan.method) or Bool(plan.rank)
     var slots = 2 if order else 1
     var bytes = checked_mul(rows, slots * size_of[Scalar[dtype]]() + 1)
-    var picks = UInt64(0)
+    var picks = List[UInt64](length=4, fill=0)
     var rank = UInt32(0)
     var method = 0
     if plan.rank:
@@ -51,7 +55,8 @@ def _run[
             if start != previous:
                 if start != previous + 1:
                     raise Error("Invalid rolling quantile rank step")
-                picks |= UInt64(1) << UInt64(count - 2)
+                var bit = count - 2
+                picks[bit // 64] |= UInt64(1) << UInt64(bit % 64)
             previous = start
     var reservation = _NativeReservation(
         scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
@@ -71,23 +76,45 @@ def _run[
     try:
         if order:
             comptime if dtype == DType.int32:
-                ctx.enqueue_function[rolling_order](
-                    input.values(),
-                    bits,
-                    UInt64(input.value_offset),
-                    UInt64(input.validity_bit_offset),
-                    UInt32(input.has_validity()),
-                    UInt32(rows),
-                    UInt32(plan.width),
-                    UInt32(plan.needed),
-                    UInt32(plan.center),
-                    picks,
-                    rank,
-                    output_values,
-                    output_validity,
-                    grid_dim=(rows + 255) // 256,
-                    block_dim=256,
-                )
+                if plan.width <= 64:
+                    ctx.enqueue_function[rolling_order](
+                        input.values(),
+                        bits,
+                        UInt64(input.value_offset),
+                        UInt64(input.validity_bit_offset),
+                        UInt32(input.has_validity()),
+                        UInt32(rows),
+                        UInt32(plan.width),
+                        UInt32(plan.needed),
+                        UInt32(plan.center),
+                        picks[0],
+                        rank,
+                        output_values,
+                        output_validity,
+                        grid_dim=(rows + 255) // 256,
+                        block_dim=256,
+                    )
+                else:
+                    ctx.enqueue_function[rolling_order_tile](
+                        input.values(),
+                        bits,
+                        UInt64(input.value_offset),
+                        UInt64(input.validity_bit_offset),
+                        UInt32(input.has_validity()),
+                        UInt32(rows),
+                        UInt32(plan.width),
+                        UInt32(plan.needed),
+                        UInt32(plan.center),
+                        picks[0],
+                        picks[1],
+                        picks[2],
+                        picks[3],
+                        rank,
+                        output_values,
+                        output_validity,
+                        grid_dim=rows,
+                        block_dim=256,
+                    )
             else:
                 raise Error("Expected Int32 for rolling order statistics")
         else:

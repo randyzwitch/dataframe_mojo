@@ -52,9 +52,10 @@ def plan_rolling_extrema(
         or window.op
         not in [ROLLING_MIN, ROLLING_MAX, ROLLING_QUANTILE, ROLLING_RANK]
         or window.integer < 1
-        or window.integer > 128
+        or window.integer > 255
+        or (window.op in [ROLLING_MIN, ROLLING_MAX] and window.integer > 128)
         or window.floating < -1
-        or window.floating > 128
+        or window.floating > 255
         or Float64(Int(window.floating)) != window.floating
     ):
         return None
@@ -72,7 +73,7 @@ def plan_rolling_extrema(
     if options.weights:
         return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
-        if series.dtype() != DataType.INT32 or window.integer > 64:
+        if series.dtype() != DataType.INT32:
             return None
         if window.op == ROLLING_QUANTILE:
             if not (
