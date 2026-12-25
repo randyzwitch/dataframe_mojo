@@ -3,12 +3,14 @@ from max.gpu import global_idx
 from std.memory import Pointer, bitcast
 from dataframe.time.calendar import (
     civil_from_days,
+    days_from_civil,
     days_in_month,
     is_leap,
 )
 from dataframe.kernels.temporal import _iso_fields
 from dataframe.expr import (
     DT_YEAR,
+    DT_REPLACE,
     DT_MONTH,
     DT_MONTH_START,
     DT_MONTH_END,
@@ -43,6 +45,23 @@ def date_part(
     if row >= Int(rows):
         return
     var ticks = values[unsafe_offset=row]
+    if part == DT_REPLACE:
+        var civil = civil_from_days(ticks)
+        var year = civil[0]
+        var month = civil[1]
+        var day = civil[2]
+        # Each field occupies a disjoint range in the scalar argument.
+        if per_second >= 20000:
+            day = per_second - 20000
+        elif per_second >= 10000:
+            month = per_second - 10000
+        else:
+            year = per_second
+        if day > days_in_month(year, month):
+            output[unsafe_offset=row] = Int64.min
+        else:
+            output[unsafe_offset=row] = days_from_civil(year, month, day)
+        return
     var per_day = per_second * 86400
     if part == DT_TIME:
         output[unsafe_offset=row] = (ticks % per_day) * (

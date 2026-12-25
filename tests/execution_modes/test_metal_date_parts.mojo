@@ -473,3 +473,50 @@ def test_metal_epoch_reports_checked_scale_overflow() raises:
     var query = DataFrame([values^]).lazy().select(col("t").dt().epoch("ns"))
     with assert_raises(contains="overflow"):
         _ = execute_date_part(query)
+
+
+# requires: metal
+def test_metal_date_replace_literal() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe import lit
+
+    var frame = DataFrame(
+        [
+            Series(
+                "d", Column[Int64]([11016, -1, 0], [True, True, False])
+            ).with_dtype(DataType.DATE)
+        ]
+    )
+    var query = frame.lazy().select(
+        col("d").dt().replace(year=lit(Int64(2024))).alias("updated")
+    )
+    var expected = query.collect(engine="cpu")
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    assert_true(routed[1].item(routed[1].height() - 1, "result_used").bool())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    assert_true(execute_date_part(query)[0].equals(expected))
+    var invalid = frame.lazy().select(
+        col("d").dt().replace(year=lit(Int64(1900)))
+    )
+    with assert_raises():
+        _ = execute_date_part(invalid)
+    with assert_raises():
+        _ = invalid.collect(engine="cpu")
+    assert_true(
+        not Bool(
+            plan_date_part(
+                frame.lazy().select(col("d").dt().replace(month=lit(Int64(13))))
+            )
+        )
+    )
+    assert_true(
+        not Bool(
+            plan_date_part(
+                frame.lazy().select(col("d").dt().replace(day=col("d")))
+            )
+        )
+    )
