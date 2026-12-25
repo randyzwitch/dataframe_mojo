@@ -2421,11 +2421,10 @@ def check_partitions() raises -> Int:
         "log_below_one", near.lazy().select(x.log(0.9999999403953552))
     )
     fails += check(
-        "rounded_log_base_cpu",
+        "rounded_log_base",
         DataFrame([Series("x", Column[Float32]([2, 3, 4]))])
         .lazy()
         .select(x.log(1.000000001)),
-        False,
     )
     fails += check("canonical_compose", text.lazy().select(s.normalize("NFC")))
     var decomposed = DataFrame(
