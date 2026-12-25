@@ -4,11 +4,13 @@ The operands are walked together a block of rows at a time. A block lies
 inside one chunk of each operand, so operands cut into chunks at different
 rows need no copy to line up, and only the block being compared is ever
 widened to Float64. The answer and its validity are written as bits as
-they are produced.
+they are produced, eight rows to a byte: the tolerance test runs on eight
+Float64 lanes at once wherever a whole output byte is being written, and a
+row at a time for the rows before and after.
 """
 from std.collections import Optional
 from std.math import isinf, isnan
-from std.memory import Pointer
+from std.memory import Pointer, pack_bits
 from dataframe.dtype import DataType
 from dataframe.series import Series
 from dataframe.storage.bitmap import _bitmap_word
@@ -160,6 +162,66 @@ def _close(
     return abs(x - y) <= max(rel_tol * max(abs(x), abs(y)), abs_tol)
 
 
+@always_inline
+def _close_lanes(
+    x: SIMD[DType.float64, 8],
+    y: SIMD[DType.float64, 8],
+    abs_tol: Float64,
+    rel_tol: Float64,
+    nans_equal: Bool,
+) -> UInt8:
+    """`_close` of eight rows, row 0 in bit 0. Every branch of `_close` is
+    worked out for all the lanes with the same Float64 operations in the
+    same order, and each lane then takes the answer of the branch it
+    belongs to, so each bit is the one `_close` gives."""
+    comptime Lanes = SIMD[DType.float64, 8]
+    var x_nan = x.ne(x)
+    var y_nan = y.ne(y)
+    var x_size = abs(x)
+    var y_size = abs(y)
+    var infinity = Lanes(Float64(1) / Float64(0))
+    var infinite = x_size.eq(infinity) | y_size.eq(infinity)
+    # The larger of two values that are not NaN, as `max` gives; lanes
+    # holding a NaN take their answer from the NaN branch below.
+    var size = x_size.gt(y_size).select(x_size, y_size)
+    var relative = Lanes(rel_tol) * size
+    var bound = relative.gt(Lanes(abs_tol)).select(relative, Lanes(abs_tol))
+    var near = abs(x - y).le(bound)
+    # An infinity is close only to itself; x - y of two finite values may
+    # overflow to infinity, which is within no finite bound.
+    var close = x.eq(y) | (near & ~infinite)
+    var nans = x_nan & y_nan
+    if not nans_equal:
+        nans = SIMD[DType.bool, 8](fill=False)
+    return pack_bits[DType.uint8]((x_nan | y_nan).select(nans, close))
+
+
+@always_inline
+def _close_bits(
+    xs: Pointer[Float64, MutAnyOrigin],
+    ys: Pointer[Float64, MutAnyOrigin],
+    start: Int,
+    count: Int,
+    abs_tol: Float64,
+    rel_tol: Float64,
+    nans_equal: Bool,
+) -> UInt8:
+    """`_close` of `count` (under 8) rows from `start`, the first in bit
+    0."""
+    var close = UInt8(0)
+    for k in range(count):
+        close |= UInt8(
+            _close(
+                xs[unsafe_offset=start + k],
+                ys[unsafe_offset=start + k],
+                abs_tol,
+                rel_tol,
+                nans_equal,
+            )
+        ) << UInt8(k)
+    return close
+
+
 def is_close(
     left: Series,
     right: Series,
@@ -192,23 +254,26 @@ def is_close(
         b.load(count)
         var xs = Pointer[Float64, MutAnyOrigin](unsafe_from_address=a.values)
         var ys = Pointer[Float64, MutAnyOrigin](unsafe_from_address=b.values)
+        # A block may start anywhere in an output byte, since chunks end
+        # anywhere. The rows that finish that byte go one at a time, then
+        # whole bytes of eight rows, then the rows left over.
         var i = 0
         while i < count:
-            # The rows that finish the output byte being written: a block
-            # may start anywhere in a byte, since chunks end anywhere.
             var shift = UInt8((row + i) & 7)
             var step = min(8 - Int(shift), count - i)
-            var close = UInt8(0)
-            for k in range(step):
-                close |= UInt8(
-                    _close(
-                        xs[unsafe_offset=i + k],
-                        ys[unsafe_offset=i + k],
-                        abs_tol,
-                        rel_tol,
-                        nans_equal,
-                    )
-                ) << UInt8(k)
+            var close: UInt8
+            if step == 8:
+                close = _close_lanes(
+                    xs.unsafe_load[width=8](i),
+                    ys.unsafe_load[width=8](i),
+                    abs_tol,
+                    rel_tol,
+                    nans_equal,
+                )
+            else:
+                close = _close_bits(
+                    xs, ys, i, step, abs_tol, rel_tol, nans_equal
+                )
             if nulls:
                 # A null row's values are undefined: its answer bit stays
                 # 0 so that the output's bytes depend only on the rows.
