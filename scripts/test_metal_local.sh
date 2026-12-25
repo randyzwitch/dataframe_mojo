@@ -68,6 +68,9 @@ pixi run --locked python scripts/native_build.py build -I . \
   DATAFRAME_HANDOFF_CALIBRATION="" build/contract-tests/apple-metal-example --csv examples/sales.csv amount ||
   failed="$failed apple-metal-example"
 
+echo "== Calibration contracts using identified packages"
+pixi run --locked python scripts/check_packaged_metal.py || failed="$failed package-placement"
+
 echo "== Metal suite tooling checks"
 for task in test-metal-suite-checks; do
   pixi run --locked -e gpu "$task" || failed="$failed $task"

@@ -277,6 +277,21 @@ cost. Set `DATAFRAME_HANDOFF_CALIBRATION` to a profile path or install a
 profile for discovery. An empty override disables discovery. Queries without
 a matching measurement keep their fused CPU pipeline.
 
+Development builds deliberately ignore calibration files. A passing source
+suite can therefore include placement tests that return early. Run these
+contracts against freshly built packages on the Mac with
+
+```sh
+DATAFRAME_THREADS=4 pixi run --locked python scripts/check_packaged_metal.py
+```
+
+This check builds the CPU and Metal modules under `build/placement-package`.
+Before each case it compares the running provider identity with
+`provider.json`. Each case starts in a fresh process so that a previous
+case cannot warm the next query. The tests use controlled cost profiles
+to check routing, invalidation, replay and memory limits. They do not
+install a profile or measure performance.
+
 On Apple silicon, run the device probe, package build, repeated capture and
 holdout placement audit together:
 
