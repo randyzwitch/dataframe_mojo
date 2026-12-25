@@ -253,12 +253,15 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             return None
         var column = frame.column(name)
         if text_fill:
-            if (
-                not rows
-                or rows > MAX_SHIFT_STRING_ROWS
-                or not _raw_string_rows(column)
-            ):
+            if rows > MAX_SHIFT_STRING_ROWS or not _raw_string_rows(column):
                 return None
+            var literal_bytes = string_fill.byte_length()
+            if literal_bytes > 1_048_576:
+                return None
+            # Placement first offers an empty schema. Recheck the byte spans
+            # on the materialized input before dispatch.
+            if not rows:
+                continue
             var chunks = column.chunks()
             ref text = chunks[0]._data[StringColumn]
             var row_offset = text.validity_offset()
@@ -268,9 +271,6 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             if first < 0 or last < first or last > len(text._bytes):
                 return None
             if last - first > MAX_SHIFT_STRING_BYTES:
-                return None
-            var literal_bytes = string_fill.byte_length()
-            if literal_bytes > 1_048_576:
                 return None
             for output in range(rows):
                 var source_row = output - Int(period)
