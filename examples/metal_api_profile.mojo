@@ -42,6 +42,9 @@ from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
 
 
+from std.memory import bitcast
+
+
 def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
     # Every case has one terminal output. A launch on an input node alone
     # cannot establish placement of the operation under examination.
@@ -99,7 +102,6 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         and abs(want) <= Float32.max_finite
                     )
         if label == "double_log":
-            from std.memory import bitcast
 
             var want = expected.column("d").float64()
             var got = result[0].column("d").float64()
