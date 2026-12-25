@@ -1,6 +1,7 @@
 """Compute per-parent lengths or nullable child positions from Arrow offsets."""
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.primitives import block
+from .list_reverse import _child_present
 from std.memory import Pointer, bitcast
 
 
@@ -125,6 +126,66 @@ def list_int32_n_unique(
     if lane == 0:
         output[unsafe_offset=row] = Int64(total)
         valid_output[unsafe_offset=row] = 1
+
+
+def list_int32_median[
+    width: Int
+](
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    child_first: Int64,
+    child_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+    valid_output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    """Select the middle one or two present children by stable rank."""
+    var row = block_idx.x
+    var lane = thread_idx.x
+    if row >= Int(rows):
+        return
+    var start = offsets[unsafe_offset=row] - child_first
+    var end = offsets[unsafe_offset=row + 1] - child_first
+    if (
+        start < 0
+        or end < start
+        or end > Int64(child_rows)
+        or end - start > Int64(width)
+    ):
+        if lane == 0:
+            output[unsafe_offset=row] = 0
+            valid_output[unsafe_offset=row] = UInt32.max
+        return
+
+    var at = Int(start) + lane
+    var selected = UInt32(0)
+    var partial = Int64(0)
+    if at < Int(end) and _child_present(bits, bit_offset, nullable, Int64(at)):
+        var value = values[unsafe_offset=Int(child_offset) + at]
+        var rank = 0
+        var count = 0
+        for other in range(Int(start), Int(end)):
+            if not _child_present(bits, bit_offset, nullable, Int64(other)):
+                continue
+            count += 1
+            var candidate = values[unsafe_offset=Int(child_offset) + other]
+            # Break ties by source index, so repeated middle values select
+            # exactly one lane for odd counts and two for even counts.
+            if candidate < value or (candidate == value and other < at):
+                rank += 1
+        if rank == (count - 1) // 2 or rank == count // 2:
+            partial = Int64(value)
+            selected = 1
+
+    var numerator = block.sum[block_size=width, broadcast=False](partial)
+    var divisor = block.sum[block_size=width, broadcast=False](selected)
+    if lane == 0:
+        output[unsafe_offset=row] = numerator
+        valid_output[unsafe_offset=row] = divisor
 
 
 def list_int32_reduction(
