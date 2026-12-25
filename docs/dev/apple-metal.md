@@ -74,6 +74,12 @@ bit offsets. The reductions queue into separate partial-result ranges and
 share one final synchronization and readback; chunk count does not multiply
 the full reduction grid.
 
+A single `when(predicate).then(col("value")).end().sum()` can use the
+same filtered sum as an explicit range filter. A false or null predicate
+contributes nothing to the sum or its minimum count. This avoids compiling
+the general conditional program for this case. Explicit alternatives,
+computed branches and mixed output bundles retain their own planning.
+
 One projection can also combine `sum`, `count` and `mean` over up to four
 distinct Int32, Int64 or Float32 columns, with the same optional range filter.
 Aliases of the same input share their sum and non-null count. A single GPU
