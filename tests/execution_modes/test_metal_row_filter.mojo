@@ -329,3 +329,56 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
         assert_true(gpu[0].equals(cpu))
         var empty = frame.clear().lazy().filter(expr)
         assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_lazy_drop_nans_preserves_nulls_and_uses_row_filter() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import bitcast
+
+    var nan_value = bitcast[DType.float32](UInt32(0x7FC0_0017))
+    var source = DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3, 4, 5])),
+            Series(
+                "x",
+                Column[Float32](
+                    [1, nan_value, 0, 4, 5, nan_value],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+            Series(
+                "y",
+                Column[Float32](
+                    [nan_value, 2, 3, 4, nan_value, 6],
+                    [True, True, False, True, True, True],
+                ),
+            ),
+        ]
+    )
+    var query = source.lazy().drop_nans()
+    assert_true(Bool(plan_row_filter(query)))
+    var expected = source.take([2, 3])
+    assert_true(query.collect(engine="cpu").equals(expected))
+    var runtime = require_metal()
+    var actual = query.collect(accelerator=runtime)
+    assert_true(actual.equals(expected))
+    var profiled = query.profile(accelerator=runtime)
+    assert_true(profiled[0].equals(expected))
+    ref report = profiled[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+    var subset = source.lazy().drop_nans(["x"])
+    assert_true(Bool(plan_row_filter(subset)))
+    var subset_expected = source.take([0, 2, 3, 4])
+    assert_true(subset.collect(accelerator=runtime).equals(subset_expected))
+    var inverted = source.lazy().filter(
+        ~col("x").is_not_nan().fill_null(lit(True))
+    )
+    assert_true(Bool(plan_row_filter(inverted)))
+    assert_true(
+        inverted.collect(accelerator=runtime).equals(source.take([1, 5]))
+    )
