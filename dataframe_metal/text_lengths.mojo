@@ -20,6 +20,8 @@ from dataframe.expr import (
     STR_LOWER,
 )
 from dataframe.text.bytes import _Bytes
+from .text_trim import is_text_trim, trim_pattern
+from .accelerator.gpu.text_trim import text_trim_bounds
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
@@ -280,13 +282,23 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     var binary = root.op in [BIN_SLICE, BIN_GET] or (
         root.op == BIN_SIZE and root.text == "b"
     )
-    if not binary and root.op not in [
-        STR_LEN_CHARS,
-        STR_LEN_BYTES,
-        STR_SLICE,
-        STR_UPPER,
-        STR_LOWER,
-    ]:
+    var trim = is_text_trim(root.op)
+    if trim and (
+        root.text.byte_length() > 256 or root.integer < 0 or root.integer > 2
+    ):
+        return None
+    if (
+        not binary
+        and not trim
+        and root.op
+        not in [
+            STR_LEN_CHARS,
+            STR_LEN_BYTES,
+            STR_SLICE,
+            STR_UPPER,
+            STR_LOWER,
+        ]
+    ):
         return None
     var frame = row_scan_frame(region, 0)
     if source.text not in frame.columns() or frame.height() >= Int(Int32.max):
@@ -313,9 +325,9 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         # Each endpoint occupies 32 bits in a device result. Binary
         # payloads stay on the host so the window budget alone does not
         # bound the length of an individual row.
-        if root.op in [BIN_SLICE, STR_SLICE] and len(text._bytes) >= Int(
-            Int32.max
-        ):
+        if (trim or root.op in [BIN_SLICE, STR_SLICE]) and len(
+            text._bytes
+        ) >= Int(Int32.max):
             return None
         if (
             text._is_view_storage()
@@ -428,6 +440,7 @@ def _lengths(
     mut times: HandoffTimings,
     row_start: Int,
     row_count: Int,
+    pattern: List[UInt8],
 ) raises -> Series:
     comptime if not METAL_TARGET:
         raise Error("Text length requires Metal")
@@ -440,10 +453,13 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op == STR_LEN_CHARS or plan.op == STR_SLICE
+        var characters = (
+            plan.op == STR_LEN_CHARS or plan.op == STR_SLICE or Bool(pattern)
+        )
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
+        device = checked_add(device, len(pattern))
         var staging = checked_mul(rows, 8)
         var reservation = _NativeReservation(
             scope, checked_add(device, staging), owned=device, staging=staging
@@ -452,6 +468,9 @@ def _lengths(
         var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
         var data = ctx.enqueue_create_buffer[DType.uint8](max(1, count))
         var output = ctx.enqueue_create_buffer[DType.int64](rows)
+        var needle = ctx.enqueue_create_buffer[DType.uint8](
+            len(pattern)
+        ) if pattern else data.copy()
         var result = List[Int64](length=rows, fill=0)
         try:
             ctx.enqueue_copy(starts, offsets)
@@ -459,10 +478,24 @@ def _lengths(
                 ctx.enqueue_copy(
                     data, column.unsafe_bytes().unsafe_offset(first)
                 )
-            scope.record_upload((rows + 1) * 8 + count)
+            if pattern:
+                ctx.enqueue_copy(needle, pattern.unsafe_ptr())
+            scope.record_upload((rows + 1) * 8 + count + len(pattern))
             times.upload_ns += Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
-            if plan.op in [STR_SLICE, BIN_SLICE]:
+            if pattern:
+                ctx.enqueue_function[text_trim_bounds](
+                    starts,
+                    data,
+                    needle,
+                    UInt32(rows),
+                    UInt32(len(pattern)),
+                    Int64(count),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.op in [STR_SLICE, BIN_SLICE]:
                 ctx.enqueue_function[text_slice_bounds](
                     starts,
                     data,
@@ -496,11 +529,11 @@ def _lengths(
                 scope.synchronize()
             except:
                 pass
-            _ = (starts^, data^, output^, result^, reservation^)
+            _ = (starts^, data^, needle^, output^, result^, reservation^)
             raise error^
         times.kernel_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        _ = (starts^, data^, output^, reservation^)
+        _ = (starts^, data^, needle^, output^, reservation^)
         if Int64(-1) in result:
             raise Error("Invalid string row offsets")
         if plan.op == BIN_GET:
@@ -525,7 +558,7 @@ def _lengths(
             return bytes^
         var bits = _copy_validity(column._bits[], offset, rows)
         var answer: Series
-        if plan.op in [STR_SLICE, BIN_SLICE]:
+        if pattern or plan.op in [STR_SLICE, BIN_SLICE]:
             var bytes = List[UInt8]()
             var ends = List[Int64](capacity=rows + 1)
             ends.append(0)
@@ -571,7 +604,11 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
-        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER]:
+        if is_text_trim(plan.op) or plan.op in [
+            STR_SLICE,
+            STR_UPPER,
+            STR_LOWER,
+        ]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
                 HandoffTimings(),
@@ -619,7 +656,16 @@ def execute_text_length(
         TEXT_CHAR_LENGTH_WINDOW if plan.op
         in [STR_LEN_CHARS, STR_SLICE, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
     )
-    if plan.op in [STR_SLICE, BIN_SLICE]:
+    var pattern = List[UInt8]()
+    if is_text_trim(plan.op):
+        ref root = region._plan._nodes[1].exprs[0]._nodes[1]
+        pattern = trim_pattern(plan.op, plan.index, root.text)
+        mode = TEXT_CHAR_LENGTH_WINDOW
+        # Reuse the slice window's payload and packed endpoint budget. The
+        # extra literal buffer survives until this window synchronizes.
+        if available >= 0:
+            available = max(0, available - len(pattern))
+    if pattern or plan.op in [STR_SLICE, BIN_SLICE]:
         available = min(available, 1048576) if available >= 0 else 1048576
     if plan.op == STR_UPPER or plan.op == STR_LOWER:
         mode = TEXT_CASE_WINDOW
@@ -642,6 +688,7 @@ def execute_text_length(
                     times,
                     window.start,
                     window.rows,
+                    pattern,
                 )
             )
         chunk += 1
