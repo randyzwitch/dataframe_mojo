@@ -43,6 +43,7 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .text_lengths import plan_text_length, execute_text_length
 from .text_replace import plan_text_replace, execute_text_replace
+from .text_multiple import plan_text_multiple, execute_text_multiple
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -219,6 +220,7 @@ def supports(
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
             or Bool(plan_text_replace(region))
+            or Bool(plan_text_multiple(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -350,6 +352,14 @@ def region_key(region: LazyFrame) raises -> String:
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
+    var multiple = plan_text_multiple(region)
+    if multiple:
+        return (
+            String("utf8_replace_many:v1:")
+            + String(len(multiple.value().widths))
+            + ":"
+            + String(multiple.value().leftmost)
+        )
     var replace = plan_text_replace(region)
     if replace:
         return (
@@ -764,7 +774,11 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region) or plan_text_replace(region):
+    if (
+        plan_text_length(region)
+        or plan_text_replace(region)
+        or plan_text_multiple(region)
+    ):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -1277,6 +1291,9 @@ def _impl_execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
+        var multiple = plan_text_multiple(region)
+        if multiple:
+            return execute_text_multiple(region, multiple.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
