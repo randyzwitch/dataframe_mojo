@@ -472,17 +472,15 @@ def test_metal_dictionary_label_predicates_preserve_rows_and_nulls() raises:
             for mapped in [True, False]:
                 assert_true(execute_row_filter(q, mapped)[0].equals(expected))
             assert_true(observed[].completed_launches.load() > 0)
-            if category:
-                var routed = q.profile(accelerator=runtime)
-                ref report = routed[1]
-                var last = report.height() - 1
-                assert_true(report.item(last, "result_used").bool())
-                assert_true(
-                    report.item(last, "result_device").string() == "metal"
-                )
-                assert_true(
-                    report.item(last, "gpu_completed_launches").int64() > 0
-                )
+            assert_true(
+                Bool(plan_row_filter(frame.clear().lazy().filter(pred)))
+            )
+            var routed = q.profile(accelerator=runtime)
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
             assert_true(q.collect(accelerator=runtime).equals(expected))
 
     # A window must slice the physical codes at the same logical row as
