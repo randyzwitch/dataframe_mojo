@@ -226,6 +226,10 @@ def test_lazy_fill_null_chooses_columns_as_eager() raises:
     for value in values:
         assert_lazy(frame.lazy().fill_null(value), frame.fill_null(value))
     assert_lazy(frame.lazy().fill_null("z"), frame.fill_null("z"))
+    assert_lazy(
+        frame.lazy().fill_null("λ", ["s"]),
+        frame.fill_null("λ", ["s"]),
+    )
     var subsets: List[List[String]] = [["i"], ["f"], ["i", "f"]]
     for subset in subsets:
         assert_lazy(
