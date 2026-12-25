@@ -141,6 +141,7 @@ from .row_rolling_reduce import execute_row_rolling
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
 from .interpolation import plan_interpolation, execute_interpolation
+from .close_columns import plan_close, execute_close
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
 from .run_projection_plan import plan_run_projection
@@ -275,6 +276,7 @@ def supports(
             or Bool(plan_search_sorted(region))
             or Bool(plan_list_reverse(region))
             or Bool(plan_peak(region))
+            or Bool(plan_close(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
             or Bool(plan_rolling_by(region))
@@ -555,6 +557,9 @@ def region_key(region: LazyFrame) raises -> String:
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
+    var close_plan = plan_close(region)
+    if close_plan:
+        return String("column_is_close:v1:") + close_plan.value().dtype.name()
     if plan_row_pair(region):
         return String("rolling_int32_pair_exact:v1")
     if plan_run_projection(region):
@@ -919,6 +924,7 @@ def _derive_layout_keys(
     if (
         plan_row_shift(region)
         or plan_peak(region)
+        or plan_close(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
         or plan_list_reverse(region)
@@ -1522,6 +1528,9 @@ def _impl_execute_timed(
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
+        var close_plan = plan_close(region)
+        if close_plan:
+            return execute_close(region, close_plan.value(), zero_copy)
         if plan_row_pair(region):
             return execute_row_pair(region, zero_copy)
         if plan_run_projection(region):
