@@ -527,6 +527,13 @@ def region_key(region: LazyFrame) raises -> String:
             + exploded.value().dtype.name()
             + ":flags="
             + String(exploded.value().flags)
+            + (
+                ":frame:payloads="
+                + String(
+                    len(exploded.value().payload)
+                ) if exploded.value().position
+                >= 0 else String()
+            )
         )
     var gather = plan_gather_values(region)
     if gather:

@@ -35,6 +35,7 @@ from dataframe.planning.model import (
     ASOF,
     RANGE_JOIN,
     FILL_NULL_STRATEGY,
+    EXPLODE,
     UNIQUE,
     DROP,
     FILTER,
@@ -118,6 +119,7 @@ def _handoff_kind(kind: Int) -> Bool:
         ASOF,
         RANGE_JOIN,
         UNIQUE,
+        EXPLODE,
         ROW_INDEX,
         FILL_NULL_STRATEGY,
     ]
