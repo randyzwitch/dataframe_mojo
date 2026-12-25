@@ -15,6 +15,7 @@ from dataframe.expr import (
     ARR_TO_LIST,
     COL,
     LIST_GET,
+    LIST_ITEM,
     LIST_LEN,
     LIST_ANY,
     LIST_ALL,
@@ -51,6 +52,7 @@ from .accelerator.gpu.list_positions import (
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
 from .row_selection_layout import row_scan_frame
+from .accelerator.faults import data_fault
 
 
 @fieldwise_init
@@ -58,6 +60,7 @@ struct ListPositionPlan(Copyable, Movable):
     var source: String
     var output: String
     var lengths: Bool
+    var item: Bool
     var index: Int64
     var truth: Bool
     var all: Bool
@@ -115,6 +118,10 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             or Int(op.integer) >= dtype.width()
         ):
             return None
+    if op.op == LIST_ITEM and (
+        list_index or source.is_chunked() or Int(op.integer) not in [0, 1]
+    ):
+        return None
     var membership = op.op == LIST_HAS or op.op == LIST_COUNT_MATCHES
     if membership:
         if (
@@ -130,6 +137,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.op
         not in [
             LIST_GET,
+            LIST_ITEM,
             LIST_LEN,
             LIST_ANY,
             LIST_ALL,
@@ -228,6 +236,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         name.copy(),
         expression._name.copy(),
         op.op == LIST_LEN,
+        op.op == LIST_ITEM,
         op.integer,
         truth,
         op.op == LIST_ALL,
@@ -275,6 +284,7 @@ def _position_window(
                 UInt32(rows),
                 plan.index,
                 UInt32(plan.lengths),
+                UInt32(plan.item),
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
@@ -302,9 +312,24 @@ def _position_window(
             var child = lists.child()
             for i in range(rows):
                 var at = Int(host[i])
+                if not lists._valid(start + i):
+                    picks.append(-1)
+                    continue
+                if plan.item and at == -2:
+                    var count = lists.element_count(start + i)
+                    raise data_fault(
+                        "list.item expects one element per list, found "
+                        + String(count)
+                        + " at row "
+                        + String(start + i)
+                        + (
+                            " (allow_empty=True makes an empty list null)" if count
+                            == 0 else ""
+                        )
+                    )
                 if at < -1 or at >= len(child):
                     raise Error("Metal list index outside child storage")
-                picks.append(at if lists._valid(start + i) else -1)
+                picks.append(at)
             result = child.take_or_null(picks).rename(plan.output)
         times.finish_ns += Int(perf_counter_ns()) - started
         return result^

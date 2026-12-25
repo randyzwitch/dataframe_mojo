@@ -580,6 +580,10 @@ def region_key(region: LazyFrame) raises -> String:
             return String("list_int32_reduction:v1:") + String(
                 position.value().reduction
             )
+        if position.value().item:
+            return String("list_position:v1:item:") + String(
+                position.value().index
+            )
         if position.value().truth:
             return String("list_truth:v1:") + (
                 "all" if position.value().all else "any"
