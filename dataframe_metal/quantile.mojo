@@ -102,12 +102,15 @@ def _column(frame: DataFrame, expr: Expr) raises -> Optional[QuantilePlan]:
     return None
 
 
-def quantile_key(plans: List[QuantilePlan]) -> String:
+def quantile_key(plans: List[QuantilePlan]) raises -> String:
     if len(plans) == 1:
         return _single_key(plans[0])
-    var key = String("quantile_bundle:v1")
+    var key = String("quantile_bundle:v2")
+    var ids = Dict[String, Int]()
     for plan in plans:
-        key += ":" + _single_key(plan)
+        if plan.name not in ids:
+            ids[plan.name] = len(ids)
+        key += ":" + String(ids[plan.name]) + ":" + _single_key(plan)
     return key^
 
 
@@ -134,33 +137,27 @@ def execute_quantile(
     )
     if region._plan._device_observation:
         region._plan._device_observation.value()[].provider = "metal"
+    var groups = Dict[String, List[Int]]()
+    for i in range(len(plans)):
+        ref key = plans[i].name
+        if key not in groups:
+            groups[key] = List[Int]()
+        groups[key].append(i)
+    var by_name = Dict[String, Series]()
+    for name in groups:
+        _select_quantiles(
+            frame, plans, groups[name], scope, zero_copy, times, by_name
+        )
     var outputs = List[Series](capacity=len(plans))
     for plan in plans:
-        outputs.append(_select_quantile(frame, plan, scope, zero_copy, times))
+        outputs.append(by_name[plan.output].copy())
     var result = DataFrame(outputs^)
     if scope.initialized():
         scope.mark_success()
     return (result^, times^)
 
 
-def _select_quantile(
-    frame: DataFrame,
-    plan: QuantilePlan,
-    scope: Scope,
-    zero_copy: Bool,
-    mut times: HandoffTimings,
-) raises -> Series:
-    var source = frame.column(plan.name)
-    var n = len(source) - source.null_count()
-    if not n:
-        var dtype = (
-            plan.dtype if plan.dtype
-            in [DataType.FLOAT16, DataType.FLOAT32] else DataType.FLOAT64
-        )
-        return Series.full_null(plan.output, dtype, 1)
-    var started = Int(perf_counter_ns())
-    _ = scope.context()
-    times.context_ns += Int(perf_counter_ns()) - started
+def _ranks(plan: QuantilePlan, n: Int) -> Tuple[Int, Int, Float64]:
     var position = plan.q * Float64(n - 1)
     var lo = Int(floor(position))
     var hi = min(Int(ceil(position)), n - 1)
@@ -172,10 +169,50 @@ def _select_quantile(
         hi = lo
     elif plan.method == "higher":
         lo = hi
-    # Always rank nulls last. Select the shorter end of the order and
-    # reverse the two returned tickets before interpolating, if needed.
+    return (lo, hi, fraction)
+
+
+def _select_quantiles(
+    frame: DataFrame,
+    plans: List[QuantilePlan],
+    group: List[Int],
+    scope: Scope,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+    mut outputs: Dict[String, Series],
+) raises:
+    ref plan = plans[group[0]]
+    var source = frame.column(plan.name)
+    var n = len(source) - source.null_count()
+    if not n:
+        var dtype = (
+            plan.dtype if plan.dtype
+            in [DataType.FLOAT16, DataType.FLOAT32] else DataType.FLOAT64
+        )
+        for i in group:
+            ref name = plans[i].output
+            outputs[name] = Series.full_null(name, dtype, 1)
+        return
+    var started = Int(perf_counter_ns())
+    _ = scope.context()
+    times.context_ns += Int(perf_counter_ns()) - started
+    # Select the shorter end covering all requested ranks, nulls last.
+    var lo = n
+    var hi = 0
+    var index = Dict[Int, Int]()
+    var ranks = List[Int]()
+    for i in group:
+        var interval = _ranks(plans[i], n)
+        lo = min(lo, interval[0])
+        hi = max(hi, interval[1])
+        for rank in range(interval[0], interval[1] + 1):
+            if rank not in index:
+                index[rank] = len(ranks)
+                ranks.append(rank)
     var descending = n - lo < hi + 1
-    var start = n - 1 - hi if descending else lo
+    if descending:
+        for i in range(len(ranks)):
+            ranks[i] = n - 1 - ranks[i]
     var limit = n - lo if descending else hi + 1
     var wide = plan.dtype.bit_width() >= 64
     var field = SortField(
@@ -189,23 +226,26 @@ def _select_quantile(
         False,
     )
     var ids = _sorted_rows[DType.uint64](
-        scope, frame, sort, limit, zero_copy, times, first_rank=start
+        scope, frame, sort, limit, zero_copy, times, ranks=ranks
     )
     started = Int(perf_counter_ns())
-    var pair = List[Float64]()
-    for i in range(len(ids)):
-        var row = Int(ids[len(ids) - 1 - i if descending else i])
+    var values = List[Float64](capacity=len(ids))
+    for ticket in ids:
+        var row = Int(ticket)
         if row >= len(source):
             raise Error("Invalid Metal quantile row ticket")
         var one = source.slice(row, 1).cast(DataType.FLOAT64)
         if one.null_count():
             raise Error("Metal quantile selected a null")
-        pair.append(one.float64().value(0))
-    # Reuse CPU NaN, equal-infinity and interpolation rules on at most
-    # two elements, keeping the original fraction of the complete sample.
-    var answer = quantile_of(pair^, fraction, plan.method).value()
-    var output = quantile_output(
-        Series(plan.output, Column[Float64]([answer])), plan.dtype
-    )
+        values.append(one.float64().value(0))
+    for i in group:
+        ref field = plans[i]
+        var interval = _ranks(field, n)
+        var pair = List[Float64]()
+        for rank in range(interval[0], interval[1] + 1):
+            pair.append(values[index[rank]])
+        var answer = quantile_of(pair^, interval[2], field.method).value()
+        outputs[field.output] = quantile_output(
+            Series(field.output, Column[Float64]([answer])), field.dtype
+        )
     times.finish_ns += Int(perf_counter_ns()) - started
-    return output^
