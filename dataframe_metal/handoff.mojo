@@ -180,7 +180,7 @@ def supports(
         return False
     try:
         if (
-            Bool(plan_row_filter(region))
+            Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
@@ -288,7 +288,7 @@ def region_key(region: LazyFrame) raises -> String:
         if window.value().method:
             return String("rolling_integer_quantile:v1")
         return String("rolling_integer_extrema:v1")
-    var row_filter = plan_row_filter(region)
+    var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
     var length = plan_text_length(region)
@@ -591,7 +591,7 @@ def _derive_layout_keys(
         or plan_list_position(region)
     ):
         return (String(), String())
-    if plan_row_filter(region):
+    if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
     if plan_text_length(region):
         return (String(), String())
@@ -1076,7 +1076,7 @@ def _impl_execute_timed(
     comptime if not METAL_TARGET:
         raise Error("Metal hand-off requires an Apple Metal compilation target")
     else:
-        if plan_row_filter(region):
+        if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)

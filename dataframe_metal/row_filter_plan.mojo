@@ -23,7 +23,7 @@ from dataframe.expr import (
 )
 from .filter_plan import FilterSum
 from .membership_plan import integer_key, MAX_MEMBERS
-from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
+from dataframe.lazy import FILTER, SCAN_FRAME, SELECT, SLICE, TAIL, GATHER_EVERY
 from .predicate_program import (
     MAX_CLAUSES,
     MEMBERSHIP_CLAUSE,
@@ -41,12 +41,23 @@ from .row_selection_layout import (
 
 
 @fieldwise_init
+struct FilterPage(Copyable, Movable):
+    # Relative to the selected end of the filtered rows. Never based on
+    # physical input positions, since the predicate can discard any row.
+    var backward: Bool
+    var skip: Int
+    var stop: Int
+    var stride: Int
+
+
+@fieldwise_init
 struct RowFilterPlan(Copyable, Movable):
     var predicate: PredicateProgram
     var inputs: List[String]
     var sources: List[String]
     var outputs: List[String]
     var code_views: List[Series]
+    var page: Optional[FilterPage]
 
     def predicate_frame(self, frame: DataFrame) raises -> DataFrame:
         # Only the filter sees the physical codes. Gather the original payload.
@@ -218,7 +229,9 @@ def _physical_predicate_buffers(part: Series) -> Bool:
     return False
 
 
-def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
+def plan_row_filter(
+    region: LazyFrame, *, allow_page: Bool = False
+) raises -> Optional[RowFilterPlan]:
     ref plan = region._plan
     var n = len(plan._nodes)
     if (
@@ -230,12 +243,53 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var terminal = n - 1
     ref root = plan._nodes[terminal]
     var project = root.kind == SELECT
-    var end = terminal if project else n
-    if end < 2 or (project and root.left != terminal - 1):
+    # Predicate consumers such as Top-K and paired reductions cannot
+    # discard a row limit when borrowing only the predicate program.
+    var paged = allow_page and root.kind in [SLICE, TAIL, GATHER_EVERY]
+    var end = terminal if project or paged else n
+    if end < 2 or ((project or paged) and root.left != terminal - 1):
         return None
     var frame = row_scan_frame(region, 0)
     if frame.height() >= Int(Int32.max):
         return None
+    var page = Optional[FilterPage]()
+    if paged:
+        var rows = frame.height()
+        if root.kind == GATHER_EVERY:
+            if root.gather_offset() < 0 or root.gather_stride() <= 0:
+                return None
+            page = FilterPage(
+                False, root.gather_offset(), rows, root.gather_stride()
+            )
+        elif root.kind == TAIL:
+            var count = root.tail_count()
+            if count < 0:
+                page = FilterPage(False, -max(-rows, count), rows, 1)
+            else:
+                page = FilterPage(True, 0, min(rows, count), 1)
+        else:
+            var offset = root.slice_offset()
+            var length = root.slice_length()
+            if length < -1 or offset == Int.min:
+                return None
+            if offset >= 0:
+                if length > 0 and offset > Int.max - length:
+                    return None
+                page = FilterPage(
+                    False,
+                    offset,
+                    rows if length == -1 else min(rows, offset + length),
+                    1,
+                )
+            else:
+                # For slice(-k, m), ranks from the end are [k-m, k).
+                # Clip each endpoint separately when there are fewer than k.
+                page = FilterPage(
+                    True,
+                    0 if length == -1 else max(0, -offset - length),
+                    min(rows, -offset),
+                    1,
+                )
     var names = frame.columns()
     var clauses = List[PredicateClause]()
     var code = List[Int]()
@@ -300,11 +354,23 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         outputs = sources.copy()
     if not gather_supported(frame, sources):
         return None
-    return RowFilterPlan(program^, inputs^, sources^, outputs^, views^)
+    return RowFilterPlan(program^, inputs^, sources^, outputs^, views^, page^)
 
 
 def row_filter_key(plan: RowFilterPlan) -> String:
     var key = String("row_filter:v1:outputs=") + String(len(plan.outputs))
+    if plan.page:
+        ref page = plan.page.value()
+        key += (
+            String(":page:v1:")
+            + String(page.backward)
+            + "/"
+            + String(page.skip)
+            + "/"
+            + String(page.stop)
+            + "/"
+            + String(page.stride)
+        )
     if plan.code_views:
         key += ":dictionary_labels_v1"
     ref p = plan.predicate
@@ -389,7 +455,7 @@ def _sample_density(
 
 
 def row_filter_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
-    var accepted = plan_row_filter(region)
+    var accepted = plan_row_filter(region, allow_page=True)
     if not accepted:
         return (String(), String())
     var plan = accepted.take()
