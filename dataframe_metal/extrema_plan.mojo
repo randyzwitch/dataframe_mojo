@@ -1,6 +1,6 @@
-"""Schema-only matching of native MIN/MAX bundles over numeric ranges."""
-from dataframe import col, LazyFrame
-from dataframe.expr import COL, MIN, MAX
+"""Schema-only matching of native MIN/MAX and Float32 nan extrema bundles."""
+from dataframe import col, LazyFrame, DataType
+from dataframe.expr import COL, MIN, MAX, NAN_MIN, NAN_MAX
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT
 from .filter_plan import FilterSum, plan_region
 from .multi_plan import ReductionField, ReductionOutput, MAX_FIELDS
@@ -32,7 +32,7 @@ def plan_extrema(region: LazyFrame) raises -> Optional[ExtremaBundle]:
             return None
         ref leaf = expression._nodes[0]
         ref aggregate = expression._nodes[1]
-        if leaf.op != COL or (aggregate.op != MIN and aggregate.op != MAX):
+        if leaf.op != COL or aggregate.op not in [MIN, MAX, NAN_MIN, NAN_MAX]:
             return None
         if expression._name in names:
             return None
@@ -48,6 +48,14 @@ def plan_extrema(region: LazyFrame) raises -> Optional[ExtremaBundle]:
                 return None
             offered = offered.filter(node.exprs[0])
         if root.left != nodes - 2:
+            return None
+        if leaf.text not in frame.columns():
+            return None
+        var source_dtype = frame.column(leaf.text).dtype()
+        if (
+            aggregate.op in [NAN_MIN, NAN_MAX]
+            and source_dtype != DataType.FLOAT32
+        ):
             return None
         var matched = plan_region(offered.select(col(leaf.text).sum()))
         if not matched:
@@ -88,4 +96,7 @@ def extrema_key(bundle: ExtremaBundle) -> String:
         key += ":" + bundle.fields[i].dtype.name()
         key += ":min" if minimum else ""
         key += ":max" if maximum else ""
+    for output in bundle.outputs:
+        if output.op in [NAN_MIN, NAN_MAX]:
+            key += ":nan=" + String(output.field) + "/" + String(output.op)
     return key + ":shared=" + String(shared)
