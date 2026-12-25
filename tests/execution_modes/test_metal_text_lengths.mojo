@@ -659,9 +659,12 @@ def test_metal_latin1_and_cjk_lowercase() raises:
 
 # requires: metal
 def test_metal_unicode_lowercase_width_changes() raises:
+    from dataframe_metal.metal import MetalRuntime
     from tests.support.metal_outcomes import require_metal
 
-    var runtime = require_metal()
+    _ = require_metal()
+
+    var runtime = MetalRuntime(memory_limit_bytes=80)
     var source = Series(
         "text",
         StringColumn(
