@@ -136,6 +136,17 @@ def utf8_literal_flags(
         while pos <= end - width:
             if _compare(data, pos, width, literal, 0, width) == 0:
                 if comparison == STR_FIND:
+                    # Default regex dot consumes any scalar except LF.
+                    # A valid literal ends on a scalar boundary, so checking
+                    # its following lead byte suffices for a find offset.
+                    if mode == 1:
+                        var next_byte = pos + width
+                        if (
+                            next_byte == end
+                            or data[unsafe_offset=next_byte] == 10
+                        ):
+                            pos += 1
+                            continue
                     output[unsafe_offset=row] = UInt32(pos - start)
                     return
                 count += 1
