@@ -99,12 +99,20 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
     if (
         left_name not in frame.columns()
         or right_name not in frame.columns()
-        or frame.height() == 0
         or frame.height() > MAX_CONCAT_ROWS
     ):
         return None
     var left = frame.column(left_name)
     var right = frame.column(right_name)
+    var separator = concat.text.copy()
+    if separator.byte_length() > MAX_CONCAT_SEPARATOR_BYTES:
+        return None
+    # Placement probes a schema with no rows or byte buffers. Execution
+    # checks the actual offsets, encodings and output bound on its next offer.
+    if not frame.height():
+        if left.dtype() != DataType.STRING or right.dtype() != DataType.STRING:
+            return None
+        return StringConcatPlan(left_name^,right_name^,expression._name.copy(),separator^,ignore_nulls,0,0)
     if (
         len(left) != frame.height()
         or len(right) != frame.height()
@@ -112,10 +120,7 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
         or not _raw_column(right)
     ):
         return None
-    var separator = concat.text.copy()
     var delimiter = separator.as_bytes()
-    if len(delimiter) > MAX_CONCAT_SEPARATOR_BYTES:
-        return None
     var left_parts = left.chunks()
     var right_parts = right.chunks()
     ref a = left_parts[0]._data[StringColumn]
@@ -197,6 +202,8 @@ def execute_string_concat(
         raise Error("String concatenation requires Metal")
     else:
         var frame = row_scan_frame(region, 0)
+        if not frame.height():
+            return (DataFrame([Series(plan.output, StringColumn([]))]), HandoffTimings())
         var left_series = frame.column(plan.left)
         var right_series = frame.column(plan.right)
         ref left = left_series._data[StringColumn]
