@@ -27,7 +27,7 @@ from dataframe.frame import DataFrame
 from dataframe.lazy import LazyFrame
 from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
-from .filter_plan import FilterSum, plan_region
+from .filter_plan import FilterSum, plan_region, plan_handoff_sum
 from .row_selection_layout import row_scan_frame
 from .cast_columns import promotion_side, execute_promotion
 from .feature_columns import supports_features, execute_features
@@ -452,7 +452,7 @@ def supports(
             return False
         var selected = normalized.take()
         return (
-            Bool(plan_region(selected))
+            Bool(plan_handoff_sum(selected))
             or Bool(plan_bundle(selected))
             or Bool(plan_arithmetic(selected))
             or Bool(plan_composition(selected))
@@ -1182,7 +1182,7 @@ def region_key(region: LazyFrame) raises -> String:
                 source, moments.value().grouped.value().keys.names
             ).key()
         return key^
-    var accepted = plan_region(region)
+    var accepted = plan_handoff_sum(region)
     if accepted:
         return operator_key(accepted.value())
     var bundle = plan_bundle(region)
@@ -2282,7 +2282,7 @@ def _impl_execute_on_device(
         return execute_grouped(region, zero_copy)
     if means:
         return execute_fractional_means(region, means.value(), zero_copy)
-    var accepted = plan_region(region)
+    var accepted = plan_handoff_sum(region)
     if not accepted:
         if plan_extrema(region):
             return execute_extrema(region, zero_copy)
