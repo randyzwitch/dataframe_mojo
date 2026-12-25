@@ -87,7 +87,8 @@ def _shift_column[
             fill,
             fill_valid,
             UInt32(plan.reverse),
-            grid_dim=(rows + 255) // 256,
+            UInt32(plan.skip_nulls),
+            grid_dim=1 if plan.skip_nulls else (rows + 255) // 256,
             block_dim=256,
         )
         scope.record_launches(1)

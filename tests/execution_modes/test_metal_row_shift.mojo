@@ -152,7 +152,7 @@ def test_metal_row_shift_rejects_nonliteral_fills_and_non_numeric_columns() rais
     assert_false(
         Bool(
             plan_row_shift(
-                numeric.lazy().select(col("x").shift(1, ignore_nulls=True))
+                numeric.lazy().select(col("x").shift(2, ignore_nulls=True))
             )
         )
     )
@@ -335,3 +335,42 @@ def test_metal_string_expr_shift_with_literal_fill_preserves_nulls_and_slices() 
             col("text").shift(n, "fill🙂", ignore_nulls=True).alias("moved")
         )
         assert_true(not plan_row_shift(ignore_nulls))
+
+
+# requires: metal
+def test_metal_skip_null_shift() raises:
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [99, 0, 3, 0, 0, -4, 0],
+                    [True, False, True, False, False, True, False],
+                ),
+            ).slice(1, 6)
+        ]
+    )
+    for n in [1, -1]:
+        var query = frame.lazy().select(
+            col("x").shift(n, ignore_nulls=True).alias("y")
+        )
+        assert_true(Bool(plan_row_shift(query)))
+        var expected = query.collect(engine="cpu")
+        assert_true(execute_row_shift(query)[0].equals(expected))
+        var routed = query.profile(accelerator=require_metal())
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var large = DataFrame(
+        [Series("x", Column[Int32](List[Int32](length=4097, fill=1)))]
+    )
+    assert_false(
+        Bool(
+            plan_row_shift(
+                large.lazy().select(col("x").shift(1, ignore_nulls=True))
+            )
+        )
+    )
