@@ -1,7 +1,7 @@
-"""Reuse TimeZone's TZif transitions and future rules for naive input."""
+"""Reuse TimeZone's TZif transitions and future rules for wall-clock replacement."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.time.timezone import TimeZone
+from dataframe.time.timezone import TimeZone, _fixed_offset
 from dataframe.time.calendar import days_from_civil, civil_from_days
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.typed_storage import _NativeReservation
@@ -15,6 +15,7 @@ struct ZoneRanges(Copyable, Movable):
     var table: List[Int64]
     var candidates: Int
     var policy: UInt32
+    var source_transitions: Int
 
 
 def _boundary(
@@ -27,10 +28,8 @@ def _boundary(
             table.append(offset)
 
 
-def zone_ranges(
-    source: Series, name: String, options: String
-) raises -> Optional[ZoneRanges]:
-    if "/" not in name:
+def _ranges(name: String, lo: Int64, hi: Int64) raises -> Optional[ZoneRanges]:
+    if "/" not in name and name != "UTC" and not _fixed_offset(name):
         return None
     var zone: TimeZone
     try:
@@ -46,24 +45,6 @@ def zone_ranges(
     for offset in zone._candidates:
         if offset < -86400 or offset > 86400:
             return None
-    var rate = source.dtype().per_second()
-    var margin = rate * 172800
-    var lo = Int64.max
-    var hi = Int64.min
-    if len(source):
-        ref column = source._data[Column[Int64]]
-        for row in range(len(source)):
-            if column._valid(row):
-                var wall = column._get(row)
-                if wall <= Int64.min + margin or wall >= Int64.max - margin:
-                    return None
-                lo = min(lo, wall)
-                hi = max(hi, wall)
-    if lo > hi:
-        lo = 0
-        hi = 0
-    lo = lo // rate - 86400
-    hi = hi // rate + 86400
     if (
         lo < days_from_civil(1799, 1, 1) * 86400
         or hi >= days_from_civil(2202, 1, 1) * 86400
@@ -98,6 +79,49 @@ def zone_ranges(
                 _boundary(table, zone, a, lo, hi)
             if b > max(jan, last) and b < next:
                 _boundary(table, zone, b, lo, hi)
+    return ZoneRanges(table^, len(zone._candidates), 0, 0)
+
+
+def zone_ranges(
+    source: Series, name: String, options: String
+) raises -> Optional[ZoneRanges]:
+    var rate = source.dtype().per_second()
+    var margin = rate * 172800
+    var lo = Int64.max
+    var hi = Int64.min
+    if len(source):
+        ref column = source._data[Column[Int64]]
+        for row in range(len(source)):
+            if column._valid(row):
+                var wall = column._get(row)
+                if wall <= Int64.min + margin or wall >= Int64.max - margin:
+                    return None
+                lo = min(lo, wall)
+                hi = max(hi, wall)
+    if lo > hi:
+        lo = 0
+        hi = 0
+    # Source UTC -> local -> destination UTC can move by two full
+    # offsets. Check tick arithmetic above and cover every lookup here.
+    var original = source.dtype().time_zone()
+    var pad = Int64(172800 if original else 86400)
+    lo = lo // rate - pad
+    hi = hi // rate + pad
+    var target = _ranges(name if name else String("UTC"), lo, hi)
+    if not target:
+        return None
+    var result = target.take()
+    if original:
+        var source_ranges = _ranges(original, lo, hi)
+        if not source_ranges:
+            return None
+        ref previous = source_ranges.value()
+        # Source instants only need UTC -> offset, never candidate offsets.
+        result.source_transitions = (
+            len(previous.table) - previous.candidates
+        ) // 2
+        for i in range(previous.candidates, len(previous.table)):
+            result.table.append(previous.table[i])
     var policy = UInt32(0)
     if options.startswith("null,"):
         policy = 1
@@ -107,7 +131,8 @@ def zone_ranges(
         policy = 3
     if options.endswith(",null"):
         policy |= 4
-    return ZoneRanges(table^, len(zone._candidates), policy)
+    result.policy = policy
+    return result^
 
 
 def localized(
@@ -151,7 +176,8 @@ def localized(
             UInt32(rows),
             dtype.per_second(),
             UInt32(zone.candidates),
-            UInt32((entries - zone.candidates) // 2),
+            UInt32((entries - zone.candidates) // 2 - zone.source_transitions),
+            UInt32(zone.source_transitions),
             zone.policy,
             result,
             grid_dim=(rows + 255) // 256,

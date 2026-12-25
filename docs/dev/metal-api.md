@@ -262,9 +262,14 @@ The tests linked below are representative contracts for each family.
 
 ### Named time zones
 
-For a single native time-zone-naive Datetime column, `replace_time_zone`
-accepts named region/city zones as well as nonzero fixed offsets. The host
-reads the same TZif file and future rules as the CPU. Metal searches the
+For a single native Datetime column, `replace_time_zone` accepts
+named region/city zones and fixed offsets. For an already zoned input,
+Metal looks up the source offset at the stored UTC instant and reconstructs
+the local time. An empty target returns that wall time as a naive Datetime.
+A named target can be the same as the source, since the requested policy
+can change which occurrence of a repeated time wins.
+
+The host reads the same TZif file and future rules as the CPU. Metal searches the
 transition table for each possible offset and applies the ambiguity and gap
 policies without dropping fractional seconds. When the policy is to raise,
 the CPU determines the error. The host reserves the transition table and
@@ -272,7 +277,8 @@ transfer staging along with the result.
 
 Named zones require at most 4,096 stored transitions, up to 32 candidate
 offsets within one day of UTC and the padded time range within 1799–2201.
-Inputs near either Int64 limit, already zoned columns and other calendar
+The padding is one day for naive inputs and two for zoned inputs.
+Inputs near either Int64 limit, metadata-only changes and other calendar
 operations on named zones can still use the CPU.
 
 ### Wide integer rolling windows

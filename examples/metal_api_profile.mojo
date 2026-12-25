@@ -838,9 +838,24 @@ def check_ticks_and_nested() raises -> Int:
     fails += check("zoned_epoch", t.lazy().select(x.dt().epoch("s")))
     fails += check("zoned_timestamp", t.lazy().select(x.dt().timestamp("us")))
     fails += check(
-        "already_zoned_cpu",
+        "already_zoned",
         t.lazy().select(x.dt().replace_time_zone("America/New_York")),
-        False,
+    )
+    var ny_source = DataFrame(
+        [
+            Series(
+                "x", Column[Int64]([1730611800000, 1730615400000])
+            ).with_dtype(DataType.datetime("ms", "America/New_York"))
+        ]
+    )
+    fails += check(
+        "drop_zone", ny_source.lazy().select(x.dt().replace_time_zone(""))
+    )
+    fails += check(
+        "reinterpret_fold",
+        ny_source.lazy().select(
+            x.dt().replace_time_zone("America/New_York", "latest")
+        ),
     )
     fails += check(
         "retag_cpu", t.lazy().select(x.dt().with_time_unit("us")), False

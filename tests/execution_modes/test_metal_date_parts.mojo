@@ -678,12 +678,97 @@ def test_metal_wall_clock_gaps_folds_and_future_rules() raises:
             )
         )
         var already = DataFrame([t.with_dtype(dtype.with_time_zone("UTC"))])
+        var from_utc = already.lazy().select(
+            x.replace_time_zone("America/New_York", "earliest", "null")
+        )
+        assert_true(Bool(plan_date_part(from_utc)))
         assert_true(
-            not Bool(
-                plan_date_part(
-                    already.lazy().select(
-                        x.replace_time_zone("America/New_York")
-                    )
-                )
+            execute_date_part(from_utc)[0].equals(
+                from_utc.collect(engine="cpu")
             )
         )
+
+
+# requires: metal
+def test_metal_reinterpret_zoned_instants_and_drop_zone() raises:
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var x = col("t").dt()
+    for unit in ["ms", "us", "ns"]:
+        var rate = DataType.datetime(unit).per_second()
+        var values = List[Int64]()
+        var valid = List[Bool]()
+        # Include both occurrences of 01:30 in New York, a missing wall
+        # time when read from UTC, subsecond tails, and future rules.
+        for sec in [
+            -2208988800,
+            -1,
+            0,
+            1710037800,
+            1710054000,
+            1730597400,
+            1730611800,
+            1730613600,
+            1730615400,
+            4150182600,
+        ]:
+            for delta in [-1, 0, 1]:
+                values.append(Int64(sec) * rate + Int64(delta))
+                valid.append(True)
+        values.append(Int64.min)
+        valid.append(False)
+        var t = Series("t", Column[Int64](values^, valid)).slice(
+            1, len(valid) - 1
+        )
+        for original in [
+            "America/New_York",
+            "Pacific/Apia",
+            "Australia/Lord_Howe",
+            "+05:30",
+            "UTC",
+        ]:
+            var frame = DataFrame(
+                [t.with_dtype(DataType.datetime(unit, original))]
+            )
+            for name in [
+                "America/New_York",
+                "Australia/Lord_Howe",
+                "-03:45",
+                "UTC",
+                "",
+            ]:
+                if original == "UTC" and name in ["UTC", ""]:
+                    continue
+                for fold in ["earliest", "latest", "null"]:
+                    var query = frame.lazy().select(
+                        x.replace_time_zone(name, fold, "null").alias("result")
+                    )
+                    assert_true(Bool(plan_date_part(query)))
+                    var want = query.collect(engine="cpu")
+                    var got = execute_date_part(query, fold == "latest")[
+                        0
+                    ].copy()
+                    assert_true(got.equals(want), original + " -> " + name)
+                    assert_equal(got.column("result").dtype().time_zone(), name)
+            if original == "UTC" or original == "America/New_York":
+                same_outcome(
+                    frame.lazy().select(x.replace_time_zone("America/New_York"))
+                )
+        var ny = DataFrame(
+            [t.with_dtype(DataType.datetime(unit, "America/New_York"))]
+        )
+        var drop = ny.lazy().select(x.replace_time_zone("").alias("local"))
+        var result = drop.profile(accelerator=runtime)
+        assert_true(result[0].equals(drop.collect(engine="cpu")))
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_equal(
+            result[1].item(last, "gpu_completed_launches").int64(), Int64(1)
+        )
+        drop._plan._device_memory_limit = 1
+        with assert_raises(contains="memory budget"):
+            _ = execute_date_part(drop)
+        assert_true(drop.collect(accelerator=runtime).equals(result[0]))
+        drop._plan._device_memory_limit = -1
+        assert_true(execute_date_part(drop)[0].equals(result[0]))

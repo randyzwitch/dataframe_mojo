@@ -174,10 +174,19 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         in [DT_TOTAL, DT_EPOCH, DT_REPLACE_TZ] else String()
     )
     if root.op == DT_REPLACE_TZ:
-        if not dtype.is_datetime() or dtype.time_zone().byte_length():
+        if not dtype.is_datetime():
             return None
+        var original = dtype.time_zone()
         var offset = _fixed_offset(unit)
-        if offset and offset.value() == 0:
+        # Leave metadata-only changes to the host. A named zone can
+        # still need fold adjudication even when both names match.
+        if not original and (
+            not unit or unit == "UTC" or (offset and offset.value() == 0)
+        ):
+            return None
+        if original == unit and (offset or unit == "UTC"):
+            return None
+        if original == "UTC" and not unit:
             return None
         if root.text2 not in [
             "raise,raise",
@@ -190,7 +199,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             "latest,null",
         ]:
             return None
-        if not offset:
+        if original or not offset:
             var rules = zone_ranges(source, unit, root.text2)
             if not rules:
                 return None
