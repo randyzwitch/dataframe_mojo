@@ -45,7 +45,7 @@ def test_metal_rolling_by_int32_duplicates_closed_edges_and_nulls() raises:
 
 
 # requires: metal
-def test_metal_rolling_by_declines_unsorted_and_calendar_month_windows() raises:
+def test_metal_rolling_by_declines_unsorted_and_multi_month_windows() raises:
     from tests.support.metal_outcomes import require_metal
 
     var runtime = require_metal()
@@ -71,7 +71,7 @@ def test_metal_rolling_by_declines_unsorted_and_calendar_month_windows() raises:
         ]
     )
     var calendar = sorted.lazy().select(
-        col("x").rolling_sum_by("t", "1mo").alias("sum")
+        col("x").rolling_sum_by("t", "2mo").alias("sum")
     )
     assert_false(Bool(plan_rolling_by(calendar)))
     assert_true(
@@ -436,3 +436,60 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
             too_wide.collect(engine="cpu")
         )
     )
+
+
+# requires: metal
+def test_metal_rolling_sum_by_calendar_month() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64]([-32, -1, 0, 11016, 11016, 11046, 11047, 11047]),
+            ).with_dtype(DataType.DATE),
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 2, 3, 4, 5, 6, 7, 8],
+                    [True, True, False, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    # March 30 and 31 both clamp to leap day, including both tied keys
+    # only when the lower edge is closed.
+    for closed in ["both", "left", "none", "right"]:
+        for minimum in [0, 2]:
+            var query = frame.lazy().select(
+                col("x")
+                .rolling_sum_by("t", "1mo", closed, minimum)
+                .alias("sum")
+            )
+            assert_true(Bool(plan_rolling_by(query)))
+            var cpu = query.collect(engine="cpu")
+            assert_true(execute_rolling_by(query, False)[0].equals(cpu))
+    var expr = col("x").rolling_sum_by("t", "1mo").alias("sum")
+    var public_query = frame.lazy().select(expr)
+    var routed = public_query.profile(accelerator=runtime)
+    assert_true(routed[0].equals(public_query.collect(engine="cpu")))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    assert_false(
+        Bool(
+            plan_rolling_by(
+                frame.lazy().select(col("x").rolling_mean_by("t", "1mo"))
+            )
+        )
+    )
+    for key in [
+        Series("t", Column[Int64]([Int64.min])).with_dtype(DataType.DATE),
+        Series("t", Column[Int64]([0], [False])).with_dtype(DataType.DATE),
+        Series("t", Column[Int64]([0])).with_dtype(DataType.datetime("us")),
+    ]:
+        var rejected = DataFrame([key.copy(), Series("x", Column[Int32]([1]))])
+        assert_false(Bool(plan_rolling_by(rejected.lazy().select(expr))))
