@@ -1346,6 +1346,96 @@ def check_partitions() raises -> Int:
     fails += check(
         "scalar_right_shift", times.lazy().select(((-2) >> x).alias("right"))
     )
+    fails += check("list_distinct", seq.lazy().select(x.list().n_unique()))
+    fails += check(
+        "array_distinct", array_seq.lazy().select(x.arr().n_unique())
+    )
+    fails += check("filtered_drop", times.lazy().filter(x > 2).drop(["x", "t"]))
+    var renames = Dict[String, String]()
+    renames["x"] = "measurement"
+    fails += check(
+        "filtered_rename", times.lazy().filter(x > 2).rename(renames)
+    )
+    fails += check("sample_seeded", times.lazy().select(x.sample(n=3, seed=7)))
+    fails += check(
+        "sample_repeated",
+        times.lazy().select(x.sample(n=8, with_replacement=True, seed=7)),
+    )
+    fails += check(
+        "sample_fraction",
+        times.lazy().select(x.sample(fraction=0.6, shuffle=True, seed=21)),
+    )
+    fails += check("seeded_shuffle", f.lazy().select(x.shuffle(seed=132)))
+    var stamp_text = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    [
+                        "2024-02-29T12:34:56.123456789Z",
+                        "1960-01-01",
+                        "2024-01-01 01:00+01:00",
+                        "10000-01-01T00:00",
+                    ]
+                ),
+            )
+        ]
+    )
+    fails += check("datetime_iso", stamp_text.lazy().select(s.to_datetime()))
+    fails += check(
+        "datetime_lenient",
+        text.lazy().select(s.strptime("datetime[us]", "", False)),
+    )
+    fails += check("nan_min", f.lazy().select(x.nan_min()))
+    fails += check("nan_max", f.lazy().select(x.nan_max()))
+
+    fails += check("list_order", seq.lazy().select(x.list().sort(True, True)))
+    fails += check("array_order", array_seq.lazy().select(x.arr().sort()))
+    fails += check(
+        "datetime_millis", stamp_text.lazy().select(s.to_datetime(unit="ms"))
+    )
+    fails += check(
+        "datetime_nanos",
+        stamp_text.lazy().select(s.strptime("datetime[ns]", "", False)),
+    )
+    var recodes = DataFrame(
+        [
+            Series(
+                "code",
+                StringColumn(["CA", "NY", "TX", ""], [True, True, True, False]),
+            )
+        ]
+    )
+    fails += check(
+        "string_fill", recodes.lazy().select(col("code").fill_null("missing"))
+    )
+    fails += check(
+        "string_mapping",
+        recodes.lazy().select(col("code").replace(["CA"], ["California"])),
+    )
+    fails += check(
+        "string_strict",
+        recodes.lazy().select(
+            col("code").replace_strict(
+                ["CA", "NY"], ["California", "New York"], default="Other"
+            )
+        ),
+    )
+    var run_left = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 1, 3, 3], [False, True, True, True])),
+            Series("v", Column[Int32]([10, 11, 13, 14])),
+        ]
+    )
+    var run_right = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 1, 2, 3], [False, True, True, True])),
+            Series("v", Column[Int32]([20, 21, 22, 23])),
+        ]
+    )
+    fails += check(
+        "sorted_merge", run_left.lazy().merge_sorted(run_right.lazy(), "k")
+    )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),

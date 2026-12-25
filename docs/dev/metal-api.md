@@ -174,11 +174,18 @@ The tests linked below are representative contracts for each family.
 | List validity | Drop null children [#2122](https://github.com/randyzwitch/dataframe_mojo/pull/2122) or shift within parents [#2124](https://github.com/randyzwitch/dataframe_mojo/pull/2124). | Native List(Int32). Host offsets preserve parent validity and hidden children never move into neighboring rows. |
 | Pattern matching | Match SQL LIKE [#2126](https://github.com/randyzwitch/dataframe_mojo/pull/2126). | Percent matches any sequence and underscore matches one Unicode code point. Raw UTF-8 strings and patterns up to 128 bytes. |
 | Reflected shifts | Shift scalar values by column counts [#2127](https://github.com/randyzwitch/dataframe_mojo/pull/2127). | Bare integer literals with signed or unsigned integer counts up to 64 bits. Negative counts raise. |
+| Nested ordering | Count distinct children [#2129](https://github.com/randyzwitch/dataframe_mojo/pull/2129) or sort them [#2134](https://github.com/randyzwitch/dataframe_mojo/pull/2134). | Native Int32 lists and arrays with at most 64 children per row. A child null counts as one distinct value. |
+| Filtered columns | Discard unused payloads after a predicate [#2130](https://github.com/randyzwitch/dataframe_mojo/pull/2130). | Name resolution and aliasing stay on the host. Metal computes the selected rows. |
+| Sampling | Gather a seeded sample or shuffle [#2131](https://github.com/randyzwitch/dataframe_mojo/pull/2131). | The CPU chooses indices to preserve reproducibility. Metal gathers up to 65,536 output rows. |
+| Timestamp parsing | Parse ISO text at microsecond [#2132](https://github.com/randyzwitch/dataframe_mojo/pull/2132), millisecond or nanosecond [#2135](https://github.com/randyzwitch/dataframe_mojo/pull/2135) precision. | Empty format, no target time zone. Apply explicit offsets from input text. Overflow follows the requested unit. |
+| NaN extrema | Propagate NaNs when reducing Float32 [#2133](https://github.com/randyzwitch/dataframe_mojo/pull/2133). | Signed zero ties can require a CPU check. |
+| String values | Fill missing strings [#2136](https://github.com/randyzwitch/dataframe_mojo/pull/2136) or recode values [#2137](https://github.com/randyzwitch/dataframe_mojo/pull/2137). | Native UTF-8 and literal values. Bounded device windows. Mapping uses Metal matching and host output assembly. |
+| Sorted merge | Interleave two sorted frames [#2138](https://github.com/randyzwitch/dataframe_mojo/pull/2138). | One native integer key, ascending and nulls first. Forced placement checks run order on the host and gathers rows using Metal tickets. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 322 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 342 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -204,7 +211,7 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Thirteen controls
-use the CPU on the combined branches through #2127. They cover Float64
+use the CPU on the combined branches through #2138. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
