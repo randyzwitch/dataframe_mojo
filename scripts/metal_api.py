@@ -22,6 +22,8 @@ RULES = {
         "Plan": "lazy explain collect_schema columns schema pipe __init__",
         "Region": "select select_exprs with_columns group_by",
         "Filter": "filter drop_nulls drop_nans",
+        "Preview": "head limit slice tail gather_every",
+        "Reverse": "reverse",
         "Mask": "is_unique is_duplicated",
         "Distinct": "unique",
         "Order": "sort top_k bottom_k",
@@ -60,6 +62,8 @@ RULES = {
         "Distinct": "n_unique unique unique_counts mode",
         "Moments": "std var",
         "Partition": "over",
+        "Replace": "replace replace_strict",
+        "Reverse": "reverse",
         "Window": "rolling_mean rolling_sum rolling_var rolling_std rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
         "LocalOrder": "rolling_median rolling_quantile rolling_rank peak_max peak_min",
@@ -89,8 +93,8 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches"},
-    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
+    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
     "StrNamespace": {
         "Slices": "slice head tail",
         "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
@@ -118,6 +122,7 @@ RULES = {
             "list_inner_product list_distance list_cosine_similarity"
         ),
         "Paired": "corr cov",
+        "RollingPair": "rolling_corr rolling_cov",
         "Fused": "when coalesce",
         "Logical": "len",
     },
@@ -174,6 +179,11 @@ ROUTES = {
     "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "Preview": "One head, limit, slice, tail or gather_every after supported row filters. Device selection is windowed. Host ranks select the requested positions before payload gathering.",
+    "Reverse": "Direct frame or column reversal with chunked native integers through 64 bits or Float16 and Float32. The device reverses values and validity in bounded windows.",
+    "Replace": "An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
+    "NestedMoments": "Int32 list or array std and var with nonnegative ddof. Metal accumulates exact sums and squared totals, with a host Float64 finish.",
+    "RollingPair": "Two direct Int32 columns and at most 128 trailing rows per output. Metal computes exact sums and products. The CPU finishes normalization in Float64.",
     "NestedSearch": "Lookup or count an integer literal or typed null against bounded Int32 children, with at most 65,536 items per row.",
     "NestedBool": "Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null.",
     "NestedInt": "Direct min, max, zero-based first extremum position, Int64 sum or Float64 mean for Int32 child runs of at most 65,536 entries. Sum returns zero for valid empty or all-null runs. Other reductions return null.",
@@ -189,6 +199,8 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if route == "Replace" and "String" in signature:
+        return "Unmatched"
     if route == "NestedSearch" and any(
         "value: " + dtype in signature for dtype in ("Bool", "Float64", "String")
     ):
