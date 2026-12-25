@@ -981,6 +981,65 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     assert_equal(observed[].download_bytes.load(), Int64(16))
 
 
+def test_metal_full_join_prices_duplicate_and_unmatched_rows() raises:
+    from dataframe_metal.handoff import layout_keys
+    from dataframe_metal.equijoin_cost import EXACT_BUILD_LIMIT
+
+    # Two identical probes each match both copies of -1. The other
+    # probe rows and all unused build rows, including nulls, survive.
+    var left = DataFrame(
+        [Series("k", Column[Int16]([-1, -1, 2, 0], [True, True, True, False]))]
+    )
+    var right = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int16](
+                    [-1, -1, 3, 3, 0], [True, True, True, True, False]
+                ),
+            )
+        ]
+    )
+    var full = left.lazy().join(
+        right.lazy(), on=["k"], how="full", coalesce=True
+    )
+    var keys = layout_keys(full)
+    var signature = String(
+        ":full_exact_v1:domain=2:matched=2:unmatched_build=3:output=9:peak=2"
+    )
+    assert_true(signature in keys[0])
+    assert_true(signature in keys[1])
+    assert_equal(full.collect(engine="cpu").height(), 9)
+    var separate = left.lazy().join(
+        right.lazy(), on=["k"], how="full", coalesce=False
+    )
+    assert_true(layout_keys(separate)[0] != keys[0])
+    var different = DataFrame(
+        [Series("k", Column[Int16]([-1, 3, 2, 0], [True, True, True, False]))]
+    )
+    var more = different.lazy().join(
+        right.lazy(), on=["k"], how="full", coalesce=True
+    )
+    var other = layout_keys(more)
+    assert_true(":matched=2:unmatched_build=1:output=7:peak=2" in other[0])
+    assert_true(keys[1] != other[1])
+    var large = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int16](
+                    List[Int16](length=EXACT_BUILD_LIMIT + 1, fill=0)
+                ),
+            )
+        ]
+    )
+    for q in [
+        large.lazy().join(right.lazy(), on=["k"], how="full"),
+        left.lazy().join(large.lazy(), on=["k"], how="full"),
+    ]:
+        assert_equal(layout_keys(q)[0], String())
+
+
 def test_metal_dense_left_calibration_requires_exact_build_range() raises:
     from dataframe_metal.handoff import layout_keys
 

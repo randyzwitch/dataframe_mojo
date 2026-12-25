@@ -90,7 +90,7 @@ CPU replay because snapshots reject unsupported requests.
 | Grouped summaries | Up to four supported native keys, or one or two dictionary-backed string keys, with up to 65,536 groups | Raw string grouping, nested keys, unsupported aggregate combinations or excess groups |
 | `n_unique()` | Up to four native inputs, bounded to 1,048,576 distinct group/value pairs per input | Excess capacity or probe limit |
 | Ordering and Top-K | Native multi-key sorts. An eligible numeric filter can feed a single Int32 or Int64 sort key with a limit of 1–1,024, retaining the mask until ranking | Unsupported key type or shape. Other sorts can still use the general sort path |
-| Equijoin | Supported resident inner, left and right equality joins on native or dictionary keys | Unsupported join conditions, geometry or fanout |
+| Equijoin | Supported resident inner, left, right and full equality joins on native or dictionary keys. Full join calibration requires at most 4,096 rows per side and up to four fixed-width keys. | Unsupported join conditions, geometry or fanout |
 | Fixed windows | Integer sums, means and extrema. Int32 median, quantile and deterministic rank can use an index for wide windows. | Weights, unsupported layouts or too little scratch space |
 | Time windows | Direct Int32 median, quantile and deterministic rank on sorted Date or naive Datetime. Wide spans and inputs above 65,536 rows use an index. Sum, mean and extrema have smaller limits. | Null or unsorted time keys, arbitrary calendar periods and random ranks |
 | Time zones | Change or remove a Datetime zone while preserving the local time, including named zones with bounded transition tables. | Time-unit retagging, unsupported zone data or timestamps near Int64 limits |
