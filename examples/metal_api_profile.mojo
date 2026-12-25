@@ -1301,6 +1301,51 @@ def check_partitions() raises -> Int:
         "frame_gather_null",
         times.lazy().gather(pick_rows.lazy(), null_on_oob=True),
     )
+    fails += check("expr_filter", times.lazy().select(x.filter(col("g") == 2)))
+    fails += check("expr_drop_nulls", times.lazy().select(x.drop_nulls()))
+    fails += check("expr_drop_nans", f.lazy().select(x.drop_nans()))
+    fails += check("expr_head", times.lazy().select(x.head(2)))
+    fails += check("expr_tail", times.lazy().select(x.tail(3)))
+    fails += check("expr_slice", times.lazy().select(x.slice(-3, 2)))
+    fails += check(
+        "expr_filtered_tail", times.lazy().filter(x > 1).select(x.tail(2))
+    )
+    var clock_text = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(["12:34", "00:01:00.234", "23:59:59.123456789"]),
+            )
+        ]
+    )
+    fails += check("parse_time", clock_text.lazy().select(s.to_time()))
+    fails += check(
+        "clock_lenient", text.lazy().select(s.strptime("time", "", False))
+    )
+    fails += check("int_product", times.lazy().select(x.product()))
+    fails += check("frame_product", times.lazy().product())
+    fails += check("running_product", times.lazy().select(x.cum_prod()))
+    fails += check(
+        "reverse_product", times.lazy().select(x.cum_prod(reverse=True))
+    )
+    fails += check(
+        "time_rank",
+        observations.lazy().select(x.rolling_rank_by("t", "2d", "dense")),
+    )
+    fails += check(
+        "time_rank_avg",
+        observations.lazy().select(x.rolling_rank_by("t", "2d", "average")),
+    )
+    fails += check("list_compact", seq.lazy().select(x.list().drop_nulls()))
+    fails += check("list_shift", seq.lazy().select(x.list().shift(-1)))
+    fails += check("like_codepoint", text.lazy().select(s.like("_ab")))
+    fails += check("like_percent", text.lazy().select(s.like("%ab%")))
+    fails += check(
+        "scalar_left_shift", times.lazy().select((2 << x).alias("left"))
+    )
+    fails += check(
+        "scalar_right_shift", times.lazy().select(((-2) >> x).alias("right"))
+    )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
