@@ -104,11 +104,11 @@ def _handoff_kind(kind: Int) -> Bool:
     ]
 
 
-def _whole_window_selection(self: QueryContext) -> Bool:
-    # A windowed row selection can require both its original indices and
-    # the final sort. Offer the complete linear frame plan before treating
-    # the sort as an independent producer. The provider checks expressions.
-    if self._handoff != HANDOFF_FORCED or len(self._nodes) != 6:
+def _whole_selection(self: QueryContext) -> Bool:
+    # Offer group edges and row cardinality as complete linear plans
+    # before splitting off a sort or unique producer. The provider
+    # checks the exact expressions and key types.
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [4, 6]:
         return False
     # Collection initializes the memo before executing the root. A populated
     # memo can represent an already evaluated stage that must not be repeated.
@@ -121,7 +121,13 @@ def _whole_window_selection(self: QueryContext) -> Bool:
         or plan_computed_slot(self, scan.source_slot())
     ):
         return False
-    var chain = [ROW_INDEX, WITH_COLUMNS, FILTER, SORT, SELECT]
+    var chain: List[Int] = [
+        ROW_INDEX,
+        WITH_COLUMNS,
+        FILTER,
+        SORT,
+        SELECT,
+    ] if len(self._nodes) == 6 else [SELECT, UNIQUE, SELECT]
     for i in range(len(chain)):
         ref stage = self._nodes[i + 1]
         if stage.kind != chain[i] or stage.left != i or stage.right >= 0:
@@ -147,7 +153,11 @@ def plan_handoff_region(
     var kind = self._nodes[index].kind
     if not _handoff_kind(kind):
         return None
-    if index == 5 and kind == SELECT and _whole_window_selection(self):
+    if (
+        index == len(self._nodes) - 1
+        and kind == SELECT
+        and _whole_selection(self)
+    ):
         var region = self.copy()
         region._handoff = HANDOFF_OFF
         var source = self._execute(0, False, streaming, batch_size)
@@ -156,7 +166,8 @@ def plan_handoff_region(
             index,
             region^,
             source.height(),
-            "handoff window selection",
+            "handoff window selection" if index
+            == 5 else "handoff row cardinality",
             streaming,
             batch_size,
         )
@@ -583,8 +594,8 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
     """The nodes of the optimized plan the provider would run, as
     `explain` labels them: each projection or aggregation it accepts
     from its input's schema."""
-    if _whole_window_selection(self):
-        return [plan_label(self, 5)]
+    if _whole_selection(self):
+        return [plan_label(self, len(self._nodes) - 1)]
     var plan = plan_optimized(self)
     var labels = List[String]()
     for index in range(len(plan._nodes)):
