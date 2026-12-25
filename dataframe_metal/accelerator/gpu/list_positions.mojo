@@ -53,7 +53,7 @@ def list_bool_reduce(
     output[unsafe_offset=row] = UInt8(result)
 
 
-def list_int32_extrema(
+def list_int32_reduction(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     values: Pointer[Int32, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -65,8 +65,10 @@ def list_int32_extrema(
     nullable: UInt32,
     largest: UInt32,
     argument: UInt32,
+    sum_mode: UInt32,
+    mean_mode: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
-    valid_output: Pointer[UInt8, MutUntrackedOrigin],
+    valid_output: Pointer[UInt32, MutUntrackedOrigin],
 ):
     var row = global_idx.x
     if row >= Int(rows):
@@ -75,11 +77,13 @@ def list_int32_extrema(
     var end = offsets[unsafe_offset=row + 1] - child_first
     if start < 0 or end < start or end > Int64(child_rows):
         output[unsafe_offset=row] = 0
-        valid_output[unsafe_offset=row] = 2
+        valid_output[unsafe_offset=row] = UInt32.max
         return
     var found = False
     var best = Int32(0)
     var best_index = UInt32(0)
+    var total = Int64(0)
+    var count = UInt32(0)
     for element in range(Int(start), Int(end)):
         var bit = bit_offset + UInt64(element)
         if nullable != 0 and (
@@ -87,19 +91,29 @@ def list_int32_extrema(
         ):
             continue
         var value = values[unsafe_offset=Int(child_offset) + element]
-        var index = UInt32(element - Int(start))
-        if not found:
+        if sum_mode != 0 or mean_mode != 0:
+            total += value.cast[DType.int64]()
+            count += 1
+        elif not found:
             best = value
-            best_index = index
+            best_index = UInt32(element - Int(start))
             found = True
         elif largest != 0:
             if value > best:
                 best = value
-                best_index = index
+                best_index = UInt32(element - Int(start))
         elif value < best:
             best = value
-            best_index = index
-    output[unsafe_offset=row] = Int64(best_index) if argument != 0 else Int64(
-        best
-    )
-    valid_output[unsafe_offset=row] = UInt8(found)
+            best_index = UInt32(element - Int(start))
+    if sum_mode != 0:
+        output[unsafe_offset=row] = total
+        # Sum is valid for an empty, valid list.
+        valid_output[unsafe_offset=row] = 1
+    elif mean_mode != 0:
+        output[unsafe_offset=row] = total
+        valid_output[unsafe_offset=row] = count
+    else:
+        output[unsafe_offset=row] = Int64(
+            best_index
+        ) if argument != 0 else Int64(best)
+        valid_output[unsafe_offset=row] = UInt32(found)
