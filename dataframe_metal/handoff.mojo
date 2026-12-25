@@ -115,6 +115,7 @@ from .multi_plan import plan_bundle, bundle_key
 from .multi_reduce import execute_bundle
 from .arithmetic_plan import plan_arithmetic, arithmetic_key
 from .arithmetic_sum import execute_arithmetic
+from .product import accepts_product, execute_product
 from .integer_power_plan import plan_integer_power, integer_power_key
 from .integer_power_reduce import execute_integer_power
 from .composition_plan import plan_composition, composition_key
@@ -206,6 +207,7 @@ def supports(
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_row_rolling(region))
+            or accepts_product(region)
             or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
             or supports_features(region)
@@ -362,6 +364,8 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    if accepts_product(region):
+        return String("signed_product:v1")
     var integer_power = plan_integer_power(region)
     if integer_power:
         return integer_power_key(integer_power.value())
@@ -647,6 +651,8 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    if accepts_product(region):
+        return (String(), String())
     var integer_power = plan_integer_power(region)
     if integer_power:
         return shape_keys(region, integer_power_key(integer_power.value()))
@@ -1126,6 +1132,8 @@ def _impl_execute_timed(
             return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        if accepts_product(region):
+            return execute_product(region, zero_copy)
         var integer_power = plan_integer_power(region)
         if integer_power:
             return execute_integer_power(region, zero_copy)
