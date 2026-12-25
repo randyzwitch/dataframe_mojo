@@ -18,7 +18,11 @@ OUT = api.ROOT / "docs/dev/metal-api-inventory.md"
 # Keep these positive lists narrow. New lazy operations default to unverified.
 RULES = {
     "LazyTimeGroupBy": {"TimeFrame": "agg"},
+    "LazyGroupingSets": {"GroupLevels": "agg"},
     "LazyFrame": {
+        "GroupLevels": "group_by_rollup group_by_grouping_sets group_by_cube",
+        "PivotFirst": "pivot",
+        "GridDays": "upsample",
         "DynamicTime": "group_by_dynamic",
         "Unpivot": "unpivot",
         "FrameExpand": "explode",
@@ -98,6 +102,7 @@ RULES = {
         "Insertion": "search_sorted",
         "AppendConstant": "extend_constant",
         "EntropySum": "entropy",
+        "Weighted": "ewm_mean ewm_sum",
         "Gather": "gather get",
         "Power": "pow __pow__ __rpow__",
         "Interpolation": "interpolate",
@@ -123,6 +128,7 @@ RULES = {
     },
     "DtNamespace": {
         "FixedOffset": "offset_by",
+        "BuildStamp": "combine",
         "DateFormat": "strftime to_string",
         "Business": "is_business_day",
         "Epoch": "epoch timestamp",
@@ -140,16 +146,20 @@ RULES = {
     },
     "ListNamespace": {
         "NestedJoin": "join",
+        "NestedFields": "to_struct",
         "ListConcat": "concat",
         "NestedSets": "set_union set_difference set_intersection set_symmetric_difference",
         "NestedGather": "gather",
+        "ElementPredicate": "eval filter agg",
         "CompactDistinct": "unique", "Expand": "explode", "ListItem": "item", "ListDiff": "diff", "NestedDistinct": "n_unique", "NestedOrder": "sort", "NestedMedian": "median", "ListCompact": "drop_nulls", "ListShift": "shift", "ListSlice": "slice head tail gather_every", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
     "ArrNamespace": {
         "NestedJoin": "join",
+        "NestedFields": "to_struct",
         "CompactDistinct": "unique", "Expand": "explode", "ListShift": "shift", "NestedDistinct": "n_unique", "NestedOrder": "sort", "NestedMedian": "median", "Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
     "StructNamespace": {"StructField": "field"},
     "StrNamespace": {
         "MultiPattern": "replace_many",
+        "RegexEscape": "escape_regex",
         "SplitText": "split",
         "Slices": "slice head tail",
         "Trim": "strip_prefix strip_suffix strip_chars strip_chars_start strip_chars_end",
@@ -167,6 +177,9 @@ RULES = {
     "BinNamespace": {"Hex": "encode decode", "Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
     "CatNamespace": {"Observed": "get_categories", "Codes": "physical", "Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
+        "FourQuadrant": "arctan2",
+        "GroupLevels": "grouping grouping_id",
+        "ElementPredicate": "element",
         "ListConcat": "concat_list",
         "DateFields": "date",
         "Clock": "time datetime",
@@ -321,6 +334,15 @@ ROUTES = {
     "DynamicTime": "Ungrouped sorted Date or naive Datetime with fixed equal period and stride, default offset, left closure and labels. Host forms buckets for the same direct Int32 reductions and bounds as trailing windows.",
     "AppendConstant": "One direct Int32 column extended with a representable literal or null. At most 1,048,576 output rows.",
     "EntropySum": "Normalized entropy for up to 1,048,576 nonnegative Int32 rows. Metal partial sums feed host Float64 logarithms and normalization.",
+    "Weighted": "Unpartitioned Float32 exponential mean or sum. One serial device recurrence across at most 16,384 rows, including null gaps.",
+    "BuildStamp": "One Date and one Time column, producing naive timestamps in milliseconds, microseconds or nanoseconds with host range checks.",
+    "GroupLevels": "Up to four grouping sets on one or two Int32 keys and one direct Int32 count or sum. Host assembles grouping markers, output columns and subtotal nulls.",
+    "PivotFirst": "One Int32 index, pivot key and payload with explicit first aggregation. Host resolves cells for device gather through 32 labels and 262,144 rows.",
+    "GridDays": "Ungrouped daily Date grid, sorted unique non-null dates and one Int32 payload. Device finds source rows over at most 65,536 days.",
+    "NestedFields": "Project up to 32 named fields over contiguous Int32 list or array children. GPU gathers the element at each requested position.",
+    "ElementPredicate": "Int32 list compared with a literal using greater-than in eval or filter. Direct element aggregation can lower to existing bounded list reductions, including sum.",
+    "RegexEscape": "Raw UTF-8 literal escaping. Metal emits two slots per input byte and the host compacts the result.",
+    "FourQuadrant": "Two direct Float32 columns. Bounded-ratio device angles with host handling for axes, nonfinite inputs and extreme exponents.",
     "FixedOffset": "Single physical Date or naive Datetime column with a fixed offset. Host range checks precede device tick arithmetic.",
     "StructField": "Extract one physical Int32 field from a nullable struct. Metal intersects parent and child validity. Host copies values.",
     "MultiPattern": "Up to 32 case-sensitive UTF-8 literal patterns with either priority. Device finds matches and host assembles at most 1 MiB per window.",
@@ -359,6 +381,8 @@ ROUTES = {
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
     if key in {("LazyFrame", "rolling"), ("LazyFrame", "group_by_dynamic")} and "group_by: String" in signature:
+        return "Unmatched"
+    if route == "GridDays" and "group_by: String" in signature:
         return "Unmatched"
     if route == "RowIndex" and "order_by:" in signature:
         return "RowPosition"
