@@ -55,6 +55,7 @@ from .text_fill_null import (
 )
 from .text_replace import plan_text_replace, execute_text_replace
 from .text_recode import plan_text_recode, execute_text_recode
+from .parse_decimal import plan_parse_decimal, execute_parse_decimal
 from .string_concat import (
     plan_string_concat,
     string_concat_key,
@@ -300,6 +301,7 @@ def supports(
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
+            or Bool(plan_parse_decimal(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
@@ -502,6 +504,14 @@ def region_key(region: LazyFrame) raises -> String:
             + String(len(string_mapping.value().keys))
             + (":strict" if string_mapping.value().strict else ":replace")
             + (":default" if string_mapping.value().has_default else "")
+        )
+    var decimal_plan = plan_parse_decimal(region)
+    if decimal_plan:
+        return (
+            String("parse_decimal:v1:")
+            + String(decimal_plan.value().scale)
+            + ":"
+            + String(decimal_plan.value().rows)
         )
     var concatenation = plan_string_concat(region)
     if concatenation:
@@ -1189,6 +1199,7 @@ def _derive_layout_keys(
         or plan_text_like(region)
         or plan_text_fill_null(region)
         or plan_text_recode(region)
+        or plan_parse_decimal(region)
         or plan_string_concat(region)
         or plan_text_branch(region)
         or plan_text_split(region)
@@ -1764,6 +1775,9 @@ def _impl_execute_timed(
         var string_mapping = plan_text_recode(region)
         if string_mapping:
             return execute_text_recode(region, string_mapping.value())
+        var decimal_plan = plan_parse_decimal(region)
+        if decimal_plan:
+            return execute_parse_decimal(region, decimal_plan.value())
         var concatenation = plan_string_concat(region)
         if concatenation:
             return execute_string_concat(region, concatenation.value())
