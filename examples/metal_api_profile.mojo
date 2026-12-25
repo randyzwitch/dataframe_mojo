@@ -1,5 +1,6 @@
 """Profile representative public queries and distinguish fallback from a used GPU result."""
 from std.sys import argv
+from std.collections import Dict
 from dataframe import (
     Expr,
     Column,
@@ -14,12 +15,20 @@ from dataframe import (
     corr,
     rolling_corr,
     rolling_cov,
+    date,
+    duration,
+    when,
+    time,
+    datetime,
+    int_range,
+    concat_str,
     business_day_count,
     cov,
     mean_horizontal,
     sum_horizontal,
     min_horizontal,
 )
+from dataframe.row_expressions import len as row_len
 from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
 
@@ -75,6 +84,35 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         <= Float32(3e-6) * max(Float32(1), abs(want))
                         and abs(want) <= Float32.max_finite
                     )
+        if label == "cross_pairs" or label == "cross_suffix":
+            # The public cross join leaves pair order unspecified. Sorting
+            # all fields preserves each pair and its multiplicity.
+            var fields = expected.columns()
+            var canonical = expected.sort(fields)
+            same = canonical.equals(
+                automatic[0].sort(fields)
+            ) and canonical.equals(result[0].sort(fields))
+            if not same:
+                print(
+                    "mismatched cross inputs",
+                    label,
+                    expected.height(),
+                    automatic[0].height(),
+                    result[0].height(),
+                )
+                for value in [
+                    expected.copy(),
+                    automatic[0].copy(),
+                    result[0].copy(),
+                ]:
+                    for name in value.columns():
+                        var data = String()
+                        for row in range(value.height()):
+                            var item = value.item(row, name)
+                            data += " null" if item.is_null() else " " + String(
+                                item.int32()
+                            )
+                        print(label, name, data)
         var auto_launches = Int64(0)
         for i in range(automatic[1].height()):
             auto_launches += automatic[1].item(i, "gpu_launches").int64()
@@ -594,6 +632,10 @@ def check_calendar_and_lists() raises -> Int:
     fails += check(
         "category_slice", codes.lazy().select(col("k").cat().slice(0, 2))
     )
+    fails += check(
+        "present_categories",
+        codes.lazy().select(col("k").cat().get_categories()),
+    )
     fails += check("cat_chars", codes.lazy().select(col("k").cat().len_chars()))
     fails += check("cat_bytes", codes.lazy().select(col("k").cat().len_bytes()))
     return fails
@@ -809,6 +851,13 @@ def check_ticks_and_nested() raises -> Int:
                 DataType.array(DataType.BOOL, 2)
             )
         ]
+    )
+    fails += check(
+        "bool_contains", lists.lazy().select(x.list().contains(True))
+    )
+    fails += check("bool_members", fixed.lazy().select(x.arr().contains(False)))
+    fails += check(
+        "bool_matches", lists.lazy().select(x.list().count_matches(lit(True)))
     )
     fails += check("list_any", lists.lazy().select(x.list().any()))
     fails += check("list_all", lists.lazy().select(x.list().all()))
@@ -1435,6 +1484,246 @@ def check_partitions() raises -> Int:
     )
     fails += check(
         "sorted_merge", run_left.lazy().merge_sorted(run_right.lazy(), "k")
+    )
+    fails += check(
+        "close_int32", times.lazy().select(x.is_close(col("g"), abs_tol=1))
+    )
+    fails += check("close_float32", f.lazy().select(x.is_close(x)))
+    fails += check(
+        "format_dates", dates.lazy().select(col("a").dt().strftime("%Y/%m/%d"))
+    )
+    fails += check(
+        "format_ordinal",
+        dates.lazy().select(col("b").dt().to_string("%Y-%j %u")),
+    )
+    fails += check("high_by_two", times.lazy().select(x.max_by(["g", "t"])))
+    fails += check(
+        "low_by_two", times.lazy().select(x.min_by([col("g"), col("t")]))
+    )
+    fails += check("array_shift", array_seq.lazy().select(x.arr().shift(-1)))
+    fails += check("list_diff", seq.lazy().select(x.list().diff(1)))
+    var calendar_parts = DataFrame(
+        [
+            Series("yr", Column[Int32]([2000, 1900, -5, 2020])),
+            Series("mo", Column[Int32]([2, 3, 1, 12])),
+            Series("dy", Column[Int32]([29, 1, 1, 31])),
+        ]
+    )
+    fails += check(
+        "construct_date",
+        calendar_parts.lazy().select(date(col("yr"), col("mo"), col("dy"))),
+    )
+    fails += check(
+        "cross_pairs", run_left.lazy().join(run_right.lazy(), how="cross")
+    )
+    fails += check(
+        "cross_suffix",
+        run_left.lazy().join(run_right.lazy(), how="cross", suffix="_rhs"),
+    )
+    fails += check("pct_change", times.lazy().select(x.pct_change()))
+    fails += check("pct_lead", times.lazy().select(x.pct_change(-2)))
+    fails += check("median_list", seq.lazy().select(x.list().median()))
+    fails += check("median_array", array_seq.lazy().select(x.arr().median()))
+    fails += check(
+        "enum_categories",
+        size_codes.lazy().select(col("c").cat().get_categories()),
+    )
+    var singles = DataFrame(
+        [
+            Series(
+                "x",
+                ListColumn([0, 1, 1, 2], Series("item", Column[Int32]([4, 8]))),
+            )
+        ]
+    )
+    fails += check(
+        "list_item",
+        singles.lazy().select(col("x").list().item(allow_empty=True)),
+    )
+    var encoder = Dict[String, Int]()
+    encoder["abab"] = -7
+    encoder["ab"] = 23
+    fails += check(
+        "label_codes",
+        text.lazy().select(
+            col("s").replace_strict(encoder, default=lit(Int64(-1)))
+        ),
+    )
+    fails += check(
+        "construct_time", times.lazy().select(time(x, col("g"), col("t")))
+    )
+    fails += check(
+        "construct_datetime",
+        times.lazy().select(datetime(2024, col("g"), x, hour=col("t"))),
+    )
+    fails += check(
+        "construct_ns",
+        times.lazy().select(
+            datetime(1999, col("g"), x, microsecond=x, time_unit="ns")
+        ),
+    )
+    fails += check(
+        "shift_text", text.lazy().select(col("s").shift(-1, "missing"))
+    )
+    fails += check(
+        "shift_text_default", text.lazy().select(col("s").shift("missing"))
+    )
+    var pair_text = DataFrame(
+        [
+            text.column("s"),
+            Series(
+                "z",
+                StringColumn(["a", "b", "", "c"], [False, True, True, True]),
+            ),
+        ]
+    )
+    fails += check(
+        "concat_pair",
+        pair_text.lazy().select(
+            concat_str([col("s"), col("z")], separator="|")
+        ),
+    )
+    fails += check(
+        "concat_ignore",
+        pair_text.lazy().select(
+            concat_str("s", "z", separator="|", ignore_nulls=True)
+        ),
+    )
+    fails += check("list_expand", seq.lazy().select(x.list().explode()))
+    fails += check("array_expand", array_seq.lazy().select(x.arr().explode()))
+    fails += check("expr_expand", singles.lazy().select(x.explode()))
+    fails += check(
+        "ordered_positions", times.lazy().with_row_index("i", -3, order_by="t")
+    )
+    fails += check(
+        "ordered_positions_multi",
+        times.lazy().with_row_index(order_by=["g", "t"]),
+    )
+    fails += check(
+        "ordered_range",
+        times.lazy().select(int_range(row_len()).over(order_by=["t", "g"])),
+    )
+    fails += check(
+        "ordered_unique_last",
+        times.lazy().unique(
+            ["g"], keep="last", order_by="t", maintain_order=True
+        ),
+    )
+    fails += check(
+        "ordered_unique_first",
+        times.lazy().unique(
+            ["g"], keep="first", order_by=["x", "t"], maintain_order=True
+        ),
+    )
+    fails += check("integer_skew", times.lazy().select(x.skew()))
+    fails += check("integer_kurtosis", times.lazy().select(x.kurtosis()))
+    fails += check(
+        "make_duration",
+        times.lazy().select(duration(seconds=x, milliseconds=col("t"))),
+    )
+    fails += check(
+        "make_nanoseconds",
+        times.lazy().select(
+            duration(days=col("g"), nanoseconds=x, time_unit="ns")
+        ),
+    )
+    fails += check(
+        "label_if",
+        times.lazy().select(when(x > 2).then("high").otherwise("low")),
+    )
+    var flags_text = DataFrame(
+        [
+            Series(
+                "flag", Column[Bool]([True, False, False], [True, True, False])
+            )
+        ]
+    )
+    fails += check(
+        "label_bool",
+        flags_text.lazy().select(when(col("flag")).then("ok").otherwise("")),
+    )
+    fails += check("fill_frame", pair_text.lazy().fill_null("missing"))
+    fails += check("fill_subset", pair_text.lazy().fill_null("missing", ["z"]))
+    fails += check(
+        "fill_selector", pair_text.lazy().fill_null("unknown", col("z"))
+    )
+    fails += check("rolling_skew", times.lazy().select(x.rolling_skew(3)))
+    fails += check(
+        "rolling_kurtosis",
+        times.lazy().select(x.rolling_kurtosis(3, center=True)),
+    )
+    fails += check("unpivot", times.lazy().unpivot(["x", "t"], index=["g"]))
+    fails += check(
+        "unpivot_selected", times.lazy().unpivot(col("t"), index=["g"])
+    )
+    fails += check(
+        "list_unique_values",
+        seq.lazy().select(x.list().unique(maintain_order=True)),
+    )
+    fails += check(
+        "array_unique_values", array_seq.lazy().select(x.arr().unique())
+    )
+    var with_payload = DataFrame(
+        [seq.column("x"), Series("row", Column[Int32]([3, 7]))]
+    )
+    fails += check("explode_frame", with_payload.lazy().explode("x"))
+    fails += check(
+        "explode_no_empty",
+        with_payload.lazy().explode(
+            ["x"], empty_as_null=False, keep_nulls=False
+        ),
+    )
+    var curve = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1, 4, 7])),
+            Series(
+                "x", Column[Int32]([0, 0, 10, 0], [True, False, True, False])
+            ),
+        ]
+    )
+    fails += check(
+        "interpolate_on", curve.lazy().select(x.interpolate_by(col("t")))
+    )
+    var legends = Dict[Int, String]()
+    legends[1] = "one"
+    legends[3] = "three"
+    fails += check(
+        "label_numbers",
+        times.lazy().select(
+            x.replace_strict(legends, default="other").alias("label")
+        ),
+    )
+    fails += check(
+        "label_repeat",
+        times.lazy().select(
+            x.replace_strict([lit(1), lit(3)], ["odd"], default="other").alias(
+                "label"
+            )
+        ),
+    )
+    var sort_budget = times.lazy().sort(["t"], maintain_order=True)
+    sort_budget._plan._device_memory_limit = 64
+    fails += check("sort_batched", sort_budget)
+    fails += check("repeat_counts", times.lazy().select(x.repeat_by("t")))
+    fails += check("repeat_literal", times.lazy().select(x.repeat_by(lit(3))))
+    fails += check(
+        "rolling_totals", observations.lazy().rolling("t", "2d").agg(x.sum())
+    )
+    fails += check(
+        "rolling_frame",
+        observations.lazy()
+        .rolling("t", "2d", closed="both", group_by=None)
+        .agg(x.mean().alias("avg"), x.min().alias("lo"), x.max().alias("hi")),
+    )
+    fails += check(
+        "rolling_expression",
+        observations.lazy().select(x.mean().rolling("t", "2d")),
+    )
+    fails += check(
+        "rolling_expr_col",
+        observations.lazy().select(
+            x.sum().rolling(col("t"), "2d").alias("totals")
+        ),
     )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
