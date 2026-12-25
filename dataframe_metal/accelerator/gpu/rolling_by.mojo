@@ -1,4 +1,4 @@
-"""Integer rolling sums and means over ordered timestamps."""
+"""Integer rolling reductions over ordered timestamps."""
 from max.gpu import global_idx
 from std.memory import Pointer
 from .asof_search import _bound
@@ -16,7 +16,9 @@ def rolling_int32_by(
     bit_offset: UInt64,
     has_validity: UInt32,
     rows: UInt32,
-    sum_output: Pointer[Int64, MutUntrackedOrigin],
+    extrema_mode: UInt32,
+    largest: UInt32,
+    values_out: Pointer[Int64, MutUntrackedOrigin],
     counts: Pointer[UInt32, MutUntrackedOrigin],
 ):
     var row = global_idx.x
@@ -24,6 +26,8 @@ def rolling_int32_by(
         return
     var total = Int64(0)
     var count = UInt32(0)
+    var found = False
+    var best = Int32(0)
     # Search both endpoints independently so all rows at a duplicate
     # timestamp see the same window.
     var tick = ticks[unsafe_offset=Int(tick_offset) + row]
@@ -40,9 +44,17 @@ def rolling_int32_by(
                 (validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1
             ) == 0:
                 continue
-        total += values[unsafe_offset=Int(value_offset) + item].cast[
-            DType.int64
-        ]()
+        var value = values[unsafe_offset=Int(value_offset) + item]
+        if extrema_mode != 0:
+            if (
+                not found
+                or (largest == 0 and value < best)
+                or (largest != 0 and value > best)
+            ):
+                best = value
+                found = True
+        else:
+            total += value.cast[DType.int64]()
         count += 1
     counts[unsafe_offset=row] = count
-    sum_output[unsafe_offset=row] = total
+    values_out[unsafe_offset=row] = Int64(best) if extrema_mode else total
