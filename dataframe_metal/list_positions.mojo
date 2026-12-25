@@ -3,6 +3,7 @@ from std.time import perf_counter_ns
 from std.math import sqrt
 from std.memory import bitcast
 from dataframe import (
+    StringColumn,
     BoolColumn,
     Column,
     DataFrame,
@@ -28,6 +29,7 @@ from dataframe.expr import (
     LIST_VAR,
     LIST_HAS,
     LIST_COUNT_MATCHES,
+    LIT_STRING,
     LIT_INT,
     LIT_NULL,
 )
@@ -50,6 +52,7 @@ from .accelerator.gpu.list_positions import (
 )
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
+from .list_text import text_rows, text_window
 from .row_selection_layout import row_scan_frame
 
 
@@ -65,6 +68,7 @@ struct ListPositionPlan(Copyable, Movable):
     var membership: Int
     var target: Int64
     var target_null: Bool
+    var probe: Optional[String]
     var ddof: Int
 
 
@@ -123,7 +127,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             or op.right != len(nodes) - 2
             or op.right <= list_index
             or op.extra >= 0
-            or dtype.inner() != DataType.INT32
+            or dtype.inner() not in [DataType.INT32, DataType.STRING]
         ):
             return None
     elif (
@@ -151,9 +155,14 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     var target = Int64(0)
     var target_null = False
+    var probe = Optional[String]()
     if membership:
         ref item = nodes[op.right]
-        if item.op == LIT_NULL:
+        if dtype.inner() == DataType.STRING:
+            if item.op != LIT_STRING or item.text.byte_length() > 256:
+                return None
+            probe = item.text.copy()
+        elif item.op == LIT_NULL:
             target_null = True
             if len(item.dtypes) == 0 or not item.dtypes[0]:
                 return None
@@ -203,7 +212,37 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             var child = lists.child()
             if len(child) >= Int(UInt32.max):
                 return None
-            if reduction or membership:
+            if probe:
+                if len(child.chunks()) != 1 or child.dtype() != DataType.STRING:
+                    return None
+                for chunk in child.chunks():
+                    if not chunk._data.isa[StringColumn]():
+                        return None
+                    ref text = chunk._data[StringColumn]
+                    if (
+                        text._is_view_storage()
+                        or text._codes
+                        or text._offsets.repeats()
+                        or text._bits.repeats()
+                        or text._bytes.repeats()
+                    ):
+                        return None
+                    var starts = text.unsafe_offsets().unsafe_offset(
+                        text.validity_offset()
+                    )
+                    for row in range(len(lists)):
+                        var first = lists._start(row)
+                        var end = lists._end(row)
+                        if (
+                            end - first > 65536
+                            or (
+                                starts[unsafe_offset=end]
+                                - starts[unsafe_offset=first]
+                            )
+                            > 8388608
+                        ):
+                            return None
+            elif reduction or membership:
                 if child.dtype() != DataType.INT32:
                     return None
                 for row in range(len(lists)):
@@ -235,6 +274,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.op if membership else 0,
         target,
         target_null,
+        probe^,
         op.min_count if op.op == LIST_STD or op.op == LIST_VAR else 0,
     )
 
@@ -780,6 +820,14 @@ def execute_list_position(
         for part in source.chunks():
             var cursor = 0
             while cursor < len(part):
+                if plan.probe:
+                    cursor += text_rows(
+                        part._data[ListColumn],
+                        cursor,
+                        budget,
+                        plan.probe.value(),
+                    )
+                    continue
                 cursor += _int32_reduction_rows(
                     part._data[ListColumn], cursor, budget, moments
                 )
@@ -800,7 +848,22 @@ def execute_list_position(
         var start = 0
         while start < len(part):
             var window = min(rows, len(part) - start)
-            if plan.membership:
+            if plan.probe:
+                ref lists = part._data[ListColumn]
+                window = text_rows(lists, start, budget, plan.probe.value())
+                parts.append(
+                    text_window(
+                        scope,
+                        lists,
+                        plan.output,
+                        plan.probe.value(),
+                        plan.membership == LIST_HAS,
+                        start,
+                        window,
+                        times,
+                    )
+                )
+            elif plan.membership:
                 window = _int32_reduction_rows(
                     part._data[ListColumn], start, budget, moments
                 )
