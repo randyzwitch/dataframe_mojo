@@ -28,6 +28,7 @@ from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
+from .cast_columns import promotion_side, execute_promotion
 from .feature_columns import supports_features, execute_features
 from dataframe.expr import LIST_CONTAINS
 from .nested_fields import plan_nested_fields, execute_nested_fields
@@ -360,6 +361,7 @@ def supports(
             or Bool(plan_cum_product(region))
             or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
+            or promotion_side(region) >= 0
             or supports_features(region)
         ):
             return True
@@ -443,6 +445,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if promotion_side(region) >= 0:
+        return String("concat_int32_int64:v1")
     if supports_features(region):
         return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
@@ -1132,7 +1136,8 @@ def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
     if (
-        supports_features(region)
+        promotion_side(region) >= 0
+        or supports_features(region)
         or supports_horizontal(region)
         or plan_array_dot(region)
         or plan_array_metrics(region)
@@ -1815,6 +1820,9 @@ def _impl_execute_timed(
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)
+        var side = promotion_side(region)
+        if side >= 0:
+            return execute_promotion(region, side, zero_copy)
         if supports_features(region):
             return execute_features(region, zero_copy)
         if plan_pivot(region):
