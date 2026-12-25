@@ -1,4 +1,4 @@
-"""Metal binary parent lookup and child gather for Int32 slices and reversals."""
+"""Metal binary parent lookup and child gather for Int32 list transforms."""
 from std.time import perf_counter_ns
 from std.sys import size_of
 from dataframe import (
@@ -21,6 +21,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .list_compact import compact_list_children
 from .list_reverse_plan import ListReversePlan, plan_list_reverse
 from .row_selection_layout import row_scan_frame
 
@@ -90,6 +91,7 @@ def _gather_child(
             UInt32(len(offsets) - 1),
             UInt32(child_rows),
             UInt32(plan.step),
+            UInt32(plan.shifted),
             Int64(plan.offset),
             output_values,
             output_validity,
@@ -194,17 +196,22 @@ def execute_list_reverse(
             )
             var ctx = scope.context()
             timings.context_ns = Int(perf_counter_ns()) - started
-            out_child = _gather_child(
-                ctx,
-                scope,
-                lists,
-                child,
-                offsets,
-                child_rows,
-                plan,
-                zero_copy,
-                timings,
-            )
+            if plan.compact:
+                out_child = compact_list_children(
+                    scope, lists, offsets, zero_copy, timings
+                )
+            else:
+                out_child = _gather_child(
+                    ctx,
+                    scope,
+                    lists,
+                    child,
+                    offsets,
+                    child_rows,
+                    plan,
+                    zero_copy,
+                    timings,
+                )
             scope.mark_success()
         var parent_bits = _pack_bits(parent_valid)
         var output = Series(

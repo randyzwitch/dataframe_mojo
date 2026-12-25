@@ -43,6 +43,7 @@ from .row_filter_plan import (
 )
 from .row_filter_reduce import execute_row_filter
 from .text_lengths import plan_text_length, execute_text_length
+from .text_like import plan_text_like, execute_text_like
 from .text_replace import plan_text_replace, execute_text_replace
 from .utf8_literal_predicate import (
     plan_utf8_filter,
@@ -141,6 +142,8 @@ from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .integer_bits import plan_bit_counts, execute_bit_counts
+from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
+from .reverse_shift_reduce import execute_reverse_shift
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
@@ -155,8 +158,11 @@ from .multi_plan import plan_bundle, bundle_key
 from .multi_reduce import execute_bundle
 from .arithmetic_plan import plan_arithmetic, arithmetic_key
 from .arithmetic_sum import execute_arithmetic
+from .product import accepts_product, execute_product
 from .integer_power_plan import plan_integer_power, integer_power_key
 from .integer_power_reduce import execute_integer_power
+from .cum_product_plan import plan_cum_product, cum_product_key
+from .cum_product_reduce import execute_cum_product
 from .composition_plan import plan_composition, composition_key
 from .composition_reduce import execute_composition
 from .extrema_plan import plan_extrema, extrema_key
@@ -227,6 +233,7 @@ def supports(
         if (
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
+            or Bool(plan_text_like(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
@@ -263,6 +270,8 @@ def supports(
             or Bool(plan_rolling_by(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
+            or accepts_product(region)
+            or Bool(plan_cum_product(region))
             or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
             or supports_features(region)
@@ -270,6 +279,7 @@ def supports(
             return True
         if (
             Bool(plan_distinct(region))
+            or Bool(plan_reverse_shift(region))
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -357,6 +367,9 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var text_like = plan_text_like(region)
+    if text_like:
+        return String("utf8_text_like:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -427,6 +440,10 @@ def region_key(region: LazyFrame) raises -> String:
     if integer_text:
         if integer_text.value().date:
             return String("iso_date:v1") + (
+                ":strict" if integer_text.value().strict else ":lenient"
+            )
+        if integer_text.value().time:
+            return String("iso_time:v1") + (
                 ":strict" if integer_text.value().strict else ":lenient"
             )
         return (
@@ -533,6 +550,11 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    if accepts_product(region):
+        return String("signed_product:v1")
+    var cum_product = plan_cum_product(region)
+    if cum_product:
+        return cum_product_key(cum_product.value())
     var integer_power = plan_integer_power(region)
     if integer_power:
         return integer_power_key(integer_power.value())
@@ -556,6 +578,9 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_classes:v1"
         return key^
+    var reflected_shift = plan_reverse_shift(region)
+    if reflected_shift:
+        return reverse_shift_key(reflected_shift.value())
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -803,6 +828,7 @@ def _derive_layout_keys(
         plan_text_length(region)
         or plan_text_replace(region)
         or plan_text_integer(region)
+        or plan_text_like(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -864,6 +890,11 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    if accepts_product(region):
+        return (String(), String())
+    var cum_product = plan_cum_product(region)
+    if cum_product:
+        return shape_keys(region, cum_product_key(cum_product.value()))
     var integer_power = plan_integer_power(region)
     if integer_power:
         return shape_keys(region, integer_power_key(integer_power.value()))
@@ -873,6 +904,9 @@ def _derive_layout_keys(
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
+    var reflected_shift = plan_reverse_shift(region)
+    if reflected_shift:
+        return shape_keys(region, reverse_shift_key(reflected_shift.value()))
     if plan_bit_counts(region):
         return (String(), String())
     var normalized = normalize_region(region)
@@ -1318,6 +1352,8 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
+        if plan_text_like(region):
+            return execute_text_like(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
         var replace = plan_text_replace(region)
@@ -1368,6 +1404,11 @@ def _impl_execute_timed(
             return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        if accepts_product(region):
+            return execute_product(region, zero_copy)
+        var cum_product = plan_cum_product(region)
+        if cum_product:
+            return execute_cum_product(region, zero_copy)
         var integer_power = plan_integer_power(region)
         if integer_power:
             return execute_integer_power(region, zero_copy)
@@ -1446,6 +1487,9 @@ def _impl_execute_timed(
             return execute_rolling_extrema(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
+        var reflected_shift = plan_reverse_shift(region)
+        if reflected_shift:
+            return execute_reverse_shift(region, zero_copy)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)
