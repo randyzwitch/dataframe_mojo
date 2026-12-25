@@ -58,6 +58,7 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .text_integer import plan_text_integer, execute_text_integer
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .general_sort_reduce import execute_general_sort
@@ -188,6 +189,7 @@ def supports(
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_text_integer(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_general_sort(region))
@@ -307,6 +309,13 @@ def region_key(region: LazyFrame) raises -> String:
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    var integer_text = plan_text_integer(region)
+    if integer_text:
+        return (
+            String("text_integer:v1:")
+            + String(integer_text.value().base)
+            + (":strict" if integer_text.value().strict else ":lenient")
+        )
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -603,7 +612,7 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region):
+    if plan_text_length(region) or plan_text_integer(region):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -1099,6 +1108,8 @@ def _impl_execute_timed(
             return execute_utf8_filter(region, utf8.value())
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if plan_text_integer(region):
+            return execute_text_integer(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         if plan_time_bucket(region):
