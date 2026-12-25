@@ -564,7 +564,7 @@ def test_metal_fixed_offset_localization() raises:
                 ]
             )
             assert_true(not Bool(plan_date_part(extreme.lazy().select(expr))))
-        for name in ["America/New_York", "UTC", "", "+25:00"]:
+        for name in ["Not/A_Zone", "UTC", "", "+25:00"]:
             assert_true(
                 not Bool(
                     plan_date_part(
@@ -574,3 +574,116 @@ def test_metal_fixed_offset_localization() raises:
                     )
                 )
             )
+
+
+# requires: metal
+def test_metal_wall_clock_gaps_folds_and_future_rules() raises:
+    from dataframe.time.calendar import days_from_civil
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var x = col("t").dt()
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var rate = dtype.per_second()
+        var ticks = List[Int64]()
+        var valid = List[Bool]()
+        ticks.append(42)
+        valid.append(True)
+        for day in [
+            days_from_civil(1883, 11, 18),
+            days_from_civil(1969, 12, 31),
+            days_from_civil(2011, 12, 30),
+            days_from_civil(2024, 3, 10),
+            days_from_civil(2024, 11, 3),
+            days_from_civil(2048, 3, 8),
+            days_from_civil(2048, 11, 1),
+            days_from_civil(2100, 3, 14),
+        ]:
+            for seconds in [
+                -1,
+                0,
+                3599,
+                3600,
+                5400,
+                7199,
+                7200,
+                9000,
+                10799,
+                10800,
+                43200,
+                86399,
+            ]:
+                ticks.append((day * 86400 + Int64(seconds)) * rate + rate - 1)
+                valid.append(True)
+        ticks.append(Int64.min)
+        valid.append(False)
+        var count = len(ticks) - 1
+        var t = (
+            Series("t", Column[Int64](ticks^, valid))
+            .with_dtype(dtype)
+            .slice(1, count)
+        )
+        var frame = DataFrame([t.copy()])
+        for name in [
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "Pacific/Apia",
+            "Asia/Kathmandu",
+            "Europe/London",
+        ]:
+            for fold in ["earliest", "latest", "null"]:
+                var query = frame.lazy().select(
+                    x.replace_time_zone(name, fold, "null").alias("utc")
+                )
+                assert_true(Bool(plan_date_part(query)))
+                var want = query.collect(engine="cpu")
+                var observed = ArcPointer(DeviceObservation())
+                query._plan._device_observation = observed
+                var got = execute_date_part(query, fold == "latest")[0].copy()
+                assert_true(got.equals(want), name)
+                assert_true(observed[].completed_launches.load() > 0)
+                assert_equal(observed[].download_bytes.load(), Int64(count * 8))
+                var peak = Int(observed[].peak_reserved_bytes.load())
+                query._plan._device_memory_limit = peak - 1
+                with assert_raises(contains="memory budget"):
+                    _ = execute_date_part(query, fold == "latest")
+                query._plan._device_memory_limit = peak
+                assert_true(
+                    execute_date_part(query, fold == "latest")[0].equals(want)
+                )
+        var routed = frame.lazy().select(
+            x.replace_time_zone("America/New_York", "latest", "null")
+        )
+        var profile = routed.profile(accelerator=runtime)
+        assert_true(profile[0].equals(routed.collect(engine="cpu")))
+        var last = profile[1].height() - 1
+        assert_equal(profile[1].item(last, "result_device").string(), "metal")
+        assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 0)
+        for policies in [
+            x.replace_time_zone("America/New_York"),
+            x.replace_time_zone("America/New_York", "raise", "null"),
+        ]:
+            same_outcome(frame.lazy().select(policies))
+        var extreme = DataFrame(
+            [Series("t", Column[Int64]([Int64.max])).with_dtype(dtype)]
+        )
+        assert_true(
+            not Bool(
+                plan_date_part(
+                    extreme.lazy().select(
+                        x.replace_time_zone("America/New_York")
+                    )
+                )
+            )
+        )
+        var already = DataFrame([t.with_dtype(dtype.with_time_zone("UTC"))])
+        assert_true(
+            not Bool(
+                plan_date_part(
+                    already.lazy().select(
+                        x.replace_time_zone("America/New_York")
+                    )
+                )
+            )
+        )

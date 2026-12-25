@@ -139,7 +139,7 @@ RULES = {
     },
     "DtNamespace": {
         "ReplaceDate": "replace",
-        "FixedZone": "replace_time_zone",
+        "Localize": "replace_time_zone",
         "FixedOffset": "offset_by",
         "WeekdayOffset": "add_business_days",
         "BuildStamp": "combine",
@@ -274,7 +274,7 @@ ROUTES = {
     "Digest": "Int32 input up to 65,536 rows. Metal sorts batches of 800 valid values. Host t-digest compression, interpolation and rounding return Int32. Parallel CPU sketches may differ within the published rank bound.",
     "ListWidth": "Int32 lists with lengths matching the requested array width on valid rows. At most 1,048,576 output slots.",
     "ReplaceDate": "Replace one year, month or day on Date with an integer literal. Invalid dates and computed replacements decline.",
-    "FixedZone": "Localize naive Datetime to nonzero fixed offsets in source ticks. Named zones and previously localized values decline.",
+    "Localize": "Localize naive Datetime to nonzero fixed offsets or named region/city zones with bounded transition tables. Gap and fold handling uses the requested policy. Previously localized values decline.",
     "ParseDecimal": "Plain decimals on raw string storage. Up to 18 scaled digits, with host syntax checks and widening to Decimal(38, scale).",
     "JsonInteger": "Explicit Int64 output from integer tokens of up to 18 digits and optional minus sign. General JSON syntax stays on CPU.",
     "JsonPath": "Single $.identifier lookup in unescaped flat JSON objects. Host validation and device byte-range selection. At most 4 KiB per row, 16 MiB total.",

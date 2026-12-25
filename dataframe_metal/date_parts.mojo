@@ -36,6 +36,7 @@ from dataframe.expr import (
     DT_TOTAL,
 )
 from dataframe.time.timezone import _fixed_offset
+from .wall_clock import ZoneRanges, zone_ranges, localized
 from dataframe.storage.column import _copy_validity
 from dataframe.kernels.temporal import TotalUnits
 from dataframe.storage.boolean import BoolColumn
@@ -57,6 +58,7 @@ struct DatePartPlan(Copyable, Movable):
     var part: Int
     var unit: String
     var replacement: Int64
+    var zone: Optional[ZoneRanges]
 
 
 def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
@@ -120,6 +122,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             DT_REPLACE,
             names[1].copy(),
             literal,
+            None,
         )
     if len(expr._nodes) != 2:
         return None
@@ -174,7 +177,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         if not dtype.is_datetime() or dtype.time_zone().byte_length():
             return None
         var offset = _fixed_offset(unit)
-        if not offset or offset.value() == 0:
+        if offset and offset.value() == 0:
             return None
         if root.text2 not in [
             "raise,raise",
@@ -187,6 +190,13 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             "latest,null",
         ]:
             return None
+        if not offset:
+            var rules = zone_ranges(source, unit, root.text2)
+            if not rules:
+                return None
+            return DatePartPlan(
+                input.text.copy(), expr._name.copy(), root.op, unit, 0, rules^
+            )
         ref column = source._data[Column[Int64]]
         var shift = offset.value() * dtype.per_second()
         for row in range(len(source)):
@@ -228,7 +238,9 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             return None
     elif not dtype.is_datetime() or dtype.time_zone().byte_length():
         return None
-    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit, 0)
+    return DatePartPlan(
+        input.text.copy(), expr._name.copy(), root.op, unit, 0, None
+    )
 
 
 def execute_date_part(
@@ -257,6 +269,10 @@ def execute_date_part(
             return (
                 DataFrame([Series.full_null(plan.output, dtype, 0)]),
                 HandoffTimings(),
+            )
+        if plan.zone:
+            return localized(
+                region, source, plan.output, dtype, plan.zone.value(), zero_copy
             )
         var rate = (
             Int64(0) if source.dtype()
