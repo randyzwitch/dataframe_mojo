@@ -151,6 +151,14 @@ The tests linked below are representative contracts for each family.
 | Resident codes | Categorical, enum, Decimal32 and Decimal64 payloads [#2098](https://github.com/randyzwitch/dataframe_mojo/pull/2098). | Dictionaries stay on the host. Rank and arithmetic cannot consume the underlying coefficients as plain integers. |
 | Code comparisons | Predicates over physical category codes [#2099](https://github.com/randyzwitch/dataframe_mojo/pull/2099). | Comparison with an Int64 literal. The declared code order can differ from lexical order. |
 | Duration windows | Rolling sum and mean by Date or naive Datetime [#2100](https://github.com/randyzwitch/dataframe_mojo/pull/2100). | Sorted, non-null clocks with fixed durations. At most 32 million input visits, 4,096 rows per window and 65,536 rows total. Int32 values, Float64 mean finishing on CPU. |
+| Row numbers | Prepend an Int64 index [#2101](https://github.com/randyzwitch/dataframe_mojo/pull/2101). | Fresh name, no ordering, no overflow. The original columns stay on the host. |
+| Missing values | Nearest and linear interpolation [#2102](https://github.com/randyzwitch/dataframe_mojo/pull/2102). | Int32 input. Two position scans must fit. Linear interpolation finishes in Float64 on the CPU. |
+| Scalar math | Float32 cube roots and cotangents [#2103](https://github.com/randyzwitch/dataframe_mojo/pull/2103). | Subnormals and angles outside the guarded range can require CPU replay. |
+| Numeric casts | Independent conversions between Int32, Int64 and Float32 [#2104](https://github.com/randyzwitch/dataframe_mojo/pull/2104). | Up to 65,536 rows per tile. Strict faults return to CPU error handling. |
+| Duration extrema | Rolling minimum and maximum [#2105](https://github.com/randyzwitch/dataframe_mojo/pull/2105). | Same sorted clocks, Int32 values and visit limits as the duration sums. |
+| String padding | Count characters and place the sign for zero filling [#2106](https://github.com/randyzwitch/dataframe_mojo/pull/2106). | Host assembly. Width at most 65,536 and projected growth at most 64 MiB. |
+| Indexed selection | Gather by an index column [#2107](https://github.com/randyzwitch/dataframe_mojo/pull/2107). | Int32 or Int64 values, Int32, Int64 or UInt32 indices. The full source and one output window must fit. |
+| Resident Boolean data | Retain packed values and validity [#2108](https://github.com/randyzwitch/dataframe_mojo/pull/2108). | Boolean inputs are always copied. Page reads rebase both bitmaps on the host. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
