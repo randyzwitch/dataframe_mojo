@@ -30,6 +30,7 @@ from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
 from .feature_columns import supports_features, execute_features
 from dataframe.expr import LIST_CONTAINS
+from .nested_fields import plan_nested_fields, execute_nested_fields
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_dot_plan import plan_array_dot
@@ -79,8 +80,10 @@ from .general_sort_plan import (
 from .date_offset import plan_date_offset, execute_date_offset
 from .date_parts import plan_date_part, execute_date_part
 from .date_format import plan_date_format, execute_date_format
+from .date_combine import plan_date_combine, execute_date_combine
 from .date_build import plan_date_build, execute_date_build
 from .duration_build import plan_duration_build, execute_duration_build
+from .time_grid import accepts_time_grid, execute_time_grid
 from .interpolate_by import plan_interpolate_by, execute_interpolate_by
 from .value_counts import (
     plan_value_counts,
@@ -122,8 +125,10 @@ from .general_sort_reduce import execute_general_sort
 from .merge_ordered_plan import plan_merge_ordered, merge_ordered_key
 from .merge_ordered_reduce import execute_merge_ordered
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
+from .grouping_levels import grouping_levels, execute_levels
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
+from .pivot import plan_pivot, execute_pivot
 from .unpivot import plan_unpivot, execute_unpivot
 from .cross_join import plan_cross_join, execute_cross_join
 from .equijoin import (
@@ -177,7 +182,9 @@ from .row_rolling_reduce import execute_row_rolling
 from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
+from .angles import plan_angles, execute_angles
 from .close_columns import plan_close, execute_close
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
@@ -293,8 +300,10 @@ def supports(
             or Bool(plan_date_offset(region))
             or Bool(plan_date_part(region))
             or Bool(plan_date_format(region))
+            or Bool(plan_date_combine(region))
             or Bool(plan_date_build(region))
             or Bool(plan_duration_build(region))
+            or accepts_time_grid(region)
             or Bool(plan_interpolate_by(region))
             or Bool(plan_value_counts(region))
             or Bool(plan_central(region))
@@ -315,9 +324,11 @@ def supports(
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
+            or Bool(len(grouping_levels(region)))
             or Bool(plan_group_edges(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
+            or plan_pivot(region)
             or Bool(plan_unpivot(region))
             or Bool(plan_cross_join(region))
             or Bool(plan_equijoin(region))
@@ -336,11 +347,13 @@ def supports(
             or Bool(plan_entropy(region))
             or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
+            or plan_angles(region)
             or Bool(plan_close(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
             or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
             or accepts_product(region)
@@ -364,6 +377,7 @@ def supports(
             supports_horizontal(region)
             or plan_array_dot(region)
             or plan_array_metrics(region)
+            or plan_nested_fields(region)
             or plan_list_position(region)
         ):
             return True
@@ -635,6 +649,9 @@ def region_key(region: LazyFrame) raises -> String:
         return String("date_format_fixed:v1:width=") + String(
             date_format.value().width
         )
+    var combined = plan_date_combine(region)
+    if combined:
+        return String("date_combine:v1:") + combined.value().dtype.name()
     var date_build = plan_date_build(region)
     if date_build:
         if date_build.value().is_datetime:
@@ -650,6 +667,8 @@ def region_key(region: LazyFrame) raises -> String:
         return (
             String("duration_build:v1:int32:") + duration.value().dtype.name()
         )
+    if accepts_time_grid(region):
+        return String("daily_grid:v1")
     var interpolate_by = plan_interpolate_by(region)
     if interpolate_by:
         return (
@@ -702,6 +721,18 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + general_sort_key(region, ordinal.value().sort)
         )
+    var levels = grouping_levels(region)
+    if len(levels):
+        var identity = String("grouping_sets:v1")
+        for level in levels:
+            var matched = plan_grouped(level)
+            if matched:
+                identity += "|" + grouped_key(matched.value())
+            else:
+                identity += "|total:" + String(
+                    level._plan._nodes[1].exprs[0]._nodes[1].op
+                )
+        return identity^
     var edges = plan_group_edges(region)
     if edges:
         return (
@@ -715,6 +746,8 @@ def region_key(region: LazyFrame) raises -> String:
         return semijoin_key(semijoin.value())
     if plan_pair_select(region):
         return String("paired_int32:v1")
+    if plan_pivot(region):
+        return String("pivot:v1:first:int32")
     var unpivot = plan_unpivot(region)
     if unpivot:
         return (
@@ -771,6 +804,8 @@ def region_key(region: LazyFrame) raises -> String:
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
+    if plan_angles(region):
+        return String("arctan2_f32:v1")
     var close_plan = plan_close(region)
     if close_plan:
         return String("column_is_close:v1:") + close_plan.value().dtype.name()
@@ -800,6 +835,11 @@ def region_key(region: LazyFrame) raises -> String:
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
+        )
+    var weighted = plan_ewm(region)
+    if weighted:
+        return String(
+            "ewm_sum_f32:v1" if weighted.value().summed else "ewm_mean_f32:v1"
         )
     var interpolated = plan_interpolation(region)
     if interpolated:
@@ -889,6 +929,9 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_mixed:v1"
         return key^
+    var nested = plan_nested_fields(region)
+    if nested:
+        return String("nested_fields:v1:") + String(len(nested.value().names))
     var position = plan_list_position(region)
     if position:
         if position.value().membership:
@@ -1093,6 +1136,7 @@ def _derive_layout_keys(
         or supports_horizontal(region)
         or plan_array_dot(region)
         or plan_array_metrics(region)
+        or plan_nested_fields(region)
         or plan_list_position(region)
     ):
         return (String(), String())
@@ -1120,10 +1164,12 @@ def _derive_layout_keys(
         return topk_layout_keys(region, topk.value())
     if (
         plan_business_day(region)
+        or accepts_time_grid(region)
         or plan_interpolate_by(region)
         or plan_date_offset(region)
         or plan_date_part(region)
         or plan_date_format(region)
+        or plan_date_combine(region)
         or plan_date_build(region)
         or plan_duration_build(region)
         or plan_value_counts(region)
@@ -1153,6 +1199,7 @@ def _derive_layout_keys(
         return shape_keys(region, quantile_key(quantile.value()))
     if (
         plan_rank_ordinal(region)
+        or len(grouping_levels(region)) > 0
         or plan_group_edges(region)
         or plan_search_sorted(region)
     ):
@@ -1172,6 +1219,7 @@ def _derive_layout_keys(
         or plan_row_shift(region)
         or plan_entropy(region)
         or plan_peak(region)
+        or plan_angles(region)
         or plan_close(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
@@ -1184,6 +1232,8 @@ def _derive_layout_keys(
     ):
         return (String(), String())
     if plan_time_aggregate(region) or plan_rolling_by(region):
+        return (String(), String())
+    if plan_ewm(region):
         return (String(), String())
     if plan_interpolation(region):
         return (String(), String())
@@ -1706,6 +1756,8 @@ def _impl_execute_timed(
             return execute_text_integer(region, zero_copy)
         if plan_date_format(region):
             return execute_date_format(region, zero_copy)
+        if accepts_time_grid(region):
+            return execute_time_grid(region)
         var interpolate_by = plan_interpolate_by(region)
         if interpolate_by:
             return execute_interpolate_by(region, interpolate_by.value())
@@ -1713,6 +1765,8 @@ def _impl_execute_timed(
             return execute_date_offset(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        if plan_date_combine(region):
+            return execute_date_combine(region, zero_copy)
         if plan_date_build(region):
             return execute_date_build(region, zero_copy)
         var duration = plan_duration_build(region)
@@ -1742,6 +1796,9 @@ def _impl_execute_timed(
             return execute_quantile(region, quantile.value(), zero_copy)
         if plan_rank_ordinal(region):
             return execute_rank_ordinal(region, zero_copy)
+        var levels = grouping_levels(region)
+        if len(levels):
+            return execute_levels(region, levels, zero_copy)
         var edges = plan_group_edges(region)
         if edges:
             return execute_group_edges(region, edges.value(), zero_copy)
@@ -1760,6 +1817,8 @@ def _impl_execute_timed(
             return execute_projection(region, projection.value(), zero_copy)
         if supports_features(region):
             return execute_features(region, zero_copy)
+        if plan_pivot(region):
+            return execute_pivot(region, zero_copy)
         if plan_unpivot(region):
             return execute_unpivot(region, zero_copy)
         if plan_cross_join(region):
@@ -1831,6 +1890,8 @@ def _impl_execute_timed(
             return execute_entropy(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
+        if plan_angles(region):
+            return execute_angles(region, zero_copy)
         var close_plan = plan_close(region)
         if close_plan:
             return execute_close(region, close_plan.value(), zero_copy)
@@ -1842,6 +1903,9 @@ def _impl_execute_timed(
             return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var weighted = plan_ewm(region)
+        if weighted:
+            return execute_ewm(region, weighted.value())
         var interpolated = plan_interpolation(region)
         if interpolated:
             return execute_interpolation(region, interpolated.value())
@@ -1863,6 +1927,8 @@ def _impl_execute_timed(
             return execute_ordered(region, zero_copy)
         if plan_array_dot(region):
             return execute_array_dot(region, zero_copy)
+        if plan_nested_fields(region):
+            return execute_nested_fields(region, zero_copy)
         if plan_list_position(region):
             return execute_list_position(region)
         if plan_array_metrics(region):

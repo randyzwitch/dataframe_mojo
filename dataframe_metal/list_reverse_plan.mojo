@@ -4,6 +4,12 @@ from dataframe.expr import (
     ARR_FROM_LIST,
     ARR_TO_LIST,
     COL,
+    ELEMENT,
+    GT,
+    LIST_EVAL,
+    LIST_EVAL_FILTER,
+    LIT_INT,
+    decode_nodes,
     LIST_DROP_NULLS,
     LIST_DIFF,
     LIST_GATHER_EVERY,
@@ -26,6 +32,8 @@ struct ListReversePlan(Copyable, Movable):
     var dtype: DataType
     var rows: Int
     var compact: Bool
+    var predicate: Bool
+    var evaluate: Bool
     var differenced: Bool
     var shifted: Bool
     var sliced: Bool
@@ -50,6 +58,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref tree = expr._nodes
     var array = False
     var compact = False
+    var predicate = False
+    var evaluate = False
     var differenced = False
     var shifted = False
     var sliced = False
@@ -64,6 +74,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             or root_op.op
             not in [
                 LIST_REVERSE,
+                LIST_EVAL,
                 LIST_SLICE,
                 LIST_GATHER_EVERY,
                 LIST_DROP_NULLS,
@@ -77,6 +88,25 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             return None
         if root_op.op == LIST_DROP_NULLS:
             compact = True
+        elif root_op.op == LIST_EVAL:
+            var body = decode_nodes(root_op.text)
+            if (
+                Int(root_op.integer) not in [0, LIST_EVAL_FILTER]
+                or len(body) != 3
+                or body[0].op != COL
+                or body[0].text != ELEMENT
+                or body[1].op != LIT_INT
+                or body[1].integer < Int64(Int32.min)
+                or body[1].integer > Int64(Int32.max)
+                or body[2].op != GT
+                or body[2].left != 0
+                or body[2].right != 1
+            ):
+                return None
+            compact = True
+            predicate = True
+            evaluate = root_op.integer == 0
+            offset = Int(body[1].integer)
         elif root_op.op in [LIST_SHIFT, LIST_DIFF]:
             # Both operations use the same signed lag within each parent.
             shifted = root_op.op == LIST_SHIFT
@@ -176,6 +206,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         dtype,
         len(source),
         compact,
+        predicate,
+        evaluate,
         differenced,
         shifted,
         sliced,
@@ -187,6 +219,11 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.predicate:
+        var operation = String("eval") if plan.evaluate else String("filter")
+        return (
+            String("list_") + operation + "_int32_gt:v1:" + String(plan.offset)
+        )
     if plan.compact:
         return String("list_drop_nulls_int32:v1")
     if plan.differenced:

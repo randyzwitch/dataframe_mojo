@@ -22,6 +22,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.typed_storage import _NativeReservation
+from dataframe.storage.boolean import BoolColumn
 from .list_compact import compact_list_children
 from .list_reverse_plan import ListReversePlan, plan_list_reverse
 from .row_selection_layout import row_scan_frame
@@ -191,7 +192,10 @@ def execute_list_reverse(
         var timings = HandoffTimings()
         var out_child: Series
         if child_rows == 0:
-            out_child = Series("item", Column[Int32]([]))
+            if plan.evaluate:
+                out_child = Series("item", BoolColumn(List[Bool]()))
+            else:
+                out_child = Series("item", Column[Int32]([]))
         else:
             var started = Int(perf_counter_ns())
             var scope = Scope(
@@ -203,7 +207,7 @@ def execute_list_reverse(
             timings.context_ns = Int(perf_counter_ns()) - started
             if plan.compact:
                 out_child = compact_list_children(
-                    scope, lists, offsets, zero_copy, timings
+                    scope, lists, offsets, zero_copy, timings, plan
                 )
             else:
                 out_child = _gather_child(
