@@ -521,3 +521,31 @@ def test_decimal_spearman_accepts_advertised_numeric_pairs() raises:
 
 def test_decimal_covariance_accepts_advertised_numeric_pairs() raises:
     _decimal_pair_contract("cov")
+
+
+def test_int32_rolling_pairs_retain_small_deviations_near_limits() raises:
+    # Moving a single row by +/-1024 gives sample covariance -1024,
+    # independently of either column's offset. Sliding past it leaves
+    # constant inputs and an undefined Pearson coefficient.
+    var a = List[Int32](length=1026, fill=Int32.max)
+    var b = List[Int32](length=1026, fill=Int32.min)
+    a[1] -= 1024
+    b[1] += 1024
+    var raw = DataFrame(
+        [
+            Series("x", Column[Int32](a^)).slice(1, 1025),
+            Series("y", Column[Int32](b^)).slice(1, 1025),
+        ]
+    )
+    for frame in [raw.copy(), chunk_layout(raw)]:
+        var result = frame.select_exprs(
+            [
+                rolling_cov("x", "y", window_size=1024).alias("v"),
+                rolling_corr("x", "y", window_size=1024).alias("r"),
+            ]
+        )
+        assert_true(result.item(1022, "v").is_null())
+        assert_equal(result.item(1023, "v").float64(), Float64(-1024))
+        assert_equal(result.item(1023, "r").float64(), Float64(-1))
+        assert_equal(result.item(1024, "v").float64(), Float64(0))
+        assert_true(isnan(result.item(1024, "r").float64()))

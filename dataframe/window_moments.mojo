@@ -209,6 +209,77 @@ struct _CoMomentQueue(Movable):
         return state^
 
 
+def _integer_comoment_frames(
+    x: Column[Int32],
+    y: Column[Int32],
+    begins: List[Int],
+    ends: List[Int],
+    needed: Int,
+    correlation: Bool,
+    ddof: Int,
+) raises -> Series:
+    """Exact moving sums for pairs of Int32 columns.
+
+    With fewer than 2**31 rows, a sum of products has magnitude below
+    2**93. Both terms of n * sum(x*y) - sum(x) * sum(y) fit in Int128,
+    including the subtraction. Removing rows is exact, so this path
+    needs no queue and no floating point update of a large running mean.
+    """
+    var n = len(begins)
+    var values = List[Float64](length=n, fill=0)
+    var valid = List[Bool](length=n, fill=False)
+    var count = Int128(0)
+    var sx = Int128(0)
+    var sy = Int128(0)
+    var xy = Int128(0)
+    var xx = Int128(0)
+    var yy = Int128(0)
+    var first = 0
+    var last = 0
+    for j in range(n):
+        var left = begins[j]
+        var right = max(left, ends[j])
+        if left < first or left >= last or right < last:
+            first = left
+            last = left
+            count = 0
+            sx = 0
+            sy = 0
+            xy = 0
+            xx = 0
+            yy = 0
+        comptime for side in range(2):
+            comptime remove = side == 0
+            comptime sign = Int128(-1 if remove else 1)
+            for i in range(
+                first if remove else last, left if remove else right
+            ):
+                if x._valid(i) and y._valid(i):
+                    var a = Int128(x._get(i))
+                    var b = Int128(y._get(i))
+                    count += sign
+                    sx += sign * a
+                    sy += sign * b
+                    xy += sign * a * b
+                    if correlation:
+                        xx += sign * a * a
+                        yy += sign * b * b
+        first = left
+        last = right
+        if count < Int128(needed) or count < Int128(2 if correlation else 1):
+            continue
+        valid[j] = True
+        var numerator = count * xy - sx * sy
+        if correlation:
+            var vx = count * xx - sx * sx
+            var vy = count * yy - sy * sy
+            values[j] = Float64(numerator) / sqrt(Float64(vx) * Float64(vy))
+        else:
+            var denominator = count * (count - Int128(ddof))
+            values[j] = Float64(numerator) / Float64(denominator)
+    return Series("", Column[Float64](values^, valid))
+
+
 def comoment_frames(
     x: Series,
     y: Series,
@@ -225,6 +296,22 @@ def comoment_frames(
     whatever its sign (zero over zero is NaN). A frame holding NaN or
     infinity is NaN."""
     # The two sides are fields of one struct, and each keeps its own chunks.
+    if (
+        x.dtype() == DataType.INT32
+        and y.dtype() == DataType.INT32
+        and len(x) <= Int(Int32.max)
+    ):
+        var xi = x.rechunk()
+        var yi = y.rechunk()
+        return _integer_comoment_frames(
+            xi._data[Column[Int32]],
+            yi._data[Column[Int32]],
+            begins,
+            ends,
+            needed,
+            correlation,
+            ddof,
+        )
     var xf = x.rechunk().cast(DataType.FLOAT64)
     var yf = y.rechunk().cast(DataType.FLOAT64)
     ref xc = xf._data[Column[Float64]]
