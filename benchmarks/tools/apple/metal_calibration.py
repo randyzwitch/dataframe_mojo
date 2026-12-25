@@ -375,6 +375,16 @@ WORKLOADS = {
 }
 
 
+# These modes use the reductions binary but are opt-in. Local calibration
+# builds one binary per workload in WORKLOADS and must keep its original grid.
+CAPTURE_WORKLOADS = {
+    **WORKLOADS,
+    "classification": (
+        32, 100_000_000, (10_000_000, 20_000_000, 30_000_000), (1, 8), (11,)
+    ),
+}
+
+
 def validate_capture(record, rows):
     if not isinstance(record, dict):
         raise ValueError("Capture record must be a JSON object")
@@ -488,13 +498,13 @@ def capture_main(argv):
     parser = argparse.ArgumentParser(prog="metal_calibration.py capture")
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--workload", choices=WORKLOADS, default="reductions")
+    parser.add_argument("--workload", choices=CAPTURE_WORKLOADS, default="reductions")
     parser.add_argument("--sizes", nargs="+", type=int)
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args(argv)
-    minimum, maximum, defaults, chunks, modes = WORKLOADS[args.workload]
+    minimum, maximum, defaults, chunks, modes = CAPTURE_WORKLOADS[args.workload]
     sizes = sorted(set(args.sizes if args.sizes is not None else defaults))
     if len(sizes) < 3 or any(n < minimum or n > maximum for n in sizes):
         parser.error(
