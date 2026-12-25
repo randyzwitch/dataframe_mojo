@@ -22,6 +22,7 @@ from dataframe.expr import (
     STR_DECODE,
     STR_UPPER,
     STR_LOWER,
+    STR_REVERSE,
 )
 from dataframe.text.bytes import _Bytes
 from dataframe.storage.string import StringBuilder
@@ -39,6 +40,7 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.faults import data_fault
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.text_reverse import reverse_utf8
 from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
@@ -313,6 +315,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_REVERSE,
         ]
     ):
         return None
@@ -440,7 +443,17 @@ def _byte_projection(
         scope.record_upload(offsets_bytes + count)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        if mode == TEXT_CASE_WINDOW:
+        if plan.op == STR_REVERSE:
+            ctx.enqueue_function[reverse_utf8](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        elif mode == TEXT_CASE_WINDOW:
             ctx.enqueue_function[ascii_case](
                 starts,
                 data,
@@ -681,6 +694,7 @@ def execute_text_length(
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_REVERSE,
         ]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
@@ -738,9 +752,11 @@ def execute_text_length(
         # extra literal buffer survives until this window synchronizes.
         if available >= 0:
             available = max(0, available - len(pattern))
-    if pattern or plan.op in [STR_SLICE, BIN_SLICE]:
+    if pattern or plan.op in [STR_SLICE, BIN_SLICE, STR_REVERSE]:
         available = min(available, 1048576) if available >= 0 else 1048576
-    if plan.op == STR_UPPER or plan.op == STR_LOWER:
+    # Reversing scalar order preserves every row's byte length, so the
+    # case conversion budget and offsets also describe the reverse result.
+    if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
     elif plan.op in [STR_ENCODE, BIN_ENCODE]:
         mode = HEX_ENCODE_WINDOW
