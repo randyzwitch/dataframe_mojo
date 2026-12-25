@@ -5,6 +5,8 @@ from dataframe.expr import (
     COL,
     ADD,
     SUB,
+    MUL,
+    DIV,
     NEG,
     ABS,
     SIGN,
@@ -41,7 +43,11 @@ def plan_double_projection(region: LazyFrame) raises -> Bool:
     if root.left != 0:
         return False
     if len(tree) == 3:
-        if root.op not in [ADD, SUB] or root.right != 1 or tree[1].op != COL:
+        if (
+            root.op not in [ADD, SUB, MUL, DIV]
+            or root.right != 1
+            or tree[1].op != COL
+        ):
             return False
     elif root.op not in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
         root.op == ROUND and root.integer != 0

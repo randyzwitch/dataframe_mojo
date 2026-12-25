@@ -1,8 +1,19 @@
 """Float64 projection through integer representations on Apple GPUs."""
 from max.gpu import global_idx
 from std.memory import Pointer
-from dataframe.expr import ADD, SUB, NEG, ABS, SIGN, FLOOR, CEIL, ROUND
-from .soft_binary64 import add_binary64
+from dataframe.expr import (
+    ADD,
+    SUB,
+    MUL,
+    DIV,
+    NEG,
+    ABS,
+    SIGN,
+    FLOOR,
+    CEIL,
+    ROUND,
+)
+from .soft_binary64 import add_binary64, multiply_binary64, divide_binary64
 
 comptime _SIGN_BIT = UInt64(1) << 63
 comptime _ONE = UInt64(0x3FF0000000000000)
@@ -53,7 +64,11 @@ def project_binary64(
         return
     var op = Int(operation)
     var raw = a[unsafe_offset=at]
-    if op == ADD or op == SUB:
+    if op == MUL:
+        output[unsafe_offset=at] = multiply_binary64(raw, b[unsafe_offset=at])
+    elif op == DIV:
+        output[unsafe_offset=at] = divide_binary64(raw, b[unsafe_offset=at])
+    elif op == ADD or op == SUB:
         var right = b[unsafe_offset=at]
         if op == SUB:
             right ^= _SIGN_BIT

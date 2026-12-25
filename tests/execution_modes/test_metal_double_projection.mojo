@@ -88,6 +88,11 @@ def test_metal_binary64_projection_values_and_chunk_alignment() raises:
         x - y,
         y - x,
         x + x,
+        x * y,
+        y / x,
+        x / y,
+        x * x,
+        x / x,
         -x,
         x.abs(),
         x.sign(),
@@ -143,5 +148,34 @@ def test_metal_binary64_projection_memory_and_limits() raises:
     var shared = frame.lazy().select(x + x)
     assert_true(double_projection_key(q) != double_projection_key(plus))
     assert_true(double_projection_key(shared) != double_projection_key(plus))
-    for op in [x * y, x / y, x.round(2), x.sum(), x.log(), (x + y).abs()]:
+    for op in [x.round(2), x.sum(), x.log(), (x + y).abs()]:
         assert_true(not plan_double_projection(frame.lazy().select(op)))
+
+
+# requires: metal
+def test_metal_binary64_product_quotient_all_exponents() raises:
+    _ = require_metal()
+    var left = List[Float64]()
+    var right = List[Float64]()
+    var tails: List[UInt64] = [0, 1, 0x0008000000000000, 0x000FFFFFFFFFFFFF]
+    # Hit the bottom and top of each exponent bin. Products and quotients
+    # straddle ties, subnormal boundaries and the largest finite number.
+    for exponent in range(1, 2047):
+        for tail in tails:
+            var bits = (UInt64(exponent) << 52) | tail
+            for factor in [0.5, 1.0, 2.5, 3.0, 0.75]:
+                left.append(bitcast[DType.float64](bits))
+                right.append(Float64(factor))
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64](left^)),
+            Series("y", Column[Float64](right^)),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    for op in [x * y, x / y, y / x, x * x]:
+        var q = frame.lazy().select(op.alias("answer"))
+        _check_binary64(
+            execute_double_projection(q)[0], q.collect(engine="cpu")
+        )
