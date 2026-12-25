@@ -95,9 +95,57 @@ def test_metal_iso_datetime_strict_and_format_boundaries() raises:
     with assert_raises(contains="day out of range"):
         _ = execute_text_integer(invalid)
     for expr in [
-        x.to_datetime(unit="ms"),
         x.to_datetime(time_zone="UTC"),
         x.to_datetime("%Y"),
     ]:
         var other = frame.lazy().select(expr)
         assert_true(not Bool(plan_text_integer(other)))
+
+
+# requires: metal
+def test_metal_iso_datetime_ms_ns_bounds_and_scale() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "text",
+                StringColumn(
+                    [
+                        "1677-09-21T00:12:43.145224192Z",
+                        "2262-04-11T23:47:16.854775807Z",
+                        "1677-09-21T00:12:43.145224191Z",
+                        "2262-04-11T23:47:16.854775808Z",
+                        "1970-01-01T01:00:00.123456789+01:00",
+                        "1969-12-31T23:59:59.999999999",
+                        "0001-01-01",
+                        "+999999-11-30",
+                        "not a date",
+                    ]
+                ),
+            )
+        ]
+    )
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var query = frame.lazy().select(
+            col("text").str().strptime(dtype, "", False).alias("timestamp")
+        )
+        assert_true(Bool(plan_text_integer(query)))
+        var actual = execute_text_integer(query)[0].copy()
+        assert_true(actual.column("timestamp").dtype() == dtype)
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        if unit == "ns":
+            var values = (
+                actual.column("timestamp").with_dtype(DataType.INT64).int64()
+            )
+            assert_equal(values.value(0), Int64.min)
+            assert_equal(values.value(1), Int64.max)
+            assert_true(actual.item(2, "timestamp").is_null())
+            assert_true(actual.item(3, "timestamp").is_null())
+        var strict = frame.lazy().select(
+            col("text").str().to_datetime(unit=unit)
+        )
+        with assert_raises():
+            _ = execute_text_integer(strict)

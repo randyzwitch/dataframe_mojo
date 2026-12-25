@@ -31,7 +31,7 @@ struct TextIntegerPlan(Copyable, Movable):
     var base: Int
     var date: Bool
     var time: Bool
-    var datetime: Bool
+    var target: DataType
     var strict: Bool
     var rows: Int
 
@@ -63,16 +63,17 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
         and not operation.text
     )
     var datetime = False
+    var target = DataType.INT64
     if (
         operation.op == DT_STRPTIME
         and not operation.text
         and len(operation.dtypes) == 1
         and operation.dtypes[0]
     ):
-        var target = operation.dtypes[0].value()
+        target = operation.dtypes[0].value()
         datetime = (
             target.is_datetime()
-            and target.unit() == "us"
+            and target.unit() in ["ms", "us", "ns"]
             and target.time_zone().byte_length() == 0
         )
     if operation.left != 0 or operation.right >= 0:
@@ -116,7 +117,7 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
         operation.min_count if not date and not time and not datetime else 0,
         date,
         time,
-        datetime,
+        target,
         operation.integer == 1,
         len(source),
     )
@@ -130,7 +131,7 @@ def _parse_window(
     base: Int,
     date: Bool,
     time: Bool,
-    datetime: Bool,
+    target: DataType,
     mut times: HandoffTimings,
 ) raises -> Tuple[List[Int64], List[Bool], Int, Int]:
     var row_offset = column.validity_offset() + start
@@ -200,7 +201,7 @@ def _parse_window(
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
-        elif datetime:
+        elif target.is_datetime():
             ctx.enqueue_function[iso_datetime_text](
                 device_offsets,
                 device_data,
@@ -209,6 +210,7 @@ def _parse_window(
                 UInt32(has_null),
                 UInt32(rows),
                 Int64(byte_count),
+                target.per_second(),
                 output,
                 output_validity,
                 failure_buffer,
@@ -340,7 +342,7 @@ def execute_text_integer(
                     plan.base,
                     plan.date,
                     plan.time,
-                    plan.datetime,
+                    plan.target,
                     times,
                 )
                 started = Int(perf_counter_ns())
@@ -350,17 +352,10 @@ def execute_text_integer(
                 parts.append(Series(plan.output, Column[Int64](values^, valid)))
                 times.finish_ns += Int(perf_counter_ns()) - started
         if plan.strict and failures > 0:
-            if plan.date or plan.time or plan.datetime:
+            if plan.date or plan.time or plan.target.is_datetime():
                 # Preserve the CPU parser diagnostic for the first invalid row.
                 try:
-                    _ = parse(
-                        first_failure,
-                        (
-                            DataType.DATE if plan.date else DataType.TIME if plan.time else DataType.datetime(
-                                "us"
-                            )
-                        ),
-                    )
+                    _ = parse(first_failure, plan.target)
                 except error:
                     raise data_fault(String(error))
                 raise data_fault("ISO temporal value requires CPU evaluation")
@@ -377,8 +372,8 @@ def execute_text_integer(
             result = result.with_dtype(DataType.DATE)
         elif plan.time:
             result = result.with_dtype(DataType.TIME)
-        elif plan.datetime:
-            result = result.with_dtype(DataType.datetime("us"))
+        elif plan.target.is_datetime():
+            result = result.with_dtype(plan.target)
         scope.mark_success()
         times.finish_ns += Int(perf_counter_ns()) - started
         return (DataFrame([result^]), times^)

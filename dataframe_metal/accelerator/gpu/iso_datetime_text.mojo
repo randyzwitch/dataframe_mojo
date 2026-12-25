@@ -1,4 +1,4 @@
-"""Parse supported naive ISO datetime strings to microsecond ticks."""
+"""Parse supported naive ISO datetime strings to native ticks."""
 from max.gpu import global_idx
 from std.memory import Pointer
 from .filter_sum import _valid
@@ -13,6 +13,7 @@ def iso_datetime_text(
     has_validity: UInt32,
     rows: UInt32,
     byte_count: Int64,
+    per_second: Int64,
     output: Pointer[Int64, MutUntrackedOrigin],
     valid: Pointer[UInt8, MutUntrackedOrigin],
     failure: Pointer[UInt8, MutUntrackedOrigin],
@@ -86,15 +87,15 @@ def iso_datetime_text(
                         minutes = minutes * 10 + Int64(digit - 48)
                 if hours > 23 or minutes > 59:
                     return
-                offset = (hours * 60 + minutes) * 60000000
+                offset = (hours * 60 + minutes) * 60 * per_second
                 if marker == 45:
                     offset = -offset
     # Match the two CPU checks: local ticks first, then UTC adjustment.
     # The lower endpoint may be inside a day whose midnight overflows.
-    var day_ticks = Int64(86400000000)
+    var day_ticks = per_second * 86400
     var last = Int64.max // day_ticks
     var rest = Int64.max % day_ticks
-    var within = nanos // 1000
+    var within = nanos // (1000000000 // per_second)
     if days < -last - 1 or days > last:
         return
     if (days == last and within > rest) or (
