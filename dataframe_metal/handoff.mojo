@@ -78,6 +78,7 @@ from .value_counts import (
 from .business_days_plan import plan_business_day
 from .business_days import execute_business_day
 from .histogram import plan_histogram, execute_histogram
+from .seen_categories import plan_seen_categories, execute_seen_categories
 from .category_codes import (
     plan_category_code_compare,
     execute_category_code_compare,
@@ -256,6 +257,7 @@ def supports(
             or Bool(plan_date_build(region))
             or Bool(plan_value_counts(region))
             or Bool(plan_histogram(region))
+            or Bool(plan_seen_categories(region))
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
             or Bool(plan_gather_values(region))
@@ -443,6 +445,14 @@ def region_key(region: LazyFrame) raises -> String:
             + (
                 ":breakpoint" if histogram.value().include_breakpoint else ":count"
             )
+        )
+    var observed = plan_seen_categories(region)
+    if observed:
+        return (
+            String("seen_categories:v1:")
+            + observed.value().dtype.name()
+            + ":"
+            + String(observed.value().count)
         )
     var category_codes = plan_category_code_compare(region)
     if category_codes:
@@ -905,6 +915,7 @@ def _derive_layout_keys(
         or plan_date_build(region)
         or plan_value_counts(region)
         or plan_histogram(region)
+        or plan_seen_categories(region)
         or plan_category_code_compare(region)
         or plan_row_index(region)
         or plan_gather_values(region)
@@ -1440,6 +1451,9 @@ def _impl_execute_timed(
             return execute_business_day(region, zero_copy)
         if plan_histogram(region):
             return execute_histogram(region, zero_copy)
+        var observed = plan_seen_categories(region)
+        if observed:
+            return execute_seen_categories(region, observed.value(), zero_copy)
         if plan_category_code_compare(region):
             return execute_category_code_compare(region, zero_copy)
         if plan_row_index(region):
