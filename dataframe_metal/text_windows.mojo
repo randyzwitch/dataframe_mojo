@@ -11,9 +11,15 @@ comptime HEX_ENCODE_WINDOW = 4
 comptime HEX_DECODE_WINDOW = 5
 comptime TEXT_INTEGER_WINDOW = 6
 comptime TEXT_FILL_NULL_WINDOW = 7
+comptime BASE64_WINDOW = 8
 
 
 def text_output_bytes(rows: Int, bytes: Int, mode: Int) raises -> Int:
+    if mode == BASE64_WINDOW:
+        # At most two padding input bytes per nonempty row.
+        return checked_mul(
+            checked_add(bytes, checked_mul(2, min(rows, bytes))) // 3, 4
+        )
     if mode == HEX_ENCODE_WINDOW:
         return checked_mul(bytes, 2)
     if mode == HEX_DECODE_WINDOW:
@@ -67,6 +73,11 @@ def _window_bytes(
             ),
         )
         return checked_add(owned, checked_add(output, offsets))
+    if mode == BASE64_WINDOW:
+        var result = text_output_bytes(rows, bytes, mode)
+        # Input and output offsets on device, output offsets on host.
+        var total = checked_add(checked_mul(offsets, 3), max(1, bytes))
+        return checked_add(total, checked_add(max(1, result), result))
     if mode in [TEXT_CASE_WINDOW, HEX_ENCODE_WINDOW, HEX_DECODE_WINDOW]:
         var result = text_output_bytes(rows, bytes, mode)
         var device = checked_add(offsets, max(1, bytes))
@@ -112,7 +123,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > TEXT_FILL_NULL_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > BASE64_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()
