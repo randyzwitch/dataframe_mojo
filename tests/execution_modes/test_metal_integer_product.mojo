@@ -70,7 +70,8 @@ def test_metal_product_checks_overflow_before_zero_and_signed_boundary() raises:
         _ = execute_product(q)
     with assert_raises(contains="Int64 product overflow"):
         _ = q.collect(accelerator=require_metal())
-    for seq in [List[Int64](Int64.min, 1), List[Int64](0, Int64.max, 2)]:
+    var cases: List[List[Int64]] = [[Int64.min, 1], [0, Int64.max, 2]]
+    for seq in cases:
         var boundary = DataFrame([Series("x", Column[Int64](seq.copy()))])
         var query = boundary.lazy().select(col("x").product())
         assert_true(
