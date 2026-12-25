@@ -90,9 +90,8 @@ struct ResidentText(Movable):
         var ctx = scope.context()
         var staging = 4 * (count + 1)
         var device = staging if ids else 0
-        var hold = _NativeReservation(
-            scope, device + staging, owned=device, staging=staging
-        )
+        var hold = _NativeReservation(scope, device, owned=device)
+        var host_offsets = _NativeReservation(scope, staging, staging=staging)
         var offsets = List[UInt32](length=count + 1, fill=0)
         var selected = ctx.enqueue_create_buffer[DType.uint32](
             count + 1
@@ -107,6 +106,7 @@ struct ResidentText(Movable):
                     UInt32(start),
                     UInt32(rows),
                     UInt32(count),
+                    UInt32(len(self.payload)),
                     selected,
                     grid_dim=1,
                     block_dim=TICKET_BLOCK,
@@ -119,7 +119,7 @@ struct ResidentText(Movable):
                 scope.synchronize()
             except:
                 pass
-            _ = (hold^, selected^, offsets^)
+            _ = (hold^, host_offsets^, selected^, offsets^)
             raise error^
         if ids and offsets[count] & MISSING_BYTE_RANGE:
             raise Error("Invalid resident text ticket or length")
@@ -139,7 +139,7 @@ struct ResidentText(Movable):
             if (offsets[i] & MISSING_BYTE_RANGE) == 0:
                 bits[i // 8] |= UInt8(1) << UInt8(i % 8)
         spans.append(Int64(total))
-        _ = offsets^
+        _ = (offsets^, host_offsets^)
         # The completed column owns its output. Limit the outstanding
         # transfer and gather scratch even when a single string is large.
         var size = min(total, 1048576)

@@ -34,8 +34,12 @@ requested page in input order. Skipped matches and gaps between selected
 rows do not cause extra payload reads. For example, a four-row Int64
 page within one such window reads 44 bytes including status and validity.
 
-Small or tightly budgeted windows can instead download matching positions
-and gather on the host. Sparse reads can skip gaps between runs. Empty
+When a page includes String or Binary fields, even windows smaller than
+256 rows keep positions on Metal if scratch space permits. A skipped row
+can contain megabytes of text. With a tight budget the snapshot may instead
+read the positions back. In that case it copies each contiguous run of
+matching text rows separately, skipping the gaps. Small numeric windows
+can use a host gather. Empty
 windows skip column downloads. Budget for the final host dataframe
 separately. Use `select` for a summary to avoid reading back rows.
 
