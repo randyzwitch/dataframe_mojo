@@ -9,7 +9,7 @@ one release of the library only.
 """
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.kernels.distinct_statistics import _hash_bytes, _hash_value, _mix
-from dataframe.kernels.nested_keys import encode_nested_keys
+from dataframe.kernels.nested_keys import _Readers
 from dataframe.series import Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
@@ -26,15 +26,26 @@ def _seeded(hash: UInt64, seed: UInt64) -> UInt64:
 
 def hash_values(input: Series, seed: UInt64) raises -> Series:
     """Each row's hash as UInt64; never null."""
-    var series = input.rechunk() if input.is_chunked() else input.copy()
+    var key = _mix(seed + _SEED_SALT)
+    var out = List[UInt64](capacity=len(input))
+    # A row's hash depends on that row alone, so each chunk is hashed where
+    # it lies: joining the chunks first would copy the whole input to
+    # produce eight bytes a row.
+    for part in input.chunks():
+        _hash_chunk(part, key, out)
+    return Series("", Column[UInt64](out^))
+
+
+def _hash_chunk(series: Series, key: UInt64, mut out: List[UInt64]) raises:
+    """The hash of each row of a contiguous column, appended to `out`."""
     var dtype = series.dtype()
     if dtype.is_categorical():
-        return hash_values(series.cast(DataType.STRING), seed)
+        _hash_chunk(series.cast(DataType.STRING), key, out)
+        return
     if dtype.is_nested():
-        return hash_values(encode_nested_keys(series), seed)
-    var key = _mix(seed + _SEED_SALT)
+        _hash_nested(series, key, out)
+        return
     var n = len(series)
-    var out = List[UInt64](capacity=n)
     var null_hash = _seeded(_NULL_HASH, key)
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]
@@ -46,7 +57,7 @@ def hash_values(input: Series, seed: UInt64) raises -> Series:
                         _hash_value[D](column._get(row)), key
                     ) if column._valid(row) else null_hash
                 )
-            return Series("", Column[UInt64](out^))
+            return
     if series._data.isa[StringColumn]():
         ref column = series._data[StringColumn]
         for row in range(n):
@@ -55,7 +66,7 @@ def hash_values(input: Series, seed: UInt64) raises -> Series:
                     _hash_bytes(column._row_bytes(row)), key
                 ) if column._valid(row) else null_hash
             )
-        return Series("", Column[UInt64](out^))
+        return
     if series._data.isa[BoolColumn]():
         ref column = series._data[BoolColumn]
         for row in range(n):
@@ -64,10 +75,30 @@ def hash_values(input: Series, seed: UInt64) raises -> Series:
                     _mix(UInt64(Int(column._get(row))) + 1), key
                 ) if column._valid(row) else null_hash
             )
-        return Series("", Column[UInt64](out^))
+        return
     if series.null_count() == n:
         # A column of the Null type: every row is null.
         for _ in range(n):
             out.append(null_hash)
-        return Series("", Column[UInt64](out^))
+        return
     raise Error("hash does not support " + dtype.name())
+
+
+def _hash_nested(series: Series, key: UInt64, mut out: List[UInt64]) raises:
+    """A list or struct row hashes its key bytes (`encode_nested_keys`), as
+    a string hashes its bytes. One row's bytes are written, hashed and
+    overwritten by the next row's, so the scratch is as large as the
+    longest row rather than as every row's bytes together with an offset
+    and a validity entry for each."""
+    var readers = _Readers(series)
+    var null_hash = _seeded(_NULL_HASH, key)
+    var row_bytes = List[UInt8]()
+    for row in range(len(series)):
+        if not readers.valid(0, row):
+            out.append(null_hash)
+            continue
+        row_bytes.clear()
+        readers.value(0, row, row_bytes)
+        out.append(_seeded(_hash_bytes(Span(row_bytes)), key))
+    # The columns were read through their addresses: they live to here.
+    _ = readers^
