@@ -12,6 +12,8 @@ from dataframe import (
     col,
     lit,
     corr,
+    rolling_corr,
+    rolling_cov,
     cov,
     mean_horizontal,
     sum_horizontal,
@@ -586,6 +588,9 @@ def check_calendar_and_lists() raises -> Int:
             )
         ]
     )
+    fails += check(
+        "category_slice", codes.lazy().select(col("k").cat().slice(0, 2))
+    )
     fails += check("cat_chars", codes.lazy().select(col("k").cat().len_chars()))
     fails += check("cat_bytes", codes.lazy().select(col("k").cat().len_bytes()))
     return fails
@@ -970,6 +975,69 @@ def check_partitions() raises -> Int:
     fails += check(
         "arr_matches", fixed.lazy().select(x.arr().count_matches(lit(Int32(2))))
     )
+    fails += check("utf8_slice", text.lazy().select(s.slice(-3, 2)))
+    fails += check("utf8_head", text.lazy().select(s.head(2)))
+    fails += check("utf8_tail", text.lazy().select(s.tail(1)))
+    var blob = DataFrame([text.column("s").with_dtype(DataType.BINARY)])
+    fails += check("byte_slice", blob.lazy().select(col("s").bin().slice(1, 1)))
+    fails += check("byte_head", blob.lazy().select(col("s").bin().head(2)))
+    fails += check("byte_tail", blob.lazy().select(col("s").bin().tail(1)))
+    fails += check("reverse_frame", times.lazy().reverse())
+    fails += check("reverse_expr", times.lazy().select(x.reverse()))
+    var subset = times.lazy().filter(x > 1)
+    fails += check("preview_head", subset.head(2))
+    fails += check("preview_limit", subset.limit(2))
+    fails += check("preview_tail", subset.tail(2))
+    fails += check("preview_slice", subset.slice(-3, 2))
+    fails += check("preview_stride", subset.gather_every(2, 1))
+    fails += check(
+        "replace_small",
+        times.lazy().select(
+            x.replace([lit(Int64(2)), lit(Int64(3))], [lit(Int64(-7))])
+        ),
+    )
+    fails += check(
+        "replace_default",
+        times.lazy().select(
+            x.replace_strict(
+                [lit(Int64(2))],
+                [lit(Int64(42))],
+                default=lit(Int64(-1)),
+                return_dtype=DataType.INT32,
+            )
+        ),
+    )
+    fails += check(
+        "rolling_correlation",
+        times.lazy().select(rolling_corr("x", "x", window_size=3)),
+    )
+    fails += check(
+        "rolling_covariance",
+        times.lazy().select(rolling_cov("x", "x", window_size=3)),
+    )
+    fails += check(
+        "rolling_pair_cpu",
+        times.lazy().select(rolling_cov("x", "x", window_size=129)),
+        False,
+    )
+    var seq = DataFrame(
+        [
+            Series(
+                "x",
+                ListColumn(
+                    [0, 3, 6],
+                    Series("items", Column[Int32]([1, 2, 3, -3, -2, -1])),
+                ),
+            )
+        ]
+    )
+    var array_seq = DataFrame(
+        [seq.column("x").cast(DataType.array(DataType.INT32, 3))]
+    )
+    fails += check("list_variance", seq.lazy().select(x.list().var()))
+    fails += check("list_sd", seq.lazy().select(x.list().std()))
+    fails += check("array_variance", array_seq.lazy().select(x.arr().var()))
+    fails += check("array_sd", array_seq.lazy().select(x.arr().std()))
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),

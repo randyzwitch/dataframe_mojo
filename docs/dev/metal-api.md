@@ -125,11 +125,16 @@ The tests linked below are representative contracts for each family.
 | Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar months and timezone-aware operations decline. |
 | Nested search | Int32 list and array contains and count_matches [#2068](https://github.com/randyzwitch/dataframe_mojo/pull/2068). | A literal integer or typed null target. Null parents stay null. Dynamic targets decline. |
 | String and binary slicing | Code point or byte bounds for slice, head and tail [#2069](https://github.com/randyzwitch/dataframe_mojo/pull/2069). | For categorical slice, the device maps codes to precomputed label bounds. Host assembly handles variable-length results. |
+| Reversal | Reverse the payload and validity of native columns or frames [#2070](https://github.com/randyzwitch/dataframe_mojo/pull/2070). | Up to 65,536 rows per window. Signed and unsigned integers through 64 bits, Float16 or Float32. |
+| Filtered preview | Head, limit, tail, slice and gather_every after supported filters [#2071](https://github.com/randyzwitch/dataframe_mojo/pull/2071). | Read from the requested end, select positions from each compacted window on the host and gather just those rows. Plain frame slices stay on the host. |
+| Nested dispersion | Int32 list and array standard deviation and variance [#2072](https://github.com/randyzwitch/dataframe_mojo/pull/2072). | Bounded device sums and squared totals. The host centers them in Int128 before Float64 division. |
+| Value replacement | Replace Int32 values and nulls using at most 32 literal mappings [#2073](https://github.com/randyzwitch/dataframe_mojo/pull/2073). | Strict mode needs explicit Int32 output and a scalar literal default. Duplicate keys and nonliteral mappings decline. |
+| Rolling pairs | Int32 covariance and correlation [#2074](https://github.com/randyzwitch/dataframe_mojo/pull/2074). | Trailing windows of at most 128 rows. Both inputs must fit. Metal computes exact integer totals in tiles and the CPU finishes in Float64. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 204 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 227 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -154,12 +159,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Ten controls
-use the CPU on the combined branches through #2068. They cover Float64
+submitted and completed launches for each candidate. Eleven controls
+use the CPU on the combined branches through #2074. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
-truncation and regular expression search. Float32 log base 10 and
+truncation, 129-row rolling covariance and regular expression search. Float32 log base 10 and
 supported shifts with literal fills use Metal. Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.
