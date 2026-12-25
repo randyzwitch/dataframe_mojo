@@ -394,7 +394,7 @@ def test_metal_utf8_literal_occurrences_slices_nonoverlap_and_empty() raises:
             )
         )
     )
-    for regex in [s.find("."), s.count_matches("a+")]:
+    for regex in [s.find(".*"), s.count_matches("(a)+")]:
         assert_true(not plan_utf8_filter(frame.lazy().select(regex)))
 
 
@@ -541,8 +541,8 @@ def test_metal_find_trailing_dot() raises:
         assert_true(report.item(last, "result_device").string() == "metal")
         assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     for unsupported in [
-        "a",
-        ".",
+        "+",
+        "a++",
         "a..",
         "a\\.",
         "^a.",
@@ -553,3 +553,126 @@ def test_metal_find_trailing_dot() raises:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(unsupported)))
         )
+
+
+# requires: metal
+def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.utf8_literal_predicate import literal_key
+
+    var runtime = require_metal()
+    var text = Series(
+        "s",
+        StringColumn(
+            [
+                "ignore",
+                "aabaaa",
+                "ababa",
+                "aaabaab",
+                "",
+                "éa🙂🙂é",
+                "ééé中",
+                "a\na🙂",
+                "é\ré",
+                "🙂",
+                "aab",
+                "a🫐b",
+                "aaaaa",
+                "abaaaaaabaa",
+                "中中🙂",
+                "baaaba",
+                "a🙂🙂a",
+            ],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+            ],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([text.slice(1, 6), text.slice(7, 10)])]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "",
+        "a",
+        "a+",
+        "a+b",
+        "a+aab",
+        "ba+ba",
+        "a+aaabaa",
+        "🙂+",
+        "é+中",
+        "a🙂+é",
+        ".",
+        ".a",
+        "a.b",
+        "é.é",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.count_matches(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern, strict=False),
+        ]:
+            var query = frame.lazy().select(expr.alias("answer"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan))
+            query._plan._device_memory_limit = 96
+            var got = execute_utf8_filter(query, plan.value())[0].copy()
+            assert_true(got.equals(query.collect(engine="cpu")), pattern)
+    for expr in [s.contains("a+b"), ~s.contains("a.a")]:
+        var query = frame.lazy().filter(expr)
+        var plan = plan_utf8_filter(query)
+        assert_true(Bool(plan))
+        assert_true(
+            execute_utf8_filter(query, plan.value())[0].equals(
+                query.collect(engine="cpu")
+            )
+        )
+    for pattern in [
+        "(a)+",
+        "a*b",
+        "[ab]+",
+        "^a+",
+        "a+?",
+        "a|b",
+        "a+b+",
+        "a+.",
+        "a..",
+        "a\\+",
+        "a{2}",
+        "+",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.count_matches(pattern),
+            s.contains(pattern),
+        ]:
+            assert_true(not plan_utf8_filter(frame.lazy().select(expr)))
+    var runs = frame.lazy().select(s.count_matches("a+"))
+    var dot = frame.lazy().select(s.count_matches("a."))
+    assert_true(
+        literal_key(plan_utf8_filter(runs).value())
+        != literal_key(plan_utf8_filter(dot).value())
+    )
+    var routed = runs.profile(accelerator=runtime)
+    assert_true(routed[0].equals(runs.collect(engine="cpu")))
+    var last = routed[1].height() - 1
+    assert_true(routed[1].item(last, "result_device").string() == "metal")
+    assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)

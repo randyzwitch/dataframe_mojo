@@ -65,6 +65,51 @@ struct LiteralFilter(Copyable, Movable):
     var capture: String
 
 
+def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
+    """Return 0 for a literal, 1 for a dot, 2 for a repeated scalar or -1."""
+    if pattern.byte_length() > 256:
+        return -1
+    var raw = pattern.as_bytes()
+    var kind = 0
+    var cut = 0
+    var atom = 0
+    for i in range(len(raw)):
+        var byte = Int(raw[i])
+        if byte == 46 or byte == 43:
+            if kind != 0 or (byte == 43 and i == 0):
+                return -1
+            cut = i
+            kind = 1 if byte == 46 else 2
+            if byte == 43:
+                var begin = i - 1
+                while begin > 0 and (raw[begin] & 0xC0) == 0x80:
+                    begin -= 1
+                atom = i - begin
+        elif byte in [94, 36, 42, 63, 40, 41, 91, 93, 123, 125, 124, 92]:
+            return -1
+    if kind == 0:
+        return 0
+    # For a+aab the required prefix is aaa, followed by any additional
+    # a's and then b. This removes the need to backtrack on the GPU.
+    var tail = cut + 1
+    if atom:
+        while tail + atom <= len(raw):
+            var same = True
+            for j in range(atom):
+                if raw[tail + j] != raw[cut - atom + j]:
+                    same = False
+                    break
+            if not same:
+                break
+            tail += atom
+    needle.append(UInt8(tail - 1))
+    needle.append(UInt8(atom))
+    for i in range(len(raw)):
+        if i != cut:
+            needle.append(raw[i])
+    return kind
+
+
 def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     ref nodes = region._plan._nodes
     if (
@@ -172,39 +217,21 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         mode = (
             STR_COUNT_MATCHES if extraction == STR_EXTRACT_ALL else STR_FIND
         ) << 8
-    elif at == 1 and op.op in [STR_FIND, STR_COUNT_MATCHES]:
-        if not project or invert:
+    elif at == 1 and (
+        op.op in [STR_FIND, STR_COUNT_MATCHES]
+        or (op.op == STR_CONTAINS and (op.integer == 1 or op.integer == 2))
+    ):
+        if op.op != STR_CONTAINS and (not project or invert):
             return None
         mode = op.op << 8
-        if op.op == STR_FIND and op.integer == 0:
-            var size = literal.byte_length()
-            if size < 2 or size > 256:
+        if op.op == STR_CONTAINS or op.integer == 0:
+            var kind = _simple_regex(literal, needle)
+            if kind < 0:
                 return None
-            var pattern = literal.as_bytes()
-            if pattern[size - 1] != 46:
-                return None
-            # A nonempty literal prefix fixes both UTF-8 boundaries. Reject
-            # escapes and all regex operators before the final dot.
-            for i in range(size - 1):
-                if Int(pattern[i]) in [
-                    46,
-                    94,
-                    36,
-                    42,
-                    43,
-                    63,
-                    40,
-                    41,
-                    91,
-                    93,
-                    123,
-                    125,
-                    124,
-                    92,
-                ]:
-                    return None
-                needle.append(pattern[i])
-            mode |= 1
+            if op.op == STR_CONTAINS and kind == 0:
+                mode = 2
+            else:
+                mode |= kind
         elif op.integer != 1:
             return None
     elif at == 1 and op.op == STR_CONTAINS_ANY:
@@ -316,6 +343,14 @@ def literal_key(plan: LiteralFilter) -> String:
             + String(len(plan.literal))
         )
     var op = Int(plan.options >> 8)
+    if op in [STR_CONTAINS, STR_FIND, STR_COUNT_MATCHES] and (plan.options & 3):
+        return (
+            String("utf8_regex:v1:")
+            + String(plan.options)
+            + ":width="
+            + String(len(plan.literal))
+            + (":select" if plan.project else ":filter")
+        )
     if op in [STR_CONTAINS_ANY, STR_FIND, STR_COUNT_MATCHES]:
         return (
             (
