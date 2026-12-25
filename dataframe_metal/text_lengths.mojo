@@ -41,6 +41,7 @@ from .accelerator.gpu.text_escape import (
     escape_bytes,
     latin_decompose,
     latin_compose,
+    _latin_pair,
 )
 from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
@@ -233,8 +234,7 @@ def _category_lengths[
 
 
 def _composable_letter(base: UInt8, tail: UInt8) -> Bool:
-    # Allow exactly one mark after an ASCII base, only for pairs yielding
-    # Latin-1 or U+0130. Other marks may require ordering or further merges.
+    # The first mark must yield Latin-1 or U+0130.
     var letter = Int(base | 32)
     var mark = Int(tail) - 128
     if letter == 97:
@@ -290,13 +290,25 @@ def _text_scalars_supported(
                     expanded = True
                     at += width
                     continue
-                if (
-                    compose
-                    and lead == 0xCC
-                    and at > 0
-                    and _composable_letter(raw[at - 1], raw[at + 1])
-                ):
-                    at += width
+                if compose and lead == 0xCC and at > 0:
+                    if _composable_letter(raw[at - 1], raw[at + 1]):
+                        at += width
+                    elif not (
+                        at >= 2
+                        and raw[at - 2] == 0xC3
+                        and _latin_pair(raw[at - 1])[0] != 0
+                        and 0x80 <= raw[at + 1] <= 0x94
+                    ):
+                        return False
+                    # U+0300..0314 all have combining class 230. The
+                    # first can compose again. Remaining marks are blocked
+                    # by equal class or cannot combine with this result.
+                    while (
+                        at + 1 < len(raw)
+                        and raw[at] == 0xCC
+                        and 0x80 <= raw[at + 1] <= 0x94
+                    ):
+                        at += 2
                     continue
                 if not (
                     lead == 0xC2

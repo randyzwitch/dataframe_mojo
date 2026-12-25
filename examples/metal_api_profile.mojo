@@ -2433,11 +2433,12 @@ def check_partitions() raises -> Int:
     fails += check(
         "latin_compose", decomposed.lazy().select(s.normalize("NFC"))
     )
-    var combining = DataFrame([Series("s", StringColumn(["á̀"]))])
+    var combining = DataFrame(
+        [Series("s", StringColumn(["á̀", "Ế", "ë́", "Ǚ", "Ḉ"]))]
+    )
     fails += check(
-        "combining_marks_cpu",
+        "combining_marks",
         combining.lazy().select(s.normalize("NFC")),
-        False,
     )
     var grouped_labels = DataFrame(
         [
