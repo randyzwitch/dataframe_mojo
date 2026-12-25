@@ -446,3 +446,74 @@ def test_metal_binary64_packed_validity_slices_and_null_payloads() raises:
     )
     assert_equal(len(vals._bits[]), 0)
     assert_equal(len(mask._bits[]), 0)
+
+
+# requires: metal
+def test_metal_binary64_filter_order_chunks_nulls_and_empty_results() raises:
+    var runtime = require_metal()
+    var a = Series(
+        "a",
+        Column[Float64](
+            [2.0, 8, 1, -0.0, 2.0, -7, -1, 0.0, -3],
+            [True, False, True, True, True, True, True, True, True],
+        ),
+    )
+    var b = Series(
+        "b",
+        Column[Float64](
+            [9.0, 8.0, 1.125, 0, 1.75, -7, 1, 0, 3],
+            [True, True, True, True, True, False, True, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([a.slice(1, 3), a.slice(4, 5)]),
+            Series._from_chunks([b.slice(1, 5), b.slice(6, 3)]),
+            Series(
+                "row",
+                Column[String](
+                    ["missing", "a", "b", "skip", "null", "c", "d", "e"]
+                ),
+            ),
+        ]
+    )
+    var x = col("a")
+    var y = col("b")
+    for predicate in [
+        (x - y).abs() <= 0.125,
+        x.is_close(y, abs_tol=0.125),
+        x.abs() == y.abs(),
+        (x - y).abs() < 0.0,
+    ]:
+        var q = frame.lazy().filter(predicate)
+        assert_true(plan_double_projection(q))
+        assert_true(
+            double_projection_key(q)
+            != double_projection_key(frame.lazy().select(predicate))
+        )
+        var cpu = q.collect(engine="cpu")
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        assert_true(execute_double_projection(q, False)[0].equals(cpu))
+        assert_equal(observed[].completed_launches.load(), Int64(3))
+        assert_equal(observed[].download_bytes.load(), Int64(8))
+        var result = q.profile(accelerator=runtime)
+        assert_true(result[0].equals(cpu))
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
+        q._plan._device_memory_limit = 64
+        with assert_raises(contains="budget"):
+            _ = execute_double_projection(q)
+        assert_true(q.collect(accelerator=runtime).equals(cpu))
+        var empty = frame.slice(0, 0).lazy().filter(predicate)
+        assert_true(
+            execute_double_projection(empty)[0].equals(frame.slice(0, 0))
+        )
+    var near_rows = frame.lazy().filter((x - y).abs() <= 0.125)
+    var rows = execute_double_projection(near_rows)[0].copy()
+    assert_equal(rows.height(), 3)
+    assert_equal(rows.item(0, "row").string(), "a")
+    assert_equal(rows.item(1, "row").string(), "b")
+    assert_equal(rows.item(2, "row").string(), "d")
+    assert_true(not plan_double_projection(frame.lazy().filter(x - y)))

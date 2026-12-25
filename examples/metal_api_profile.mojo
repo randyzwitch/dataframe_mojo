@@ -296,6 +296,13 @@ def check_features() raises -> Int:
             da.abs().is_close(db.abs(), abs_tol=0.125, nans_equal=True)
         ),
     )
+    fails += check(
+        "double_filter", doubles.lazy().filter((da - db).abs() <= 3.0)
+    )
+    fails += check(
+        "double_filter_close",
+        doubles.lazy().filter(da.abs().is_close(db.abs())),
+    )
     fails += check("double_multiply", doubles.lazy().select(da * db))
     fails += check("double_divide", doubles.lazy().select(da / db))
     fails += check("double_neg", doubles.lazy().select(-da))
