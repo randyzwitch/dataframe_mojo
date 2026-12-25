@@ -43,6 +43,7 @@ from .row_filter_plan import (
 )
 from .row_filter_reduce import execute_row_filter
 from .text_lengths import plan_text_length, execute_text_length
+from .text_like import plan_text_like, execute_text_like
 from .text_replace import plan_text_replace, execute_text_replace
 from .utf8_literal_predicate import (
     plan_utf8_filter,
@@ -230,6 +231,7 @@ def supports(
         if (
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
+            or Bool(plan_text_like(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
@@ -362,6 +364,9 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var text_like = plan_text_like(region)
+    if text_like:
+        return String("utf8_text_like:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -817,6 +822,7 @@ def _derive_layout_keys(
         plan_text_length(region)
         or plan_text_replace(region)
         or plan_text_integer(region)
+        or plan_text_like(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1337,6 +1343,8 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
+        if plan_text_like(region):
+            return execute_text_like(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
         var replace = plan_text_replace(region)

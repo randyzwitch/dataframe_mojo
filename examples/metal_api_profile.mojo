@@ -14,6 +14,7 @@ from dataframe import (
     corr,
     rolling_corr,
     rolling_cov,
+    business_day_count,
     cov,
     mean_horizontal,
     sum_horizontal,
@@ -44,6 +45,8 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "log10",
             "decimal_base",
             "tangent",
+            "cotangent",
+            "cube_root",
             "arcsin",
             "arccos",
             "arctan",
@@ -1038,6 +1041,197 @@ def check_partitions() raises -> Int:
     fails += check("list_sd", seq.lazy().select(x.list().std()))
     fails += check("array_variance", array_seq.lazy().select(x.arr().var()))
     fails += check("array_sd", array_seq.lazy().select(x.arr().std()))
+    fails += check("frame_cardinality", times.lazy().n_unique())
+    fails += check("key_cardinality", times.lazy().n_unique(["g", "t"]))
+    var grouped = DataFrame([times.column("g"), times.column("x")])
+    fails += check(
+        "group_median",
+        grouped.lazy().group_by("g", maintain_order=True).median(),
+    )
+    fails += check(
+        "group_quantile",
+        grouped.lazy()
+        .group_by("g", maintain_order=True)
+        .quantile(0.35, "linear"),
+    )
+    fails += check("run_ids", times.lazy().select(col("g").rle_id()))
+    fails += check("run_values", times.lazy().select(col("g").rle()))
+    fails += check(
+        "run_features",
+        times.lazy().with_columns(col("g").rle_id().alias("run")),
+    )
+    fails += check("strip", text.lazy().select(s.strip_chars("aé")))
+    fails += check("strip_start", text.lazy().select(s.strip_chars_start()))
+    fails += check("strip_end", text.lazy().select(s.strip_chars_end()))
+    fails += check("strip_prefix", text.lazy().select(s.strip_prefix("a")))
+    fails += check("strip_suffix", text.lazy().select(s.strip_suffix("é")))
+    fails += check("text_hex", text.lazy().select(s.encode("hex")))
+    fails += check(
+        "binary_hex", blob.lazy().select(col("s").bin().encode("hex"))
+    )
+    var hexrows = DataFrame(
+        [Series("s", StringColumn(["FF", "4142", "", "9", "xx"]))]
+    )
+    var hexbytes = DataFrame([hexrows.column("s").with_dtype(DataType.BINARY)])
+    fails += check(
+        "text_unhex", hexrows.lazy().select(s.decode("hex", strict=False))
+    )
+    fails += check(
+        "binary_unhex",
+        hexbytes.lazy().select(col("s").bin().decode("hex", strict=False)),
+    )
+    fails += check("base64_cpu", text.lazy().select(s.encode("base64")), False)
+    fails += check("array_dot", array_seq.lazy().select(x.arr().dot(x)))
+    var arr_f32 = DataFrame(
+        [array_seq.column("x").cast(DataType.array(DataType.FLOAT32, 3))]
+    )
+    fails += check("float_dot", arr_f32.lazy().select(x.arr().dot(x)))
+    fails += check("scalar_reverse", text.lazy().select(s.reverse()))
+    fails += check(
+        "replace_limited", text.lazy().select(s.replace("ab", "x", n=1))
+    )
+    fails += check(
+        "replace_every", text.lazy().select(s.replace_all("ab", "é"))
+    )
+    fails += check("count_values", times.lazy().select(col("g").value_counts()))
+    fails += check(
+        "count_ranked", times.lazy().select(col("g").value_counts(sort=True))
+    )
+    fails += check(
+        "count_fraction",
+        times.lazy().select(col("g").value_counts(sort=True, normalize=True)),
+    )
+    fails += check(
+        "insert_many", times.lazy().select(x.search_sorted(col("g"), "right"))
+    )
+    fails += check(
+        "insert_one",
+        times.lazy().select(x.search_sorted(lit(Int64(4)), "left")),
+    )
+    var dates = DataFrame(
+        [
+            Series("a", Column[Int64]([-5, 0, 19726, 19730])).with_dtype(
+                DataType.DATE
+            ),
+            Series("b", Column[Int64]([5, -4, 19733, 19730])).with_dtype(
+                DataType.DATE
+            ),
+        ]
+    )
+    fails += check(
+        "working_days", dates.lazy().select(col("a").dt().is_business_day())
+    )
+    fails += check(
+        "working_span",
+        dates.lazy().select(
+            business_day_count(col("a"), col("b"), holidays=["2024-01-08"])
+        ),
+    )
+    fails += check(
+        "hist_edges",
+        times.lazy().select(
+            x.hist([1.0, 3.0, 4.5, 5.0], include_breakpoint=True)
+        ),
+    )
+    fails += check("hist_uniform", times.lazy().select(x.hist(bin_count=4)))
+    fails += check(
+        "interval_cut",
+        times.lazy().select(x.cut([1.0, 2.5], include_breaks=True)),
+    )
+    fails += check(
+        "interval_labels",
+        times.lazy().select(
+            x.bin_intervals([1.0, 2.5], labels=["cold", "warm", "hot"])
+        ),
+    )
+    fails += check(
+        "interval_indices",
+        times.lazy().select(x.bin_intervals([1.0, 2.5], labels=False)),
+    )
+    fails += check("list_reverse", seq.lazy().select(x.list().reverse()))
+    fails += check("array_reverse", array_seq.lazy().select(x.arr().reverse()))
+    var point_keys = List[Int64]()
+    var probe_keys = List[Int64]()
+    for i in range(96):
+        if i < 64:
+            point_keys.append(Int64(i // 3))
+        probe_keys.append(Int64((i * 7) % 53))
+    var points = DataFrame([Series("p", Column[Int64](point_keys^))])
+    var probes = DataFrame([Series("v", Column[Int64](probe_keys^))])
+    fails += check(
+        "range_points",
+        points.lazy().join_where(probes.lazy(), [col("p") < col("v")]),
+    )
+    fails += check(
+        "range_probes",
+        probes.lazy().join_where(points.lazy(), [col("v") >= col("p")]),
+    )
+    var size_codes = DataFrame(
+        [
+            Series("c", Column[UInt8]([2, 1, 0, 1])).with_dtype(
+                DataType.enum(["L", "M", "S"])
+            )
+        ]
+    )
+    fails += check(
+        "category_codes",
+        size_codes.lazy().select(col("c").cat().physical() < lit(Int64(2))),
+    )
+    var observations = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1, 1, 2, 4])).with_dtype(
+                DataType.DATE
+            ),
+            times.column("x"),
+        ]
+    )
+    fails += check(
+        "time_sum", observations.lazy().select(x.rolling_sum_by("t", "2d"))
+    )
+    fails += check(
+        "time_mean",
+        observations.lazy().select(x.rolling_mean_by(col("t"), "2d", "both")),
+    )
+    fails += check(
+        "monthly_cpu",
+        observations.lazy().select(x.rolling_sum_by("t", "1mo")),
+        False,
+    )
+    fails += check("row_index", times.lazy().with_row_index("id", offset=7))
+    var gapped = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 0, 0, 7, 0], [True, False, False, True, False]
+                ),
+            )
+        ]
+    )
+    fails += check(
+        "nearest_points", gapped.lazy().select(x.interpolate("nearest"))
+    )
+    fails += check(
+        "linear_points", gapped.lazy().select(x.interpolate("linear"))
+    )
+    fails += check("cube_root", f.lazy().select(x.cbrt()))
+    var arcs = DataFrame([Series("x", Column[Float32]([-1, -0.5, 0.5, 1]))])
+    fails += check("cotangent", arcs.lazy().select(x.cot()))
+    fails += check("cast_column", times.lazy().select(x.cast(DataType.FLOAT32)))
+    var cast_types = Dict[String, DataType]()
+    cast_types["x"] = DataType.INT64
+    fails += check("cast_frame", times.lazy().cast(cast_types))
+    fails += check(
+        "time_min", observations.lazy().select(x.rolling_min_by("t", "2d"))
+    )
+    fails += check(
+        "time_max",
+        observations.lazy().select(x.rolling_max_by(col("t"), "2d", "both")),
+    )
+    fails += check("pad_start", text.lazy().select(s.pad_start(5, "🙂")))
+    fails += check("pad_end", text.lazy().select(s.pad_end(4, "é")))
+    fails += check("pad_zero", text.lazy().select(s.zfill(4)))
+    fails += check("gather_column", times.lazy().select(x.gather(col("t"))))
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
