@@ -846,9 +846,7 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var weighted = plan_ewm(region)
     if weighted:
-        return String(
-            "ewm_sum_f32:v1" if weighted.value().summed else "ewm_mean_f32:v1"
-        )
+        return String("ewm_" + weighted.value().kind + "_f32:v1")
     var interpolated = plan_interpolation(region)
     if interpolated:
         return String(
