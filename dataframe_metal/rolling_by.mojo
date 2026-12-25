@@ -1,0 +1,123 @@
+"""Bounded direct execution for sorted Int32 temporal rolling windows."""
+from std.time import perf_counter_ns
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.expr import ROLLING_MEAN_BY
+from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
+from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.rolling_by import rolling_int32_by
+from .rolling_by_plan import RollingByPlan, plan_rolling_by
+from .row_selection_layout import row_scan_frame
+
+
+def execute_rolling_by(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal rolling-by requires an Apple target")
+    else:
+        if region._plan._device_observation:
+            region._plan._device_observation.value()[].provider = "metal"
+        var accepted = plan_rolling_by(region)
+        if not accepted:
+            raise Error("Metal unsupported rolling-by projection")
+        var plan = accepted.take()
+        var frame = row_scan_frame(region, 0)
+        var source = frame.column(plan.source)
+        var index = frame.column(plan.index).with_dtype(DataType.INT64)
+        var rows = plan.rows
+        var mean_mode = plan.op == ROLLING_MEAN_BY
+        var output_dtype = DataType.FLOAT64 if mean_mode else DataType.INT64
+        var times = HandoffTimings()
+        if not rows:
+            return (
+                DataFrame([Series.full_null(plan.output, output_dtype, 0)]),
+                times^,
+            )
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        var bytes = checked_mul(rows, 12)
+        var reservation = _NativeReservation(
+            scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
+        )
+        var started = Int(perf_counter_ns())
+        var ctx = scope.context()
+        times.context_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var input = _place[DType.int32](scope, source, zero_copy)
+        var ticks = _place[DType.int64](scope, index, zero_copy)
+        var sums = ctx.enqueue_create_buffer[DType.int64](rows)
+        var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
+        var totals = List[Int64](length=rows, fill=0)
+        var sizes = List[UInt32](length=rows, fill=0)
+        var input_bits = input.validity()
+        var bitmap = (
+            input_bits.take() if input_bits else ctx.enqueue_create_buffer[
+                DType.uint8
+            ](1)
+        )
+        times.upload_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        try:
+            ctx.enqueue_function[rolling_int32_by](
+                input.values(),
+                bitmap,
+                ticks.values(),
+                Int64(ticks.value_offset),
+                plan.offset,
+                UInt32(plan.closed_left),
+                UInt32(plan.closed_right),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(rows),
+                sums,
+                counts,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            scope.enqueue_download(ctx, sums, totals.unsafe_ptr())
+            scope.enqueue_download(ctx, counts, sizes.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                input^,
+                ticks^,
+                sums^,
+                counts^,
+                bitmap^,
+                totals^,
+                sizes^,
+                reservation^,
+            )
+            raise error^
+        times.kernel_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var valid = List[Bool](capacity=rows)
+        for count in sizes:
+            valid.append(
+                Int(count) >= plan.min_samples and (count != 0 or not mean_mode)
+            )
+        var result: Series
+        if mean_mode:
+            # The window cap keeps every Int32 sum exact in Float64.
+            var means = List[Float64](length=rows, fill=0)
+            for row in range(rows):
+                if valid[row]:
+                    means[row] = Float64(totals[row]) / Float64(sizes[row])
+            result = Series(plan.output, Column[Float64](means^, valid))
+        else:
+            result = Series(plan.output, Column[Int64](totals^, valid))
+        _ = (input^, ticks^, sums^, counts^, bitmap^, sizes^, reservation^)
+        times.finish_ns += Int(perf_counter_ns()) - started
+        scope.mark_success()
+        return (DataFrame([result^], height=rows), times^)
