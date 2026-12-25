@@ -58,7 +58,12 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
-from .gather_values import plan_gather_values, execute_gather_values
+from .gather_values import (
+    plan_gather_values,
+    execute_gather_values,
+    accepts_frame_gather,
+    execute_frame_gather,
+)
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .general_sort_reduce import execute_general_sort
@@ -190,6 +195,7 @@ def supports(
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
             or Bool(plan_gather_values(region))
+            or accepts_frame_gather(region)
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_general_sort(region))
@@ -309,6 +315,8 @@ def region_key(region: LazyFrame) raises -> String:
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    if accepts_frame_gather(region):
+        return String("gather_frame:v1")
     var gather = plan_gather_values(region)
     if gather:
         return (
@@ -628,6 +636,7 @@ def _derive_layout_keys(
     if (
         plan_date_part(region)
         or plan_gather_values(region)
+        or accepts_frame_gather(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
     ):
@@ -1113,6 +1122,8 @@ def _impl_execute_timed(
             return execute_utf8_filter(region, utf8.value())
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if accepts_frame_gather(region):
+            return execute_frame_gather(region, zero_copy)
         if plan_gather_values(region):
             return execute_gather_values(region, zero_copy)
         if plan_date_part(region):
