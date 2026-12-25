@@ -2,6 +2,7 @@
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.storage.column import _copy_validity
+from dataframe.promotion import promoted_operands
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.expr import (
     COL,
@@ -41,8 +42,10 @@ struct CountPlan(Copyable, Movable):
     var op: Int
     var literal: Int64
     var transform: Bool
+    var widen: Bool
 
 
+@no_inline
 def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
     ref nodes = region._plan._nodes
     if (
@@ -74,12 +77,12 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
         elif op != SHIFT_LEFT and op != SHIFT_RIGHT:
             return None
         ref number = args[1 - column_index]
-        # Explicitly typed literals can change the common result type.
-        if number.op != LIT_INT or number.dtypes or number.text:
+        if number.op != LIT_INT or number.text2.byte_length():
             return None
         literal = number.integer
-        if (op == SHIFT_LEFT or op == SHIFT_RIGHT) and literal < 0:
-            return None
+        if op == SHIFT_LEFT or op == SHIFT_RIGHT:
+            if len(number.dtypes) or number.text.byte_length() or literal < 0:
+                return None
     if args[column_index].op != COL:
         return None
     ref name = args[column_index].text
@@ -88,14 +91,25 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
+    var widen = False
+    if op in [AND, OR, XOR]:
+        ref mask = args[1 - column_index]
+        if len(mask.dtypes):
+            if not mask.dtypes[0] or mask.dtypes[0].value() != dtype:
+                return None
+        elif mask.text.byte_length():
+            return None
+        else:
+            # lit(3) is typed Int64 even if its value fits Int8.
+            # UInt64 combined with Int64 needs an unsupported Int128.
+            var common = promoted_operands(dtype, DataType.INT64, False)
+            if common:
+                if common.value()[0] != DataType.INT64:
+                    return None
+                widen = True
     comptime for j in range(len(WIDTHS)):
         comptime D = WIDTHS[j]
         if dtype == DataType.of(D):
-            if op in [AND, OR, XOR] and Int128(literal.cast[D]()) != Int128(
-                literal
-            ):
-                # The CPU promotes the pair when a literal does not fit.
-                return None
             for chunk in source.chunks():
                 if not len(chunk):
                     continue
@@ -111,12 +125,13 @@ def plan_bit_counts(region: LazyFrame) raises -> Optional[CountPlan]:
                 op,
                 literal,
                 op not in materialize[COUNTS](),
+                widen,
             )
     return None
 
 
 def _counts[
-    D: DType, transform: Bool
+    D: DType, transform: Bool, widen: Bool = False
 ](
     scope: Scope,
     part: Series,
@@ -127,7 +142,7 @@ def _counts[
     var rows = len(part)
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
-    comptime O = D if transform else DType.uint32
+    comptime O = DType.int64 if widen else (D if transform else DType.uint32)
     var bytes = checked_mul(rows, size_of[Scalar[O]]())
     var reservation = _NativeReservation(
         scope, 2 * bytes, owned=bytes, staging=bytes
@@ -139,7 +154,7 @@ def _counts[
     started = Int(perf_counter_ns())
     try:
         comptime if transform:
-            ctx.enqueue_function[transform_bits[D]](
+            ctx.enqueue_function[transform_bits[D, O]](
                 input.values().create_sub_buffer[D](input.value_offset, rows),
                 UInt32(rows),
                 Int32(plan.op),
@@ -192,7 +207,9 @@ def execute_bit_counts(
                     [
                         Series.full_null(
                             plan.output,
-                            plan.dtype if plan.transform else DataType.UINT32,
+                            DataType.INT64 if plan.widen else (
+                                plan.dtype if plan.transform else DataType.UINT32
+                            ),
                             0,
                         )
                     ]
@@ -214,7 +231,13 @@ def execute_bit_counts(
             if plan.dtype == DataType.of(D):
                 for part in source.chunks():
                     if len(part):
-                        if plan.transform:
+                        if plan.widen:
+                            parts.append(
+                                _counts[D, True, True](
+                                    scope, part, plan, zero_copy, times
+                                )
+                            )
+                        elif plan.transform:
                             parts.append(
                                 _counts[D, True](
                                     scope, part, plan, zero_copy, times
