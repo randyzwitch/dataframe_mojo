@@ -1,9 +1,10 @@
-"""Direct Int32 list slices and List/Array reversal over flat children."""
+"""Direct Int32 list slices, strides and List/Array reversal over flat children."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
 from dataframe.expr import (
     ARR_FROM_LIST,
     ARR_TO_LIST,
     COL,
+    LIST_GATHER_EVERY,
     LIST_REVERSE,
     LIST_SLICE,
 )
@@ -20,6 +21,7 @@ struct ListReversePlan(Copyable, Movable):
     var sliced: Bool
     var offset: Int
     var length: Int
+    var step: Int  # zero selects reversal, slices advance by one
 
 
 def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
@@ -39,11 +41,12 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     var sliced = False
     var offset = 0
     var length = -1
+    var step = 0
     if len(tree) == 2:
         ref root_op = tree[1]
         if (
             tree[0].op != COL
-            or root_op.op not in [LIST_REVERSE, LIST_SLICE]
+            or root_op.op not in [LIST_REVERSE, LIST_SLICE, LIST_GATHER_EVERY]
             or root_op.left != 0
             or root_op.right >= 0
         ):
@@ -51,9 +54,16 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         if root_op.op == LIST_SLICE:
             # head and tail are lowered to literal LIST_SLICE expressions.
             sliced = True
+            step = 1
             offset = Int(root_op.integer)
             length = root_op.min_count
             if length < -1:
+                return None
+        elif root_op.op == LIST_GATHER_EVERY:
+            # Keep invalid arguments on CPU for the public diagnostics.
+            step = Int(root_op.integer)
+            offset = root_op.min_count
+            if step <= 0 or step > Int(UInt32.max) or offset < 0:
                 return None
     elif len(tree) == 5:
         if (
@@ -114,6 +124,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         sliced,
         offset,
         length,
+        step,
     )
 
 
@@ -124,5 +135,12 @@ def list_reverse_key(plan: ListReversePlan) -> String:
             + String(plan.offset)
             + ":length="
             + String(plan.length)
+        )
+    if plan.step:
+        return (
+            String("list_gather_every_int32:v1:step=")
+            + String(plan.step)
+            + ":offset="
+            + String(plan.offset)
         )
     return String("list_reverse_int32:v2:") + plan.dtype.name()
