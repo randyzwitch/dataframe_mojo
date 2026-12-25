@@ -68,6 +68,11 @@ from .value_counts import (
 )
 from .business_days_plan import plan_business_day
 from .business_days import execute_business_day
+from .histogram import plan_histogram, execute_histogram
+from .category_codes import (
+    plan_category_code_compare,
+    execute_category_code_compare,
+)
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -87,6 +92,7 @@ from .equijoin import (
     plan_equijoin_group,
     execute_equijoin_group,
 )
+from .range_search import plan_range_search, execute_range_search
 from .asof_search_plan import plan_asof_search
 from .asof_search_reduce import execute_asof_search
 from .join_filter_sum import (
@@ -100,10 +106,13 @@ from .semijoin import (
     semijoin_layout_keys,
     execute_semijoin,
 )
+from .int_bins import plan_int_bins, execute_int_bins
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
 from .search_sorted_plan import plan_search_sorted, search_sorted_key
 from .search_sorted_reduce import execute_search_sorted
+from .list_reverse_plan import plan_list_reverse, list_reverse_key
+from .list_reverse_reduce import execute_list_reverse
 from .peak_plan import plan_peak, peak_key
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
@@ -112,6 +121,8 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .rolling_by_plan import plan_rolling_by
+from .rolling_by import execute_rolling_by
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
 from .run_projection_plan import plan_run_projection
@@ -210,6 +221,8 @@ def supports(
             or Bool(plan_business_day(region))
             or Bool(plan_date_part(region))
             or Bool(plan_value_counts(region))
+            or Bool(plan_histogram(region))
+            or Bool(plan_category_code_compare(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -220,14 +233,18 @@ def supports(
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
             or Bool(plan_equijoin(region))
+            or Bool(plan_range_search(region))
             or Bool(plan_asof_search(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
+            or Bool(plan_int_bins(region))
             or Bool(plan_row_shift(region))
             or Bool(plan_search_sorted(region))
+            or Bool(plan_list_reverse(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
+            or Bool(plan_rolling_by(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
             or supports_features(region)
@@ -355,6 +372,24 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.per_day)
         )
         return key^
+    var histogram = plan_histogram(region)
+    if histogram:
+        return (
+            String("histogram:v1:int32:")
+            + String(histogram.value().bins)
+            + (":explicit" if histogram.value().edges else ":uniform")
+            + (
+                ":breakpoint" if histogram.value().include_breakpoint else ":count"
+            )
+        )
+    var category_codes = plan_category_code_compare(region)
+    if category_codes:
+        return (
+            String("category_code_compare:v1:")
+            + category_codes.value().dtype.name()
+            + ":"
+            + String(category_codes.value().operation)
+        )
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -405,6 +440,17 @@ def region_key(region: LazyFrame) raises -> String:
     var searched = plan_search_sorted(region)
     if searched:
         return search_sorted_key(searched.value())
+    var bins = plan_int_bins(region)
+    if bins:
+        return (
+            String("int32_explicit_bins:v1:edges=")
+            + String(len(bins.value().thresholds))
+            + ":output="
+            + bins.value().dtype.name()
+        )
+    var reversed_list = plan_list_reverse(region)
+    if reversed_list:
+        return list_reverse_key(reversed_list.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
@@ -415,6 +461,20 @@ def region_key(region: LazyFrame) raises -> String:
         return String("rolling_int32_pair_exact:v1")
     if plan_run_projection(region):
         return String("integer_run_projection:v1")
+    var rolling_by = plan_rolling_by(region)
+    if rolling_by:
+        ref plan = rolling_by.value()
+        return (
+            String("rolling_by:v1:op=")
+            + String(plan.op)
+            + ":offset="
+            + String(plan.offset)
+            + ":min="
+            + String(plan.min_samples)
+            + ":closed="
+            + String(Int(plan.closed_left))
+            + String(Int(plan.closed_right))
+        )
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -540,6 +600,16 @@ def region_key(region: LazyFrame) raises -> String:
             logical_key(logical.value())
             + underlying if underlying else String()
         )
+    var inequality = plan_range_search(region)
+    if inequality:
+        return (
+            String("range_search:v1:")
+            + inequality.value().dtype.name()
+            + ":"
+            + region._plan._nodes[2].text
+            + ":point_left="
+            + String(Int(inequality.value().point_left))
+        )
     var asof = plan_asof_search(region)
     if asof:
         if asof.value().grouped:
@@ -650,7 +720,7 @@ def layout_keys(
         var cached = layout.value()[].lookup()
         if cached:
             return cached.take()
-    if plan_asof_search(region):
+    if plan_asof_search(region) or plan_range_search(region):
         return (String(), String())
     var keys = _derive_layout_keys(region, require_calibration)
     if layout and keys[0]:
@@ -684,6 +754,8 @@ def _derive_layout_keys(
         plan_business_day(region)
         or plan_date_part(region)
         or plan_value_counts(region)
+        or plan_histogram(region)
+        or plan_category_code_compare(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -716,7 +788,11 @@ def _derive_layout_keys(
         or plan_peak(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
+        or plan_list_reverse(region)
+        or plan_int_bins(region)
     ):
+        return (String(), String())
+    if plan_rolling_by(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1184,6 +1260,10 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_business_day(region):
             return execute_business_day(region, zero_copy)
+        if plan_histogram(region):
+            return execute_histogram(region, zero_copy)
+        if plan_category_code_compare(region):
+            return execute_category_code_compare(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
@@ -1249,6 +1329,9 @@ def _impl_execute_timed(
             result[1].kernel_ns += joined[1].kernel_ns
             result[1].finish_ns += filtering_ns + joined[1].finish_ns
             return result^
+        var inequality = plan_range_search(region)
+        if inequality:
+            return execute_range_search(region, inequality.value(), zero_copy)
         if plan_asof_search(region):
             return execute_asof_search(region, zero_copy)
         var joined_group = plan_equijoin_group(region)
@@ -1258,6 +1341,11 @@ def _impl_execute_timed(
             )
         if plan_search_sorted(region):
             return execute_search_sorted(region, zero_copy)
+        var bins = plan_int_bins(region)
+        if bins:
+            return execute_int_bins(region, bins.value(), zero_copy)
+        if plan_list_reverse(region):
+            return execute_list_reverse(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
@@ -1266,6 +1354,8 @@ def _impl_execute_timed(
             return execute_row_pair(region, zero_copy)
         if plan_run_projection(region):
             return execute_run_projection(region, zero_copy)
+        if plan_rolling_by(region):
+            return execute_rolling_by(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):
