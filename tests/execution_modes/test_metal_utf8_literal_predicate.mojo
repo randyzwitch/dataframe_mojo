@@ -457,3 +457,43 @@ def test_metal_contains_any_packed_literals_and_ascii_folding() raises:
     # Include each byte-length prefix in the shared literal budget.
     var many = List[String](length=86, fill="x")
     assert_true(not plan_utf8_filter(frame.lazy().filter(s.contains_any(many))))
+
+
+# requires: metal
+def test_metal_literal_extraction() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var text = Series(
+        "s",
+        StringColumn(
+            ["skip", "aaaaa", "aa", "", "éé", "xaa"],
+            [True, True, False, True, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([text.slice(1, 3), text.slice(4, 2)])]
+    )
+    var s = col("s").str()
+    for pattern in ["aa", "é", "absent"]:
+        for expr in [s.extract(pattern, 0), s.extract_all(pattern)]:
+            var query = frame.lazy().select(expr.alias("matches"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan))
+            var actual = execute_utf8_filter(query, plan.value())[0].copy()
+            var expected = query.collect(engine="cpu")
+            assert_true(actual.equals(expected))
+            var evidence = query.profile(accelerator=runtime)
+            assert_true(evidence[0].equals(expected))
+            ref report = evidence[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    for unsupported in [
+        s.extract("aa"),
+        s.extract("(aa)"),
+        s.extract_all(""),
+        s.extract_all("a+"),
+    ]:
+        assert_true(not plan_utf8_filter(frame.lazy().select(unsupported)))
