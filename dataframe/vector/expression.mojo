@@ -22,6 +22,7 @@ from std.sys import stderr
 from std.os import getenv
 from dataframe.checked import OVERFLOW
 from dataframe.binding import BoundExpr, bind, op_name
+from dataframe.column_names import ColumnNames
 from dataframe.decimal import divide_half_even, pow10, precision_limit
 from dataframe.dtype import CategoricalDictionary, DataType
 from dataframe.execution import evaluate
@@ -333,21 +334,96 @@ def _reads_column(bound: BoundExpr, index: Int) -> Bool:
 
 
 def _subtree_columns(
-    bound: BoundExpr, index: Int, schema: List[Series], mut out: List[Int]
+    bound: BoundExpr,
+    index: Int,
+    schema: List[Series],
+    names: Optional[ArcPointer[ColumnNames]],
+    mut out: List[Int],
 ) raises:
-    """The input columns node `index`'s subtree reads, by name."""
+    """The input columns node `index`'s subtree reads, by name (found
+    through `names`, the positions of `schema`'s names, when given)."""
     for node in subtree(bound.expr, index)._nodes:
         if node.op != COL:
             continue
         var found = -1
-        for c in range(len(schema)):
-            if schema[c].name() == node.text:
-                found = c
-                break
+        if names:
+            found = names.value()[].find(schema, node.text)
+        else:
+            for c in range(len(schema)):
+                if schema[c].name() == node.text:
+                    found = c
+                    break
         if found < 0:
             raise Error("Unknown expression column: " + node.text)
         if found not in out:
             out.append(found)
+
+
+struct InputBuffers(Copyable, Movable):
+    """The addresses the vectors of one chunk read their values at, as a
+    set.
+
+    An expression that computes its result in place in an output buffer
+    must first know that no vector of its input reads that buffer
+    (`_into_output`). Comparing the buffer with every input vector costs
+    the input's width, and a step asks once for each of its expressions:
+    the width squared for every chunk of a wide projection. A step with
+    several expressions fills this set from the chunk once (`fill`), and
+    each expression's question is then one probe. Until it is filled it
+    answers for nothing (`filled` is False) and the caller compares the
+    vectors themselves."""
+
+    # Open addressing over addresses, 0 for an empty slot (no vector's
+    # values are at address 0); a power of two of them, at least twice
+    # the vectors.
+    var slots: List[Int]
+    var mask: Int
+    var filled: Bool
+
+    def __init__(out self):
+        self.slots = List[Int]()
+        self.mask = 0
+        self.filled = False
+
+    @always_inline
+    def _slot(self, address: Int) -> Int:
+        # Buffers are aligned, so the low bits of their addresses agree:
+        # the product's high half spreads the bits that differ.
+        var mixed = UInt64(address) * UInt64(0x9E3779B97F4A7C15)
+        return Int(mixed >> 32) & self.mask
+
+    def fill(mut self, chunk: DataChunk):
+        """Hold the addresses of `chunk`'s vectors, in place of any held
+        before; the slots are reused from chunk to chunk."""
+        var n = len(chunk.data)
+        var capacity = 2
+        while capacity < 2 * n:
+            capacity <<= 1
+        if len(self.slots) != capacity:
+            self.slots = List[Int](length=capacity, fill=0)
+        else:
+            for k in range(capacity):
+                self.slots[k] = 0
+        self.mask = capacity - 1
+        self.filled = True
+        for c in range(n):
+            var address = chunk.data[c].data
+            if address == 0:
+                continue
+            var slot = self._slot(address)
+            while self.slots[slot] != 0 and self.slots[slot] != address:
+                slot = (slot + 1) & self.mask
+            self.slots[slot] = address
+
+    def holds(self, address: Int) -> Bool:
+        """Whether a vector of the chunk this was filled from reads its
+        values at `address`."""
+        var slot = self._slot(address)
+        while self.slots[slot] != 0:
+            if self.slots[slot] == address:
+                return True
+            slot = (slot + 1) & self.mask
+        return False
 
 
 @fieldwise_init
@@ -389,6 +465,9 @@ struct VectorExpression(Copyable, Movable):
     # compiled for the step: a copy each would cost a wide step its width
     # squared.
     var schema: ArcPointer[List[Series]]
+    # Where the schema's names are, when the step that compiled this
+    # built them for all of its expressions (`ColumnNames`).
+    var names: Optional[ArcPointer[ColumnNames]]
     # Per node, per evaluation: lane buffers, validity bytes, and whether
     # every row is valid (`whole`, the bytes then unread); the unified
     # format of a node read as a vector, and whether it is indexed by
@@ -464,12 +543,21 @@ struct VectorExpression(Copyable, Movable):
         step share a list (the other constructor)."""
         self = Self(expr, ArcPointer(schema.copy()))
 
-    def __init__(out self, expr: Expr, schema: ArcPointer[List[Series]]) raises:
+    def __init__(
+        out self,
+        expr: Expr,
+        schema: ArcPointer[List[Series]],
+        names: Optional[ArcPointer[ColumnNames]] = None,
+    ) raises:
         """Compile `expr` (already expanded and row-local) for input
         columns typed as `schema` (column i of a chunk is schema[i]),
-        which the expression keeps a reference to, not a copy."""
-        self.bound = bind(expr, schema[])
+        which the expression keeps a reference to, not a copy. `names`,
+        when given, is where `schema`'s names are: a step that compiles
+        many expressions builds it once, and each column an expression
+        reads is then a probe, not a scan of the schema."""
+        self.bound = bind(expr, schema[], names=names)
         self.schema = schema
+        self.names = names
         var n = len(self.bound.expr._nodes)
         self.root = n - 1
         self.kinds = List[Int](length=n, fill=_KIND_UNUSED)
@@ -1058,7 +1146,7 @@ struct VectorExpression(Copyable, Movable):
                 file=stderr,
             )
         var reads = List[Int]()
-        _subtree_columns(self.bound, index, self.schema[], reads)
+        _subtree_columns(self.bound, index, self.schema[], self.names, reads)
         var columns = List[Series](capacity=len(reads))
         for r in reads:
             columns.append(self.schema[][r].copy())
@@ -3740,11 +3828,14 @@ struct VectorExpression(Copyable, Movable):
         mut arena: ColumnArena,
         mut output: DataChunk,
         column: Int,
+        buffers: InputBuffers = InputBuffers(),
     ) raises:
         """The expression over every row of `input`, as column `column` of
         `output`: a column it reads as it is, with no copy, a constant as a
         constant vector, anything computed into `output`'s cache for that
-        column."""
+        column. `buffers`, when filled, is the set of `input`'s vector
+        addresses (a caller that writes several expressions of one chunk
+        fills it once)."""
         var root = self.root
         var kind = self.kinds[root]
         if kind == _KIND_COLUMN:
@@ -3758,7 +3849,7 @@ struct VectorExpression(Copyable, Movable):
             self.evaluate(input, arena, SelectionVector(), count)
             output.reference(column, self.constant_vectors[root])
             return
-        self._into_output(input, output, column)
+        self._into_output(input, output, column, buffers)
         try:
             self.evaluate(input, arena, SelectionVector(), count)
         except e:
@@ -3785,7 +3876,7 @@ struct VectorExpression(Copyable, Movable):
         first `count` values of column `column` of `output`, in selection
         order. The root must compute in lanes (`computes_rows`). No other
         row is evaluated, so none can raise."""
-        self._into_output(input, output, column)
+        self._into_output(input, output, column, InputBuffers())
         try:
             self.evaluate(input, arena, rows, count)
         except e:
@@ -3794,21 +3885,31 @@ struct VectorExpression(Copyable, Movable):
         self._store_root(output, column, count)
 
     def _into_output(
-        mut self, input: DataChunk, mut output: DataChunk, column: Int
+        mut self,
+        input: DataChunk,
+        mut output: DataChunk,
+        column: Int,
+        buffers: InputBuffers,
     ):
         """Point the root's values at `output`'s vector for `column` when
         that holds the root's lane type, so the root is computed in place
         there and not copied after (`_store_root` clears the pointer). Not
-        when an input vector reads that buffer."""
+        when an input vector reads that buffer: `buffers` answers that
+        when it was filled from `input`, the vectors themselves
+        otherwise."""
         var root = self.root
         var lane = self.lanes[root]
         var physical = _physical(self.bound.dtypes[root])
         if self.kinds[root] != _KIND_LANE or _lane_physical(lane) != physical:
             return
         var vector = output.writable(column, physical)
-        for v in input.data:
-            if v.data == vector.data:
+        if buffers.filled:
+            if buffers.holds(vector.data):
                 return
+        else:
+            for v in input.data:
+                if v.data == vector.data:
+                    return
         self.alias[root] = vector.data
 
     def _store_root(mut self, mut output: DataChunk, column: Int, count: Int):

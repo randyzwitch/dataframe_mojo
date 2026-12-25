@@ -18,6 +18,7 @@ are joined in row order as the column's chunks. The columns the projection
 passes through are kept as they are.
 """
 from dataframe.binding import ROWS, BoundExpr, bind
+from dataframe.column_names import ColumnNames
 from dataframe.execution import (
     ReduceRounds,
     constant_reductions,
@@ -31,6 +32,7 @@ from dataframe.series import Series
 from dataframe.storage.column import Column
 from dataframe.trace import trace_path
 from std.collections import Dict, Optional
+from std.memory import ArcPointer
 
 # The round that ran last.
 comptime _START = 0
@@ -113,16 +115,29 @@ struct ReductionSink(Movable, Rounds):
 
     def next_round(mut self) raises -> Int:
         if self.stage == _START:
-            var names = List[String]()
+            # Output names seen, and where the input's names are: every
+            # expression tests one and looks up the other, so each is a
+            # set built once, not a list read again per expression.
+            var names = Dict[String, Bool]()
+            var positions = Optional(
+                ArcPointer(ColumnNames(self.input._columns))
+            )
             var bound = List[BoundExpr]()
             for expr in self.exprs:
                 var known = True
                 if len(expr._nodes) == 1:
-                    known = expr._nodes[0].text in self.input.columns()
+                    known = (
+                        positions.value()[].find(
+                            self.input._columns, expr._nodes[0].text
+                        )
+                        >= 0
+                    )
                     self.at.append(-1)
                 else:
                     try:
-                        bound.append(bind(expr, self.input._columns))
+                        bound.append(
+                            bind(expr, self.input._columns, names=positions)
+                        )
                         self.at.append(len(bound) - 1)
                     except:
                         known = False
@@ -142,7 +157,7 @@ struct ReductionSink(Movable, Rounds):
                     self.result = self._eager()
                     self.stage = _DONE
                     return 0
-                names.append(expr._name)
+                names[expr._name] = True
             self.reducing.append(
                 ReduceRounds(
                     bound^, self.input._columns, self.input.height(), _BATCH
@@ -232,17 +247,27 @@ struct ReductionSink(Movable, Rounds):
         var columns = List[Series]()
         if not self.select:
             columns = self.input._columns.copy()
+        # Where the input's names are, for the columns read as they are
+        # and the columns replaced. Output names are distinct
+        # (`next_round`), so a value never replaces one appended before
+        # it, and the input's positions hold for `columns` throughout.
+        var positions = ColumnNames(self.input._columns)
+        # By bound expression, its place among the row-valued ones (-1
+        # for none).
+        var row_of = List[Int](length=len(rounds.bound), fill=-1)
+        for r in range(len(self.rows)):
+            row_of[self.rows[r]] = r
         for k in range(len(self.exprs)):
             ref expr = self.exprs[k]
             var value: Series
-            var row = -1
-            for r in range(len(self.rows)):
-                if self.at[k] >= 0 and self.rows[r] == self.at[k]:
-                    row = r
+            var row = row_of[self.at[k]] if self.at[k] >= 0 else -1
             if self.at[k] < 0:
-                value = self.input.column(expr._nodes[0].text).rename(
-                    expr._name
+                var at = positions.find(
+                    self.input._columns, expr._nodes[0].text
                 )
+                if at < 0:
+                    raise Error("Unknown column: " + expr._nodes[0].text)
+                value = self.input._columns[at].rename(expr._name)
             elif row >= 0:
                 var parts = List[Series](capacity=len(self.pieces))
                 for t in range(len(self.pieces)):
@@ -262,11 +287,7 @@ struct ReductionSink(Movable, Rounds):
             if self.select:
                 columns.append(value^)
                 continue
-            var replacement = -1
-            for i in range(len(columns)):
-                if columns[i].name() == value.name():
-                    replacement = i
-                    break
+            var replacement = positions.find(self.input._columns, value.name())
             if replacement < 0:
                 columns.append(value^)
             else:

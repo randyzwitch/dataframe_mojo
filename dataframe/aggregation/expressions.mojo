@@ -3,6 +3,7 @@ from dataframe.binding import (
     BoundExpr,
     bind,
 )
+from dataframe.column_names import ColumnNames
 from dataframe.expr import (
     ALL,
     ANY,
@@ -62,7 +63,7 @@ from dataframe.selector_expansion import (
 from dataframe.series import (
     Series,
 )
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
 from std.collections import (
     Dict,
     Optional,
@@ -76,11 +77,14 @@ def _bind_all(
     var expanded = expand_all(expressions, columns)
     var bound = List[BoundExpr]()
     var names = Dict[String, Bool]()
+    # Every expression reads the same list: where its names are, found
+    # once for all of them.
+    var positions = Optional(ArcPointer(ColumnNames(columns)))
     for expression in expanded:
         if expression._name in names:
             raise Error("Duplicate expression output name: " + expression._name)
         names[expression._name] = True
-        bound.append(bind(expression, columns))
+        bound.append(bind(expression, columns, names=positions))
     return bound^
 
 

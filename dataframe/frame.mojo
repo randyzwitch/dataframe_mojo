@@ -54,6 +54,7 @@ from .expr import (
     UNTYPED,
 )
 from .binding import bind, BoundExpr, ROWS, AGGREGATE
+from .column_names import ColumnNames
 from .promotion import common_type, promoted_operands
 from dataframe.enum_order import order_enums
 from dataframe.execution import WindowLayouts, evaluate
@@ -1156,8 +1157,19 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def select(self, names: List[String]) raises -> Self:
         var columns = List[Series](capacity=len(names))
+        if len(names) == 1:
+            # One name: one scan of the columns finds it.
+            columns.append(self.column(names[0]))
+            return Self(columns^, height=self._height)
+        # Several names: where every column is, found in one pass, then a
+        # probe for each name, so the cost is the frame's width plus the
+        # names asked for, not their product.
+        var positions = ColumnNames(self._columns)
         for name in names:
-            columns.append(self.column(name))
+            var at = positions.find(self._columns, name)
+            if at < 0:
+                raise Error("Unknown column: " + name)
+            columns.append(self._columns[at].copy())
         return Self(columns^, height=self._height)
 
     def sample(
@@ -2926,17 +2938,23 @@ struct DataFrame(Copyable, Sized, Writable):
         )
         var columns = self._columns.copy()
         var done = Dict[String, Bool]()
+        # Each made column is looked up in the result and in this frame
+        # by name: the positions of both lists' names, found once. A made
+        # column replaces this frame's of its name or is appended, and
+        # each name is handled once, so this frame's positions hold for
+        # `columns` throughout.
+        var made_at = ColumnNames(made._columns)
+        var own_at = ColumnNames(self._columns)
         for expression in bound:
             var name = expression.expr._name
             if name in done:
                 continue
             done[name] = True
-            var result = made.column(name)
-            var replacement = -1
-            for i in range(len(columns)):
-                if columns[i].name() == name:
-                    replacement = i
-                    break
+            var at = made_at.find(made._columns, name)
+            if at < 0:
+                raise Error("Unknown column: " + name)
+            var result = made._columns[at].copy()
+            var replacement = own_at.find(self._columns, name)
             if replacement < 0:
                 columns.append(result^)
             else:
@@ -2959,6 +2977,11 @@ struct DataFrame(Copyable, Sized, Writable):
         var columns = self._columns.copy()
         # Window partitions laid out once per key set for all expressions.
         var layouts = WindowLayouts()
+        # Where this frame's names are, for the column each result
+        # replaces. Output names are distinct (`_bind_all`), so a result
+        # never replaces one appended before it, and this frame's
+        # positions hold for `columns` throughout.
+        var own_at = ColumnNames(self._columns)
         for expression in bound:
             var result = evaluate(
                 expression,
@@ -2969,11 +2992,7 @@ struct DataFrame(Copyable, Sized, Writable):
             )
             if expression.shape() != ROWS:
                 result = result._broadcast(self._height)
-            var replacement = -1
-            for i in range(len(columns)):
-                if columns[i].name() == result.name():
-                    replacement = i
-                    break
+            var replacement = own_at.find(self._columns, result.name())
             if replacement < 0:
                 columns.append(result^)
             else:
@@ -4194,8 +4213,12 @@ struct DataFrame(Copyable, Sized, Writable):
             core_rows = wide.height() - 1 if margins else wide.height()
             var kept = List[String]()
             var filled = List[String]()
+            # The labels as a set: each column's name is tested once.
+            var is_label = Dict[String, Bool]()
+            for name in labels:
+                is_label[name] = True
             for name in wide.columns():
-                if name in labels:
+                if name in is_label:
                     var cells = wide.column(name).slice(0, core_rows)
                     if cells.null_count() == core_rows:
                         continue
