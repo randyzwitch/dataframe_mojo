@@ -1,6 +1,8 @@
 """Profile representative public queries and distinguish fallback from a used GPU result."""
 from std.sys import argv
 from std.collections import Dict
+from dataframe.storage.nested import StructColumn
+from dataframe import concat_list
 from dataframe import (
     Expr,
     Column,
@@ -1723,6 +1725,131 @@ def check_partitions() raises -> Int:
         "rolling_expr_col",
         observations.lazy().select(
             x.sum().rolling(col("t"), "2d").alias("totals")
+        ),
+    )
+    fails += check(
+        "split_literal", pair_text.lazy().select(col("s").str().split("a"))
+    )
+    fails += check(
+        "move_date", observations.lazy().select(col("t").dt().offset_by("2d"))
+    )
+    fails += check("set_union", seq.lazy().select(x.list().set_union(x)))
+    fails += check(
+        "set_intersection", seq.lazy().select(x.list().set_intersection(x))
+    )
+    fails += check(
+        "set_difference", seq.lazy().select(x.list().set_difference(x))
+    )
+    fails += check(
+        "set_symmetric", seq.lazy().select(x.list().set_symmetric_difference(x))
+    )
+    var sorted_words = DataFrame(
+        [
+            Series("s", StringColumn(["", "a", "a", "c"])),
+            Series("v", StringColumn(["x", "a", "b", "c"])),
+        ]
+    )
+    fails += check(
+        "insert_utf8",
+        sorted_words.lazy().select(col("s").search_sorted("a", "right")),
+    )
+    fails += check(
+        "insert_texts",
+        sorted_words.lazy().select(col("s").search_sorted(col("v"), "left")),
+    )
+    var nested_text = DataFrame(
+        [
+            Series(
+                "x",
+                ListColumn(
+                    [0, 2, 4],
+                    Series(
+                        "item",
+                        StringColumn(
+                            ["a", "b", "a", "c"], [True, False, True, True]
+                        ),
+                    ),
+                ),
+            )
+        ]
+    )
+    var fixed_text = DataFrame(
+        [nested_text.column("x").cast(DataType.array(DataType.STRING, 2))]
+    )
+    fails += check("join_nested", nested_text.lazy().select(x.list().join(",")))
+    fails += check(
+        "join_arrays", fixed_text.lazy().select(x.arr().join("-", False))
+    )
+    fails += check(
+        "has_word", nested_text.lazy().select(x.list().contains(lit("a")))
+    )
+    fails += check(
+        "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
+    )
+    fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
+    fails += check(
+        "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
+    )
+    fails += check(
+        "bucket_sum",
+        observations.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_min",
+        observations.lazy().group_by_dynamic("t", "2d").agg(x.min()),
+    )
+    var doubles_list = DataFrame(
+        [
+            Series(
+                "x",
+                ListColumn(
+                    [0, 2, 4],
+                    Series("item", Column[Float64]([-0.0, 1.0, 1.5, 2.0])),
+                ),
+            )
+        ]
+    )
+    fails += check(
+        "has_float", doubles_list.lazy().select(x.list().contains(Float64(1.5)))
+    )
+    var mask_bytes: List[UInt8] = [5]
+    var objects = DataFrame(
+        [
+            Series(
+                "s",
+                StructColumn(
+                    [Series("x", Column[Int32]([1, 2, 3]))], mask_bytes^
+                ),
+            )
+        ]
+    )
+    fails += check(
+        "struct_field",
+        objects.lazy().select(col("s").struct().field("x").alias("v")),
+    )
+    fails += check(
+        "extend_values",
+        times.lazy().select(x.extend_constant(lit(Int64(42)), 3)),
+    )
+    fails += check("entropy_norm", times.lazy().select(x.entropy(2.0)))
+    fails += check(
+        "entropy_raw_cpu",
+        times.lazy().select(x.entropy(normalize=False)),
+        False,
+    )
+    fails += check(
+        "gather_child", seq.lazy().select(x.list().gather([-1, 1, 0]))
+    )
+    fails += check(
+        "replace_words",
+        sorted_words.lazy().select(
+            col("s").str().replace_many(["a", "c"], ["xy", ""])
+        ),
+    )
+    fails += check(
+        "replace_left",
+        sorted_words.lazy().select(
+            col("s").str().replace_many(["a", "c"], "A", leftmost=True)
         ),
     )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
