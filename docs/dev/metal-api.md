@@ -260,6 +260,46 @@ The tests linked below are representative contracts for each family.
 | Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or naive Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
+## Run the public routing checks
+
+The [profile example](../../examples/metal_api_profile.mojo) runs 505 small
+queries and eight empty-input checks. It compares the CPU result with both
+automatic and forced placement and prints the final operator's device, status, submitted launches, completed
+launches and fallback reason. Read the device and status together. A filter
+can launch on Metal while its parent reduction finishes on CPU.
+
+From the repository root on an Apple silicon Mac, build once and run the
+example with your normal calibration settings.
+
+```sh
+mkdir -p build
+pixi run --locked python scripts/native_build.py build -I . examples/metal_api_profile.mojo -o build/metal_api_profile
+pixi run --locked build/metal_api_profile
+```
+
+The default run permits CPU fallback and fails on a result mismatch, errors,
+or inconsistent execution evidence. To check the candidate routes together
+after integrating the companion changes, run the same binary without a
+calibration file.
+
+```sh
+DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --strict
+```
+
+Strict mode requires a used Metal result with a positive, matching number of
+submitted and completed launches for each candidate. Nine controls
+use the CPU on the combined branches through #2265. They cover Float64
+natural log, a metadata-only time unit change, a 256-row rolling median,
+a null-skipping shift over 4,097 rows, a log base near one, NFC composition,
+an expanding lowercase mapping, regex repetition and a named time zone.
+Float32 math projections compare
+finite answers within `3e-6 * max(1, abs(expected))` and require matching
+infinities. Empty-input checks require CPU parity with zero launches.
+Automatic execution must submit no GPU work without calibration. A checkout with only some of the companion
+changes can fail strict mode even when it returns correct answers.
+These fixtures check routing and correctness. Use the benchmark suite to
+estimate runtime on representative data.
+
 ## How to verify a change
 
 1. Compare the same query against `collect(engine="cpu")`. Check dtype,
