@@ -51,8 +51,8 @@ argument combination qualifies a signature for a conditional route.
 The host tests in [#2243](https://github.com/randyzwitch/dataframe_mojo/pull/2243)
 cover seven callback overloads, frame clearing and column insertion, list
 offset construction and fixed-array retagging. A CPU result with no device
-submission is expected for these standalone operations. Float64 explicit-base logarithms
-and ungrouped sums, arbitrary regexes, general zoned calendar operations,
+submission is expected for these standalone operations. Float64 explicit-base logarithms,
+arbitrary regexes, general zoned calendar operations,
 unrestricted device-resident pipelines and disk spilling for GPU joins or sorts remain
 outside the verified routes.
 
@@ -391,6 +391,32 @@ and execution contract together. Host-only configuration and API aliases
 should not be counted as GPU kernels to implement.
 
 
+### Float64 sums and means
+
+A direct selection of sums and means over up to four native Float64
+columns can also include counts. Each field is read once for all its
+aliases. The kernels read nullable chunks in windows of at most 262,144
+rows. Under an explicit device limit the implementation copies smaller
+windows, including their sliced bitmaps, and reserves both the partials
+and their readback. The host combines those partials, checks each sum's
+minimum count and divides once for each requested mean. Empty means
+are null. The default sum of no values is zero.
+
+The CPU can add values in different orders depending on vectorization
+and worker assignment. Alongside each partial, the GPU reports the
+lowest and highest set bit in the finite input magnitudes, plus the
+valid and nonzero counts. If the magnitudes occupy bits L through H in
+units of the least subnormal, every subtotal is a multiple of 2^L in
+those units. For N nonzero values its leading bit is at most
+H + ceil(log2(N)). That bound must fit within 53 significant bits
+starting at L and stay at or below bit 2097. With at most two finite
+nonzero values there is at most one addition that needs rounding.
+
+A non-finite value or an inconclusive bound on a requested total
+causes CPU replay. This includes many decimal fractions. The profile
+shows the discarded Metal launches and the used CPU result with
+`data_fault_adjudication`. A count by itself does not need this check.
+
 ### Float64 projection boundaries
 
 Use `frame.lazy().select((col("end") - col("start")).alias("change"))`
@@ -432,7 +458,7 @@ numeric result. Nulls propagate from both columns. Signed zeros compare
 equal and all NaNs tie above positive infinity. All nodes except an
 optional final comparison must bind to Float64. The limits are two
 distinct columns, 31 expression nodes and eight live values. The is_close operation adds two tolerance literals to the device program. A direct unary or column pair needs no program upload. General
-Float64 explicit-base logarithms, reductions and larger expressions can stay on CPU.
+Float64 explicit-base logarithms, computed aggregates and larger expressions can stay on CPU.
 
 For approximate equality, use `col("x").is_close(col("y"), rel_tol=1e-9)`.
 With Float64 inputs the kernel computes the absolute distance and the

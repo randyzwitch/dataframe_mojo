@@ -84,6 +84,11 @@ Float32 sums return Float32. All sums honor `min_count`. Empty means are
 null and empty counts are zero. The integer mean can still be representable
 when the sum exceeds Int64 range.
 
+Direct ungrouped Float64 sums and means share bounded GPU partials with
+counts on the same column. The host checks a bound derived from the
+input bits before returning a result. See [Float64 sums and means](metal-api.md#float64-sums-and-means)
+for the exactness test, memory limits and CPU replay rules.
+
 Global Float32 means accumulate exact integer exponent bins on the GPU and finish
 in Float64 on the host, without GPU Float64 arithmetic. If the finite input's
 significant-bit span and count cannot prove the CPU's Float64 additions
@@ -702,8 +707,8 @@ the CPU, in the same query.
   for each correctly rounded addition in input order. A single Float64
   projection can combine addition, subtraction, multiplication, division
   and selected unary operations. It uses up to two native inputs, 31
-  expression nodes and eight live values. General Float64 logarithms and
-  ungrouped sums can still use the CPU.
+  expression nodes and eight live values. Explicit-base Float64 logarithms and
+  order-sensitive totals can still use the CPU.
 - **Kernels.** The backend uses typed column buffers, fused kernels and
   parallel reductions. Each operator first checks MAX's GPU kernel libraries (warp and block
   reductions, 32-bit atomics and `elementwise` run on Apple GPUs) before
