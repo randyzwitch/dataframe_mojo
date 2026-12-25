@@ -206,7 +206,7 @@ The tests linked below are representative contracts for each family.
 | NaN extrema | Propagate NaNs when reducing Float32 [#2133](https://github.com/randyzwitch/dataframe_mojo/pull/2133). | Signed zero ties can require a CPU check. |
 | String values | Fill missing strings [#2136](https://github.com/randyzwitch/dataframe_mojo/pull/2136) or recode values [#2137](https://github.com/randyzwitch/dataframe_mojo/pull/2137). | Native UTF-8 and literal values. Bounded device windows. Mapping uses Metal matching and host output assembly. |
 | Sorted merge | Interleave two sorted frames [#2138](https://github.com/randyzwitch/dataframe_mojo/pull/2138). | One native integer key, ascending and nulls first. Forced placement checks run order on the host and gathers rows using Metal tickets. |
-| Numeric comparison | [is_close](https://github.com/randyzwitch/dataframe_mojo/pull/2139) | Equal native Int32 or Float32 dtypes. The host checks nonfinite values and ambiguous tolerance boundaries in Float64. |
+| Numeric comparison | [is_close](https://github.com/randyzwitch/dataframe_mojo/pull/2139) | Equal native Int32 or Float32 dtypes use host checks for nonfinite values and ambiguous boundaries. Float64 operands use the [binary64 program](#float64-projection-boundaries). |
 | Calendar | [Format dates](https://github.com/randyzwitch/dataframe_mojo/pull/2140) and [construct dates](https://github.com/randyzwitch/dataframe_mojo/pull/2144) | Fixed-width numeric formatting in years 0000 through 9999. Construction uses three native Int32 columns with host validation. |
 | Ordered payloads | [min_by and max_by](https://github.com/randyzwitch/dataframe_mojo/pull/2141) | Direct sortable keys in priority order. Preserve the first payload on ties. |
 | Nested operations | [List differences](https://github.com/randyzwitch/dataframe_mojo/pull/2142), [array shifts](https://github.com/randyzwitch/dataframe_mojo/pull/2143), [medians](https://github.com/randyzwitch/dataframe_mojo/pull/2148) and [list.item](https://github.com/randyzwitch/dataframe_mojo/pull/2149) | Int32 children for differences, shifts and medians. Medians allow at most 64 children. Singleton selection checks cardinality on Metal and gathers on the host. |
@@ -418,3 +418,10 @@ equal and all NaNs tie above positive infinity. All nodes except an
 optional final comparison must bind to Float64. The limits are two
 distinct columns, 31 nodes and eight live values. A direct unary or column pair needs no program upload. General
 Float64 logarithms, reductions and larger expressions can stay on CPU.
+
+For approximate equality, use `col("x").is_close(col("y"), rel_tol=1e-9)`.
+With Float64 inputs the kernel computes the absolute distance and the
+relative bound in binary64. It compares the distance with the larger of
+the two tolerances. Equal infinities match. NaNs match each other only
+with `nans_equal=True`. Nulls propagate. The final comparison can also
+take a supported arithmetic expression on either side.

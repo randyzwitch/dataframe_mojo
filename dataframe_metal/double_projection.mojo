@@ -4,6 +4,8 @@ from dataframe.binding import bind, BoundExpr
 from std.time import perf_counter_ns
 from dataframe import BoolColumn, Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import (
+    IS_CLOSE,
+    _bits_float,
     GT,
     GE,
     LT,
@@ -61,9 +63,10 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     ref tree = expr._nodes
     if len(tree) < 2 or len(tree) > 31:
         return None
-    var comparison = tree[len(tree) - 1].op in [GT, GE, LT, LE, EQ, NE]
+    var root = tree[len(tree) - 1].op
+    var comparison = root in [GT, GE, LT, LE, EQ, NE, IS_CLOSE]
     # Leave simple comparisons to the existing predicate routes.
-    if comparison and len(tree) <= 3:
+    if comparison and len(tree) <= 3 and root != IS_CLOSE:
         return None
     var frame = row_scan_frame(region, 0)
     var names = List[String]()
@@ -80,6 +83,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 return None
             names.append(node.text.copy())
         elif node.op not in [
+            IS_CLOSE,
             GT,
             GE,
             LT,
@@ -151,6 +155,16 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 return None
         else:
             return None
+        if op == IS_CLOSE:
+            # Binding has checked the tolerances. The two operands are
+            # the only live values at the final comparison, so adding
+            # two literals always fits the eight-slot device stack.
+            program.append(UInt64(LIT_FLOAT))
+            program.append(bitcast[DType.uint64](abs(node.floating)))
+            program.append(UInt64(LIT_FLOAT))
+            program.append(bitcast[DType.uint64](abs(_bits_float(node.text))))
+            word = UInt64(Bool(node.integer))
+            key += ":nans_equal=" + String(word)
         key += ":" + String(op)
         if op == COL:
             key += "/" + String(word)
@@ -160,7 +174,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     if len(stack) != 1:
         return None
     # A direct unary or two-column operation needs no uploaded program.
-    if len(tree) == 2 or (len(tree) == 3 and columns == 2):
+    if not comparison and (len(tree) == 2 or (len(tree) == 3 and columns == 2)):
         key = (
             String("binary64_projection:v1:op=")
             + String(tree[len(tree) - 1].op)

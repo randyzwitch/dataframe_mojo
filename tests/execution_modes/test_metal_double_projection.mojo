@@ -122,6 +122,14 @@ def test_metal_binary64_projection_values_and_chunk_alignment() raises:
         (x - y).abs() <= 0.5,
         (x / y) > 1.0,
         x.abs() < y.abs(),
+        x.is_close(y),
+        x.is_close(y, nans_equal=True),
+        x.is_close(y, abs_tol=bitcast[DType.float64](UInt64(1)), rel_tol=0),
+        x.is_close(
+            y, abs_tol=bitcast[DType.float64](UInt64(0x7FF0000000000000))
+        ),
+        (x - y).is_close(x + y, abs_tol=0.5, rel_tol=0.25),
+        x.abs().is_close(y.abs(), rel_tol=0.5),
     ]:
         var q = frame.lazy().select(op.alias("answer"))
         var cpu = q.collect(engine="cpu")
@@ -142,6 +150,22 @@ def test_metal_binary64_comparison_placement_and_budget() raises:
     )
     var x = col("x")
     var y = col("y")
+    assert_true(
+        not plan_double_projection(
+            frame.lazy().select(x.is_close(y, rel_tol=1.0))
+        )
+    )
+    assert_true(
+        not plan_double_projection(
+            frame.lazy().select(x.is_close(y, abs_tol=-1.0))
+        )
+    )
+    assert_true(
+        double_projection_key(frame.lazy().select(x.is_close(y)))
+        != double_projection_key(
+            frame.lazy().select(x.is_close(y, nans_equal=True))
+        )
+    )
     var op = ((x - y).abs() <= 0.125).alias("near")
     var q = frame.lazy().select(op)
     var cpu = q.collect(engine="cpu")
@@ -179,6 +203,42 @@ def test_metal_binary64_comparison_placement_and_budget() raises:
         double_projection_key(q)
         != double_projection_key(frame.lazy().select((x - y).abs() < 0.125))
     )
+
+
+# requires: metal
+def test_metal_binary64_close_tolerance_neighbors() raises:
+    var runtime = require_metal()
+    var below = bitcast[DType.float64](UInt64(0x3FBFFFFFFFFFFFFF))
+    var above = bitcast[DType.float64](UInt64(0x3FC0000000000001))
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64]([1.0, 0.0, -0.0, -1.0])),
+            Series("y", Column[Float64]([0.875, -0.125, 0.125, -0.875])),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    for tol in [below, 0.125, above]:
+        for op in [
+            x.is_close(y, abs_tol=tol, rel_tol=0),
+            x.is_close(y, abs_tol=-0.0, rel_tol=tol),
+        ]:
+            var q = frame.lazy().select(op.alias("near"))
+            var cpu = q.collect(engine="cpu")
+            var result = q.profile(accelerator=runtime)
+            assert_true(result[0].equals(cpu))
+            assert_equal(result[0].item(0, "near").bool(), tol >= 0.125)
+            var last = result[1].height() - 1
+            assert_equal(
+                result[1].item(last, "result_device").string(), "metal"
+            )
+            assert_equal(
+                result[1].item(last, "download_bytes").int64(), Int64(4)
+            )
+            q._plan._device_memory_limit = 128
+            with assert_raises(contains="budget"):
+                _ = execute_double_projection(q)
+            assert_true(q.collect(accelerator=runtime).equals(cpu))
 
 
 # requires: metal

@@ -2,6 +2,7 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 from dataframe.expr import (
+    IS_CLOSE,
     COL,
     LIT_FLOAT,
     ADD,
@@ -73,6 +74,24 @@ def _comparison_key(raw: UInt64) -> UInt64:
     return ~UInt64(0) if key == 0 else key
 
 
+@always_inline
+def _close(
+    x: UInt64, y: UInt64, absolute: UInt64, relative: UInt64, nans_equal: Bool
+) -> Bool:
+    var a = x & ~_SIGN_BIT
+    var b = y & ~_SIGN_BIT
+    if a > _INF or b > _INF:
+        return nans_equal and a > _INF and b > _INF
+    if x == y or (a == 0 and b == 0):
+        return True
+    if a == _INF or b == _INF:
+        return False
+    # Nonnegative binary64 encodings sort as unsigned integer words.
+    var bound = max(absolute, multiply_binary64(relative, max(a, b)))
+    var distance = add_binary64(x, y ^ _SIGN_BIT) & ~_SIGN_BIT
+    return distance <= bound
+
+
 def evaluate_binary64[
     D: DType
 ](
@@ -106,6 +125,17 @@ def evaluate_binary64[
             values[depth - 1] = _unary(values[depth - 1], op)
     comptime if D == DType.uint8:
         var op = Int(program[unsafe_offset=2 * end])
+        if op == IS_CLOSE:
+            output[unsafe_offset=at] = Scalar[D](
+                _close(
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    program[unsafe_offset=2 * end + 1] != 0,
+                )
+            )
+            return
         output[unsafe_offset=at] = Scalar[D](
             compare[DType.uint64, 1](
                 op, _comparison_key(values[0]), _comparison_key(values[1])
