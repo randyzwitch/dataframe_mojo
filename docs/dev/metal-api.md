@@ -99,7 +99,7 @@ The tests linked below are representative contracts for each family.
 | Multiple quantiles | Direct bundles of median and quantile expressions support all 13 native numeric sort widths [#1996](https://github.com/randyzwitch/dataframe_mojo/pull/1996). CPU finishes interpolation. | Outputs sharing one input reuse sorted tickets and download distinct requested positions [#2001](https://github.com/randyzwitch/dataframe_mojo/pull/2001). Decimal, Boolean and grouped summaries decline. |
 | Float32 filtered Top-K | Stable filtered Top-K compares Float32 words without changing NaN payloads or signed-zero bits [#1997](https://github.com/randyzwitch/dataframe_mojo/pull/1997). | This adds no automatic timing estimate. |
 | Resident selection indices | `ResidentFrame.selected_indices()` returns selected original row positions in source order [#1998](https://github.com/randyzwitch/dataframe_mojo/pull/1998). Unfiltered snapshots return identity indices without a launch. | Opt-in resident methods are outside the CPU inventory. |
-| Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single signed or unsigned integer field through 64 bits [#2006](https://github.com/randyzwitch/dataframe_mojo/pull/2006) with an unweighted width of 1–128 rows. |
+| Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single signed or unsigned integer field through 64 bits [#2006](https://github.com/randyzwitch/dataframe_mojo/pull/2006) with an unweighted width of 1–128 rows. Int32 also supports wider windows through 2,147,483,647 rows. |
 | As-of joins | Metal searches ordered right keys for backward and forward matches [#2002](https://github.com/randyzwitch/dataframe_mojo/pull/2002) and nearest matches [#2010](https://github.com/randyzwitch/dataframe_mojo/pull/2010) with optional tolerance [#2004](https://github.com/randyzwitch/dataframe_mojo/pull/2004). The host gathers payloads. | One Int32, Int64, Date, Datetime or Duration key. The right keys must be sorted within each group and non-null. One shared Int32 grouping column [#2055](https://github.com/randyzwitch/dataframe_mojo/pull/2055) can partition the search. The host indexes groups and permutes the right keys. Null right groups decline. |
 | Tied ranks | Metal sorts tickets. Host tie detection and scatter implement average, dense, minimum and maximum ranks [#2003](https://github.com/randyzwitch/dataframe_mojo/pull/2003). | One eligible key. Ties use CPU equality, including NaNs and signed zeros. |
 | Boolean text features | A direct literal prefix, suffix or containment projection returns nullable Booleans [#2005](https://github.com/randyzwitch/dataframe_mojo/pull/2005). Decoded string filters retain the dictionary in placement probes [#2009](https://github.com/randyzwitch/dataframe_mojo/pull/2009). | Dictionary code matching applies to filters. General regex remains on CPU. |
@@ -236,7 +236,7 @@ The tests linked below are representative contracts for each family.
 | JSON and decimal values | [#2224](https://github.com/randyzwitch/dataframe_mojo/pull/2224), [#2225](https://github.com/randyzwitch/dataframe_mojo/pull/2225), [#2233](https://github.com/randyzwitch/dataframe_mojo/pull/2233), [#2236](https://github.com/randyzwitch/dataframe_mojo/pull/2236) | Encode one or two Int32 fields, parse integer tokens and simple decimal strings, or select one member from a flat unescaped JSON object. Parsing has host syntax checks. |
 | Calendar and decay | [#2222](https://github.com/randyzwitch/dataframe_mojo/pull/2222), [#2223](https://github.com/randyzwitch/dataframe_mojo/pull/2223), [#2235](https://github.com/randyzwitch/dataframe_mojo/pull/2235), [#2239](https://github.com/randyzwitch/dataframe_mojo/pull/2239), [#2244](https://github.com/randyzwitch/dataframe_mojo/pull/2244) | Float32 decay by sorted Date, replacement of one Date component, naive timestamps localized to a fixed offset, calendar-month truncation and Date-based monthly rolling sums. |
 | Updates and layout | [#2226](https://github.com/randyzwitch/dataframe_mojo/pull/2226), [#2231](https://github.com/randyzwitch/dataframe_mojo/pull/2231), [#2232](https://github.com/randyzwitch/dataframe_mojo/pull/2232) | One unique Int32 right key and one common Int32 payload for a left update. Widen an Int32 column before concatenation with Int64. Gather Int32 lists into fixed widths when valid lengths agree. |
-| Quantiles and logs | [#2230](https://github.com/randyzwitch/dataframe_mojo/pull/2230), [#2238](https://github.com/randyzwitch/dataframe_mojo/pull/2238), [#2242](https://github.com/randyzwitch/dataframe_mojo/pull/2242), [#2245](https://github.com/randyzwitch/dataframe_mojo/pull/2245) | Metal sorts 800-value buffers for Int32 t-digests up to 65,536 rows. Float32 binary logarithms, Int32 rolling order up to 255 rows, trailing covariance and correlation, and raw entropy have separate paths. |
+| Quantiles and logs | [#2230](https://github.com/randyzwitch/dataframe_mojo/pull/2230), [#2238](https://github.com/randyzwitch/dataframe_mojo/pull/2238), [#2242](https://github.com/randyzwitch/dataframe_mojo/pull/2242), [#2245](https://github.com/randyzwitch/dataframe_mojo/pull/2245) | Metal sorts 800-value buffers for Int32 t-digests up to 65,536 rows. Float32 binary logarithms, Int32 rolling order, trailing covariance and correlation, and raw entropy have separate paths. |
 | String operations | [#2234](https://github.com/randyzwitch/dataframe_mojo/pull/2234), [#2237](https://github.com/randyzwitch/dataframe_mojo/pull/2237), [#2240](https://github.com/randyzwitch/dataframe_mojo/pull/2240), [#2241](https://github.com/randyzwitch/dataframe_mojo/pull/2241) | One literal capture, Latin-1 and unified ideograph NFD, bounded Base64 encoding, and stable first-row selection on one UTF-8 key. Host dictionary assignment resolves collisions by comparing complete strings. |
 | Missing values | [#2246](https://github.com/randyzwitch/dataframe_mojo/pull/2246), [#2247](https://github.com/randyzwitch/dataframe_mojo/pull/2247) | Compute a selected Int32 column mean from an exact sum and count. Shift Int32, Int64 or Float32 by a nonzero number of valid observations in either direction. |
 | Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | Lowercase and NFD accept ASCII, Latin-1 and U+4E00 through U+9FFF. A literal prefix followed by a wildcard dot matches only if another scalar follows before the end of the string or LF. The result is a byte offset. |
@@ -260,9 +260,25 @@ The tests linked below are representative contracts for each family.
 | Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or naive Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
+### Wide Int32 rolling windows
+
+For a single native Int32 column, Metal builds a wavelet matrix once per
+query for unweighted extrema wider than 128 rows and for medians, quantiles
+and average, minimum or maximum ranks wider than 255 rows. Centered and
+trailing windows use the same index. Dense ranks still require a width of
+255 rows or less. Weights use the CPU.
+
+The index separates nulls, then partitions the remaining signed values by
+bit. Each output searches the index for its own range. The CPU calculates
+quantile positions and finishes interpolation in Float64. The index requires
+100 kernel launches including the final lookup, scratch space proportional to
+the input length and a 12-byte readback per row. The memory limit covers the
+index, working buffers and transfer staging. Automatic placement requires
+calibration for the requested window. Small queries can favor the CPU.
+
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 506 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 511 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -297,7 +313,7 @@ Use the example source and executable from the same checkout.
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Eight controls
 use the CPU with these routes. They cover Float64
-natural log, a metadata-only time unit change, a 256-row rolling median,
+natural log, a metadata-only time unit change, a 256-row dense rank,
 a log base near one, NFC composition,
 an expanding lowercase mapping, regex repetition and a named time zone.
 Float32 math projections compare
