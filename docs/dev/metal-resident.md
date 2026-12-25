@@ -112,6 +112,18 @@ Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
 their original order. Float32 NaNs rank above numbers, while positive and
 negative zero tie. The indices refer to the complete snapshot.
 
+Use `snapshot.topk("score", 10, columns=["id", "when"])` to retrieve
+the winning rows in rank order. Filter and sort keys can stay out of the
+projection. Omit `columns` to read all snapshot fields. The method uses
+the same ordering, key types and limits as `topk_indices`. If fewer than
+ten rows pass the filter, it returns only those rows.
+
+Metal keeps the winning indices while it gathers each requested payload.
+The host reads the index list and one small buffer of values and validity
+per projected field. Filter descriptors still upload for each request.
+Scratch space is reused across fields, and a wide projection adds one
+synchronization per field. Use `topk_indices` when positions alone suffice.
+
 ## Chain filters before summaries or Top-K
 
 ```mojo
