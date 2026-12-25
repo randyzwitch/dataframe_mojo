@@ -12,6 +12,8 @@ from dataframe.expr import (
     CUM_MAX,
     ROLLING_SUM,
     ROLLING_MEAN,
+    ROLLING_VAR,
+    ROLLING_STD,
     rolling_options,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
@@ -42,6 +44,9 @@ struct RowWindow(Copyable, Movable):
     var reverse: Bool
     var count: Bool
     var extreme: Int  # 1 minimum, 2 maximum, 0 otherwise
+    var moment: Bool
+    var std: Bool
+    var ddof: Int
 
 
 @fieldwise_init
@@ -132,6 +137,9 @@ def _plan_directional_fill(
                 op.op == BACKWARD_FILL,
                 False,
                 0,
+                False,
+                False,
+                0,
             )
         )
     if not outputs:
@@ -186,6 +194,9 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                     False,
                     False,
                     0,
+                    False,
+                    False,
+                    0,
                 )
             )
             continue
@@ -208,7 +219,8 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 return None
         else:
             if (
-                node.op not in [ROLLING_SUM, ROLLING_MEAN]
+                node.op
+                not in [ROLLING_SUM, ROLLING_MEAN, ROLLING_VAR, ROLLING_STD]
                 or node.integer < 1
                 or node.integer > Int64(Int32.max)
                 or node.floating < -1
@@ -220,8 +232,20 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
             if opts.weights:
                 return None
             center = opts.center
+        var moment = node.op == ROLLING_VAR or node.op == ROLLING_STD
+        if moment and (
+            dtype != DataType.INT32
+            or node.integer > 128
+            or root.kind != SELECT
+            or len(root.exprs) != 1
+            or node.min_count < 0
+            or node.min_count > Int(Int32.max)
+        ):
+            return None
         if leaf.text not in fields:
             var source = frame.column(leaf.text)
+            if moment and source.n_chunks() != 1:
+                return None
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if dtype == DataType.of(D) and not _native_input[D](source):
@@ -242,6 +266,9 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 cumulative and node.min_count == 1,
                 node.op == CUM_COUNT,
                 extreme,
+                moment,
+                node.op == ROLLING_STD,
+                Int(node.min_count),
             )
         )
     if not fields:
@@ -273,6 +300,18 @@ def row_rolling_key(plan: RowRolling) -> String:
                     == 2 else (":count" if o.count else ":sum")
                 )
                 + (":reverse" if o.reverse else ":forward")
+            )
+        elif o.moment:
+            key += (
+                ":f"
+                + String(o.field)
+                + ("v" if not o.std else "d")
+                + String(o.size)
+                + "/"
+                + String(o.needed)
+                + "/ddof="
+                + String(o.ddof)
+                + ("c" if o.center else "t")
             )
         else:
             key += (
