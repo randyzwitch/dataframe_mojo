@@ -1,4 +1,7 @@
 """Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
+from dataframe.storage.string import StringBuilder
+from dataframe.storage.nested import ListColumn
+from dataframe.expr import STR_EXTRACT, STR_EXTRACT_ALL
 from std.time import perf_counter_ns
 from dataframe import (
     BoolColumn,
@@ -58,6 +61,7 @@ struct LiteralFilter(Copyable, Movable):
     var project: Bool
     var sources: List[String]
     var outputs: List[String]
+    var extraction: Int
 
 
 def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
@@ -93,6 +97,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     # Inspect packed bytes in place before allocating the bounded needle.
     ref literal = expr[1 if at == 2 else at].text
     var binary = False
+    var extraction = 0
     if at == 2:
         if (
             op.right != 1
@@ -110,6 +115,39 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             == BIN_STARTS_WITH else 1 if op.op
             == BIN_ENDS_WITH else 2
         )
+    elif at == 1 and op.op in [STR_EXTRACT, STR_EXTRACT_ALL]:
+        if (
+            not project
+            or invert
+            or not literal.byte_length()
+            or literal.byte_length() > 256
+        ):
+            return None
+        if op.op == STR_EXTRACT and op.integer != 0:
+            return None
+        # Only accept regexes whose entire match is the original byte string.
+        for byte in literal.as_bytes():
+            if Int(byte) in [
+                46,
+                94,
+                36,
+                42,
+                43,
+                63,
+                40,
+                41,
+                91,
+                93,
+                123,
+                125,
+                124,
+                92,
+            ]:
+                return None
+        extraction = op.op
+        mode = (
+            STR_FIND if extraction == STR_EXTRACT else STR_COUNT_MATCHES
+        ) << 8
     elif at == 1 and op.op in [STR_FIND, STR_COUNT_MATCHES]:
         if not project or invert or op.integer != 1:
             return None
@@ -157,7 +195,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             or text._bytes.repeats()
         ):
             return None
-        if op.op in [STR_FIND, STR_COUNT_MATCHES] and len(part):
+        if (extraction or op.op in [STR_FIND, STR_COUNT_MATCHES]) and len(part):
             # A nonempty match starts strictly before the end of the row,
             # reserving UInt32.max for a miss. Empty counts need one extra
             # boundary. Only inspect individual widths for very large spans.
@@ -209,10 +247,18 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         project,
         sources^,
         outputs^,
+        extraction,
     )
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    if plan.extraction:
+        return (
+            String("utf8_extract:v1:")
+            + String(plan.extraction)
+            + ":width="
+            + String(len(plan.literal))
+        )
     var op = Int(plan.options >> 8)
     if op in [STR_CONTAINS_ANY, STR_FIND, STR_COUNT_MATCHES]:
         return (
@@ -403,7 +449,35 @@ def execute_utf8_filter(
     var start = Int(perf_counter_ns())
     if plan.project:
         var feature: Series
-        if occurrences:
+        if plan.extraction:
+            # Every non-overlapping match has identical bytes. The existing
+            # device find position or count fully determines the output.
+            var match_text = String(unsafe_from_utf8=Span(plan.literal))
+            var builder = StringBuilder(len(numbers))
+            if plan.extraction == STR_EXTRACT:
+                for i in range(len(numbers)):
+                    if validity[i]:
+                        builder.append(match_text)
+                    else:
+                        builder.append_null()
+                feature = Series(plan.outputs[0], builder^.finish())
+            else:
+                var offsets = List[Int64]()
+                offsets.append(0)
+                var bits = List[UInt8](length=(len(numbers) + 7) // 8, fill=0)
+                var total = Int64(0)
+                for i in range(len(numbers)):
+                    if validity[i]:
+                        bits[i // 8] |= UInt8(1) << UInt8(i % 8)
+                        for _ in range(Int(numbers[i])):
+                            builder.append(match_text)
+                        total += Int64(numbers[i])
+                    offsets.append(total)
+                var child = Series("item", builder^.finish())
+                feature = Series(
+                    plan.outputs[0], ListColumn(offsets^, child^, bits^)
+                )
+        elif occurrences:
             feature = Series(
                 plan.outputs[0], Column[UInt32](numbers^, validity)
             )
