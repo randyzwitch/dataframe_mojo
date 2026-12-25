@@ -146,13 +146,22 @@ def test_column_positions_by_name_in_narrow_and_wide_lists() raises:
                 name = "a_longer_column_name_" + String(c)
             names.append(name)
             columns.append(Series(name, Column[Int64]([Int64(c)])))
-        var positions = ColumnNames(columns)
-        for c in range(width):
-            assert_equal(positions.find(columns, names[c]), c)
-        assert_equal(positions.find(columns, "missing"), -1)
-        assert_equal(positions.find(columns, "c"), -1)
-        if width < 3:
-            assert_equal(positions.find(columns, ""), -1)
+        var positions = ColumnNames()
+        # Asked again and again, the lookups start as scans and end in
+        # the table; both give the same answers.
+        for _ in range(12):
+            for c in range(width):
+                assert_equal(positions.find(columns, names[c]), c)
+            assert_equal(positions.find(columns, "missing"), -1)
+            assert_equal(positions.find(columns, "c"), -1)
+            if width < 3:
+                assert_equal(positions.find(columns, ""), -1)
+        assert_equal(positions.built(), width > 0)
+        # A few names of a wide list are found by scanning alone.
+        var few = ColumnNames()
+        if width > 0:
+            assert_equal(few.find(columns, names[width - 1]), width - 1)
+            assert_true(not few.built())
     # A list may repeat a name (a frame may not): the first is found, as
     # a scan finds it.
     var repeated: List[Series] = [
@@ -160,9 +169,11 @@ def test_column_positions_by_name_in_narrow_and_wide_lists() raises:
         Series("b", Column[Int64]([2])),
         Series("a", Column[Int64]([3])),
     ]
-    var positions = ColumnNames(repeated)
-    assert_equal(positions.find(repeated, "a"), 0)
-    assert_equal(positions.find(repeated, "b"), 1)
+    var positions = ColumnNames()
+    for _ in range(20):
+        assert_equal(positions.find(repeated, "a"), 0)
+        assert_equal(positions.find(repeated, "b"), 1)
+    assert_true(positions.built())
 
 
 def test_wide_frames_select_and_replace_columns_by_name() raises:

@@ -1295,7 +1295,7 @@ struct _VectorStep(Copyable, Movable):
         ref schema = shared[]
         # Where the input's names are, found once for every expression of
         # the step and every column it passes through.
-        var names = Optional(ArcPointer(ColumnNames(schema)))
+        var names = Optional(ArcPointer(ColumnNames()))
         if step.kind == STEP_FILTER:
             ref predicate = step.exprs[0]
             if (

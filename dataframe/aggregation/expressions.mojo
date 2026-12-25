@@ -79,7 +79,7 @@ def _bind_all(
     var names = Dict[String, Bool]()
     # Every expression reads the same list: where its names are, found
     # once for all of them.
-    var positions = Optional(ArcPointer(ColumnNames(columns)))
+    var positions = Optional(ArcPointer(ColumnNames()))
     for expression in expanded:
         if expression._name in names:
             raise Error("Duplicate expression output name: " + expression._name)

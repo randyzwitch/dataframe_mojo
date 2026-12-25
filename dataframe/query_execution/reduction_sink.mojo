@@ -119,9 +119,7 @@ struct ReductionSink(Movable, Rounds):
             # expression tests one and looks up the other, so each is a
             # set built once, not a list read again per expression.
             var names = Dict[String, Bool]()
-            var positions = Optional(
-                ArcPointer(ColumnNames(self.input._columns))
-            )
+            var positions = Optional(ArcPointer(ColumnNames()))
             var bound = List[BoundExpr]()
             for expr in self.exprs:
                 var known = True
@@ -251,7 +249,7 @@ struct ReductionSink(Movable, Rounds):
         # and the columns replaced. Output names are distinct
         # (`next_round`), so a value never replaces one appended before
         # it, and the input's positions hold for `columns` throughout.
-        var positions = ColumnNames(self.input._columns)
+        var positions = ColumnNames()
         # By bound expression, its place among the row-valued ones (-1
         # for none).
         var row_of = List[Int](length=len(rounds.bound), fill=-1)

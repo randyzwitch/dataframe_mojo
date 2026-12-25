@@ -1161,10 +1161,10 @@ struct DataFrame(Copyable, Sized, Writable):
             # One name: one scan of the columns finds it.
             columns.append(self.column(names[0]))
             return Self(columns^, height=self._height)
-        # Several names: where every column is, found in one pass, then a
-        # probe for each name, so the cost is the frame's width plus the
-        # names asked for, not their product.
-        var positions = ColumnNames(self._columns)
+        # Several names: found through one `ColumnNames`, so many names of
+        # a wide frame cost its width plus the names asked for, not their
+        # product.
+        var positions = ColumnNames()
         for name in names:
             var at = positions.find(self._columns, name)
             if at < 0:
@@ -2943,8 +2943,8 @@ struct DataFrame(Copyable, Sized, Writable):
         # column replaces this frame's of its name or is appended, and
         # each name is handled once, so this frame's positions hold for
         # `columns` throughout.
-        var made_at = ColumnNames(made._columns)
-        var own_at = ColumnNames(self._columns)
+        var made_at = ColumnNames()
+        var own_at = ColumnNames()
         for expression in bound:
             var name = expression.expr._name
             if name in done:
@@ -2981,7 +2981,7 @@ struct DataFrame(Copyable, Sized, Writable):
         # replaces. Output names are distinct (`_bind_all`), so a result
         # never replaces one appended before it, and this frame's
         # positions hold for `columns` throughout.
-        var own_at = ColumnNames(self._columns)
+        var own_at = ColumnNames()
         for expression in bound:
             var result = evaluate(
                 expression,

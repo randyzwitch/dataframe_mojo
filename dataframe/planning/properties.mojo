@@ -284,7 +284,7 @@ def _schema_of(node: PlanNode, input: DataFrame) -> Optional[DataFrame]:
         # replaces. Output names are distinct (`_bind_all`), so none
         # replaces a column appended before it, and the input's positions
         # hold for `columns` throughout.
-        var positions = ColumnNames(input._columns)
+        var positions = ColumnNames()
         for column in produced:
             var at = positions.find(input._columns, column.name())
             if at < 0:

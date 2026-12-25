@@ -2137,8 +2137,8 @@ def bind(
     caller has them: one that binds an expression per column of a wide
     frame builds them once (`ColumnNames`), so each read costs a probe and
     not a pass over every column. Without `names`, one expression that
-    reads many columns builds the positions itself once its scans have
-    cost a pass over the list."""
+    reads many columns of a wide list gets the same from a `ColumnNames`
+    of its own."""
     return _bind(expr, columns, fuse, True, names)
 
 
@@ -2215,11 +2215,10 @@ def _bind(
     # (`order_enums`); one left over labels is refused rather than answered
     # in the wrong order.
     var enum_labels = List[Bool]()
-    # Names compared so far to find the columns the expression reads, and
-    # the positions by name built once that passes one pass over `columns`
-    # (see the column lookup below). Not used when the caller gave `names`.
-    var scanned = 0
-    var own_names: Optional[ColumnNames] = None
+    # Finds the columns the expression reads when the caller gave no
+    # `names`: by scanning, or through a table once one expression has
+    # read enough columns of a wide list to pay for it (`ColumnNames`).
+    var own_names = ColumnNames()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
     for i in range(len(nodes)):
@@ -2248,24 +2247,8 @@ def _bind(
         if node.op == COL or node.op == _SCALAR_SOURCE:
             if names:
                 source = names.value()[].find(columns, node.text)
-            elif own_names:
-                source = own_names.value().find(columns, node.text)
             else:
-                for j in range(len(columns)):
-                    if columns[j].name() == node.text:
-                        source = j
-                        break
-                # An expression that reads many columns of a wide list
-                # (a horizontal sum of every column) would scan the list
-                # once per read. Positions by name cost about one pass
-                # over the list to build, so they are built once the
-                # scans together have cost a pass: before that they
-                # could not have paid for themselves, and after it the
-                # scans never cost more than twice what building first
-                # would have.
-                scanned += source + 1 if source >= 0 else len(columns)
-                if scanned > len(columns):
-                    own_names = Optional(ColumnNames(columns))
+                source = own_names.find(columns, node.text)
             if source < 0:
                 raise Error("Unknown expression column: " + node.text)
             dtype = columns[source].dtype()
