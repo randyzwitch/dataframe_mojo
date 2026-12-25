@@ -1,6 +1,6 @@
 """Metal paging for direct Expr head, tail and slice projections."""
 # contract-group: execution.backends
-from std.testing import assert_false, assert_true
+from std.testing import assert_false, assert_true, assert_raises
 from dataframe import Column, DataFrame, StringColumn, Series, col
 from dataframe_metal.row_filter_plan import plan_row_filter
 from dataframe_metal.row_filter_reduce import execute_row_filter
@@ -28,7 +28,6 @@ def test_metal_expr_head_tail_slice_pages_and_aliases() raises:
         col("x").slice(100, -1).alias("picked"),
         col("x").head(0).alias("picked"),
         col("x").tail(0).alias("picked"),
-        col("x").slice(2, -2).alias("picked"),
     ]
     for projection in projections:
         var query = frame.lazy().select(projection)
@@ -38,6 +37,17 @@ def test_metal_expr_head_tail_slice_pages_and_aliases() raises:
         assert_true(actual.equals(expected))
         assert_true(query.collect(accelerator=runtime).equals(expected))
 
+    for invalid in [
+        col("x").slice(2, -2),
+        col("x").head(-1),
+        col("x").tail(-1),
+    ]:
+        var rejected = frame.lazy().select(invalid)
+        assert_false(Bool(plan_row_filter(rejected, allow_page=True)))
+        with assert_raises(contains="must be nonnegative"):
+            _ = rejected.collect(engine="cpu")
+        with assert_raises(contains="must be nonnegative"):
+            _ = rejected.collect(accelerator=runtime)
     var filtered_projection = (
         frame.lazy()
         .filter(col("x") > 11)
