@@ -420,7 +420,7 @@ def test_metal_stable_unique_rows_counts_modes() raises:
     from dataframe import StringColumn
     from tests.support.metal_outcomes import require_metal
 
-    _ = require_metal()
+    var runtime = require_metal()
     var key = Series(
         "k",
         Column[Int32](
@@ -452,6 +452,13 @@ def test_metal_stable_unique_rows_counts_modes() raises:
         var answer = execute_rank_ordinal(q)
         assert_true(answer[0].equals(expected))
         assert_true(q.collect(engine="cpu").equals(expected))
+        var routed = q.profile(accelerator=runtime)
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
         assert_true(obs[].completed_launches.load() > 0)
     var queries = [
         col("k").unique(),

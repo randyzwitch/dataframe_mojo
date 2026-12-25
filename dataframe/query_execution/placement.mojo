@@ -32,6 +32,8 @@ from dataframe.planning.graph import (
 from dataframe.planning.model import (
     AGG,
     ASOF,
+    FILL_NULL_STRATEGY,
+    UNIQUE,
     FILTER,
     HANDOFF_AUTO,
     HANDOFF_FORCED,
@@ -87,7 +89,18 @@ def _placement(
 
 
 def _handoff_kind(kind: Int) -> Bool:
-    return kind in [SELECT, AGG, FILTER, WITH_COLUMNS, SORT, JOIN, SHIFT, ASOF]
+    return kind in [
+        SELECT,
+        AGG,
+        FILTER,
+        WITH_COLUMNS,
+        SORT,
+        JOIN,
+        SHIFT,
+        ASOF,
+        UNIQUE,
+        FILL_NULL_STRATEGY,
+    ]
 
 
 def plan_handoff_region(
