@@ -15,6 +15,8 @@ from dataframe.expr import (
     CEIL,
     ROUND,
 )
+from dataframe.kernels.float_ops import compare
+from .ordered_value import float64_extreme_code
 from .soft_binary64 import add_binary64, multiply_binary64, divide_binary64
 
 comptime _SIGN_BIT = UInt64(1) << 63
@@ -63,13 +65,23 @@ def _binary(left: UInt64, right: UInt64, op: Int) -> UInt64:
     return add_binary64(left, right ^ _SIGN_BIT if op == SUB else right)
 
 
-def evaluate_binary64(
+@always_inline
+def _comparison_key(raw: UInt64) -> UInt64:
+    # The extrema key ranks NaNs below numbers. CPU comparisons rank
+    # them above +inf, with every NaN equal and both signed zeros equal.
+    var key = float64_extreme_code(raw, False)
+    return ~UInt64(0) if key == 0 else key
+
+
+def evaluate_binary64[
+    D: DType
+](
     a: Pointer[UInt64, UntrackedOrigin[mut=False]],
     b: Pointer[UInt64, UntrackedOrigin[mut=False]],
     rows: UInt32,
     program: Pointer[UInt64, UntrackedOrigin[mut=False]],
     steps: UInt32,
-    output: Pointer[UInt64, MutUntrackedOrigin],
+    output: Pointer[Scalar[D], MutUntrackedOrigin],
 ):
     var at = global_idx.x
     if at >= Int(rows):
@@ -80,7 +92,8 @@ def evaluate_binary64(
     # upload. Every operation propagates nulls from both arguments.
     var values = SIMD[DType.uint64, 8](0)
     var depth = 0
-    for i in range(Int(steps)):
+    var end = Int(steps) - Int(D == DType.uint8)
+    for i in range(end):
         var op = Int(program[unsafe_offset=2 * i])
         if op == COL or op == LIT_FLOAT:
             var arg = program[unsafe_offset=2 * i + 1]
@@ -91,7 +104,15 @@ def evaluate_binary64(
             values[depth - 1] = _binary(values[depth - 1], values[depth], op)
         else:
             values[depth - 1] = _unary(values[depth - 1], op)
-    output[unsafe_offset=at] = values[0]
+    comptime if D == DType.uint8:
+        var op = Int(program[unsafe_offset=2 * end])
+        output[unsafe_offset=at] = Scalar[D](
+            compare[DType.uint64, 1](
+                op, _comparison_key(values[0]), _comparison_key(values[1])
+            )[0]
+        )
+    else:
+        output[unsafe_offset=at] = Scalar[D](values[0])
 
 
 def project_binary64(

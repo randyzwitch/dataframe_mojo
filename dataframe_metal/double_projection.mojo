@@ -2,8 +2,14 @@
 from std.memory import bitcast
 from dataframe.binding import bind, BoundExpr
 from std.time import perf_counter_ns
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import BoolColumn, Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import (
+    GT,
+    GE,
+    LT,
+    LE,
+    EQ,
+    NE,
     COL,
     LIT_FLOAT,
     LIT_INT,
@@ -37,6 +43,7 @@ struct _Projection(Copyable, Movable):
     var names: List[String]
     var program: List[UInt64]
     var key: String
+    var comparison: Bool
 
 
 def _projection(region: LazyFrame) raises -> Optional[_Projection]:
@@ -54,6 +61,10 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     ref tree = expr._nodes
     if len(tree) < 2 or len(tree) > 31:
         return None
+    var comparison = tree[len(tree) - 1].op in [GT, GE, LT, LE, EQ, NE]
+    # Leave simple comparisons to the existing predicate routes.
+    if comparison and len(tree) <= 3:
+        return None
     var frame = row_scan_frame(region, 0)
     var names = List[String]()
     for node in tree:
@@ -69,6 +80,12 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 return None
             names.append(node.text.copy())
         elif node.op not in [
+            GT,
+            GE,
+            LT,
+            LE,
+            EQ,
+            NE,
             LIT_FLOAT,
             LIT_INT,
             ADD,
@@ -101,7 +118,9 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     var columns = 0
     for i in range(len(tree)):
         ref node = bound.expr._nodes[i]
-        if node.extra >= 0 or bound.dtypes[i] != DataType.FLOAT64:
+        var terminal = comparison and i == len(tree) - 1
+        var dtype = DataType.BOOL if terminal else DataType.FLOAT64
+        if node.extra >= 0 or bound.dtypes[i] != dtype:
             return None
         var op = node.op
         var word = UInt64(0)
@@ -115,7 +134,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 columns += 1
             else:
                 word = bitcast[DType.uint64](node.floating)
-        elif op in [ADD, SUB, MUL, DIV]:
+        elif op in [ADD, SUB, MUL, DIV] or terminal:
             if (
                 len(stack) < 2
                 or stack.pop() != node.right
@@ -149,7 +168,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
             + String(Int(len(names) == 1))
         )
         program = List[UInt64]()
-    return _Projection(names^, program^, key^)
+    return _Projection(names^, program^, key^, comparison)
 
 
 def plan_double_projection(region: LazyFrame) raises -> Bool:
@@ -163,7 +182,9 @@ def double_projection_key(region: LazyFrame) raises -> String:
     return plan.value().key.copy()
 
 
-def _tile(
+def _tile[
+    comparison: Bool
+](
     scope: Scope,
     a: Series,
     b: Series,
@@ -177,14 +198,16 @@ def _tile(
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
     var rows = len(a)
-    var size = 8 * (rows + len(program))
+    comptime D = DType.uint8 if comparison else DType.uint64
+    var size = (1 if comparison else 8) * rows + 8 * len(program)
     var hold = _NativeReservation(scope, 2 * size, owned=size, staging=size)
     var x = _place[DType.float64](scope, a, zero_copy)
     var y = x.copy() if shared else _place[DType.float64](scope, b, zero_copy)
     var left = x.values().create_sub_buffer[DType.uint64](x.value_offset, rows)
     var right = y.values().create_sub_buffer[DType.uint64](y.value_offset, rows)
-    var out = ctx.enqueue_create_buffer[DType.uint64](rows)
-    var values = List[Float64](length=rows, fill=0)
+    var out = ctx.enqueue_create_buffer[D](rows)
+    var values = List[Float64](length=0 if comparison else rows, fill=0)
+    var answers = List[UInt8](length=rows if comparison else 0, fill=0)
     var code = ctx.enqueue_create_buffer[DType.uint64](
         len(program)
     ) if program else left.copy()
@@ -193,8 +216,8 @@ def _tile(
             scope.enqueue_upload(ctx, code, program.unsafe_ptr())
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        if program:
-            ctx.enqueue_function[evaluate_binary64](
+        if comparison or program:
+            ctx.enqueue_function[evaluate_binary64[D]](
                 left,
                 right,
                 UInt32(rows),
@@ -210,23 +233,30 @@ def _tile(
                 right,
                 UInt32(rows),
                 Int32(op),
-                out,
+                out.create_sub_buffer[DType.uint64](0, rows),
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
         scope.record_launches()
-        scope.enqueue_download(
-            ctx,
-            out.create_sub_buffer[DType.float64](0, rows),
-            values.unsafe_ptr(),
-        )
+        comptime if comparison:
+            scope.enqueue_download(
+                ctx,
+                out.create_sub_buffer[DType.uint8](0, rows),
+                answers.unsafe_ptr(),
+            )
+        else:
+            scope.enqueue_download(
+                ctx,
+                out.create_sub_buffer[DType.float64](0, rows),
+                values.unsafe_ptr(),
+            )
         scope.synchronize()
     except error:
         try:
             scope.synchronize()
         except:
             pass
-        _ = (code^, left^, right^, out^, x^, y^, values^, hold^)
+        _ = (code^, left^, right^, out^, x^, y^, values^, answers^, hold^)
         raise error^
     _ = (code^, left^, right^, out^, x^, y^, hold^)
     times.kernel_ns += Int(perf_counter_ns()) - started
@@ -238,8 +268,16 @@ def _tile(
         for i in range(rows):
             if not ac._valid(i) or not bc._valid(i):
                 valid[i] = False
-                values[i] = 0
-    var result = Series(name, Column[Float64](values^, valid))
+                comptime if not comparison:
+                    values[i] = 0
+    var result: Series
+    comptime if comparison:
+        var flags = List[Bool](capacity=rows)
+        for i in range(rows):
+            flags.append(valid[i] and answers[i] != 0)
+        result = Series(name, BoolColumn(flags, valid))
+    else:
+        result = Series(name, Column[Float64](values^, valid))
     times.finish_ns += Int(perf_counter_ns()) - started
     return result^
 
@@ -259,10 +297,10 @@ def execute_double_projection(
         var source = row_scan_frame(region, 0)
         var times = HandoffTimings()
         if not source.height():
-            return (
-                DataFrame([Series(expr._name, Column[Float64]([]))]),
-                times^,
-            )
+            var empty = Series(
+                expr._name, BoolColumn(List[Bool]())
+            ) if plan.comparison else Series(expr._name, Column[Float64]([]))
+            return (DataFrame([empty^]), times^)
         var scope = Scope(
             budget=region._plan.device_memory_limit(),
             service=shared_service(),
@@ -280,18 +318,19 @@ def execute_double_projection(
         var left = 0
         var right = 0
         var done = 0
-        # A copied tile needs the output and readback (16 bytes per
-        # row), plus one or two 8-byte inputs and sliced validity.
+        # Count output and readback (two bytes for a comparison or 16
+        # for a value), one or two 8-byte inputs and sliced validity.
         # Under a hard limit, avoid reserving whole mapping pages for
         # the first input at the expense of its partner.
         var limit = region._plan.device_memory_limit()
         var width = 65536
         if limit >= 0:
+            var per_row = (2 if plan.comparison else 16) + (9 if shared else 18)
             width = min(
                 width,
                 max(
                     1,
-                    (limit - 16 * len(plan.program)) // (25 if shared else 34),
+                    (limit - 16 * len(plan.program)) // per_row,
                 ),
             )
         var parts = List[Series]()
@@ -305,19 +344,37 @@ def execute_double_projection(
             if i == len(a) or j == len(b):
                 raise Error("Incomplete binary64 projection inputs")
             var n = min(width, min(len(a[i]) - left, len(b[j]) - right))
-            parts.append(
-                _tile(
-                    scope,
-                    a[i].slice(left, n),
-                    b[j].slice(right, n),
-                    shared,
-                    op,
-                    plan.program,
-                    zero_copy and (shared or limit < 0),
-                    expr._name,
-                    times,
+            var x = a[i].slice(left, n)
+            var y = b[j].slice(right, n)
+            var mapped = zero_copy and (shared or limit < 0)
+            if plan.comparison:
+                parts.append(
+                    _tile[True](
+                        scope,
+                        x,
+                        y,
+                        shared,
+                        op,
+                        plan.program,
+                        mapped,
+                        expr._name,
+                        times,
+                    )
                 )
-            )
+            else:
+                parts.append(
+                    _tile[False](
+                        scope,
+                        x,
+                        y,
+                        shared,
+                        op,
+                        plan.program,
+                        mapped,
+                        expr._name,
+                        times,
+                    )
+                )
             done += n
             left += n
             right += n
