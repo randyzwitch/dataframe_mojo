@@ -439,3 +439,75 @@ def test_metal_category_slice_reuses_label_bounds() raises:
         )
         assert_true(actual.column("y").equals(expected))
         assert_true(actual.equals(query.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_hex_string_and_binary_projections() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            ["outside", "00fF", "", "9", "aA", "zz", "00 1", "🙂", "aB12", "f"],
+            [True, True, True, True, True, True, True, True, True, False],
+        ),
+    )
+    for binary in [False, True]:
+        var input = source.copy()
+        if binary:
+            input = input.with_dtype(DataType.BINARY)
+        var frame = DataFrame(
+            [Series._from_chunks([input.slice(1, 5), input.slice(6, 4)])]
+        )
+        var x = col("s")
+        var encode = x.bin().encode("hex") if binary else x.str().encode("hex")
+        var decode = (
+            x.bin()
+            .decode("hex", strict=False) if binary else x.str()
+            .decode("hex", strict=False)
+        )
+        for expr in [encode.copy(), decode.copy()]:
+            var query = frame.lazy().select(expr.alias("out"))
+            assert_true(Bool(plan_text_length(query)))
+            var observed = ArcPointer(DeviceObservation())
+            query._plan._device_observation = observed
+            query._plan._device_memory_limit = 44
+            var actual = execute_text_length(query)[0].copy()
+            assert_true(actual.equals(query.collect(engine="cpu")))
+            assert_true(observed[].completed_launches.load() > 2)
+            assert_true(observed[].peak_reserved_bytes.load() <= 44)
+            var empty = frame.clear().lazy().select(expr.alias("out"))
+            assert_true(
+                execute_text_length(empty)[0].equals(
+                    empty.collect(engine="cpu")
+                )
+            )
+        var strict = x.bin().decode("hex") if binary else x.str().decode("hex")
+        for index in [2, 4, 5, 6]:
+            var bad = frame.slice(index, 1).lazy().select(strict)
+            with assert_raises(contains="invalid `hex` encoding"):
+                _ = execute_text_length(bad)
+        var valid = frame.slice(7, 2).lazy().select(strict)
+        assert_true(
+            execute_text_length(valid)[0].equals(valid.collect(engine="cpu"))
+        )
+        var other = (
+            x.bin().decode("base64") if binary else x.str().decode("base64")
+        )
+        assert_true(not plan_text_length(frame.lazy().select(other)))
+
+    var raw = StringColumn.from_bytes(
+        [[255, 0, 128], [], [255, 255], [65, 97]], [True, True, False, True]
+    )
+    var payload = DataFrame([Series("b", raw^).with_dtype(DataType.BINARY)])
+    var query = payload.lazy().select(col("b").bin().encode("hex").alias("h"))
+    var encoded = execute_text_length(query)[0].copy()
+    assert_true(encoded.equals(query.collect(engine="cpu")))
+    assert_equal(encoded.item(0, "h").string(), String("ff0080"))
+    query._plan._device_memory_limit = 30
+    var rejected = ArcPointer(DeviceObservation())
+    query._plan._device_observation = rejected
+    with assert_raises(contains="budget"):
+        _ = execute_text_length(query)
+    assert_equal(rejected[].completed_launches.load(), Int64(0))
