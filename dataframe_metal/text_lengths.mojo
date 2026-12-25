@@ -36,9 +36,10 @@ from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
 from .accelerator.gpu.base64_encode import base64_rows
+from .accelerator.gpu.text_case import lower_utf8
 from .accelerator.gpu.text_escape import (
     escape_bytes,
-    latin_pairs,
+    latin_decompose,
     latin_compose,
 )
 from .text_padding import assemble_padding
@@ -293,26 +294,15 @@ def _text_scalars_supported(
                 ):
                     at += width
                     continue
-                if lower and 0xCE <= lead <= 0xD1:
-                    var cp = (Int(lead & 31) << 6) | Int(raw[at + 1] & 63)
-                    if (
-                        0x0386 <= cp <= 0x03CE
-                        and cp not in [0x038B, 0x038D, 0x03A2]
-                    ) or 0x0400 <= cp <= 0x045F:
-                        paired = True
-                        at += width
-                        continue
-                if lead == 0xC4 and raw[at + 1] == 0xB0:
-                    paired = True
-                    at += width
-                    continue
                 if not (
                     lead == 0xC2
                     or lead == 0xC3
                     or (lead == 0xE4 and raw[at + 1] >= 0xB8)
                     or (lead >= 0xE5 and lead <= 0xE9)
                 ):
-                    return False
+                    if not lower and not (lead == 0xC4 and raw[at + 1] == 0xB0):
+                        return False
+                    paired = True
                 at += width
     return True
 
@@ -625,7 +615,7 @@ def _byte_projection(
                 block_dim=256,
             )
         elif plan.op == STR_NORMALIZE:
-            ctx.enqueue_function[latin_pairs[False]](
+            ctx.enqueue_function[latin_decompose](
                 data,
                 Int64(count),
                 output,
@@ -633,7 +623,7 @@ def _byte_projection(
                 block_dim=256,
             )
         elif plan.paired_lower:
-            ctx.enqueue_function[latin_pairs[True]](
+            ctx.enqueue_function[lower_utf8](
                 data,
                 Int64(count),
                 output,
@@ -710,7 +700,7 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
-    if plan.composes():
+    if plan.composes() or plan.paired_lower:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -722,7 +712,7 @@ def _byte_projection(
             result_offsets[row] = Int64(written)
             start = end
         host_bytes.resize(written, fill=0)
-    elif plan.op == STR_NORMALIZE or plan.paired_lower:
+    elif plan.op == STR_NORMALIZE:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -1045,7 +1035,7 @@ def execute_text_length(
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
     if plan.paired_lower:
-        # Same two-slot reservation and host compaction as decomposition.
+        # Two slots per input byte cover even width-changing mappings.
         mode = HEX_ENCODE_WINDOW
     elif plan.composes() or plan.op in [
         STR_UPPER,
