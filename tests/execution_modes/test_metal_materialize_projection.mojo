@@ -304,3 +304,77 @@ def test_metal_tangent_checked_poles_and_inverse_subnormals() raises:
         )
     var wide = DataFrame([Series("x", Column[Float64]([1]))])
     assert_true(not plan_projection(wide.lazy().select(x.arctan())))
+
+
+# requires: metal
+def test_metal_float32_hyperbolic_projection_domains_and_edges() raises:
+    from std.math import nan, inf
+    from std.ffi import external_call
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Float32](
+        [
+            Float32(0),
+            Float32(-0.0),
+            Float32(0.25),
+            Float32(-0.25),
+            Float32(1),
+            Float32(-1),
+            Float32(2),
+            Float32(-2),
+            Float32(10),
+            Float32(-10),
+            Float32(90),
+            Float32(-90),
+            inf[DType.float32](),
+            -inf[DType.float32](),
+            nan[DType.float32](),
+        ]
+    )
+    var frame = DataFrame([Series("x", Column[Float32](values.copy()))])
+    var x = col("x")
+    var expressions = [
+        x.sinh(),
+        x.cosh(),
+        x.arcsinh(),
+        x.arccosh(),
+        x.arctanh(),
+    ]
+    for op in range(len(expressions)):
+        var query = frame.lazy().select(expressions[op].alias("y"))
+        var plan = plan_projection(query)
+        assert_true(Bool(plan))
+        var actual = execute_projection(query, plan.value(), True)[0].column(
+            "y"
+        )
+        for i in range(len(values)):
+            var v = values[i]
+            var expected: Float32
+            if op == 0:
+                expected = external_call["sinhf", Float32](v)
+            elif op == 1:
+                expected = external_call["coshf", Float32](v)
+            elif op == 2:
+                expected = external_call["asinhf", Float32](v)
+            elif op == 3:
+                expected = external_call["acoshf", Float32](v)
+            else:
+                expected = external_call["atanhf", Float32](v)
+            var got = actual.float32().value(i)
+            if expected != expected:
+                assert_true(got != got)
+            elif (
+                expected == 0
+                or expected == inf[DType.float32]()
+                or expected == -inf[DType.float32]()
+            ):
+                assert_equal(
+                    bitcast[DType.uint32](got), bitcast[DType.uint32](expected)
+                )
+            else:
+                assert_true(
+                    abs(got - expected)
+                    <= Float32(3e-6) * max(Float32(1), abs(expected))
+                )
