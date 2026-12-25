@@ -108,6 +108,7 @@ from .gather_values import (
     execute_frame_gather,
 )
 from .repeat_values import plan_repeat, execute_repeat
+from .list_sample import plan_list_sample, execute_list_sample
 from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
@@ -318,6 +319,7 @@ def supports(
             or Bool(plan_text_integer(region))
             or accepts_frame_gather(region)
             or Bool(plan_repeat(region))
+            or Bool(plan_list_sample(region))
             or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_number_labels(region))
@@ -598,6 +600,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":children="
             + String(repeated.value().total)
         )
+    if plan_list_sample(region):
+        return String("list_sample:v1:int32")
     var exploded = plan_list_explode(region)
     if exploded:
         return (
@@ -1191,6 +1195,7 @@ def _derive_layout_keys(
         or plan_gather_values(region)
         or accepts_frame_gather(region)
         or plan_repeat(region)
+        or plan_list_sample(region)
         or plan_list_explode(region)
         or plan_time_bucket(region)
         or plan_number_labels(region)
@@ -1764,6 +1769,8 @@ def _impl_execute_timed(
             return execute_frame_gather(region, zero_copy)
         if plan_repeat(region):
             return execute_repeat(region)
+        if plan_list_sample(region):
+            return execute_list_sample(region, zero_copy)
         if plan_list_explode(region):
             return execute_list_explode(region, zero_copy)
         if plan_gather_values(region):
