@@ -554,7 +554,7 @@ def test_metal_binary64_classification_after_arithmetic() raises:
         ]
     )
     var x = col("x")
-    for value in [x, x / x, x * 2.0]:
+    for value in [x.copy(), x / x, x * 2.0]:
         for flag in [
             value.is_nan(),
             value.is_not_nan(),
