@@ -293,3 +293,45 @@ def test_metal_reverse_native_payloads_and_sliced_chunk_validity() raises:
     )
     var text = DataFrame([Series("s", StringColumn(["one", "two"]))])
     assert_false(Bool(plan_row_shift(text.lazy().reverse())))
+
+
+# requires: metal
+def test_metal_string_expr_shift_with_literal_fill_preserves_nulls_and_slices() raises:
+    var source = Series(
+        "text",
+        StringColumn(
+            ["before", "a", "", "雪", "after"],
+            [True, True, False, True, True],
+        ),
+    ).slice(1, 3)
+    var frame = DataFrame([source^])
+    for n in [1, -1, 2, -2, Int.max, Int.min]:
+        var query = frame.lazy().select(
+            col("text").shift(n, "fill🙂").alias("moved")
+        )
+        var offered = plan_row_shift(query)
+        assert_true(Bool(offered))
+        var cpu = query.collect(engine="cpu")
+        var actual = execute_row_shift(query)[0].copy()
+        assert_true(actual.equals(cpu))
+        if n == 1:
+            var schema = (
+                frame.slice(0, 0)
+                .lazy()
+                .select(col("text").shift(n, "fill").alias("moved"))
+            )
+            assert_true(Bool(plan_row_shift(schema)))
+            assert_true(
+                execute_row_shift(schema)[0].equals(
+                    schema.collect(engine="cpu")
+                )
+            )
+            var routed = query.profile(accelerator=require_metal())
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+        var ignore_nulls = frame.lazy().select(
+            col("text").shift(n, "fill🙂", ignore_nulls=True).alias("moved")
+        )
+        assert_true(not plan_row_shift(ignore_nulls))

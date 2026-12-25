@@ -3,12 +3,14 @@ from std.time import perf_counter_ns
 from dataframe import (
     DataFrame,
     DataType,
+    Expr,
     LazyFrame,
     Series,
     StringColumn,
 )
 from dataframe.expr import COL, FILL_NULL, LIT_STRING
 from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.planning.model import WITH_COLUMNS
 from .accelerator.gpu.query_scope import (
     Scope,
     checked_add,
@@ -25,28 +27,24 @@ from .text_windows import TextWindow, TEXT_FILL_NULL_WINDOW, text_windows
 
 comptime _MAX_FILL_LITERAL_BYTES = 1_048_576
 comptime _MAX_FILL_OUTPUT_BYTES = 67_108_864
+comptime _MAX_FILL_ROWS = 1_000_000
 comptime _TEXT_FILL_WINDOW_OUTPUT_CAP = 1_048_576
 
 
 @fieldwise_init
 struct TextFillNullPlan(Copyable, Movable):
-    var source: String
-    var output: String
+    var sources: List[String]
+    var outputs: List[String]
+    var column_names: List[String]
     var literal: String
+    var select_only: Bool
+    var rows: Int
+    var output_bytes: Int
 
 
-def plan_text_fill_null(region: LazyFrame) raises -> Optional[TextFillNullPlan]:
-    ref nodes = region._plan._nodes
-    if (
-        len(nodes) != 2
-        or nodes[0].kind != SCAN_FRAME
-        or nodes[0].source_failure
-        or nodes[1].kind != SELECT
-        or nodes[1].left != 0
-        or len(nodes[1].exprs) != 1
-    ):
-        return None
-    ref expression = nodes[1].exprs[0]
+def _fill_expr(
+    expression: Expr,
+) raises -> Optional[Tuple[String, String, String]]:
     ref tree = expression._nodes
     if (
         len(tree) != 3
@@ -57,34 +55,98 @@ def plan_text_fill_null(region: LazyFrame) raises -> Optional[TextFillNullPlan]:
         or tree[2].right != 1
     ):
         return None
-    var frame = row_scan_frame(region, 0)
+    return (tree[0].text.copy(), expression._name.copy(), tree[1].text.copy())
+
+
+def plan_text_fill_null(region: LazyFrame) raises -> Optional[TextFillNullPlan]:
+    ref nodes = region._plan._nodes
     if (
-        tree[0].text not in frame.columns()
-        or frame.height() >= Int(Int32.max)
-        or frame.column(tree[0].text).dtype() != DataType.STRING
+        len(nodes) != 2
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+        or nodes[1].left != 0
     ):
         return None
-    ref literal = tree[1].text
+    var select_only = nodes[1].kind == SELECT
+    if select_only:
+        if len(nodes[1].exprs) != 1:
+            return None
+    elif nodes[1].kind != WITH_COLUMNS or len(nodes[1].exprs) == 0:
+        return None
+    var frame = row_scan_frame(region, 0)
+    if frame.height() >= Int(Int32.max) or (
+        not select_only and frame.height() > _MAX_FILL_ROWS
+    ):
+        return None
+    var sources = List[String](capacity=len(nodes[1].exprs))
+    var outputs = List[String](capacity=len(nodes[1].exprs))
+    var literal = String()
+    for expression in nodes[1].exprs:
+        var matched = _fill_expr(expression)
+        if not matched:
+            return None
+        var source_name = matched.value()[0]
+        var output_name = matched.value()[1]
+        var next_literal = matched.value()[2]
+        if source_name not in frame.columns():
+            return None
+        if not select_only and output_name != source_name:
+            return None
+        if source_name in sources or output_name in outputs:
+            return None
+        if len(sources) and next_literal != literal:
+            return None
+        literal = next_literal.copy()
+        var source = frame.column(source_name)
+        if source.dtype() != DataType.STRING:
+            return None
+        for part in source.chunks():
+            if not part._data.isa[StringColumn]():
+                return None
+            ref text = part._data[StringColumn]
+            if (
+                text._is_view_storage()
+                or text._codes
+                or text._offsets.repeats()
+                or text._bits.repeats()
+                or text._bytes.repeats()
+            ):
+                return None
+        sources.append(source_name^)
+        outputs.append(output_name^)
     var width = literal.byte_length()
     if width > _MAX_FILL_LITERAL_BYTES:
         return None
     if checked_mul(frame.height(), width) > _MAX_FILL_OUTPUT_BYTES:
         return None
-    var source = frame.column(tree[0].text)
-    for part in source.chunks():
-        if not part._data.isa[StringColumn]():
-            return None
-        ref text = part._data[StringColumn]
-        if (
-            text._is_view_storage()
-            or text._codes
-            or text._offsets.repeats()
-            or text._bits.repeats()
-            or text._bytes.repeats()
-        ):
-            return None
+    # Preserve direct projection limits. For multi-column fills bound the
+    # aggregate from chunk offsets without scanning values during planning.
+    var output_bytes = 0
+    if not select_only:
+        for source_name in sources:
+            var source = frame.column(source_name)
+            for part in source.chunks():
+                ref text = part._data[StringColumn]
+                if not len(part):
+                    continue
+                var offsets = text.unsafe_offsets().unsafe_offset(
+                    text.validity_offset()
+                )
+                var size = Int(offsets[unsafe_offset=len(part)] - offsets[])
+                if size < 0:
+                    return None
+                var bound = checked_add(size, checked_mul(len(part), width))
+                if output_bytes > _MAX_FILL_OUTPUT_BYTES - bound:
+                    return None
+                output_bytes += bound
     return TextFillNullPlan(
-        tree[0].text.copy(), expression._name.copy(), literal.copy()
+        sources^,
+        outputs^,
+        frame.columns(),
+        literal^,
+        select_only,
+        frame.height(),
+        output_bytes,
     )
 
 
@@ -236,16 +298,51 @@ def _fill_window(
         return result^
 
 
+def _fill_source(
+    scope: Scope,
+    source: Series,
+    output_name: String,
+    literal: String,
+    available: Int,
+    mut times: HandoffTimings,
+) raises -> Series:
+    if not len(source):
+        return Series(output_name, StringColumn(List[String]()))
+    var windows = List[List[TextWindow]]()
+    for part in source.chunks():
+        windows.append(
+            text_windows(
+                part._data[StringColumn],
+                available,
+                TEXT_FILL_NULL_WINDOW,
+                literal.byte_length(),
+            )
+        )
+    var parts = List[Series]()
+    var chunk = 0
+    for part in source.chunks():
+        for window in windows[chunk]:
+            var portion = part._data[StringColumn].slice(
+                window.start, window.rows
+            )
+            parts.append(
+                _fill_window(scope, portion, output_name, literal, times)
+            )
+        chunk += 1
+    return Series._from_chunks(parts).rename(output_name)
+
+
 def execute_text_fill_null(
     region: LazyFrame, plan: TextFillNullPlan
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var frame = row_scan_frame(region, 0)
-    var source = frame.column(plan.source)
-    if not len(source):
-        return (
-            DataFrame([Series(plan.output, StringColumn(List[String]()))]),
-            HandoffTimings(),
-        )
+    if not plan.rows:
+        if plan.select_only:
+            var empty = List[Series](capacity=len(plan.outputs))
+            for output in plan.outputs:
+                empty.append(Series(output, StringColumn(List[String]())))
+            return (DataFrame(empty^), HandoffTimings())
+        return (frame.copy(), HandoffTimings())
     if region._plan._device_observation:
         region._plan._device_observation.value()[].provider = "metal"
     var times = HandoffTimings()
@@ -260,27 +357,42 @@ def execute_text_fill_null(
         3 * _TEXT_FILL_WINDOW_OUTPUT_CAP + plan.literal.byte_length()
     )
     available = min(available, output_cap) if available >= 0 else output_cap
-    var windows = List[List[TextWindow]]()
-    for part in source.chunks():
-        windows.append(
-            text_windows(
-                part._data[StringColumn],
-                available,
-                TEXT_FILL_NULL_WINDOW,
-                plan.literal.byte_length(),
+    var columns = List[Series](
+        capacity=len(plan.outputs) if plan.select_only else frame.width()
+    )
+    if plan.select_only:
+        for i in range(len(plan.sources)):
+            columns.append(
+                _fill_source(
+                    scope,
+                    frame.column(plan.sources[i]),
+                    plan.outputs[i],
+                    plan.literal,
+                    available,
+                    times,
+                )
             )
-        )
-    var parts = List[Series]()
-    var chunk = 0
-    for part in source.chunks():
-        for window in windows[chunk]:
-            var portion = part._data[StringColumn].slice(
-                window.start, window.rows
-            )
-            parts.append(
-                _fill_window(scope, portion, plan.output, plan.literal, times)
-            )
-        chunk += 1
-    var result = DataFrame([Series._from_chunks(parts)])
+    else:
+        ref names = plan.column_names
+        for name in names:
+            var found = -1
+            for i in range(len(plan.sources)):
+                if plan.sources[i] == name:
+                    found = i
+                    break
+            if found < 0:
+                columns.append(frame.column(name))
+            else:
+                columns.append(
+                    _fill_source(
+                        scope,
+                        frame.column(plan.sources[found]),
+                        plan.outputs[found],
+                        plan.literal,
+                        available,
+                        times,
+                    )
+                )
+    var result = DataFrame(columns^, height=plan.rows)
     scope.mark_success()
     return (result^, times^)

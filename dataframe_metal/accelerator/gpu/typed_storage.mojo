@@ -769,58 +769,62 @@ struct NativeColumnAny(Copyable):
         result._field_metadata = field._field_metadata.copy()
         return result^
 
-    def readback_series(self, field: Series) raises -> Series:
+    def readback_series(
+        self, field: Series, selected: List[Int] = List[Int]()
+    ) raises -> Series:
         """Materialize this typed view with the schema's logical metadata."""
         if field.dtype() != self.logical:
             raise Error("Native readback schema dtype differs from its owner")
         if self.is_packed_bool():
+            if selected:
+                raise Error("Sparse value readback does not accept bitmaps")
             return self._readback_bitmap(field)
         if self.logical == DataType.BOOL:
             raise Error("Native Bool transport is not implemented")
         var result: Series
         if self._storage.isa[NativeColumn[DType.int64]]():
             result = _readback_series[DType.int64](
-                field, self._storage[NativeColumn[DType.int64]]
+                field, self._storage[NativeColumn[DType.int64]], selected
             )
         elif self._storage.isa[NativeColumn[DType.float64]]():
             result = _readback_series[DType.float64](
-                field, self._storage[NativeColumn[DType.float64]]
+                field, self._storage[NativeColumn[DType.float64]], selected
             )
         elif self._storage.isa[NativeColumn[DType.int8]]():
             result = _readback_series[DType.int8](
-                field, self._storage[NativeColumn[DType.int8]]
+                field, self._storage[NativeColumn[DType.int8]], selected
             )
         elif self._storage.isa[NativeColumn[DType.int16]]():
             result = _readback_series[DType.int16](
-                field, self._storage[NativeColumn[DType.int16]]
+                field, self._storage[NativeColumn[DType.int16]], selected
             )
         elif self._storage.isa[NativeColumn[DType.int32]]():
             result = _readback_series[DType.int32](
-                field, self._storage[NativeColumn[DType.int32]]
+                field, self._storage[NativeColumn[DType.int32]], selected
             )
         elif self._storage.isa[NativeColumn[DType.uint8]]():
             result = _readback_series[DType.uint8](
-                field, self._storage[NativeColumn[DType.uint8]]
+                field, self._storage[NativeColumn[DType.uint8]], selected
             )
         elif self._storage.isa[NativeColumn[DType.uint16]]():
             result = _readback_series[DType.uint16](
-                field, self._storage[NativeColumn[DType.uint16]]
+                field, self._storage[NativeColumn[DType.uint16]], selected
             )
         elif self._storage.isa[NativeColumn[DType.uint32]]():
             result = _readback_series[DType.uint32](
-                field, self._storage[NativeColumn[DType.uint32]]
+                field, self._storage[NativeColumn[DType.uint32]], selected
             )
         elif self._storage.isa[NativeColumn[DType.uint64]]():
             result = _readback_series[DType.uint64](
-                field, self._storage[NativeColumn[DType.uint64]]
+                field, self._storage[NativeColumn[DType.uint64]], selected
             )
         elif self._storage.isa[NativeColumn[DType.float16]]():
             result = _readback_series[DType.float16](
-                field, self._storage[NativeColumn[DType.float16]]
+                field, self._storage[NativeColumn[DType.float16]], selected
             )
         else:
             result = _readback_series[DType.float32](
-                field, self._storage[NativeColumn[DType.float32]]
+                field, self._storage[NativeColumn[DType.float32]], selected
             )
         return result^
 
@@ -1335,10 +1339,79 @@ def readback_native[
     return Column[Scalar[dtype]](values=values^, bits=validity_bytes^)
 
 
+def _readback_runs[
+    dtype: DType
+](column: NativeColumn[dtype], selected: List[Int]) raises -> Column[
+    Scalar[dtype]
+]:
+    """Copy ordered value runs in one submission and gather bits on the host."""
+    if column.has_errors():
+        raise Error("Sparse readback requires an error-free resident owner")
+    var previous = -1
+    for row in selected:
+        if row <= previous or row >= column.length:
+            raise Error("Invalid resident payload position")
+        previous = row
+    var scope = column.scope()
+    var validity = column.validity()
+    var span = _validity_span[dtype](column)
+    var bitmap_size = checked_add(len(selected), 7) // 8 if validity else 0
+    var transferred = checked_add(
+        checked_mul(len(selected), size_of[Scalar[dtype]]()), span
+    )
+    var staging = checked_add(transferred, bitmap_size)
+    _ = scope.check(staging)
+    scope.record_staging_preflight(staging)
+    var values = List[Scalar[dtype]](length=len(selected), fill=0)
+    var raw = List[UInt8](length=span, fill=0)
+    var source = column.values()
+    var ctx = scope.context()
+    try:
+        var start = 0
+        while start < len(selected):
+            var end = start + 1
+            while (
+                end < len(selected) and selected[end] == selected[end - 1] + 1
+            ):
+                end += 1
+            var run = source.create_sub_buffer[dtype](
+                column.value_offset + selected[start], end - start
+            )
+            ctx.enqueue_copy(values.unsafe_ptr().unsafe_offset(start), run)
+            start = end
+        if validity:
+            var bitmap = validity.value().create_sub_buffer[DType.uint8](
+                column.validity_bit_offset // 8, span
+            )
+            ctx.enqueue_copy(raw.unsafe_ptr(), bitmap)
+        scope.record_download(transferred)
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (values^, raw^, source^)
+        raise error^
+    if not validity:
+        return Column[Scalar[dtype]](values^)
+    var bits = List[UInt8](length=bitmap_size, fill=0)
+    for i in range(len(selected)):
+        var bit = column.validity_bit_offset % 8 + selected[i]
+        if raw[bit // 8] & (UInt8(1) << UInt8(bit % 8)):
+            bits[i // 8] |= UInt8(1) << UInt8(i % 8)
+    return Column[Scalar[dtype]](values=values^, bits=bits^)
+
+
 def _readback_series[
     dtype: DType
-](field: Series, column: NativeColumn[dtype]) raises -> Series:
-    var result = Series(field.name(), readback_native[dtype](column))
+](
+    field: Series, column: NativeColumn[dtype], selected: List[Int]
+) raises -> Series:
+    var data = _readback_runs[dtype](
+        column, selected
+    ) if selected else readback_native[dtype](column)
+    var result = Series(field.name(), data^)
     if result.dtype() != field.dtype():
         result = result.with_dtype(field.dtype())
     result._field_metadata = field._field_metadata.copy()

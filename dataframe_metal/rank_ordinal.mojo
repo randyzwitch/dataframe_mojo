@@ -1,5 +1,6 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
 from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col, lit
+from dataframe.row_expressions import int_range, len as row_len
 from dataframe.planning.properties import _same_expr
 from dataframe.storage.boolean import BoolColumn
 from dataframe.kernels.binary import validity
@@ -8,6 +9,7 @@ from dataframe.expr import (
     COL,
     GT,
     EQ,
+    INT_RANGE,
     OVER,
     LEN,
     COUNT,
@@ -34,8 +36,12 @@ from dataframe.expr import (
     IS_UNIQUE,
     IS_FIRST_DISTINCT,
     IS_LAST_DISTINCT,
+    STRUCT_PACK,
+    struct_pack_children,
 )
-from dataframe.planning.model import UNIQUE
+from dataframe.planning.model import UNIQUE, SORT, ROW_INDEX
+from dataframe.planning.node_builders import _drop_node, _unique_node
+from .region_plan import same_plan_shape
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
@@ -55,6 +61,9 @@ struct OrdinalRankPlan(Copyable, Movable):
     var method: String
     var sort: GeneralSort
     var skip_nulls: Bool
+    var packed_keys: Bool
+    # Only the leading fields define equality for ordered row deduplication.
+    var subset_size: Int
 
 
 def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
@@ -102,11 +111,23 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         expected = source.top_k(k) if descending else source.bottom_k(k)
     else:
         var packed = node.text == "keys"
-        var end = pos - Int(packed)
-        for i in range(1, end):
-            if nodes[i].op != COL:
+        if packed:
+            if node.right != pos - 1 or nodes[node.right].op != STRUCT_PACK:
                 return None
-            keys.append(nodes[i].text.copy())
+            var children = struct_pack_children(nodes[node.right])
+            for child_index in children:
+                if (
+                    child_index < 1
+                    or child_index >= node.right
+                    or nodes[child_index].op != COL
+                ):
+                    return None
+                keys.append(nodes[child_index].text.copy())
+        else:
+            for i in range(1, pos):
+                if nodes[i].op != COL:
+                    return None
+                keys.append(nodes[i].text.copy())
         if not keys:
             return None
         if node.op == EXPR_SORT_BY:
@@ -134,12 +155,15 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         else:
             # A packed struct has its own parent validity. Only use
             # scalar validity for the direct extrema case.
-            if packed:
-                return None
             limit = 1
-            expected = source.max_by(keys[0]) if descending else source.min_by(
-                keys[0]
-            )
+            if packed:
+                expected = source.max_by(keys) if descending else source.min_by(
+                    keys
+                )
+            else:
+                expected = source.max_by(
+                    keys[0]
+                ) if descending else source.min_by(keys[0])
     if not _same_expr(expression, expected.alias(expression._name)):
         return None
     var prefix = region.copy()
@@ -164,8 +188,17 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     )
     if skip:
         method += ":skip"
+    if node.text == "keys":
+        method += ":packed_keys"
     return OrdinalRankPlan(
-        name.copy(), expression._name.copy(), op, method^, plan^, skip
+        name.copy(),
+        expression._name.copy(),
+        op,
+        method^,
+        plan^,
+        skip,
+        node.text == "keys",
+        0,
     )
 
 
@@ -176,7 +209,7 @@ def _pick_ordered(
     var row = -1
     if tickets:
         if plan.op in [EXPR_MIN_BY, EXPR_MAX_BY]:
-            if (
+            if plan.packed_keys or (
                 frame.column(plan.sort.fields[0].name).null_count()
                 != frame.height()
             ):
@@ -194,7 +227,13 @@ def _pick_ordered(
 
 
 def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
-    ref root = region._plan._nodes[1]
+    var nodes = len(region._plan._nodes)
+    var ordered = nodes != 2
+    var restore = nodes == 6
+    var index = 3 if restore else nodes - 1
+    ref root = region._plan._nodes[index]
+    if root.kind != UNIQUE or root.left != index - 1:
+        return None
     if root.text not in [String("any"), "first", "last", "none"]:
         return None
     var frame = row_scan_frame(region, 0)
@@ -207,9 +246,49 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             return None
         checked.append(key.copy())
     var prefix = region.copy()
-    _ = prefix._plan._nodes.pop()
+    for _ in range(nodes - 1):
+        _ = prefix._plan._nodes.pop()
+    var subset_size = len(keys)
+    if ordered:
+        ref ordering = region._plan._nodes[index - 1]
+        if (
+            ordering.kind != SORT
+            or not ordering.names
+            or root.text not in [String("first"), "last"]
+        ):
+            return None
+        # Match both LazyFrame.unique expansions exactly, including the
+        # private index, stable tie policy, sort limits and final drop.
+        var expected = prefix.copy()
+        if restore:
+            ref index_node = region._plan._nodes[1]
+            if index_node.kind != ROW_INDEX or len(index_node.names) != 1:
+                return None
+            var token = index_node.row_index_name().copy()
+            if not token or token in frame.columns() or not root.names:
+                return None
+            expected = (
+                prefix.with_row_index(token)
+                .sort(ordering.names, maintain_order=True)
+                ._push(_unique_node(subset=root.names, keep=root.text))
+                .sort([token.copy()])
+                ._push(_drop_node(columns=[token.copy()]))
+            )
+        else:
+            expected = prefix.sort(ordering.names, maintain_order=True)._push(
+                _unique_node(subset=root.names, keep=root.text)
+            )
+        if not same_plan_shape(region, expected):
+            return None
+        # A stable ticket sort clusters each subset, then orders its rows
+        # nulls first. Input tickets break equal order_by ties.
+        for name in ordering.names:
+            if name not in frame.columns():
+                return None
+            if name not in keys:
+                keys.append(name.copy())
     var offered = plan_general_sort(
-        prefix.sort(keys, nulls_last=True, maintain_order=True)
+        prefix.sort(keys, nulls_last=not ordered, maintain_order=True)
     )
     if not offered:
         return None
@@ -220,6 +299,8 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         root.text.copy(),
         offered.take(),
         False,
+        False,
+        subset_size,
     )
 
 
@@ -228,6 +309,8 @@ def _unique_result(
 ) raises -> DataFrame:
     var keys = List[Series]()
     for field in plan.sort.fields:
+        if plan.subset_size > 0 and len(keys) == plan.subset_size:
+            break
         var key = frame.column(field.name)
         keys.append(key.rechunk() if key.is_chunked() else key^)
     var rows = len(tickets)
@@ -360,6 +443,8 @@ def _plan_partition(
         method^,
         candidate.take(),
         skip,
+        False,
+        0,
     )
 
 
@@ -467,10 +552,73 @@ def _plan_cardinality(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         String(),
         sort.take(),
         False,
+        False,
+        0,
+    )
+
+
+def _ordered_index(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    """Recognize int_range(len()).over(order_by=...) and with_row_index."""
+    ref exprs = region._plan._nodes[1].exprs
+    ref expr = exprs[0]
+    ref nodes = expr._nodes
+    if (
+        len(nodes) not in [4, 6]
+        or nodes[2].op != INT_RANGE
+        or nodes[3].op != OVER
+    ):
+        return None
+    ref window = nodes[3]
+    if not window.min_count:
+        return None
+    var frame = row_scan_frame(region, 0)
+    var names = frame.columns()
+    if len(exprs) > 1:
+        if len(exprs) != len(names) + 1 or expr._name in names:
+            return None
+        for i in range(len(names)):
+            if not _same_expr(exprs[i + 1], col(names[i])):
+                return None
+    var keys = split_names(window.text)
+    for key in keys:
+        if key not in names:
+            return None
+    var descending = (window.integer & 1) != 0
+    var nulls_last = (window.integer & 2) != 0
+    var expected = int_range(row_len()).over(
+        order_by=keys, descending=descending, nulls_last=nulls_last
+    )
+    if len(nodes) == 6:
+        var offset = nodes[4].integer
+        if frame.height() and offset > Int64.max - Int64(frame.height() - 1):
+            return None
+        expected = expected + lit(offset)
+    if not _same_expr(expr, expected.alias(expr._name)):
+        return None
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    var accepted = plan_general_sort(
+        prefix.sort(
+            keys,
+            descending=descending,
+            nulls_last=nulls_last,
+            maintain_order=True,
+        )
+    )
+    if not accepted:
+        return None
+    var mode = String("with_row_index") if len(exprs) > 1 else String("range")
+    return OrdinalRankPlan(
+        String(), expr._name.copy(), INT_RANGE, mode^, accepted.take(), False, False, 0
     )
 
 
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    if len(region._plan._nodes) in [3, 6]:
+        ref source = region._plan._nodes[0]
+        if source.kind != SCAN_FRAME or source.source_failure:
+            return None
+        return _plan_unique_rows(region)
     if len(region._plan._nodes) == 4:
         return _plan_cardinality(region)
     if len(region._plan._nodes) != 2:
@@ -481,7 +629,12 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     if root.kind == UNIQUE:
         return _plan_unique_rows(region)
-    if root.kind != SELECT or len(root.exprs) != 1:
+    if root.kind != SELECT or not root.exprs:
+        return None
+    ref tree = root.exprs[0]._nodes
+    if len(tree) >= 3 and tree[2].op == INT_RANGE:
+        return _ordered_index(region)
+    if len(root.exprs) != 1:
         return None
     ref expression = root.exprs[0]
     if (
@@ -515,6 +668,8 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             String(),
             accepted.take(),
             False,
+            False,
+            0,
         )
     if len(expression._nodes) != 2 or expression._nodes[1].op in [
         EXPR_TOP_K,
@@ -579,6 +734,8 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         rank.text.copy(),
         offered.take(),
         False,
+        False,
+        0,
     )
 
 
@@ -632,7 +789,20 @@ def execute_rank_ordinal(
             scope.mark_success()
         var finish = Int(perf_counter_ns())
         var result: DataFrame
-        if plan.op == OVER:
+        if plan.op == INT_RANGE:
+            ref exprs = region._plan._nodes[1].exprs
+            ref tree = exprs[0]._nodes
+            var offset = tree[4].integer if len(tree) == 6 else Int64(0)
+            var positions = List[Int64](length=rows, fill=0)
+            for i in range(rows):
+                positions[Int(sorted_rows[i])] = offset + Int64(i)
+            var columns = List[Series]()
+            columns.append(Series(plan.output, Column[Int64](positions^)))
+            if len(exprs) > 1:
+                for column in frame._columns:
+                    columns.append(column.copy())
+            result = DataFrame(columns^)
+        elif plan.op == OVER:
             ref nodes = region._plan._nodes[1].exprs[0]._nodes
             var partitions = len(split_names(nodes[len(nodes) - 1].text2))
             result = DataFrame(

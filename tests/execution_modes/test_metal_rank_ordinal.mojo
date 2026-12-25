@@ -356,6 +356,8 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
         p.max_by("k"),
         p.min_by("missing"),
         p.max_by("missing"),
+        p.max_by([col("k"), col("s")]),
+        p.min_by(["missing", "s"]),
         p.first("k"),
         p.last("k"),
         p.first("k", ignore_nulls=True),
@@ -376,6 +378,8 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
     picks.append([0])
     picks.append([-1])
     picks.append([-1])
+    picks.append([0])
+    picks.append([2])
     picks.append([3])
     picks.append([5])
     picks.append([1])
@@ -383,6 +387,7 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
     picks.append([0])
     picks.append([4, 2, 1])
     picks.append(List[Int]())
+    assert_equal(len(picks), len(expressions))
     for i in range(len(expressions)):
         var query = frame.lazy().select(expressions[i].alias("out"))
         var expected = DataFrame(
@@ -400,7 +405,7 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
         p.top_k(-1),
         p.top_k_by("k", -2),
         p.sort_by(col("k") + 1),
-        p.min_by(["k", "s"]),
+        p.max_by([col("k") + 1, col("s")]),
         (p + 1).max_by("k"),
     ]:
         assert_false(Bool(plan_rank_ordinal(frame.lazy().select(bad))))
@@ -578,3 +583,102 @@ def test_metal_partition_positions_and_counts() raises:
         x.sum().over("g"),
     ]:
         assert_false(Bool(plan_rank_ordinal(frame.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_ordered_unique_stable_winners_and_source_order() raises:
+    from dataframe import StringColumn
+    from dataframe_metal.handoff import supports, region_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [2, 1, 2, 1, 0, 2, 0, 1, 3],
+                    [True, True, True, True, False, True, False, True, True],
+                ),
+            ),
+            Series(
+                "o",
+                Column[Int64](
+                    [8, 3, 0, 3, -8, 7, 9, 3, 1],
+                    [False, True, True, True, True, False, False, True, True],
+                ),
+            ),
+            Series("tie", Column[Int16]([2, 0, 0, 0, 0, 1, 0, 0, 0])),
+            Series(
+                "__unique_order",
+                StringColumn(["a", "b", "c", "d", "e", "f", "g", "h", "i"]),
+            ),
+        ]
+    )
+    # The two null order values of k=2 compare on the secondary field.
+    # k=1 ties on every order field and the null subset is a single group.
+    for keep in [String("first"), String("last")]:
+        var picks: List[Int] = [1, 5, 6, 8]
+        if keep == "last":
+            picks = [2, 4, 7, 8]
+        var expected = frame.take(picks)
+        for stable in [False, True]:
+            var q = frame.lazy().unique(
+                ["k"], keep=keep, order_by=["o", "tie"], maintain_order=stable
+            )
+            assert_true(supports(q))
+            assert_true(Bool(plan_rank_ordinal(q)))
+            var cpu = q.collect(engine="cpu")
+            var routed = q.profile(accelerator=runtime)
+            if stable:
+                assert_true(cpu.equals(expected))
+                assert_true(routed[0].equals(expected))
+            else:
+                assert_true(routed[0].sort("k").equals(cpu.sort("k")))
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+            assert_equal(report.item(last, "download_bytes").int64(), Int64(36))
+    # Same physical sort columns, different equality boundaries.
+    var grouped = frame.lazy().unique(
+        ["k", "o"], keep="first", order_by="tie", maintain_order=True
+    )
+    var ordered = frame.lazy().unique(
+        ["k"], keep="first", order_by=["o", "tie"], maintain_order=True
+    )
+    assert_true(region_key(grouped) != region_key(ordered))
+    assert_true(
+        grouped.collect(accelerator=runtime).equals(
+            grouped.collect(engine="cpu")
+        )
+    )
+
+
+def test_metal_ordered_unique_rejects_changed_order_and_unsupported_fields() raises:
+    from dataframe import StringColumn
+
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1, 2])),
+            Series("s", StringColumn(["b", "z", "a"])),
+        ]
+    )
+    var scan = frame.lazy()
+    assert_false(
+        Bool(plan_rank_ordinal(scan.unique(["k"], keep="first", order_by="s")))
+    )
+    assert_false(
+        Bool(plan_rank_ordinal(scan.unique(["s"], keep="last", order_by="k")))
+    )
+    var changed = scan.unique(
+        ["k"], keep="last", order_by="k", maintain_order=True
+    )
+    assert_true(Bool(plan_rank_ordinal(changed)))
+    changed._plan._nodes[4].set_sort_limit(1)
+    assert_false(Bool(plan_rank_ordinal(changed)))
+    var partial = scan.sort("k", nulls_last=True, maintain_order=True).unique(
+        ["k"], keep="first"
+    )
+    assert_false(Bool(plan_rank_ordinal(partial)))

@@ -286,6 +286,21 @@ def test_replace_strict_maps_every_value_and_may_change_dtype() raises:
     assert_equal(_shown(mapped.column("out")), ["2", "1", "2"])
 
 
+def test_replace_strict_broadcasts_one_string_label() raises:
+    for frame in _layouts(_ints()):
+        for result in _eager_and_lazy(
+            frame,
+            col("a").replace_strict(
+                [lit(1), lit(2)], ["known"], default="missing"
+            ),
+        ):
+            assert_true(result.dtype() == DataType.STRING)
+            assert_equal(
+                _shown(result),
+                ["known", "known", "missing", "missing", "known"],
+            )
+
+
 def test_categorical_replace_recodes_the_dictionary() raises:
     # Enough rows that the expression runs once per dictionary value.
     var abc: List[String] = ["a", "b", "c"]

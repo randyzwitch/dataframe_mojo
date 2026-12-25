@@ -1,6 +1,7 @@
 """Compute per-parent lengths or nullable child positions from Arrow offsets."""
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.primitives import block
+from .list_reverse import _child_present
 from std.memory import Pointer, bitcast
 
 
@@ -10,6 +11,7 @@ def list_positions(
     rows: UInt32,
     index: Int64,
     lengths: UInt32,
+    item: UInt32,
 ):
     var row = global_idx.x
     if row >= Int(rows):
@@ -19,8 +21,58 @@ def list_positions(
     if lengths:
         output[unsafe_offset=row] = count
         return
+    if item:
+        # The expression integer is the allow_empty flag. An invalid length
+        # produces a sentinel, checked on the host after parent validity.
+        if count == 1:
+            output[unsafe_offset=row] = start
+        elif count == 0 and index == 1:
+            output[unsafe_offset=row] = -1
+        else:
+            output[unsafe_offset=row] = -2
+        return
     var at = count + index if index < 0 else index
     output[unsafe_offset=row] = start + at if at >= 0 and at < count else -1
+
+
+def list_bool_membership(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    child_values: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    child_validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    target: UInt32,
+    target_null: UInt32,
+    count_mode: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    # Both bitmaps in the compact upload start at the window's first child.
+    var first = offsets[]
+    var start = offsets[unsafe_offset=row] - first
+    var end = offsets[unsafe_offset=row + 1] - first
+    if start < 0 or end < start or end > Int64(child_rows):
+        output[unsafe_offset=row] = UInt32.max
+        return
+    var matches = UInt32(0)
+    for element in range(Int(start), Int(end)):
+        var mask = UInt8(1) << UInt8(element & 7)
+        var valid = (child_validity[unsafe_offset=element >> 3] & mask) != 0
+        if target_null != 0:
+            if valid:
+                continue
+        else:
+            if not valid:
+                continue
+            var value = (child_values[unsafe_offset=element >> 3] & mask) != 0
+            if value != (target != 0):
+                continue
+        matches += 1
+        if count_mode == 0:
+            break
+    output[unsafe_offset=row] = matches
 
 
 def list_bool_reduce(
@@ -73,7 +125,11 @@ def _unique_present(
     return (bits[unsafe_offset=Int(bit >> 3)] & mask) != 0
 
 
-def list_int32_n_unique(
+# Int32 values widen losslessly, leaving an unambiguous tag for a null.
+comptime UNIQUE_NULL = Int64.max
+
+
+def list_int32_unique(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     values: Pointer[Int32, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -83,6 +139,7 @@ def list_int32_n_unique(
     child_offset: UInt64,
     bit_offset: UInt64,
     nullable: UInt32,
+    emit_children: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
     valid_output: Pointer[UInt32, MutUntrackedOrigin],
 ):
@@ -104,12 +161,15 @@ def list_int32_n_unique(
         return
 
     var selected = UInt32(0)
+    var item = Int64(0)
     var index = Int(start) + lane
     if index < Int(end):
         var present = _unique_present(bits, bit_offset, nullable, index)
         var value = Int32(0)
         if present:
             value = values[unsafe_offset=Int(child_offset) + index]
+        if emit_children:
+            item = Int64(value) if present else UNIQUE_NULL
         selected = 1
         for previous in range(Int(start), index):
             if _unique_present(bits, bit_offset, nullable, previous) != present:
@@ -121,10 +181,82 @@ def list_int32_n_unique(
             ):
                 selected = 0
                 break
+    if emit_children:
+        # Stable compaction within the original row span. Inclusive ranks
+        # let the last lane publish the count even for partial or empty rows.
+        var rank = block.prefix_sum[block_size=UNIQUE_WIDTH, exclusive=False](
+            selected
+        )
+        if selected:
+            output[unsafe_offset=Int(rows) + Int(start) + Int(rank) - 1] = item
+        if lane == UNIQUE_WIDTH - 1:
+            output[unsafe_offset=row] = Int64(rank)
+            valid_output[unsafe_offset=row] = 1
+        return
     var total = block.sum[block_size=UNIQUE_WIDTH, broadcast=False](selected)
     if lane == 0:
         output[unsafe_offset=row] = Int64(total)
         valid_output[unsafe_offset=row] = 1
+
+
+def list_int32_median[
+    width: Int
+](
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    child_first: Int64,
+    child_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+    valid_output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    """Select the middle one or two present children by stable rank."""
+    var row = block_idx.x
+    var lane = thread_idx.x
+    if row >= Int(rows):
+        return
+    var start = offsets[unsafe_offset=row] - child_first
+    var end = offsets[unsafe_offset=row + 1] - child_first
+    if (
+        start < 0
+        or end < start
+        or end > Int64(child_rows)
+        or end - start > Int64(width)
+    ):
+        if lane == 0:
+            output[unsafe_offset=row] = 0
+            valid_output[unsafe_offset=row] = UInt32.max
+        return
+
+    var at = Int(start) + lane
+    var selected = UInt32(0)
+    var partial = Int64(0)
+    if at < Int(end) and _child_present(bits, bit_offset, nullable, Int64(at)):
+        var value = values[unsafe_offset=Int(child_offset) + at]
+        var rank = 0
+        var count = 0
+        for other in range(Int(start), Int(end)):
+            if not _child_present(bits, bit_offset, nullable, Int64(other)):
+                continue
+            count += 1
+            var candidate = values[unsafe_offset=Int(child_offset) + other]
+            # Break ties by source index, so repeated middle values select
+            # exactly one lane for odd counts and two for even counts.
+            if candidate < value or (candidate == value and other < at):
+                rank += 1
+        if rank == (count - 1) // 2 or rank == count // 2:
+            partial = Int64(value)
+            selected = 1
+
+    var numerator = block.sum[block_size=width, broadcast=False](partial)
+    var divisor = block.sum[block_size=width, broadcast=False](selected)
+    if lane == 0:
+        output[unsafe_offset=row] = numerator
+        valid_output[unsafe_offset=row] = divisor
 
 
 def list_int32_reduction(

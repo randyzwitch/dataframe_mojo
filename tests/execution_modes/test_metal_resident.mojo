@@ -853,3 +853,47 @@ def test_metal_resident_bool_window_crosses_bytes_and_constant_chunks() raises:
     var hits = small.filter(col("x")).selected_indices()
     assert_equal(hits, [0, 2, 3, 18, 20, 21])
     assert_true(small.transfers()[2] > 1)
+
+
+# requires: metal
+def test_metal_resident_sparse_page_skips_gaps_in_one_payload_wait() raises:
+    var flags = List[Int32]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    for i in range(4098):
+        flags.append(Int32(i in [1, 3, 4, 1028, 4095, 4096]))
+        values.append(Int64(i) * 7)
+        valid.append(i != 1028)
+    var source = DataFrame(
+        [
+            Series("keep", Column[Int32](flags^)),
+            Series("v", Column[Int64](values^, valid)),
+        ]
+    ).slice(1, 4096)
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(source, map_input=mapped)
+        var initial = snapshot.memory_info().live_reserved
+        var view = snapshot.filter(col("keep") == 1)
+        var before = snapshot.transfers()
+        var indices = view.selected_indices()
+        var selected = snapshot.transfers()
+        var page = view.collect(columns=["v"], offset=1, limit=4)
+        var after = snapshot.transfers()
+        var expected = DataFrame(
+            [
+                Series(
+                    "v",
+                    Column[Int64](
+                        [21, 28, 0, 28665], [True, True, False, True]
+                    ),
+                )
+            ]
+        )
+        assert_true(page.equals(expected))
+        assert_equal(len(indices), 6)
+        var payload = after[1] - selected[1] - (selected[1] - before[1])
+        # Four Int64 values and at most 513 bytes of source validity.
+        assert_true(payload >= 32 and payload <= 545)
+        assert_equal(after[3] - selected[3], selected[3] - before[3] + 1)
+        assert_equal(snapshot.memory_info().live_reserved, initial)
+        assert_true(view.collect().equals(source.take(indices)))
