@@ -511,3 +511,54 @@ def test_metal_hex_string_and_binary_projections() raises:
     with assert_raises(contains="budget"):
         _ = execute_text_length(query)
     assert_equal(rejected[].completed_launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_base64_encode_rows() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var device = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", "", "f", "fo", "foo", "🙂", "ignored", "é"],
+            [True, True, True, True, True, True, False, True],
+        ),
+    )
+    for binary in [False, True]:
+        var input = source.copy()
+        if binary:
+            input = input.with_dtype(DataType.BINARY)
+        var frame = DataFrame(
+            [Series._from_chunks([input.slice(1, 4), input.slice(5, 3)])]
+        )
+        var x = col("s")
+        var expr = (
+            x.bin().encode("base64") if binary else x.str().encode("base64")
+        )
+        var query = frame.lazy().select(expr.alias("encoded"))
+        assert_true(Bool(plan_text_length(query)))
+        var expected = query.collect(engine="cpu")
+        var routed = query.profile(accelerator=device)
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        query._plan._device_memory_limit = 80
+        assert_true(execute_text_length(query)[0].equals(expected))
+        assert_true(observed[].completed_launches.load() > 2)
+        assert_true(observed[].peak_reserved_bytes.load() <= 80)
+        var empty = frame.clear().lazy().select(expr.alias("encoded"))
+        assert_true(
+            execute_text_length(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+        var other = (
+            x.bin()
+            .encode("base64url") if binary else x.str()
+            .encode("base64url")
+        )
+        assert_true(not plan_text_length(frame.lazy().select(other)))
