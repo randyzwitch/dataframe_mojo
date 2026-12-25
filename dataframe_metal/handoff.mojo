@@ -477,7 +477,7 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(joined.value().strict)
             + ":"
-            + joined.value().separator
+            + String(joined.value().separator.byte_length())
         )
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
