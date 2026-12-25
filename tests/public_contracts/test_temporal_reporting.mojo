@@ -584,3 +584,38 @@ def test_reporting_filters_read_every_constructor_field() raises:
         (col("d") >= date(2024, col("m"), 1)) & (col("d") < date(2024, 5, 1))
     )
     assert_ticks(actual, "d", DataType.DATE, [19723, 19782, 19783])
+
+
+def test_date_constructor_int32_columns_preserves_calendar_values_and_nulls() raises:
+    var frame = DataFrame(
+        [
+            Series("y", Column[Int32]([2000, 1900, 2024, -1, 2024])),
+            Series(
+                "m",
+                Column[Int32]([2, 3, 2, 1, 2], [True, True, True, True, False]),
+            ),
+            Series("d", Column[Int32]([29, 1, 29, 1, 29])),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "date",
+                Column[Int64](
+                    [
+                        civil_days(2000, 2, 29),
+                        civil_days(1900, 3, 1),
+                        civil_days(2024, 2, 29),
+                        civil_days(-1, 1, 1),
+                        0,
+                    ],
+                    [True, True, True, True, False],
+                ),
+            ).with_dtype(DataType.DATE)
+        ]
+    )
+    var expr = date(col("y"), col("m"), col("d"))
+    assert_true(frame.select(expr).equals(expected))
+    assert_true(
+        frame.lazy().select(expr).collect(engine="cpu").equals(expected)
+    )
