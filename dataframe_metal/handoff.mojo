@@ -193,6 +193,7 @@ from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .json_records import supports_json, execute_json
 from .struct_field import supports_field, execute_field
 from .integer_bits import plan_bit_counts, execute_bit_counts
 from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
@@ -366,6 +367,7 @@ def supports(
         if (
             Bool(plan_distinct(region))
             or Bool(plan_reverse_shift(region))
+            or supports_json(region)
             or supports_field(region)
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
@@ -880,6 +882,8 @@ def region_key(region: LazyFrame) raises -> String:
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return reverse_shift_key(reflected_shift.value())
+    if supports_json(region):
+        return String("struct_json:i32:v1")
     if supports_field(region):
         return String("struct_field:i32:v1")
     var bits = plan_bit_counts(region)
@@ -1257,7 +1261,11 @@ def _derive_layout_keys(
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return shape_keys(region, reverse_shift_key(reflected_shift.value()))
-    if supports_field(region) or plan_bit_counts(region):
+    if (
+        supports_json(region)
+        or supports_field(region)
+        or plan_bit_counts(region)
+    ):
         return (String(), String())
     var normalized = normalize_region(region)
     if not normalized:
@@ -1918,6 +1926,8 @@ def _impl_execute_timed(
         var reflected_shift = plan_reverse_shift(region)
         if reflected_shift:
             return execute_reverse_shift(region, zero_copy)
+        if supports_json(region):
+            return execute_json(region)
         if supports_field(region):
             return execute_field(region)
         var bits = plan_bit_counts(region)
