@@ -134,7 +134,7 @@ The tests linked below are representative contracts for each family.
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 204 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 227 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -159,12 +159,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Ten controls
-use the CPU on the combined branches through #2068. They cover Float64
+submitted and completed launches for each candidate. Eleven controls
+use the CPU on the combined branches through #2074. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
-truncation and regular expression search. Float32 log base 10 and
+truncation, 129-row rolling covariance and regular expression search. Float32 log base 10 and
 supported shifts with literal fills use Metal. Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.
