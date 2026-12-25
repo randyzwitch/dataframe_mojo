@@ -22,10 +22,12 @@ def ticket_capacity(rows: Int, limit: Int) -> Int:
     return _retained(rows, SORT_TILE, limit)
 
 
-def sort_tickets(
+def sort_tickets[
+    C: DType = DType.uint64
+](
     ctx: MetalContext,
     scope: Scope,
-    codes: DeviceBuffer[DType.uint64],
+    codes: DeviceBuffer[C],
     rows: Int,
     planes: Int,
     limit: Int,
@@ -51,7 +53,7 @@ def sort_tickets(
         var width = SORT_TILE
         var current = first.copy()
         var next = second.copy()
-        ctx.enqueue_function[sort_ticket_tiles](
+        ctx.enqueue_function[sort_ticket_tiles[C]](
             codes,
             UInt32(rows),
             UInt32(planes),
@@ -74,7 +76,9 @@ def sort_tickets(
                 + (count % stride + MERGE_TICKETS_PER_THREAD - 1)
                 // MERGE_TICKETS_PER_THREAD
             )
-            ctx.enqueue_function[merge_ticket_runs[MERGE_TICKETS_PER_THREAD]](
+            ctx.enqueue_function[
+                merge_ticket_runs[MERGE_TICKETS_PER_THREAD, C]
+            ](
                 codes,
                 current,
                 UInt32(rows),
