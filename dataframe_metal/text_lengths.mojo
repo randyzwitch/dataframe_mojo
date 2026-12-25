@@ -222,7 +222,7 @@ def _category_lengths[
         return result^
 
 
-def _case_supported(part: Series, lower: Bool) -> Bool:
+def _text_scalars_supported(part: Series, allow_latin_cjk: Bool) -> Bool:
     if not len(part):
         return True
     if not part._data.isa[StringColumn]():
@@ -245,10 +245,11 @@ def _case_supported(part: Series, lower: Bool) -> Bool:
                 if lead < 128:
                     at += 1
                     continue
-                if not lower:
+                if not allow_latin_cjk:
                     return False
                 # String storage guarantees valid UTF-8. Latin-1 has only
-                # same-width lowercase mappings. U+4E00..U+9FFF is uncased.
+                # same-width lowercase mappings. Unified ideographs in
+                # U+4E00..U+9FFF are uncased and already in NFD.
                 var width = unsafe_codepoint_width(lead)
                 if at + width > len(raw):
                     return False
@@ -387,11 +388,13 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if dtype != DataType.STRING or root.text != "NFD":
             return None
     var case_op = root.op in [STR_UPPER, STR_LOWER, STR_TITLECASE]
-    if case_op:
+    if case_op or root.op == STR_NORMALIZE:
         if dtype != DataType.STRING:
             return None
         for part in frame.column(source.text).chunks():
-            if not _case_supported(part, root.op == STR_LOWER):
+            if not _text_scalars_supported(
+                part, root.op in [STR_LOWER, STR_NORMALIZE]
+            ):
                 return None
         return TextLengthPlan(
             source.text.copy(),
@@ -426,11 +429,6 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             or text._bits.repeats()
         ):
             return None
-        if root.op == STR_NORMALIZE:
-            for row in range(len(part)):
-                for byte in text._row_bytes(row):
-                    if byte >= 196:
-                        return None
     return TextLengthPlan(
         source.text.copy(),
         expr._name.copy(),
