@@ -1,4 +1,4 @@
-"""Direct Int32 list differences, shifts, slices, strides, null compaction and List/Array reversal."""
+"""Int32 list and array ordering, shifts, differences, slices and compaction."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
 from dataframe.expr import (
     ARR_FROM_LIST,
@@ -103,8 +103,9 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             tree[0].op != COL
             or tree[1].op != ARR_TO_LIST
             or tree[1].left != 0
-            or tree[2].op not in [LIST_REVERSE, LIST_SORT]
+            or tree[2].op not in [LIST_REVERSE, LIST_SORT, LIST_SHIFT]
             or tree[2].left != 1
+            or tree[2].right >= 0
             or tree[3].op != COL
             or tree[3].text != tree[0].text
             or tree[4].op != ARR_FROM_LIST
@@ -115,6 +116,9 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         array = True
         if tree[2].op == LIST_SORT:
             sort_flags = Int(tree[2].integer)
+        elif tree[2].op == LIST_SHIFT:
+            shifted = True
+            offset = Int(tree[2].integer)
     else:
         return None
     var frame = row_scan_frame(region, 0)
@@ -152,6 +156,14 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         for row in range(len(lists)):
             if lists._end(row) - lists._start(row) > LIST_SORT_LIMIT:
                 return None
+    if array and shifted:
+        # Null parents may carry hidden children or no physical children.
+        # Only visible rows must retain the declared fixed width.
+        for row in range(len(lists)):
+            if lists._valid(row) and (
+                lists._end(row) - lists._start(row) != dtype.width()
+            ):
+                return None
     if sliced and length >= 0:
         # CPU computes end = begin + length before clipping either endpoint.
         # Reject an overflowing intermediate even on the widest possible row.
@@ -180,6 +192,13 @@ def list_reverse_key(plan: ListReversePlan) -> String:
     if plan.differenced:
         return String("list_diff_int32:v1:period=") + String(plan.offset)
     if plan.shifted:
+        if plan.dtype.is_array():
+            return (
+                String("array_shift_int32:v1:width=")
+                + String(plan.dtype.width())
+                + ":period="
+                + String(plan.offset)
+            )
         return String("list_shift_int32:v1:period=") + String(plan.offset)
     if plan.sort_flags >= 0:
         return (

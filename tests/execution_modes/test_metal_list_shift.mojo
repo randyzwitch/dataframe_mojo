@@ -86,12 +86,9 @@ def test_metal_list_shift_signed_periods_and_independent_bit_offsets() raises:
             )
         )
     )
-    # Avoid overflowing the CPU's j - n at Int.min. It vacates every slot
-    # just like any ordinary period greater than the largest physical row.
     var smallest = frame.lazy().select(xs.shift(Int.min))
-    var vacated = frame.lazy().select(xs.shift(-100))
     assert_true(
-        execute_list_reverse(smallest)[0].equals(vacated.collect(engine="cpu"))
+        execute_list_reverse(smallest)[0].equals(smallest.collect(engine="cpu"))
     )
     var empty = frame.clear().lazy().select(xs.shift(-1))
     assert_true(
