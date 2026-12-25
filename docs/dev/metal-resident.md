@@ -1,7 +1,8 @@
 # Reuse a Metal snapshot on Apple silicon
 
-Use a snapshot when several queries read the same data. Creating it copies
-the selected columns into private device buffers once. Each subsequent call
+Use a snapshot when several queries read the same data. A resident frame copies
+the selected columns into private device buffers once. Embedding search
+can also read immutable Float32 values directly on Apple silicon. Each subsequent call
 uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
@@ -28,6 +29,11 @@ def main() raises:
     var data = ResidentFrame(frame, memory_limit_bytes=16 * 1024 * 1024)
     for cutoff in [3, 4, 8]:
         print(data.select(col("score").sum(), predicate=col("score") > cutoff))
+    print(data.select([
+        col("score").count().alias("n"),
+        col("score").mean().alias("average"),
+        col("score").std(ddof=1).alias("sample_sd"),
+    ]))
     print(frame.take(data.topk_indices("score", 2)))
     print(data.transfers())
     print(data.memory_info().peak_reserved)
@@ -49,19 +55,62 @@ build/resident_example
 ```
 
 `ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
-just the columns you need before constructing it. `select` accepts a single
-sum, its alias and minimum count, and an optional range predicate on that
-same column. The snapshot uses the provider's existing sum kernels and
-overflow checks. `topk_indices` accepts an Int32 or Int64 key and a limit
+just the columns you need before constructing it. Pass one expression or
+a list to `select` for a one-row result. Give each output a distinct name.
+A single scan can summarize up to four distinct numeric values using
+`sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Use `count` for valid
+values and `null_count` for missing ones. A filtered `null_count` needs a
+field for the matching row count within the same four-field limit. Variance and standard deviation
+default to a sample estimate and accept `ddof=0` for a population estimate.
+An empty or insufficient sample yields a null estimate.
+
+Both forms accept a numeric `predicate` on any resident column. A single
+sum with a range on the same column retains the specialized sum kernel.
+General summaries upload query metadata and read partials for host finishing.
+They reuse the device columns. If precision checks require CPU evaluation,
+the snapshot raises an error. Use the original frame for CPU evaluation.
+
+`topk_indices` accepts an Int32 or Int64 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
 their original order. The indices refer to the complete snapshot.
 
+## Chain filters before summaries or Top-K
+
+```mojo
+    var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
+    print(eligible.select(col("score").mean()))
+    print(frame.take(eligible.topk_indices("score", 2)))
+```
+
+Each `filter` returns a view sharing the original device buffers, budget
+and counters. The view keeps those buffers alive even if the original
+snapshot goes out of scope. Predicates combine with AND and may use
+different columns. Null predicates do not select a row.
+
+Filters execute when you request a result. A summary tests the predicates
+during its scan. Top-K builds a temporary device mask and downloads only
+the bounded row positions. Positions still refer to the original frame.
+The view reruns its predicates on each call. It never materializes the
+filtered table. Unsupported combinations raise at the terminal call.
+
 ## Search a fixed-width array column
 
 Pass a Float32 array series directly, for example
-`ResidentEmbeddings(frame.column("embedding"))`. The snapshot validates and
-uploads it once. Each call accepts a flat list of one or more consecutive
+`ResidentEmbeddings(frame.column("embedding"))`. Construction validates the
+coordinates once. By default Metal maps the pages of an eligible immutable
+child column, and the index holds that storage until the index is released.
+A slice can keep its entire backing allocation alive. Chunked arrays may
+need an initial rechunk. The index copies foreign buffers and falls back
+to a copy when mapping is unavailable or the mapped pages exceed its
+budget. Pass `zero_copy=False` to request a private device copy.
+
+`index.is_zero_copy()` reports the placement of the validated matrix.
+`index.memory_info().mapped_input` includes whole pages. Mapped values
+contribute no matrix upload bytes. Query vectors and masks still transfer
+on each search.
+
+Each call accepts a flat list of one or more consecutive
 query vectors of the same width, or an empty list for an empty result.
 The optional mask has one byte per source row. Nonzero bytes include the
 row for all queries in this call. You can derive the mask from metadata.
