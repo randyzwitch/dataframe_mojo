@@ -240,7 +240,7 @@ def test_metal_ascii_case_sliced_nullable_and_empty_strings() raises:
 
 
 # requires: metal
-def test_metal_ascii_case_declines_unicode_to_cpu() raises:
+def test_metal_unicode_uppercase_expansion_budget() raises:
     from tests.support.metal_outcomes import require_metal
 
     var frame = DataFrame(
@@ -248,22 +248,49 @@ def test_metal_ascii_case_declines_unicode_to_cpu() raises:
             Series(
                 "text",
                 StringColumn(
-                    ["ASCII", "café", "雪", "🙂", ""],
-                    [True, True, True, True, True],
+                    [
+                        "ASCII",
+                        "café",
+                        "雪",
+                        "🙂",
+                        "",
+                        "ßﬃ",
+                        "ΐ",
+                        "𐐨\x00",
+                        "hidden",
+                    ],
+                    [True, True, True, True, True, True, True, True, False],
                 ),
             )
         ]
     )
-    var query = frame.lazy().select(
-        col("text").str().to_uppercase().alias("case")
-    )
-    assert_true(not Bool(plan_text_length(query)))
+    var expr = col("text").str().to_uppercase().alias("case")
+    var query = frame.lazy().select(expr)
+    assert_true(plan_text_length(query).value().expanded_case)
+    query._plan._device_memory_limit = 60
     var routed = query.profile(accelerator=require_metal())
     ref report = routed[1]
     var last = report.height() - 1
-    assert_true(report.item(last, "result_device").string() == "cpu")
-    assert_true(report.item(last, "device_status").string() == "cpu_fallback")
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 1)
     assert_true(routed[0].equals(query.collect(engine="cpu")))
+    assert_equal(routed[0].column("case").string().value(5), "SSFFI")
+    assert_equal(routed[0].column("case").string().value(6), "Ϊ́")
+    # Two offsets, two input bytes, six bytes each for output and staging.
+    var worst = (
+        DataFrame([Series("text", StringColumn(["ΐ"]))]).lazy().select(expr)
+    )
+    var obs = ArcPointer(DeviceObservation())
+    worst._plan._device_observation = obs
+    worst._plan._device_memory_limit = 29
+    with assert_raises(contains="budget"):
+        _ = execute_text_length(worst)
+    assert_equal(obs[].completed_launches.load(), Int64(0))
+    worst._plan._device_memory_limit = 30
+    assert_true(
+        execute_text_length(worst)[0].equals(worst.collect(engine="cpu"))
+    )
+    assert_equal(obs[].peak_reserved_bytes.load(), Int64(30))
 
 
 # requires: metal
@@ -673,7 +700,7 @@ def test_metal_unicode_lowercase_width_changes() raises:
         [Series._from_chunks([source.slice(1, 4), source.slice(5, 4)])]
     )
     var query = frame.lazy().select(col("text").str().to_lowercase())
-    assert_true(plan_text_length(query).value().paired_lower)
+    assert_true(plan_text_length(query).value().expanded_case)
     query._plan._device_memory_limit = 80
     var expected = query.collect(engine="cpu")
     var result = execute_text_length(query)[0].copy()
@@ -689,12 +716,13 @@ def test_metal_unicode_lowercase_width_changes() raises:
 
 
 # requires: metal
-def test_metal_lowercase_agrees_with_mojo_for_all_scalars() raises:
+def test_metal_case_agrees_with_mojo_for_all_scalars() raises:
     from tests.support.metal_outcomes import require_metal
 
     _ = require_metal()
     var inputs = List[String]()
     var want = List[String]()
+    var upper = List[String]()
     var row = String()
     var count = 0
     for cp in range(0x110000):
@@ -704,6 +732,7 @@ def test_metal_lowercase_agrees_with_mojo_for_all_scalars() raises:
         count += 1
         if count % 512 == 0:
             want.append(row.lower())
+            upper.append(row.upper())
             inputs.append(row^)
             row = String()
     assert_equal(count, 1112064)
@@ -715,6 +744,13 @@ def test_metal_lowercase_agrees_with_mojo_for_all_scalars() raises:
     var result = execute_text_length(query)[0].copy()
     var expected = DataFrame([Series("lower", StringColumn(want^))])
     assert_true(result.equals(expected))
+    var upper_query = frame.lazy().select(
+        col("s").str().to_uppercase().alias("upper")
+    )
+    var actual = execute_text_length(upper_query)[0].copy()
+    assert_true(
+        actual.equals(DataFrame([Series("upper", StringColumn(upper^))]))
+    )
 
 
 # requires: metal
@@ -778,7 +814,7 @@ def test_metal_dotted_i_lowercase_and_decomposition() raises:
         assert_true(result[1].item(last, "result_device").string() == "metal")
         assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
     var mapped = frame.lazy().select(s.to_lowercase())
-    assert_true(plan_text_length(mapped).value().paired_lower)
+    assert_true(plan_text_length(mapped).value().expanded_case)
     var lower = execute_text_length(mapped)[0].column("s").string()
     assert_true(lower.value(0) == "i̇")
     assert_true(lower.value(1) == "ii̇i̇i")
@@ -867,7 +903,7 @@ def test_metal_greek_cyrillic_lowercase_mixed_chunks() raises:
         col("s").str().to_lowercase().alias("lower")
     )
     var want = query.collect(engine="cpu")
-    assert_true(plan_text_length(query).value().paired_lower)
+    assert_true(plan_text_length(query).value().expanded_case)
     query._plan._device_memory_limit = 2048
     assert_true(execute_text_length(query)[0].equals(want))
     var result = query.profile(accelerator=require_metal())
@@ -875,8 +911,11 @@ def test_metal_greek_cyrillic_lowercase_mixed_chunks() raises:
     var last = result[1].height() - 1
     assert_equal(result[1].item(last, "result_device").string(), "metal")
     assert_true(result[1].item(last, "gpu_completed_launches").int64() > 1)
+    var upper = frame.lazy().select(col("s").str().to_uppercase())
+    assert_true(
+        execute_text_length(upper)[0].equals(upper.collect(engine="cpu"))
+    )
     for op in [
-        col("s").str().to_uppercase(),
         col("s").str().normalize("NFD"),
         col("s").str().normalize("NFC"),
     ]:

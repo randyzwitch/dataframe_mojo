@@ -2473,6 +2473,10 @@ def check_partitions() raises -> Int:
     var extended = DataFrame(
         [Series("s", StringColumn(["Ὸ", "Ѡ", "KẞȺ", "𐐀İ🙂", "AΣ́"]))]
     )
+    var upper_cases = DataFrame(
+        [Series("s", StringColumn(["ßﬃ", "ΐ", "𐐨", "雪", "café"]))]
+    )
+    fails += check("unicode_upper", upper_cases.lazy().select(s.to_uppercase()))
     fails += check("unicode_lower", extended.lazy().select(s.to_lowercase()))
     fails += check("regex_repeat", text.lazy().select(s.find("a+")))
     fails += check(
