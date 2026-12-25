@@ -253,6 +253,29 @@ def check_features() raises -> Int:
     )
     fails += check("temporal_order", times.lazy().sort("t"))
     var dbl = DataFrame([Series("d", Column[Float64]([1, 2, 3]))])
+    var doubles = DataFrame(
+        [
+            Series("a", Column[Float64]([1.5, -2.5, 1e100, 1.0e-200, -0.0])),
+            Series(
+                "b",
+                Column[Float64](
+                    [-1.5, 2.5, -1e100, -0.25, 1.0],
+                    [True, False, True, True, True],
+                ),
+            ),
+        ]
+    )
+    var da = col("a")
+    var db = col("b")
+    fails += check("double_add", doubles.lazy().select(da + db))
+    fails += check("double_sub", doubles.lazy().select(da - db))
+    fails += check("double_neg", doubles.lazy().select(-da))
+    fails += check("double_abs", doubles.lazy().select(da.abs()))
+    fails += check("double_sign", doubles.lazy().select(da.sign()))
+    fails += check("double_floor", doubles.lazy().select(da.floor()))
+    fails += check("double_ceil", doubles.lazy().select(da.ceil()))
+    fails += check("double_round", doubles.lazy().select(da.round()))
+    fails += check("double_truncate", doubles.lazy().select(da.truncate()))
     fails += check("unsupported", dbl.lazy().select(col("d").log()), False)
     return fails
 

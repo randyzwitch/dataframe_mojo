@@ -1,0 +1,147 @@
+"""Exact Float64 arithmetic with direct integer-backed Metal projections."""
+# contract-group: execution.backends
+from std.math import isnan
+from std.memory import ArcPointer, bitcast
+from std.testing import assert_equal, assert_raises, assert_true
+from dataframe import Column, DataFrame, Series, col
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.double_projection import (
+    double_projection_key,
+    execute_double_projection,
+    plan_double_projection,
+)
+from tests.support.metal_outcomes import require_metal
+
+
+def _check_binary64(actual: DataFrame, expected: DataFrame) raises:
+    assert_equal(actual.columns(), expected.columns())
+    assert_equal(actual.height(), expected.height())
+    var a = actual.column("answer").float64()
+    var e = expected.column("answer").float64()
+    for i in range(len(e)):
+        assert_equal(a.is_valid(i), e.is_valid(i))
+        if not e.is_valid(i):
+            continue
+        if isnan(e.value(i)):
+            assert_true(isnan(a.value(i)))
+        else:
+            assert_equal(
+                bitcast[DType.uint64](a.value(i)),
+                bitcast[DType.uint64](e.value(i)),
+            )
+
+
+# requires: metal
+def test_metal_binary64_projection_values_and_chunk_alignment() raises:
+    var runtime = require_metal()
+    var raw: List[UInt64] = [
+        0,
+        1,
+        2,
+        0x000FFFFFFFFFFFFF,
+        0x0010000000000000,
+        0x3FDFFFFFFFFFFFFF,
+        0x3FE0000000000000,
+        0x3FE0000000000001,
+        0x3FF0000000000000,
+        0x3FF8000000000000,
+        0x4004000000000000,
+        0x432FFFFFFFFFFFFF,
+        0x4330000000000000,
+        0x7FEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0x7FF800000000005A,
+        0x7FF0000000000001,
+    ]
+    var half = len(raw)
+    for i in range(half):
+        raw.append(raw[i] | UInt64(0x8000000000000000))
+    var av = List[Float64]()
+    var bv = List[Float64]()
+    var va = List[Bool]()
+    var vb = List[Bool]()
+    for a in raw:
+        for b in raw:
+            av.append(bitcast[DType.float64](a))
+            bv.append(bitcast[DType.float64](b))
+            va.append(True)
+            vb.append(True)
+    for i in range(137):
+        av.append(Float64(i) * 0.125)
+        bv.append(-Float64(i) * 0.25)
+        va.append(i % 3 != 0)
+        vb.append(i % 5 != 0)
+    var a = Series("a", Column[Float64](av^, va))
+    var b = Series("b", Column[Float64](bv^, vb))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([a.slice(0, 93), a.slice(93, len(a) - 93)]),
+            Series._from_chunks(
+                [b.slice(0, 1217), b.slice(1217, len(b) - 1217)]
+            ),
+        ]
+    )
+    var x = col("a")
+    var y = col("b")
+    for op in [
+        x + y,
+        x - y,
+        y - x,
+        x + x,
+        -x,
+        x.abs(),
+        x.sign(),
+        x.floor(),
+        x.ceil(),
+        x.truncate(),
+        x.round(),
+    ]:
+        var q = frame.lazy().select(op.alias("answer"))
+        assert_true(plan_double_projection(q))
+        var cpu = q.collect(engine="cpu")
+        for mapped in [False, True]:
+            _check_binary64(execute_double_projection(q, mapped)[0], cpu)
+        var result = q.profile(accelerator=runtime)
+        _check_binary64(result[0], cpu)
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
+
+
+# requires: metal
+def test_metal_binary64_projection_memory_and_limits() raises:
+    var runtime = require_metal()
+    var n = 65539
+    var frame = DataFrame(
+        [
+            Series("a", Column[Float64](List[Float64](length=n, fill=1.5))),
+            Series("b", Column[Float64](List[Float64](length=n, fill=-0.125))),
+        ]
+    )
+    var x = col("a")
+    var y = col("b")
+    var q = frame.lazy().select((x - y).alias("answer"))
+    var want = q.collect(engine="cpu")
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    q._plan._device_memory_limit = 34 * 4096
+    _check_binary64(execute_double_projection(q)[0], want)
+    assert_equal(obs[].completed_launches.load(), Int64(17))
+    assert_equal(obs[].download_bytes.load(), Int64(8 * n))
+    assert_true(obs[].peak_reserved_bytes.load() <= 34 * 4096)
+    q._plan._device_memory_limit = 31
+    with assert_raises(contains="budget"):
+        _ = execute_double_projection(q, False)
+    _check_binary64(q.collect(accelerator=runtime), want)
+    q._plan._device_memory_limit = -1
+    _check_binary64(execute_double_projection(q)[0], want)
+    var empty = frame.slice(0, 0).lazy().select((x + y).alias("answer"))
+    _check_binary64(
+        execute_double_projection(empty)[0], empty.collect(engine="cpu")
+    )
+    var plus = frame.lazy().select(x + y)
+    var shared = frame.lazy().select(x + x)
+    assert_true(double_projection_key(q) != double_projection_key(plus))
+    assert_true(double_projection_key(shared) != double_projection_key(plus))
+    for op in [x * y, x / y, x.round(2), x.sum(), x.log(), (x + y).abs()]:
+        assert_true(not plan_double_projection(frame.lazy().select(op)))
