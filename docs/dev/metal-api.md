@@ -239,7 +239,7 @@ The tests linked below are representative contracts for each family.
 | Quantiles and logs | [#2230](https://github.com/randyzwitch/dataframe_mojo/pull/2230), [#2238](https://github.com/randyzwitch/dataframe_mojo/pull/2238), [#2242](https://github.com/randyzwitch/dataframe_mojo/pull/2242), [#2245](https://github.com/randyzwitch/dataframe_mojo/pull/2245) | Metal sorts 800-value buffers for Int32 t-digests up to 65,536 rows. Float32 binary logarithms, Int32 rolling order, trailing covariance and correlation, and raw entropy have separate paths. |
 | String operations | [#2234](https://github.com/randyzwitch/dataframe_mojo/pull/2234), [#2237](https://github.com/randyzwitch/dataframe_mojo/pull/2237), [#2240](https://github.com/randyzwitch/dataframe_mojo/pull/2240), [#2241](https://github.com/randyzwitch/dataframe_mojo/pull/2241) | One literal capture, Latin-1 and unified ideograph NFD, bounded Base64 encoding, and stable first-row selection on one UTF-8 key. Host dictionary assignment resolves collisions by comparing complete strings. |
 | Missing values | [#2246](https://github.com/randyzwitch/dataframe_mojo/pull/2246), [#2247](https://github.com/randyzwitch/dataframe_mojo/pull/2247) | Compute a selected Int32 column mean from an exact sum and count. Shift Int32, Int64 or Float32 by a nonzero number of valid observations in either direction. |
-| Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | Lowercase and NFD accept ASCII, Latin-1 and U+4E00 through U+9FFF. A literal prefix followed by a wildcard dot matches only if another scalar follows before the end of the string or LF. The result is a byte offset. |
+| Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | Lowercase and NFD accept ASCII, Latin-1 and U+4E00 through U+9FFF. Find, count and containment accept a literal regex with at most one wildcard dot or one greedy plus on a literal scalar (256 pattern bytes maximum). Dot excludes LF. Find returns a UTF-8 byte offset and counts use non-overlapping matches. Escapes, groups and combinations of operators stay on CPU. |
 | Reusing results and bounded sorting | [#2251](https://github.com/randyzwitch/dataframe_mojo/pull/2251), [#2252](https://github.com/randyzwitch/dataframe_mojo/pull/2252) | Sort runs of single-chunk Int32 keys with separate null ordering and direction per key. Merge tickets on the host. On an explicit resident snapshot, ResidentFrame.topk gathers projected fields for up to 128 winners on the device and downloads their values and validity. |
 | Grouped as-of search | [#2254](https://github.com/randyzwitch/dataframe_mojo/pull/2254) | Prepare stable groups with one or two Int32 keys on the host. Search sorted right keys on Metal. Left null groups have no match. Nulls in the right grouping columns decline. |
 | Math and calendars | [#2257](https://github.com/randyzwitch/dataframe_mojo/pull/2257), [#2261](https://github.com/randyzwitch/dataframe_mojo/pull/2261) | Positive normal Float32 log bases at least 0.125 from one. Truncate by positive calendar months, quarters or years on Date and naive Datetime. Out-of-range midnights require CPU handling. |
@@ -285,7 +285,7 @@ and minimum sample counts. These three planes limit wide dense ranks to
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 511 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 514 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -322,7 +322,7 @@ submitted and completed launches for each candidate. Seven controls
 use the CPU with these routes. They cover Float64
 natural log, a metadata-only time unit change,
 a log base near one, NFC composition,
-an expanding lowercase mapping, regex repetition and a named time zone.
+an expanding lowercase mapping, a repeated capture group and a named time zone.
 Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

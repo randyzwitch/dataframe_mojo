@@ -5,6 +5,7 @@ from .filter_sum import _valid
 from dataframe.expr import (
     STR_IS_IN,
     STR_CONTAINS_ANY,
+    STR_CONTAINS,
     STR_FIND,
     STR_COUNT_MATCHES,
     EQ,
@@ -86,6 +87,67 @@ def _matches_set(
     return False
 
 
+@always_inline
+def _regex_result(
+    data: Bytes,
+    start: Int,
+    end: Int,
+    literal: Bytes,
+    width: Int,
+    op: Int,
+) -> UInt32:
+    # A literal prefix (including the required occurrences of a repeated
+    # scalar), then one non-LF scalar or zero or more extra copies, then
+    # a literal suffix. We only inspect complete UTF-8 scalars.
+    var prefix = Int(literal[unsafe_offset=0])
+    var atom = Int(literal[unsafe_offset=1])
+    var suffix = width - 2 - prefix
+    var pos = start
+    var count = UInt32(0)
+    while pos <= end - prefix - suffix:
+        if prefix and _compare(data, pos, prefix, literal, 2, prefix) != 0:
+            pos += 1
+            continue
+        var after = pos + prefix
+        if atom:
+            while (
+                after <= end - atom
+                and _compare(
+                    data, after, atom, literal, 2 + prefix - atom, atom
+                )
+                == 0
+            ):
+                after += atom
+        else:
+            if after == end:
+                break
+            var lead = data[unsafe_offset=after]
+            if lead == 10 or (lead & 0xC0) == 0x80:
+                pos += 1
+                continue
+            after += 1
+            while after < end and (data[unsafe_offset=after] & 0xC0) == 0x80:
+                after += 1
+        if (
+            after <= end - suffix
+            and _compare(data, after, suffix, literal, 2 + prefix, suffix) == 0
+        ):
+            if op == STR_FIND:
+                return UInt32(pos - start)
+            if op == STR_CONTAINS:
+                return 1
+            count += 1
+            pos = after + suffix
+        elif atom:
+            # Starts whose required prefix would end in this same run
+            # reach the same failed suffix. Preserve overlapping prefixes
+            # whose last scalar could belong to a later run.
+            pos = after - prefix + 1
+        else:
+            pos += 1
+    return UInt32.max if op == STR_FIND else count
+
+
 def utf8_literal_flags(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     data: Bytes,
@@ -119,6 +181,16 @@ def utf8_literal_flags(
     var mode = options & 3
     var matched = width == 0
     var comparison = Int(options >> 8)
+    if mode and (
+        comparison == STR_FIND
+        or comparison == STR_COUNT_MATCHES
+        or comparison == STR_CONTAINS
+    ):
+        var result = _regex_result(data, start, end, literal, width, comparison)
+        if comparison == STR_CONTAINS and (options & 4):
+            result = 1 - result
+        output[unsafe_offset=row] = result
+        return
     if comparison == STR_FIND or comparison == STR_COUNT_MATCHES:
         if width == 0:
             # UTF-8 continuation bytes never start a code point. Include
@@ -136,17 +208,6 @@ def utf8_literal_flags(
         while pos <= end - width:
             if _compare(data, pos, width, literal, 0, width) == 0:
                 if comparison == STR_FIND:
-                    # Default regex dot consumes any scalar except LF.
-                    # A valid literal ends on a scalar boundary, so checking
-                    # its following lead byte suffices for a find offset.
-                    if mode == 1:
-                        var next_byte = pos + width
-                        if (
-                            next_byte == end
-                            or data[unsafe_offset=next_byte] == 10
-                        ):
-                            pos += 1
-                            continue
                     output[unsafe_offset=row] = UInt32(pos - start)
                     return
                 count += 1
