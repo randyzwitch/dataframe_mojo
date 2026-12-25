@@ -89,13 +89,17 @@ The tests linked below are representative contracts for each family.
 | Boolean rows | Direct two-column Boolean any/all [#2017](https://github.com/randyzwitch/dataframe_mojo/pull/2017) support three-valued logic and explicit ignore-null identities. | Two Boolean columns. Numeric truthiness remains on CPU. |
 | NaN filtering | Float32 drop_nans [#2018](https://github.com/randyzwitch/dataframe_mojo/pull/2018) keeps nulls and drops rows with a NaN in a selected column. | Each selected column uses both a classification and a validity test in the bounded predicate program. |
 | Vector features | Two Float32 arrays [#2019](https://github.com/randyzwitch/dataframe_mojo/pull/2019) or two uniform lists [#2020](https://github.com/randyzwitch/dataframe_mojo/pull/2020) support inner product, distance and cosine. | Equal widths of 1–4,096. Parent nulls propagate. Ragged inputs, nullable children and chunked parents decline. Exceptional values can require CPU evaluation. |
+| UTF-8 predicates | Compare a direct column with a right-hand literal or test membership in a string list in a filter or Boolean projection [#2023](https://github.com/randyzwitch/dataframe_mojo/pull/2023). | At most 256 bytes including membership length prefixes. Null-safe inequality includes missing rows. String-valued conditional branches and string replacement fills have no corresponding route. |
+| Ordered payloads | Stable GPU ordering with host gather for sort, top or bottom K, ordered first or last, and single-key min_by or max_by [#2024](https://github.com/randyzwitch/dataframe_mojo/pull/2024). | One projected payload and direct sortable keys. Skipping null payloads can require all tickets. Packed min_by and max_by keys decline. |
+| Directional fills | Forward or backward runs use a Metal prefix scan of valid positions and host gather [#2028](https://github.com/randyzwitch/dataframe_mojo/pull/2028). | Direct non-nested fields with ordinary validity buffers. Each column needs a packed bitmap, a UInt32 ticket per row, tile totals and host staging. Other frame strategies have no dedicated route. |
+| Deduplication | Stable sorted tickets and host equality implement first, last, any or none for frame unique, and direct unique, unique_counts and mode [#2029](https://github.com/randyzwitch/dataframe_mojo/pull/2029). | Direct sortable keys without separate order_by. Counts follow first appearance. All modes are sorted with null last. Host winner storage grows with input size. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 30 small
-queries. It compares the CPU result with both automatic and forced placement
-and prints the final operator's device, status, submitted launches, completed
+The [profile example](../../examples/metal_api_profile.mojo) runs 52 small
+queries and eight empty-input checks. It compares the CPU result with both
+automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
 can launch on Metal while its parent reduction finishes on CPU.
 
@@ -118,9 +122,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. The Float64 logarithm
-is a negative control and must stay on CPU. Automatic execution must submit
-no GPU work without calibration. A checkout with only some of the companion
+submitted and completed launches for each candidate. The Float64 logarithm,
+a base-10 logarithm and a shift with a fill expression must stay on CPU.
+The Float32 square root, exponential and natural logarithm cases compare
+finite answers within `3e-6 * max(1, abs(expected))` and require matching
+infinities. Empty-input checks require CPU parity with zero launches.
+Automatic execution must submit no GPU work without calibration. A checkout with only some of the companion
 changes can fail strict mode even when it returns correct answers.
 These fixtures check routing and correctness. Use the benchmark suite to
 estimate runtime on representative data.

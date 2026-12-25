@@ -1,7 +1,8 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
-from dataframe import Column, DataFrame, LazyFrame, Series, col, lit
+from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col, lit
 from dataframe.planning.properties import _same_expr
 from dataframe.storage.boolean import BoolColumn
+from dataframe.kernels.binary import validity
 from dataframe.kernels.partition import _same_value
 from dataframe.expr import (
     COL,
@@ -11,12 +12,26 @@ from dataframe.expr import (
     split_names,
     RANK,
     EXPR_SORT,
+    EXPR_UNIQUE,
+    EXPR_UNIQUE_COUNTS,
+    MODE,
     EXPR_ARG_SORT,
+    EXPR_SORT_BY,
+    EXPR_TOP_K_BY,
+    EXPR_BOTTOM_K_BY,
+    EXPR_TOP_K,
+    EXPR_BOTTOM_K,
+    EXPR_MAX_BY,
+    EXPR_MIN_BY,
+    FIRST,
+    LAST,
+    DROP_NULLS,
     IS_DUPLICATED,
     IS_UNIQUE,
     IS_FIRST_DISTINCT,
     IS_LAST_DISTINCT,
 )
+from dataframe.planning.model import UNIQUE
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
@@ -35,6 +50,223 @@ struct OrdinalRankPlan(Copyable, Movable):
     var op: Int
     var method: String
     var sort: GeneralSort
+    var skip_nulls: Bool
+
+
+def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    ref expression = region._plan._nodes[1].exprs[0]
+    ref nodes = expression._nodes
+    if len(nodes) < 2 or nodes[0].op != COL:
+        return None
+    var pos = len(nodes) - 1
+    var op = nodes[pos].op
+    var skip = False
+    if op in [FIRST, LAST]:
+        pos -= 1
+        skip = nodes[pos].op == DROP_NULLS
+        if skip:
+            pos -= 1
+        if pos < 2 or nodes[pos].op != EXPR_SORT_BY:
+            return None
+    ref node = nodes[pos]
+    if node.op not in [
+        EXPR_SORT_BY,
+        EXPR_TOP_K_BY,
+        EXPR_BOTTOM_K_BY,
+        EXPR_TOP_K,
+        EXPR_BOTTOM_K,
+        EXPR_MAX_BY,
+        EXPR_MIN_BY,
+    ]:
+        return None
+    var frame = row_scan_frame(region, 0)
+    ref name = nodes[0].text
+    if name not in frame.columns():
+        return None
+    var source = col(name)
+    var expected: Expr
+    var keys = List[String]()
+    var descending = node.op in [EXPR_TOP_K_BY, EXPR_TOP_K, EXPR_MAX_BY]
+    var nulls_last = True
+    var limit = -1
+    var k = Int(node.integer)
+    if k < 0:
+        return None
+    if node.op in [EXPR_TOP_K, EXPR_BOTTOM_K]:
+        keys.append(name.copy())
+        limit = k
+        expected = source.top_k(k) if descending else source.bottom_k(k)
+    else:
+        var packed = node.text == "keys"
+        var end = pos - Int(packed)
+        for i in range(1, end):
+            if nodes[i].op != COL:
+                return None
+            keys.append(nodes[i].text.copy())
+        if not keys:
+            return None
+        if node.op == EXPR_SORT_BY:
+            descending = node.min_count != 0
+            nulls_last = k != 0
+            expected = source.sort_by(
+                keys, descending, nulls_last
+            ) if packed else source.sort_by(keys[0], descending, nulls_last)
+            if op == FIRST:
+                expected = expected.first(ignore_nulls=skip)
+                if not skip:
+                    limit = 1
+            elif op == LAST:
+                expected = expected.last(ignore_nulls=skip)
+        elif node.op == EXPR_TOP_K_BY:
+            limit = k
+            expected = source.top_k_by(keys, k) if packed else source.top_k_by(
+                keys[0], k
+            )
+        elif node.op == EXPR_BOTTOM_K_BY:
+            limit = k
+            expected = source.bottom_k_by(
+                keys, k
+            ) if packed else source.bottom_k_by(keys[0], k)
+        else:
+            # A packed struct has its own parent validity. Only use
+            # scalar validity for the direct extrema case.
+            if packed:
+                return None
+            limit = 1
+            expected = source.max_by(keys[0]) if descending else source.min_by(
+                keys[0]
+            )
+    if not _same_expr(expression, expected.alias(expression._name)):
+        return None
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    var accepted = plan_general_sort(
+        prefix.sort(
+            keys,
+            descending=descending,
+            nulls_last=nulls_last,
+            maintain_order=True,
+        )
+    )
+    if not accepted:
+        return None
+    var plan = accepted.take()
+    plan.limit = limit
+    var method = (
+        String("payload=")
+        + String(frame._index(name))
+        + "/"
+        + frame.column(name).dtype().name()
+    )
+    if skip:
+        method += ":skip"
+    return OrdinalRankPlan(
+        name.copy(), expression._name.copy(), op, method^, plan^, skip
+    )
+
+
+def _pick_ordered(
+    frame: DataFrame, tickets: List[UInt32], plan: OrdinalRankPlan
+) raises -> Series:
+    var payload = frame.column(plan.column)
+    var row = -1
+    if tickets:
+        if plan.op in [EXPR_MIN_BY, EXPR_MAX_BY]:
+            if (
+                frame.column(plan.sort.fields[0].name).null_count()
+                != frame.height()
+            ):
+                row = Int(tickets[0])
+        elif plan.skip_nulls:
+            var valid = validity(payload)
+            for i in range(len(tickets)):
+                var at = i if plan.op == FIRST else len(tickets) - 1 - i
+                if valid[Int(tickets[at])]:
+                    row = Int(tickets[at])
+                    break
+        else:
+            row = Int(tickets[0])
+    return payload.take_or_null([row]).rename(plan.output)
+
+
+def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    ref root = region._plan._nodes[1]
+    if root.text not in [String("any"), "first", "last", "none"]:
+        return None
+    var frame = row_scan_frame(region, 0)
+    var keys = root.names.copy() if root.names else frame.columns()
+    if not keys:
+        return None
+    var checked = List[String]()
+    for key in keys:
+        if key in checked or key not in frame.columns():
+            return None
+        checked.append(key.copy())
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    var offered = plan_general_sort(
+        prefix.sort(keys, nulls_last=True, maintain_order=True)
+    )
+    if not offered:
+        return None
+    return OrdinalRankPlan(
+        keys[0].copy(),
+        String(),
+        EXPR_UNIQUE,
+        root.text.copy(),
+        offered.take(),
+        False,
+    )
+
+
+def _unique_result(
+    frame: DataFrame, tickets: List[UInt32], plan: OrdinalRankPlan
+) raises -> DataFrame:
+    var keys = List[Series]()
+    for field in plan.sort.fields:
+        var key = frame.column(field.name)
+        keys.append(key.rechunk() if key.is_chunked() else key^)
+    var rows = len(tickets)
+    var selected = List[UInt32]()
+    var counts = List[UInt32](length=0 if plan.op == MODE else rows, fill=0)
+    var start = 0
+    var best = 0
+    while start < rows:
+        var end = start + 1
+        while end < rows and _same_key(
+            keys, Int(tickets[start]), Int(tickets[end])
+        ):
+            end += 1
+        var size = end - start
+        if plan.op == MODE:
+            # Tickets are already ascending with nulls last.
+            if size > best:
+                best = size
+                selected.clear()
+            if size == best:
+                selected.append(tickets[start])
+        elif plan.method != "none" or size == 1:
+            var pick = end - 1 if plan.method == "last" else start
+            counts[Int(tickets[pick])] = UInt32(size)
+        start = end
+    if plan.op == EXPR_UNIQUE_COUNTS:
+        var frequencies = List[Int64]()
+        for count in counts:
+            if count:
+                frequencies.append(Int64(count))
+        return DataFrame(
+            [Series(plan.output.copy(), Column[Int64](frequencies^))]
+        )
+    # Scan winners in input order, independently of the key order. This
+    # also satisfies the unspecified output order of maintain_order=False.
+    if plan.op != MODE:
+        for i in range(rows):
+            if counts[i]:
+                selected.append(UInt32(i))
+    if plan.method:
+        return gather_row_tickets(frame, selected, True)
+    var source = DataFrame([frame.column(plan.column).rename(plan.output)])
+    return gather_row_tickets(source, selected, plan.op != MODE)
 
 
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
@@ -42,13 +274,11 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     ref scan = region._plan._nodes[0]
     ref root = region._plan._nodes[1]
-    if (
-        scan.kind != SCAN_FRAME
-        or scan.source_failure
-        or root.kind != SELECT
-        or root.left != 0
-        or len(root.exprs) != 1
-    ):
+    if scan.kind != SCAN_FRAME or scan.source_failure or root.left != 0:
+        return None
+    if root.kind == UNIQUE:
+        return _plan_unique_rows(region)
+    if root.kind != SELECT or len(root.exprs) != 1:
         return None
     ref expression = root.exprs[0]
     if len(expression._nodes) == 5 and expression._nodes[2].op == OVER:
@@ -76,12 +306,19 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             IS_DUPLICATED if op == GT else IS_UNIQUE,
             String(),
             accepted.take(),
+            False,
         )
-    if len(expression._nodes) != 2:
-        return None
+    if len(expression._nodes) != 2 or expression._nodes[1].op in [
+        EXPR_TOP_K,
+        EXPR_BOTTOM_K,
+    ]:
+        return _ordered_selection(region)
     ref source = expression._nodes[0]
     ref rank = expression._nodes[1]
     var distinct = rank.op in [
+        EXPR_UNIQUE,
+        EXPR_UNIQUE_COUNTS,
+        MODE,
         IS_DUPLICATED,
         IS_UNIQUE,
         IS_FIRST_DISTINCT,
@@ -93,6 +330,9 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         or rank.op
         not in [
             RANK,
+            EXPR_UNIQUE,
+            EXPR_UNIQUE_COUNTS,
+            MODE,
             EXPR_SORT,
             EXPR_ARG_SORT,
             IS_DUPLICATED,
@@ -130,6 +370,7 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         rank.op,
         rank.text.copy(),
         offered.take(),
+        False,
     )
 
 
@@ -147,7 +388,11 @@ def execute_rank_ordinal(
         var rows = frame.height()
         var times = HandoffTimings()
         var sorted_rows = List[UInt32]()
-        if rows:
+        var limit = min(rows, plan.sort.limit) if plan.sort.limit >= 0 else rows
+        if limit:
+            var ranks = List[Int]()
+            if plan.op == LAST and not plan.skip_nulls:
+                ranks.append(limit - 1)
             var scope = Scope(
                 budget=region._plan.device_memory_limit(),
                 service=shared_service(),
@@ -158,16 +403,39 @@ def execute_rank_ordinal(
             times.context_ns = Int(perf_counter_ns()) - started
             if plan.sort.compact:
                 sorted_rows = _sorted_rows[DType.uint32](
-                    scope, frame, plan.sort, rows, zero_copy, times
+                    scope,
+                    frame,
+                    plan.sort,
+                    limit,
+                    zero_copy,
+                    times,
+                    ranks=ranks,
                 )
             else:
                 sorted_rows = _sorted_rows[DType.uint64](
-                    scope, frame, plan.sort, rows, zero_copy, times
+                    scope,
+                    frame,
+                    plan.sort,
+                    limit,
+                    zero_copy,
+                    times,
+                    ranks=ranks,
                 )
             scope.mark_success()
         var finish = Int(perf_counter_ns())
         var result: DataFrame
-        if plan.op == EXPR_SORT:
+        if plan.op in [EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
+            result = _unique_result(frame, sorted_rows, plan)
+        elif plan.op in [FIRST, LAST, EXPR_MIN_BY, EXPR_MAX_BY]:
+            result = DataFrame([_pick_ordered(frame, sorted_rows, plan)])
+        elif plan.op in [
+            EXPR_SORT,
+            EXPR_SORT_BY,
+            EXPR_TOP_K,
+            EXPR_BOTTOM_K,
+            EXPR_TOP_K_BY,
+            EXPR_BOTTOM_K_BY,
+        ]:
             var selected = DataFrame(
                 [frame.column(plan.column).rename(plan.output)]
             )

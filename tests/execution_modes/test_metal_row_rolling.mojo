@@ -411,3 +411,110 @@ def test_metal_cumulative_extrema_tiled_carries_nulls_and_reverse() raises:
     assert_equal(
         observed[].launches.load(), observed[].completed_launches.load()
     )
+
+
+# requires: metal
+def test_metal_directional_fill_sliced_chunk_limits_and_payloads() raises:
+    from dataframe import StringColumn
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var valid = List[Bool]()
+    var values = List[Float64]()
+    var n = 16522
+    for i in range(n):
+        values.append(Float64(i) + 0.000000000001)
+        valid.append(i in [2, 125, 512, 16386, 16518])
+    var data = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    data.slice(0, 127),
+                    data.slice(127, 16384),
+                    data.slice(16511, 11),
+                ]
+            )
+        ]
+    )
+    for reverse in [False, True]:
+        for limit in [-1, 0, 2, 500]:
+            var expr = (
+                col("x")
+                .backward_fill(limit) if reverse else col("x")
+                .forward_fill(limit)
+            )
+            var query = frame.lazy().select(expr.alias("result"))
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            var actual = execute_row_rolling(query)[0].copy()
+            var picks = List[Int](length=n, fill=-1)
+            var last = -1
+            for i in range(n):
+                var row = n - 1 - i if reverse else i
+                if valid[row]:
+                    last = row
+                if last >= 0 and (limit < 0 or abs(row - last) <= limit):
+                    picks[row] = last
+            var expected = DataFrame(
+                [data.take_or_null(picks).rename("result")]
+            )
+            assert_true(actual.equals(expected))
+            assert_true(actual.equals(query.collect(engine="cpu")))
+            assert_true(obs[].completed_launches.load() >= 5)
+            assert_equal(obs[].upload_bytes.load(), Int64((n + 7) // 8))
+            assert_equal(obs[].download_bytes.load(), Int64(n * 4))
+    from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
+
+    var tiny = frame.lazy().select(col("x").forward_fill())
+    var constrained = ArcPointer(DeviceObservation())
+    tiny._plan._device_observation = constrained
+    tiny._plan._device_memory_limit = 32
+    with assert_raises(contains=DEVICE_MEMORY_BUDGET_ERROR):
+        _ = execute_row_rolling(tiny)
+    assert_equal(constrained[].launches.load(), Int64(0))
+    var text = Series(
+        "s",
+        StringColumn(
+            ["skip", "", "雪", "", "", "a", ""],
+            [True, False, True, False, False, True, False],
+        ),
+    ).slice(1, 6)
+    var table = DataFrame(
+        [
+            text.copy(),
+            Series(
+                "v",
+                Column[Int32](
+                    [0, 1, 2, 3, 4, 5], [False, True, False, False, True, False]
+                ),
+            ),
+        ]
+    )
+    var expected = table.take([0, 1, 1, 3, 4, 4])
+    var fwd = table.lazy().fill_null(strategy="forward", limit=1)
+    assert_true(execute_row_rolling(fwd)[0].equals(expected))
+    assert_true(fwd.collect(engine="cpu").equals(expected))
+    var q = table.lazy().with_columns(
+        col("s").fill_null(strategy="backward", limit=1)
+    )
+    var actual = execute_row_rolling(q)[0].copy()
+    assert_true(actual.equals(q.collect(engine="cpu")))
+    assert_true(
+        actual.equals(
+            DataFrame([text.take([1, 1, 2, 4, 4, 5]), table.column("v")])
+        )
+    )
+    var empty = table.clear()
+    assert_true(
+        execute_row_rolling(empty.lazy().select(col("s").forward_fill()))[
+            0
+        ].height()
+        == 0
+    )
+    assert_false(Bool(plan_row_rolling(table.lazy().fill_null(strategy="min"))))
+    assert_false(
+        Bool(
+            plan_row_rolling(table.lazy().select((col("v") + 1).forward_fill()))
+        )
+    )

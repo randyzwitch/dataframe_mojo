@@ -89,3 +89,33 @@ def apply_extreme_carries[
         values[unsafe_offset=i] = _combine[D](
             values[unsafe_offset=i], totals[unsafe_offset=tile - 1], minimum
         )
+
+
+def load_valid_positions(
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    positions: Pointer[UInt32, MutUntrackedOrigin],
+    rows: UInt32,
+    reverse: UInt32,
+):
+    var i = global_idx.x
+    if i < Int(rows):
+        var row = i if reverse == 0 else Int(rows) - 1 - i
+        var valid = (bits[unsafe_offset=row // 8] >> UInt8(row % 8)) & 1
+        # Reserve zero for an empty prefix.
+        positions[unsafe_offset=i] = UInt32(i + 1) if valid != 0 else 0
+
+
+def finish_fill_positions(
+    positions: Pointer[UInt32, MutUntrackedOrigin],
+    rows: UInt32,
+    reverse: UInt32,
+    limit: UInt32,
+):
+    var i = global_idx.x
+    if i < Int(rows):
+        var pos = positions[unsafe_offset=i]
+        # Preserve the original null where no eligible neighbour exists.
+        var index = UInt32(i)
+        if pos != 0 and UInt32(i + 1) - pos <= limit:
+            index = pos - 1
+        positions[unsafe_offset=i] = index if reverse == 0 else rows - 1 - index

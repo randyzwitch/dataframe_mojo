@@ -11,6 +11,16 @@ from dataframe import (
 from dataframe.expr import (
     COL,
     NOT,
+    LIT_STRING,
+    EQ,
+    NE,
+    LT,
+    LE,
+    GT,
+    GE,
+    EQ_MISSING,
+    NE_MISSING,
+    STR_IS_IN,
     STR_CONTAINS,
     STR_STARTS_WITH,
     STR_ENDS_WITH,
@@ -58,17 +68,46 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     ):
         return None
     ref expr = selection.exprs[0]._nodes
-    if len(expr) not in [2, 3] or expr[0].op != COL or expr[1].left != 0:
+    if len(expr) < 2 or len(expr) > 4 or expr[0].op != COL:
         return None
-    var invert = len(expr) == 3
-    if invert and (expr[2].op != NOT or expr[2].left != 1):
+    var at = len(expr) - 1
+    var invert = expr[at].op == NOT
+    if invert:
+        if expr[at].left != at - 1:
+            return None
+        at -= 1
+    ref op = expr[at]
+    if op.left != 0:
         return None
-    ref op = expr[1]
-    if (
-        op.op not in [STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS]
-        or (op.op == STR_CONTAINS and op.integer != 0)
-        or len(op.text.as_bytes()) > 256
+    var mode: Int
+    var missing = False
+    var literal = op.text.copy()
+    if at == 2:
+        if (
+            op.right != 1
+            or expr[1].op != LIT_STRING
+            or op.op not in [EQ, NE, LT, LE, GT, GE, EQ_MISSING, NE_MISSING]
+        ):
+            return None
+        literal = expr[1].text.copy()
+        missing = op.op == EQ_MISSING or op.op == NE_MISSING
+        invert = invert != (op.op == NE or op.op == NE_MISSING)
+        mode = (op.op if op.op in [LT, LE, GT, GE] else EQ) << 8
+    elif at == 1 and op.op == STR_IS_IN:
+        # The CPU stores membership literals as repeated byte lengths
+        # and payloads. Bound the complete encoded set, including prefixes.
+        mode = STR_IS_IN << 8
+    elif (
+        at == 1
+        and op.op in [STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS]
+        and (op.op != STR_CONTAINS or op.integer == 0)
     ):
+        mode = 0 if op.op == STR_STARTS_WITH else (
+            1 if op.op == STR_ENDS_WITH else 2
+        )
+    else:
+        return None
+    if len(literal.as_bytes()) > 256:
         return None
     var frame = row_scan_frame(region, 0)
     ref name = expr[0].text
@@ -111,13 +150,10 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         outputs = sources.copy()
     if not project and not gather_supported(frame, sources):
         return None
-    var mode = 0 if op.op == STR_STARTS_WITH else (
-        1 if op.op == STR_ENDS_WITH else 2
-    )
     return LiteralFilter(
         name.copy(),
-        op.text.copy(),
-        UInt32(mode + 4 * Int(invert)),
+        literal^,
+        UInt32(mode + 4 * Int(invert) + 128 * Int(missing)),
         project,
         sources^,
         outputs^,
@@ -272,7 +308,10 @@ def execute_utf8_filter(
                 ref text = part._data[StringColumn]
                 for i in range(window.rows):
                     values.append(local[i] != 0)
-                    validity.append(text.is_valid(window.start + i))
+                    validity.append(
+                        Bool(plan.options & 128)
+                        or text.is_valid(window.start + i)
+                    )
             else:
                 for id in local:
                     tickets.append(UInt32(base + window.start) + id)

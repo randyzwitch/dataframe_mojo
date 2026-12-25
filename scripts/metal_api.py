@@ -23,6 +23,7 @@ RULES = {
         "Region": "select select_exprs with_columns group_by",
         "Filter": "filter drop_nulls drop_nans",
         "Mask": "is_unique is_duplicated",
+        "Distinct": "unique",
         "Order": "sort top_k bottom_k",
         "Join": "join join_asof",
         "Reduction": "sum mean count min max",
@@ -55,15 +56,15 @@ RULES = {
         "Reduction": "sum count mean min max",
         "Logical": "len any all null_count",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
-        "Distinct": "n_unique",
+        "Distinct": "n_unique unique unique_counts mode",
         "Moments": "std var",
-        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank",
+        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
         "BitCount": (
             "bitwise_count_ones bitwise_count_zeros bitwise_leading_zeros "
             "bitwise_trailing_zeros bitwise_leading_ones bitwise_trailing_ones"
         ),
-        "Order": "sort arg_sort",
+        "Order": "sort arg_sort sort_by top_k bottom_k top_k_by bottom_k_by min_by max_by",
         "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
     "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
@@ -131,18 +132,18 @@ ROUTES = {
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
-    "Ordered": "First/last and positions, including supported drop-null compositions. Includes binary64 comparison.",
-    "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
+    "Ordered": "First/last and positions, including supported drop-null compositions and direct column ordering. Includes binary64 comparison.",
+    "Distinct": "Exact distinct counts or a stable sort of eligible key columns for frame deduplication, unique values, first-appearance frequencies and all modes.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
-    "Order": "Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties.",
+    "Order": "Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties.",
     "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix.",
-    "Window": "Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, or direct average, min, max, dense or ordinal ranks.",
+    "Window": "Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
     "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, or two Boolean inputs for any/all. Null policy follows the operator.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
-    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
+    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
@@ -151,6 +152,22 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if key[0] == "Expr" and route == "Predicate" and (
+        "other: String" in signature or "other: List[String]" in signature
+    ):
+        return "Text"
+    if key in {("Expr", "max_by"), ("Expr", "min_by")} and "by: List[" in signature:
+        return "Unmatched"
+    if key in {("Expr", "fill_null"), ("LazyFrame", "fill_null")} and "strategy:" in signature:
+        return "Window"
+    if key in {
+        ("Expr", "fill_null"), ("LazyFrame", "fill_null"),
+        ("When", "then"), ("Then", "otherwise"),
+    } and "value: String" in signature:
+        # These overloads build string literals, not column references.
+        return "Unmatched"
+    if key == ("LazyFrame", "unique") and "order_by: String" in signature:
+        return "Unmatched"
     if key == ("Expr", "log") and "base:" in signature:
         return "Unmatched"
     if key == ("LazyFrame", "join_asof") and "by: String," in signature:
