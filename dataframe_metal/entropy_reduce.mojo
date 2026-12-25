@@ -3,6 +3,7 @@ from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame, Series
 from dataframe import Column
 from std.math import log
+from std.memory import bitcast
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.entropy_sum import entropy_sum_int32
@@ -54,17 +55,19 @@ def execute_entropy(
         started = Int(perf_counter_ns())
         var values = List[Int64](length=lanes, fill=0)
         try:
-            ctx.enqueue_function[entropy_sum_int32](
-                input.values(),
-                bits,
-                output_values,
-                UInt32(plan.rows),
-                Int64(input.value_offset),
-                Int64(input.validity_bit_offset),
-                UInt32(input.has_validity()),
-                grid_dim=(lanes + 255) // 256,
-                block_dim=256,
-            )
+            comptime for normalize in range(2):
+                if plan.normalize == Bool(normalize):
+                    ctx.enqueue_function[entropy_sum_int32[Bool(normalize)]](
+                        input.values(),
+                        bits,
+                        output_values,
+                        UInt32(plan.rows),
+                        Int64(input.value_offset),
+                        Int64(input.validity_bit_offset),
+                        UInt32(input.has_validity()),
+                        grid_dim=(lanes + 255) // 256,
+                        block_dim=256,
+                    )
             scope.record_launches(1)
             ctx.enqueue_copy(values.unsafe_ptr(), output_values)
             scope.synchronize()
@@ -85,23 +88,35 @@ def execute_entropy(
         timings.kernel_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var total = Float64(0)
-        for partial in values:
-            total += Float64(partial)
+        if plan.normalize:
+            for partial in values:
+                total += Float64(partial)
         # Preserve CPU accumulation order for binary64 logarithms.
         var terms = Float64(0)
         var positive = 0
+        var offset = 0
         for part in source.chunks():
             if not len(part):
                 continue
             var column = part.int32()
             for i in range(len(part)):
-                if not column.is_null(i):
+                var present = False
+                if plan.normalize:
+                    present = not column.is_null(i)
+                else:
+                    var row = offset + i
+                    var mask = bitcast[DType.uint64](values[row // 64])
+                    present = (mask & (UInt64(1) << UInt64(row % 64))) != 0
+                if present:
                     var x = Float64(column._get(i))
                     if x > 0:
                         terms += x * log(x)
                         positive += 1
+            offset += len(part)
         var h = Float64(0)
-        if positive > 1:
+        if not plan.normalize and positive > 0:
+            h = -terms
+        elif plan.normalize and positive > 1:
             h = log(total) - terms / total
         var result = Series(
             plan.output.copy(), Column[Float64]([h / log(plan.base)])
