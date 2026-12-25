@@ -660,11 +660,11 @@ def test_metal_latin1_and_cjk_lowercase() raises:
 
 
 # requires: metal
-def test_metal_lowercase_declines_expansion_and_final_sigma() raises:
+def test_metal_lowercase_declines_final_sigma() raises:
     from tests.support.metal_outcomes import require_metal
 
     var runtime = require_metal()
-    for token in ["İ", "ΟΣ"]:
+    for token in ["İΣ", "ΟΣ"]:
         var frame = DataFrame([Series("text", StringColumn([String(token)]))])
         var query = frame.lazy().select(col("text").str().to_lowercase())
         assert_true(not Bool(plan_text_length(query)))
@@ -702,3 +702,45 @@ def test_metal_mixed_latin_ideograph_nfd() raises:
     for value in ["雪가", "éé", "Ā", "䷿", "ꀀ"]:
         var other = DataFrame([Series("s", StringColumn([value]))])
         assert_true(not Bool(plan_text_length(other.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_dotted_i_lowercase_and_decomposition() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+
+    var runtime = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", "İ", "Iİİi", "Éİ雪", "İ", "", "a\x00İ", "×Êi", "İı"],
+            [True, True, True, True, False, True, True, True, False],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(1, 3), source.slice(4, 5)])]
+    )
+    var s = col("s").str()
+    for expr in [s.to_lowercase(), s.normalize("NFD")]:
+        var query = frame.lazy().select(expr.alias("answer"))
+        var plan = plan_text_length(query)
+        assert_true(Bool(plan))
+        var expected = query.collect(engine="cpu")
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        query._plan._device_memory_limit = 76
+        assert_true(execute_text_length(query)[0].equals(expected))
+        assert_true(obs[].peak_reserved_bytes.load() <= 76)
+        assert_true(obs[].completed_launches.load() > 2)
+        var result = query.profile(accelerator=runtime)
+        assert_true(result[0].equals(expected))
+        var last = result[1].height() - 1
+        assert_true(result[1].item(last, "result_device").string() == "metal")
+        assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
+    var mapped = frame.lazy().select(s.to_lowercase())
+    assert_true(plan_text_length(mapped).value().expanding_lower)
+    var lower = execute_text_length(mapped)[0].column("s").string()
+    assert_true(lower.value(0) == "i̇")
+    assert_true(lower.value(1) == "ii̇i̇i")
+    assert_true(lower.value(5) == "a\x00i̇")

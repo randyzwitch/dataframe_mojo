@@ -67,7 +67,9 @@ def _latin_pair(tail: UInt8) -> Tuple[UInt8, UInt8]:
 
 # Each input byte owns two output slots. A decomposed lead emits the
 # base letter, and the continuation emits both bytes of the mark.
-def latin_nfd(
+def latin_pairs[
+    lower: Bool
+](
     data: Pointer[UInt8, UntrackedOrigin[mut=False]],
     extent: Int64,
     output: Pointer[UInt8, MutUntrackedOrigin],
@@ -78,7 +80,23 @@ def latin_nfd(
     var b = data[unsafe_offset=i]
     var first = b
     var extra = UInt8(0)
-    if b == 195 and i + 1 < Int(extent):
+    # U+0130 decomposes to I + U+0307 and lowercases to i + U+0307.
+    # The continuation lane emits the two bytes of the combining dot.
+    if b == 0xC4 and i + 1 < Int(extent) and data[unsafe_offset=i + 1] == 0xB0:
+        first = 105 if lower else 73
+    elif b == 0xB0 and i > 0 and data[unsafe_offset=i - 1] == 0xC4:
+        first = 0xCC
+        extra = 0x87
+    elif lower:
+        if b >= 65 and b <= 90:
+            first = b + 32
+        elif (
+            i > 0
+            and data[unsafe_offset=i - 1] == 0xC3
+            and ((b >= 0x80 and b <= 0x96) or (b >= 0x98 and b <= 0x9E))
+        ):
+            first = b + 32
+    elif b == 195 and i + 1 < Int(extent):
         var pair = _latin_pair(data[unsafe_offset=i + 1])
         if pair[0] != 0:
             first = pair[0]

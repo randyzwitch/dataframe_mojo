@@ -523,6 +523,8 @@ def region_key(region: LazyFrame) raises -> String:
         return String("join_text:v1")
     var length = plan_text_length(region)
     if length:
+        if length.value().expanding_lower:
+            return String("utf8_expanding_lower:v1")
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
