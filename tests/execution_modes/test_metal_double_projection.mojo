@@ -394,3 +394,55 @@ def test_metal_binary64_intermediates_round_before_addition() raises:
     var cpu = q.collect(engine="cpu")
     assert_true(isnan(cpu.column("answer").float64().value(0)))
     _check_binary64(execute_double_projection(q)[0], cpu)
+
+
+# requires: metal
+def test_metal_binary64_packed_validity_slices_and_null_payloads() raises:
+    _ = require_metal()
+    var av = List[Float64]()
+    var bv = List[Float64]()
+    var va = List[Bool]()
+    var vb = List[Bool]()
+    for i in range(144):
+        av.append(Float64(i + 1))
+        bv.append(Float64(i + 1))
+        va.append(i % 3 != 0)
+        vb.append(i % 5 != 0)
+    var a = Series("a", Column[Float64](av^, va))
+    var b = Series("b", Column[Float64](bv^, vb))
+    var x = col("a")
+    var y = col("b")
+    for start in range(8):
+        var n = 129 + start
+        var frame = DataFrame([a.slice(start, n), b.slice(7 - start, n)])
+        var sum_query = frame.lazy().select((x + y).alias("value"))
+        var bool_query = frame.lazy().select(
+            x.is_close(y, abs_tol=8).alias("near")
+        )
+        var values = (
+            execute_double_projection(sum_query)[0].column("value").float64()
+        )
+        var flags = (
+            execute_double_projection(bool_query)[0].column("near").bool()
+        )
+        for i in range(n):
+            var valid = (start + i) % 3 != 0 and (7 - start + i) % 5 != 0
+            assert_equal(values.is_valid(i), valid)
+            assert_equal(flags.is_valid(i), valid)
+            assert_equal(flags._get(i), valid)
+            assert_equal(
+                values._get(i), Float64(2 * i + 9) if valid else Float64(0)
+            )
+    var clean = DataFrame([Series("a", Column[Float64]([1, 2, 3]))])
+    var vals = (
+        execute_double_projection(clean.lazy().select(x + x))[0]
+        .column("a")
+        .float64()
+    )
+    var mask = (
+        execute_double_projection(clean.lazy().select(x.is_close(x)))[0]
+        .column("a")
+        .bool()
+    )
+    assert_equal(len(vals._bits[]), 0)
+    assert_equal(len(mask._bits[]), 0)
