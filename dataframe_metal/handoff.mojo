@@ -186,6 +186,7 @@ from .row_rolling_reduce import execute_row_rolling
 from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .clock_ewm import plan_clock_ewm, execute_clock_ewm
 from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
 from .angles import plan_angles, execute_angles
@@ -362,6 +363,7 @@ def supports(
             or Bool(plan_run_projection(region))
             or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_clock_ewm(region))
             or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
@@ -855,6 +857,11 @@ def region_key(region: LazyFrame) raises -> String:
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
         )
+    var clock = plan_clock_ewm(region)
+    if clock:
+        return String(
+            "ewm_sum_by_f32:v1" if clock.value().summed else "ewm_mean_by_f32:v1"
+        )
     var weighted = plan_ewm(region)
     if weighted:
         return String("ewm_" + weighted.value().kind + "_f32:v1")
@@ -1256,7 +1263,7 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_time_aggregate(region) or plan_rolling_by(region):
         return (String(), String())
-    if plan_ewm(region):
+    if plan_ewm(region) or plan_clock_ewm(region):
         return (String(), String())
     if plan_interpolation(region):
         return (String(), String())
@@ -1938,6 +1945,9 @@ def _impl_execute_timed(
             return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var clock = plan_clock_ewm(region)
+        if clock:
+            return execute_clock_ewm(region, clock.value())
         var weighted = plan_ewm(region)
         if weighted:
             return execute_ewm(region, weighted.value())
