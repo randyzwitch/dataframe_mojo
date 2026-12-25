@@ -512,3 +512,59 @@ def test_metal_cube_roots_and_cotangent_guard_domains() raises:
             _ = execute_projection(
                 rejected, plan_projection(rejected).value(), False
             )
+
+
+# requires: metal
+def test_metal_log_bases_adjacent_to_one() raises:
+    from std.math import isinf, isnan
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = List[Float32]()
+    var valid = List[Bool]()
+    for raw in [
+        0,
+        0x80000000,
+        0x7F800000,
+        0xFF800000,
+        0x7FC00001,
+        0xBF800000,
+        0x00800000,
+        0x7F7FFFFF,
+    ]:
+        values.append(bitcast[DType.float32](UInt32(raw)))
+        valid.append(True)
+    for i in range(-2048, 2049):
+        values.append(bitcast[DType.float32](UInt32(0x3F800000 + i)))
+        valid.append(i % 31 != 1)
+    var frame = DataFrame([Series("x", Column[Float32](values^, valid))])
+    var x = col("x")
+    for base in [0.9375, 0.9999999403953552, 1.0000001192092896, 1.0625]:
+        var query = frame.lazy().select(x.log(base))
+        assert_true(Bool(plan_projection(query)))
+        var expected = query.collect(engine="cpu").column("x").float32()
+        var result = query.profile(accelerator=runtime)
+        var actual = result[0].column("x").float32()
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
+        for row in range(len(expected)):
+            assert_equal(actual.is_valid(row), expected.is_valid(row))
+            if not expected.is_valid(row):
+                continue
+            var want = expected.value(row)
+            var got = actual.value(row)
+            if isnan(want):
+                assert_true(isnan(got))
+            elif isinf(want) or want == 0:
+                assert_equal(
+                    bitcast[DType.uint32](got), bitcast[DType.uint32](want)
+                )
+            else:
+                assert_true(
+                    abs(got - want)
+                    <= Float32(3e-6) * max(Float32(1), abs(want))
+                )
+    for base in [0.999999999, 1.0, 1.000000001]:
+        assert_true(not plan_projection(frame.lazy().select(x.log(base))))

@@ -69,12 +69,12 @@ def numeric_tag(dtype: DataType) -> Int:
 
 
 def _safe_log_base(base: Float64) -> Bool:
-    # Avoid amplifying denominator rounding around the singularity.
-    # The CPU converts the base to the input dtype before taking its log.
+    # Encode the same denominator as the CPU. Two distinct Float64 bases
+    # can both round to 1 in Float32, where the logarithm is singular.
     return (
         base >= 1.1754943508222875e-38
         and base <= Float64(Float32.max_finite)
-        and abs(base - 1.0) >= 0.125
+        and Float32(base) != Float32(1)
     )
 
 

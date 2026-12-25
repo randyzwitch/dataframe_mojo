@@ -290,7 +290,7 @@ ROUTES = {
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host.",
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type.",
-    "Projection": "Float32 sqrt, cbrt, guarded cotangent, exp, natural, binary or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. Explicit log bases must be positive normal Float32 values at least 0.125 from one. Exceptional inputs can require checked CPU evaluation.",
+    "Projection": "Float32 sqrt, cbrt, guarded cotangent, exp, natural, binary or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. Explicit log bases must be positive normal Float32 values distinct from one after conversion to Float32. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. Direct numeric casts between Int32, Int64 and Float32 have a separate projection route.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
