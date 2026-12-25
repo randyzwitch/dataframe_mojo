@@ -25,6 +25,10 @@ from dataframe.expr import (
     CLIP_HIGH,
     FILL_NULL,
     FILL_NAN,
+    SIN,
+    COS,
+    TANH,
+    LOG1P,
     SQRT,
     EXP,
     LOG,
@@ -66,7 +70,7 @@ def compile_typed_expression(
     var standalone_math = False
     var has_native_program = False
     for i in range(last + 1):
-        if expression._nodes[i].op in [SQRT, EXP, LOG]:
+        if expression._nodes[i].op in [SQRT, EXP, LOG, SIN, COS, TANH, LOG1P]:
             if (
                 not projection_math
                 or i != 1
@@ -91,6 +95,10 @@ def compile_typed_expression(
             CLIP_HIGH,
             FILL_NULL,
             FILL_NAN,
+            SIN,
+            COS,
+            TANH,
+            LOG1P,
             SQRT,
             EXP,
             LOG,
@@ -170,6 +178,10 @@ def compile_typed_expression(
             CEIL,
             TRUNCATE,
             ROUND,
+            SIN,
+            COS,
+            TANH,
+            LOG1P,
             SQRT,
             EXP,
             LOG,

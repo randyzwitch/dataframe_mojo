@@ -7,7 +7,15 @@ from dataframe import (
     Series,
     StringColumn,
 )
-from dataframe.expr import CAST, COL, STR_LEN_CHARS, STR_LEN_BYTES, BIN_SIZE
+from dataframe.expr import (
+    CAST,
+    COL,
+    STR_LEN_CHARS,
+    STR_LEN_BYTES,
+    BIN_SIZE,
+    STR_UPPER,
+    STR_LOWER,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -17,13 +25,18 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .accelerator.gpu.text_lengths import text_lengths, category_lengths
+from .accelerator.gpu.text_lengths import (
+    text_lengths,
+    category_lengths,
+    ascii_case,
+)
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from std.time import perf_counter_ns
 from dataframe.storage.column import _copy_validity
 from .row_selection_layout import row_scan_frame
 from .text_windows import (
     TEXT_BYTE_LENGTH_WINDOW,
+    TEXT_CASE_WINDOW,
     TEXT_CHAR_LENGTH_WINDOW,
     TextWindow,
     text_windows,
@@ -144,6 +157,28 @@ def _category_lengths[
         return result^
 
 
+def _ascii_case_supported(part: Series) -> Bool:
+    if not len(part):
+        return True
+    if not part._data.isa[StringColumn]():
+        return False
+    ref text = part._data[StringColumn]
+    if (
+        text._is_view_storage()
+        or text._codes
+        or text._offsets.repeats()
+        or text._bytes.repeats()
+        or text._bits.repeats()
+    ):
+        return False
+    for row in range(len(text)):
+        if text._valid(row):
+            for byte in text._row_bytes(row):
+                if byte >= 128:
+                    return False
+    return True
+
+
 def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if len(region._plan._nodes) != 2:
         return None
@@ -195,12 +230,27 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if source.op != COL or root.left != 0 or root.right >= 0:
         return None
     var binary = root.op == BIN_SIZE and root.text == "b"
-    if not binary and root.op not in [STR_LEN_CHARS, STR_LEN_BYTES]:
+    if not binary and root.op not in [
+        STR_LEN_CHARS,
+        STR_LEN_BYTES,
+        STR_UPPER,
+        STR_LOWER,
+    ]:
         return None
     var frame = row_scan_frame(region, 0)
     if source.text not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
     var dtype = frame.column(source.text).dtype()
+    var case_op = root.op == STR_UPPER or root.op == STR_LOWER
+    if case_op:
+        if dtype != DataType.STRING:
+            return None
+        for part in frame.column(source.text).chunks():
+            if not _ascii_case_supported(part):
+                return None
+        return TextLengthPlan(
+            source.text.copy(), expr._name.copy(), root.op, False
+        )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
     for part in frame.column(source.text).chunks():
@@ -218,6 +268,91 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         ):
             return None
     return TextLengthPlan(source.text.copy(), expr._name.copy(), root.op, False)
+
+
+def _ascii_case(
+    scope: Scope,
+    column: StringColumn,
+    plan: TextLengthPlan,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var started = Int(perf_counter_ns())
+    var rows = len(column)
+    var row_offset = column.validity_offset()
+    var source_offsets = column.unsafe_offsets().unsafe_offset(row_offset)
+    var first = Int(source_offsets[])
+    var last = Int(source_offsets[unsafe_offset=rows])
+    if first < 0 or last < first or last > len(column._bytes):
+        raise Error("Invalid string offsets")
+    var count = last - first
+    var buffer_bytes = max(1, count)
+    var offsets_bytes = checked_mul(rows + 1, 8)
+    var device = checked_add(offsets_bytes, checked_mul(buffer_bytes, 2))
+    var staging = count
+    var reservation = _NativeReservation(
+        scope,
+        checked_add(device, staging),
+        owned=device,
+        staging=staging,
+    )
+    var ctx = scope.context()
+    var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+    var data = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
+    var output = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
+    var host_bytes = List[UInt8](length=count, fill=0)
+    var result_offsets = List[Int64](capacity=rows + 1)
+    for row in range(rows + 1):
+        result_offsets.append(source_offsets[unsafe_offset=row] - Int64(first))
+    try:
+        ctx.enqueue_copy(starts, source_offsets)
+        if count:
+            ctx.enqueue_copy(data, column.unsafe_bytes().unsafe_offset(first))
+        scope.record_upload(offsets_bytes + count)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[ascii_case](
+            starts,
+            data,
+            UInt32(rows),
+            Int64(count),
+            UInt32(plan.op == STR_UPPER),
+            output,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        if count:
+            scope.enqueue_download(ctx, output, host_bytes.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            starts^,
+            data^,
+            output^,
+            host_bytes^,
+            result_offsets^,
+            reservation^,
+        )
+        raise error^
+    _ = (starts^, data^, output^, reservation^)
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var bits = _copy_validity(column._bits[], row_offset, rows)
+    var result = Series(
+        plan.output,
+        StringColumn(
+            bytes=host_bytes^,
+            offsets=result_offsets^,
+            bits=bits^,
+            length=rows,
+        ),
+    )
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
 
 
 def _lengths(
@@ -312,6 +447,11 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
+        if plan.op == STR_UPPER or plan.op == STR_LOWER:
+            return (
+                DataFrame([Series(plan.output, StringColumn(List[String]()))]),
+                HandoffTimings(),
+            )
         var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
         return (
             DataFrame([Series.full_null(plan.output, dtype, 0)]),
@@ -345,11 +485,19 @@ def execute_text_length(
         TEXT_CHAR_LENGTH_WINDOW if plan.op
         == STR_LEN_CHARS else TEXT_BYTE_LENGTH_WINDOW
     )
+    if plan.op == STR_UPPER or plan.op == STR_LOWER:
+        mode = TEXT_CASE_WINDOW
     for part in source.chunks():
         windows.append(text_windows(part._data[StringColumn], available, mode))
     var chunk = 0
     for part in source.chunks():
         for window in windows[chunk]:
+            if mode == TEXT_CASE_WINDOW:
+                var portion = part._data[StringColumn].slice(
+                    window.start, window.rows
+                )
+                parts.append(_ascii_case(scope, portion, plan, times))
+                continue
             parts.append(
                 _lengths(
                     scope,

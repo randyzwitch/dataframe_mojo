@@ -23,8 +23,10 @@ from dataframe.expr import (
     DT_NANOSECOND,
     DT_DATE,
     DT_TIME,
+    DT_TOTAL,
 )
 from dataframe.storage.column import _copy_validity
+from dataframe.kernels.temporal import TotalUnits
 from dataframe.storage.boolean import BoolColumn
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .row_filter_plan import _physical_predicate_buffers
@@ -32,7 +34,7 @@ from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .accelerator.gpu.date_parts import date_part
+from .accelerator.gpu.date_parts import date_part, duration_total
 from .row_selection_layout import row_scan_frame
 
 
@@ -41,6 +43,7 @@ struct DatePartPlan(Copyable, Movable):
     var source: String
     var output: String
     var part: Int
+    var unit: String
 
 
 def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
@@ -86,6 +89,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         DT_NANOSECOND,
         DT_DATE,
         DT_TIME,
+        DT_TOTAL,
     ]:
         return None
     var frame = row_scan_frame(region, 0)
@@ -93,7 +97,21 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         return None
     var source = frame.column(input.text)
     var dtype = source.dtype()
-    if dtype.is_date():
+    var unit = root.text.copy() if root.op == DT_TOTAL else String()
+    if dtype.is_duration():
+        if root.op != DT_TOTAL or unit not in [
+            "days",
+            "hours",
+            "minutes",
+            "seconds",
+            "milliseconds",
+            "microseconds",
+            "nanoseconds",
+        ]:
+            return None
+    elif root.op == DT_TOTAL:
+        return None
+    elif dtype.is_date():
         if not calendar:
             return None
     elif dtype.is_time():
@@ -105,7 +123,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         source.n_chunks() != 1 or not _physical_predicate_buffers(source)
     ):
         return None
-    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op)
+    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit)
 
 
 def execute_date_part(
@@ -158,17 +176,31 @@ def execute_date_part(
         times.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            ctx.enqueue_function[date_part](
-                input.values().create_sub_buffer[DType.int64](
-                    input.value_offset, rows
-                ),
-                UInt32(rows),
-                Int32(plan.part),
-                rate,
-                output,
-                grid_dim=(rows + 255) // 256,
-                block_dim=256,
-            )
+            if plan.part == DT_TOTAL:
+                var total = TotalUnits(source.dtype(), plan.unit)
+                ctx.enqueue_function[duration_total](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    total.divide,
+                    total.multiply,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            else:
+                ctx.enqueue_function[date_part](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    Int32(plan.part),
+                    rate,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
             scope.record_launches()
             scope.enqueue_download(ctx, output, values.unsafe_ptr())
             scope.synchronize()
