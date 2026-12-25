@@ -111,3 +111,57 @@ def test_metal_gather_uint32_tiled_and_budget() raises:
     query._plan._device_memory_limit = 1
     with assert_raises(contains="budget"):
         _ = execute_gather_values(query, False)
+
+
+# requires: metal
+def test_metal_literal_gather_repeats_alias_and_scalar_get() raises:
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "v", Column[Int64]([9, 8, 7, 6], [True, True, False, True])
+            ).slice(1, 3)
+        ]
+    )
+    var query = frame.lazy().select(
+        col("v").gather([-1, 0, 1, -3, 2]).alias("picked")
+    )
+    assert_true(plan_gather_values(query).value().literal)
+    var expected = DataFrame(
+        [
+            Series(
+                "picked",
+                Column[Int64]([6, 8, 0, 8, 6], [True, True, False, True, True]),
+            )
+        ]
+    )
+    for mapped in [True, False]:
+        assert_true(execute_gather_values(query, mapped)[0].equals(expected))
+    var single = frame.lazy().select(col("v").get(-2).alias("one"))
+    var scalar = execute_gather_values(single)
+    assert_true(scalar[0].height() == 1)
+    assert_true(scalar[0].item(0, "one").is_null())
+    for plan in [query.copy(), single.copy()]:
+        var routed = plan.profile(accelerator=runtime)
+        assert_true(routed[0].equals(plan.collect(engine="cpu")))
+        assert_true(
+            routed[1].item(routed[1].height() - 1, "result_device").string()
+            == "metal"
+        )
+
+
+# requires: metal
+def test_metal_literal_gather_empty_errors_and_size_limit() raises:
+    var frame = DataFrame([Series("v", Column[Int32]([1, 2]))])
+    var x = col("v")
+    var empty = frame.lazy().select(x.gather(List[Int]()))
+    assert_true(execute_gather_values(empty)[0].height() == 0)
+    assert_true(empty.collect(engine="cpu").height() == 0)
+    for expr in [x.get(2), x.gather([-3]), x.gather([Int.max])]:
+        var query = frame.lazy().select(expr)
+        with assert_raises(contains="index out of bounds"):
+            _ = execute_gather_values(query, False)
+        with assert_raises(contains="index out of bounds"):
+            _ = query.collect(engine="cpu")
+    var large = x.gather(List[Int](length=4097, fill=0))
+    assert_false(Bool(plan_gather_values(frame.lazy().select(large))))
