@@ -93,7 +93,9 @@ def _gather_child(
             UInt32(len(offsets) - 1),
             UInt32(child_rows),
             UInt32(plan.step),
-            UInt32(plan.shifted),
+            # A zero shift bounds-checks each fixed slot, including null
+            # parents with fewer physical children than the requested width.
+            UInt32(plan.shifted or plan.to_array),
             UInt32(plan.differenced),
             Int64(plan.offset),
             Int32(plan.sort_flags),
@@ -172,7 +174,9 @@ def execute_list_reverse(
         for row in range(plan.rows):
             var valid = lists._valid(row)
             parent_valid.append(valid)
-            if valid:
+            if plan.to_array:
+                child_rows = checked_add(child_rows, plan.length)
+            elif valid:
                 var count = lists._end(row) - lists._start(row)
                 if plan.sliced:
                     # The CPU clips the original start and end independently.
@@ -227,6 +231,8 @@ def execute_list_reverse(
             plan.output,
             ListColumn(offsets^, out_child^, parent_bits^),
         )
-        if plan.dtype.is_array():
+        if plan.to_array:
+            output = output.with_dtype(plan.dtype)
+        elif plan.dtype.is_array():
             output = output.cast(plan.dtype)
         return (DataFrame([output^], height=plan.rows), timings^)
