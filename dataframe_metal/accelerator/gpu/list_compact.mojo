@@ -18,7 +18,14 @@ def _keep(
     return UInt32((bits[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1)
 
 
+from .list_elements import element_result
+
+
 def list_valid_counts(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    value_offset: UInt64,
+    mode: UInt32,
+    threshold: Int32,
     offsets: ReadOffsets,
     bits: Bitmap,
     bit_offset: UInt64,
@@ -32,13 +39,21 @@ def list_valid_counts(
     var end = Int(offsets[unsafe_offset=row + 1] - first)
     var local = UInt32(0)
     for i in range(start + thread_idx.x, end, COMPACT_WIDTH):
-        local += _keep(bits, bit_offset, nullable, i)
+        var valid = _keep(bits, bit_offset, nullable, i)
+        if mode == 2:
+            local += 1
+        else:
+            local += element_result(
+                values, value_offset, i, valid, mode, threshold
+            )
     var count = block.sum[block_size=COMPACT_WIDTH, broadcast=False](local)
     if thread_idx.x == 0:
         counts[unsafe_offset=row] = count
 
 
 def list_scatter_valid(
+    mode: UInt32,
+    threshold: Int32,
     offsets: ReadOffsets,
     starts: ReadOffsets,
     values: Pointer[Int32, UntrackedOrigin[mut=False]],
@@ -61,14 +76,32 @@ def list_scatter_valid(
         var i = base + thread_idx.x
         var keep = UInt32(0)
         if i < end:
-            keep = _keep(bits, bit_offset, nullable, i)
+            var valid = _keep(bits, bit_offset, nullable, i)
+            keep = element_result(
+                values, value_offset, i, valid, mode, threshold
+            )
+            if mode == 2:
+                keep = 1
         # All lanes participate in both collectives, even on a partial tile.
         var rank = block.prefix_sum[block_size=COMPACT_WIDTH, exclusive=True](
             keep
         )
         var kept = block.sum[block_size=COMPACT_WIDTH, broadcast=True](keep)
         if keep != 0 and cursor + Int(rank) < stop:
-            output[unsafe_offset=cursor + Int(rank)] = values[
-                unsafe_offset=Int(value_offset) + i
-            ]
+            var dest = cursor + Int(rank)
+            if mode == 2:
+                output[unsafe_offset=dest] = Int32(
+                    element_result(
+                        values,
+                        value_offset,
+                        i,
+                        _keep(bits, bit_offset, nullable, i),
+                        mode,
+                        threshold,
+                    )
+                )
+            else:
+                output[unsafe_offset=dest] = values[
+                    unsafe_offset=Int(value_offset) + i
+                ]
         cursor += Int(kept)

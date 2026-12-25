@@ -1,4 +1,7 @@
 """Count valid children, size the exact output, then compact each list on Metal."""
+from .list_reverse_plan import ListReversePlan
+from dataframe.storage.boolean import BoolColumn
+from .list_elements import boolean_elements
 from std.time import perf_counter_ns
 from dataframe import Column, ListColumn, Series
 from .accelerator.gpu.query_scope import (
@@ -22,8 +25,10 @@ def compact_list_children(
     mut offsets: List[Int64],
     zero_copy: Bool,
     mut times: HandoffTimings,
+    plan: ListReversePlan,
 ) raises -> Series:
     # The caller has already handled windows containing no children.
+    var mode = UInt32(2) if plan.evaluate else UInt32(plan.predicate)
     var started = Int(perf_counter_ns())
     var rows = len(column)
     var first = column._start(0)
@@ -60,6 +65,10 @@ def compact_list_children(
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         ctx.enqueue_function[list_valid_counts](
+            span.values(),
+            UInt64(span.value_offset),
+            mode,
+            Int32(plan.offset),
             starts,
             bits,
             UInt64(span.validity_bit_offset),
@@ -99,6 +108,8 @@ def compact_list_children(
         offsets[row + 1] = Int64(total)
     if not total:
         times.finish_ns += Int(perf_counter_ns()) - started
+        if plan.evaluate:
+            return Series("item", BoolColumn(List[Bool]()))
         return Series("item", Column[Int32]([]))
     # The first fence completed. Release the count buffer and staging copy
     # before preflighting the separately sized value and offset buffers.
@@ -118,6 +129,8 @@ def compact_list_children(
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         ctx.enqueue_function[list_scatter_valid](
+            mode,
+            Int32(plan.offset),
             starts,
             positions,
             span.values(),
@@ -160,4 +173,6 @@ def compact_list_children(
         extra^,
     )
     times.kernel_ns += Int(perf_counter_ns()) - started
+    if plan.evaluate:
+        return boolean_elements(column, values)
     return Series("item", Column[Int32](values^))
