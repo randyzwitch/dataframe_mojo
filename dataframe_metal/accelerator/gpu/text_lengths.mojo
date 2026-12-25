@@ -113,7 +113,7 @@ def hex_rows(
             output[unsafe_offset=i * 2 + 1] = _hex_digit(byte & 15)
 
 
-def ascii_case(
+def text_case(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     data: Pointer[UInt8, UntrackedOrigin[mut=False]],
     rows: UInt32,
@@ -131,6 +131,7 @@ def ascii_case(
     if start < first or end < start or end - first > extent:
         return
     var previous_letter = False
+    var latin_lead = False
     for at in range(Int(start - first), Int(end - first)):
         var byte = data[unsafe_offset=at]
         var upper = uppercase != 0 or (titlecase != 0 and not previous_letter)
@@ -141,6 +142,12 @@ def ascii_case(
             byte -= 32
         elif not upper and byte >= 65 and byte <= 90:
             byte += 32
+        elif latin_lead and (
+            (byte >= 0x80 and byte <= 0x96) or (byte >= 0x98 and byte <= 0x9E)
+        ):
+            # U+00C0..U+00DE except multiplication sign U+00D7.
+            byte += 32
+        latin_lead = uppercase == 0 and titlecase == 0 and byte == 0xC3
         output[unsafe_offset=at] = byte
 
 
