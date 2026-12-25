@@ -109,3 +109,50 @@ def test_metal_time_aggregate_limits_and_declines() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_dynamic_tumbling_placement() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = _clock_frame()
+    var v = col("v")
+    var aggregates: List[Expr] = [
+        v.sum().alias("total"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+        v.mean().alias("avg"),
+    ]
+    var query = frame.lazy().group_by_dynamic("t", "2ms").agg(aggregates)
+    assert_true(Bool(plan_time_aggregate(query)))
+    var cpu = query.collect(engine="cpu")
+    var direct = execute_time_aggregate(query, False)[0].copy()
+    assert_equal(direct.height(), 4)
+    assert_true(
+        direct.column("total").equals(
+            Series("total", Column[Int64]([8, 8, 0, 2]))
+        )
+    )
+    assert_equal(direct.item(2, "t").to_physical(), Int64(6))
+    assert_true(direct.item(2, "avg").is_null())
+    assert_true(direct.equals(cpu))
+    var routed = query.profile(accelerator=runtime)
+    assert_true(routed[0].equals(cpu))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() >= 4)
+    var blank = frame.slice(0, 0)
+    var empty = blank.lazy().group_by_dynamic("t", "2ms").agg(aggregates)
+    var no_rows = execute_time_aggregate(empty)[0].copy()
+    assert_equal(no_rows.height(), 0)
+    assert_true(no_rows.equals(empty.collect(engine="cpu")))
+    var overlap = (
+        frame.lazy().group_by_dynamic("t", "2ms", period="4ms").agg(v.sum())
+    )
+    assert_false(Bool(plan_time_aggregate(overlap)))
+    var right = (
+        frame.lazy().group_by_dynamic("t", "2ms", closed="right").agg(v.sum())
+    )
+    assert_false(Bool(plan_time_aggregate(right)))
