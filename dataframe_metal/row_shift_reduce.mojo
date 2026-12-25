@@ -6,6 +6,7 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.row_shift import shift_native
+from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import (
     _NativeReservation,
@@ -15,23 +16,38 @@ from .row_selection_layout import row_scan_frame
 
 
 def _shift_column[
-    dtype: DType
+    dtype: DType, result_type: DType
 ](
     ctx: MetalContext,
     scope: Scope,
+    frame: DataFrame,
     source: Series,
-    period: Int32,
+    plan: RowShiftPlan,
     zero_copy: Bool,
     mut timings: HandoffTimings,
 ) raises -> Series:
     var started = Int(perf_counter_ns())
+    var fill = Scalar[result_type](0)
+    var fill_valid = UInt32(0)
+    if plan.fill:
+        # Use the same strict scalar cast as shift_fills. Evaluating the
+        # literal produces one row even for a many-row source.
+        var literal = plan.fill.value().cast(DataType.of(result_type))
+        try:
+            var scalar = frame._select_exprs([literal.alias(source.name())])
+            var column = scalar.column(source.name()).numeric[result_type]()
+            if column._valid(0):
+                fill = column._get(0)
+                fill_valid = 1
+        except error:
+            raise data_fault(String(error))
     var input = _place[dtype](scope, source, zero_copy)
     var rows = input.length
-    var bytes = checked_mul(rows, size_of[Scalar[dtype]]() + 1)
+    var bytes = checked_mul(rows, size_of[Scalar[result_type]]() + 1)
     var reservation = _NativeReservation(
         scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
     )
-    var output_values = ctx.enqueue_create_buffer[dtype](rows)
+    var output_values = ctx.enqueue_create_buffer[result_type](rows)
     var output_validity = ctx.enqueue_create_buffer[DType.uint8](rows)
     var input_validity = input.validity()
     var bits = (
@@ -41,19 +57,21 @@ def _shift_column[
     )
     timings.upload_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
-    var values = List[Scalar[dtype]](length=rows, fill=0)
+    var values = List[Scalar[result_type]](length=rows, fill=0)
     var valid_bytes = List[UInt8](length=rows, fill=0)
     try:
-        ctx.enqueue_function[shift_native[dtype]](
+        ctx.enqueue_function[shift_native[dtype, result_type]](
             input.values(),
             bits,
             output_values,
             output_validity,
             UInt32(rows),
-            period,
+            plan.period,
             Int64(input.value_offset),
             Int64(input.validity_bit_offset),
             UInt32(input.has_validity()),
+            fill,
+            fill_valid,
             grid_dim=(rows + 255) // 256,
             block_dim=256,
         )
@@ -82,7 +100,9 @@ def _shift_column[
     var valid = List[Bool](length=rows, fill=False)
     for row in range(rows):
         valid[row] = valid_bytes[row] != 0
-    var result = Series(source.name(), Column[Scalar[dtype]](values^, valid))
+    var result = Series(
+        source.name(), Column[Scalar[result_type]](values^, valid)
+    )
     _ = (
         input^,
         output_values^,
@@ -113,9 +133,10 @@ def execute_row_shift(
         if not plan.rows:
             var empty = List[Series]()
             for i in range(len(plan.columns)):
-                empty.append(
-                    frame.column(plan.columns[i]).rename(plan.outputs[i])
-                )
+                var source = frame.column(plan.columns[i])
+                if plan.widen:
+                    source = source.cast(DataType.INT64)
+                empty.append(source.rename(plan.outputs[i]))
             return (DataFrame(empty^), HandoffTimings())
         var timings = HandoffTimings()
         var started = Int(perf_counter_ns())
@@ -137,9 +158,15 @@ def execute_row_shift(
             comptime for j in range(len(types)):
                 comptime D = types[j]
                 if source.dtype() == DataType.of(D):
-                    var shifted = _shift_column[D](
-                        ctx, scope, source, plan.period, zero_copy, timings
-                    )
+                    var shifted: Series
+                    if plan.widen:
+                        shifted = _shift_column[DType.int32, DType.int64](
+                            ctx, scope, frame, source, plan, zero_copy, timings
+                        )
+                    else:
+                        shifted = _shift_column[D, D](
+                            ctx, scope, frame, source, plan, zero_copy, timings
+                        )
                     columns.append(shifted.rename(plan.outputs[i]))
         var result = DataFrame(columns^, height=plan.rows)
         scope.mark_success()

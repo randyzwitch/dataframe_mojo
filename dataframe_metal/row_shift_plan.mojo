@@ -1,6 +1,17 @@
 """Admission for direct, ungrouped Int32, Int64 and Float32 row shifts."""
-from dataframe import LazyFrame, DataType
-from dataframe.expr import COL, SHIFT as EXPR_SHIFT
+from dataframe import LazyFrame, DataType, Expr
+from dataframe.binding import bind
+from dataframe.expr import (
+    COL,
+    SHIFT as EXPR_SHIFT,
+    IS_NULL,
+    IS_NOT_NULL,
+    CUM_COUNT,
+    WHEN,
+    LIT_INT,
+    LIT_FLOAT,
+    LIT_NULL,
+)
 from dataframe.lazy import SCAN_FRAME, SHIFT, SELECT
 from .row_filter_plan import _physical_predicate_buffers
 from .row_selection_layout import row_scan_frame
@@ -12,6 +23,41 @@ struct RowShiftPlan(Copyable, Movable):
     var period: Int32
     var columns: List[String]
     var outputs: List[String]
+    var fill: Optional[Expr]
+    var widen: Bool
+
+
+def _literal_shift(expr: Expr) -> Bool:
+    # Expr.shift(n, fill) expands into
+    # when(col.is_null().cum_count().shift(n).is_not_null())
+    #     .then(col.shift(n)).otherwise(fill).
+    # Match the entire occupancy test: shifted.is_not_null() would also
+    # replace original nulls, and ignore_nulls moves different source rows.
+    ref nodes = expr._nodes
+    if len(nodes) != 9:
+        return False
+    return (
+        nodes[1].op == IS_NULL
+        and nodes[1].left == 0
+        and nodes[2].op == CUM_COUNT
+        and nodes[2].left == 1
+        and nodes[3].op == EXPR_SHIFT
+        and nodes[3].left == 2
+        and nodes[3].min_count == 0
+        and nodes[4].op == IS_NOT_NULL
+        and nodes[4].left == 3
+        and nodes[5].op == COL
+        and nodes[5].text == nodes[0].text
+        and nodes[6].op == EXPR_SHIFT
+        and nodes[6].left == 5
+        and nodes[6].min_count == 0
+        and nodes[6].integer == nodes[3].integer
+        and nodes[7].op in [LIT_INT, LIT_FLOAT, LIT_NULL]
+        and nodes[8].op == WHEN
+        and nodes[8].left == 4
+        and nodes[8].right == 6
+        and nodes[8].extra == 7
+    )
 
 
 def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
@@ -32,18 +78,52 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     var columns = List[String]()
     var outputs = List[String]()
     var n: Int
-    if node.kind == SHIFT and not node.exprs:
+    var fill = Optional[Expr]()
+    var widen = False
+    if node.kind == SHIFT:
+        if node.exprs:
+            ref scalar = node.exprs[0]
+            if (
+                len(node.exprs) != 1
+                or len(scalar._nodes) != 1
+                or scalar._nodes[0].op not in [LIT_INT, LIT_FLOAT, LIT_NULL]
+            ):
+                return None
+            fill = scalar.copy()
         n = node.shift_count()
         columns = frame.columns()
         outputs = columns.copy()
     elif node.kind == SELECT and len(node.exprs) == 1:
         ref expr = node.exprs[0]
-        if len(expr._nodes) != 2 or expr._nodes[0].op != COL:
+        if not expr._nodes or expr._nodes[0].op != COL:
             return None
-        ref shift = expr._nodes[1]
-        if shift.op != EXPR_SHIFT or shift.left != 0 or shift.min_count != 0:
+        if len(expr._nodes) == 2:
+            ref shift = expr._nodes[1]
+            if (
+                shift.op != EXPR_SHIFT
+                or shift.left != 0
+                or shift.min_count != 0
+            ):
+                return None
+            n = Int(shift.integer)
+        elif _literal_shift(expr):
+            n = Int(expr._nodes[6].integer)
+            # Expression fills follow WHEN promotion, unlike frame casts.
+            try:
+                var bound = bind(expr, frame._columns, fuse=False)
+                var dtype = bound.dtypes[len(bound.dtypes) - 1]
+                if dtype != bound.dtypes[0]:
+                    if (
+                        bound.dtypes[0] != DataType.INT32
+                        or dtype != DataType.INT64
+                    ):
+                        return None
+                    widen = True
+            except:
+                return None
+            fill = Expr([expr._nodes[7].copy()], "literal")
+        else:
             return None
-        n = Int(shift.integer)
         columns.append(expr._nodes[0].text.copy())
         outputs.append(expr._name.copy())
     else:
@@ -64,11 +144,11 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     if n == 0:
         return None
     var period = Int32(rows if n >= rows else (-rows if n <= -rows else n))
-    return RowShiftPlan(rows, period, columns^, outputs^)
+    return RowShiftPlan(rows, period, columns^, outputs^, fill^, widen)
 
 
 def row_shift_key(plan: RowShiftPlan) -> String:
-    return (
+    var key = (
         String("row_shift_values:v1:rows=")
         + String(plan.rows)
         + ":period="
@@ -76,3 +156,6 @@ def row_shift_key(plan: RowShiftPlan) -> String:
         + ":columns="
         + String(len(plan.columns))
     )
+    if plan.fill:
+        key += ":literal:widen=" + String(Int(plan.widen))
+    return key^
