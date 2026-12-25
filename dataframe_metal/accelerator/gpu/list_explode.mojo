@@ -1,4 +1,4 @@
-"""Ordered parent spans and nullable child tickets for expression explode."""
+"""Ordered parent spans and nullable child tickets for list explode."""
 from max.gpu import global_idx
 from std.memory import Pointer
 from .equijoin import _find_probe, ReadRows, WriteRows
@@ -46,6 +46,8 @@ def explode_tickets(
     total: UInt32,
     tickets: WriteRows,
     valid: Pointer[UInt8, MutUntrackedOrigin],
+    parents: WriteRows,
+    emit_parents: UInt32,
 ):
     # One thread owns a complete validity byte. The device scan provides
     # inclusive ends, so upper_bound skips any run of zero-length parents.
@@ -62,6 +64,9 @@ def explode_tickets(
         if output >= Int(ends[unsafe_offset=parent]):
             before = UInt32(output)
             parent = _find_probe(ends, parent + 1, Int(rows), output)
+        # Even virtual null children belong to a real payload row.
+        if emit_parents:
+            parents[unsafe_offset=output] = UInt32(parent)
         var start = starts[unsafe_offset=parent]
         var ticket = UInt32(0)
         if start != children:
