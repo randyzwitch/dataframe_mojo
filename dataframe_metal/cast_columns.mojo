@@ -15,7 +15,12 @@ from .row_rolling_plan import _native_input
 from .row_selection_layout import row_scan_frame
 from .typed_expression_plan import numeric_tag
 
-comptime CAST_TYPES: Array[DType, 3] = [DType.int32, DType.int64, DType.float32]
+comptime CAST_TYPES: Array[DType, 4] = [
+    DType.int32,
+    DType.int64,
+    DType.float32,
+    DType.float64,
+]
 
 
 @fieldwise_init
@@ -48,11 +53,15 @@ def plan_cast_column(region: LazyFrame) raises -> Optional[CastColumnPlan]:
     if tree[0].text not in frame.columns():
         return None
     var source = frame.column(tree[0].text)
-    var src = numeric_tag(source.dtype())
+    var src = 3 if source.dtype() == DataType.FLOAT64 else numeric_tag(
+        source.dtype()
+    )
     if src < 0:
         return None
     var bound = bind(expr, frame._columns, fuse=False)
-    var dst = numeric_tag(bound.dtypes[1])
+    var dst = 3 if bound.dtypes[1] == DataType.FLOAT64 else numeric_tag(
+        bound.dtypes[1]
+    )
     if dst < 0 or src == dst:
         return None
     comptime for i in range(len(CAST_TYPES)):
@@ -84,7 +93,9 @@ def _convert[
             var rows = min(window, len(part) - start)
             var then = Int(perf_counter_ns())
             var slice = part.slice(start, rows)
-            var input = _place[D](scope, slice, mapped)
+            # The window accounts for the exact slice. A page-aligned
+            # mapping can exceed a hard budget even for one element.
+            var input = _place[D](scope, slice, mapped and room < 0)
             var bytes = checked_mul(rows, size_of[Scalar[T]]() + 1)
             var charge = _NativeReservation(
                 scope, 2 * bytes + 1, owned=bytes + 1, staging=bytes
@@ -100,12 +111,16 @@ def _convert[
             times.upload_ns += Int(perf_counter_ns()) - then
             then = Int(perf_counter_ns())
             try:
-                ctx.enqueue_function[cast_column[D, T]](
-                    input.values(),
+                comptime src = DType.uint64 if D == DType.float64 else D
+                comptime dst = DType.uint64 if T == DType.float64 else T
+                ctx.enqueue_function[cast_column[src, dst]](
+                    input.values().create_sub_buffer[src](
+                        input.value_offset, rows
+                    ),
                     bits,
-                    output,
+                    output.create_sub_buffer[dst](0, rows),
                     states,
-                    Int64(input.value_offset),
+                    Int64(0),
                     UInt32(input.validity_bit_offset),
                     UInt32(input.has_validity()),
                     UInt32(rows),

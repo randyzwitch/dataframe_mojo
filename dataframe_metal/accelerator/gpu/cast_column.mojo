@@ -3,6 +3,8 @@ from max.gpu import global_idx
 from std.memory import bitcast, Pointer
 from .filter_sum import _valid
 from .native_cast import native_cast_bits
+from .double_cast import double_to_float, double_to_signed, signed_to_double
+from .soft_binary64 import widen_binary32
 
 
 def cast_column[
@@ -25,6 +27,34 @@ def cast_column[
         states[unsafe_offset=i] = 0
         return
     var value = source[unsafe_offset=Int(offset) + i]
+    # UInt64 buffers carry binary64 encodings. Keep this distinction
+    # local to standalone casts, outside the fused Float32 evaluator.
+    comptime if T == DType.uint64:
+        comptime if D == DType.float32:
+            values[unsafe_offset=i] = widen_binary32(
+                bitcast[DType.uint32](value)
+            ).cast[T]()
+        else:
+            values[unsafe_offset=i] = signed_to_double(
+                value.cast[DType.int64]()
+            ).cast[T]()
+        states[unsafe_offset=i] = 1
+        return
+    elif D == DType.uint64:
+        comptime if T == DType.float32:
+            values[unsafe_offset=i] = bitcast[DType.float32](
+                double_to_float(value.cast[DType.uint64]())
+            ).cast[T]()
+        else:
+            var integer = double_to_signed(
+                value.cast[DType.uint64](), T == DType.int32
+            )
+            if integer[1]:
+                states[unsafe_offset=i] = 2
+                return
+            values[unsafe_offset=i] = bitcast[DType.int64](integer[0]).cast[T]()
+        states[unsafe_offset=i] = 1
+        return
     var raw: UInt64
     comptime if D == DType.float32:
         raw = UInt64(bitcast[DType.uint32](value))

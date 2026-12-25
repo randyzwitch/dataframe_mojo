@@ -109,7 +109,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | ParseDate | 3 | ISO Date with empty format. For strptime targeting Time or Datetime see ParseTime or ParseDatetime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row. |
 | ParseInt | 1 | Signed Int64 strings with ASCII digits in base 2 through 36. Byte-bounded windows over raw UTF-8 offsets and payloads. Invalid strings raise in strict mode or yield null. |
 | RowIndex | 1 | Direct frame scan with a fresh name and representable Int64 offset and final index. Payloads are reused on the host. |
-| FrameCast | 4 | Direct non-identity casts between Int32, Int64 and Float32 in independent feature projections. Strict conversion faults trigger CPU error handling. |
+| FrameCast | 4 | Direct non-identity casts between Int32, Int64, Float32 and Float64 in independent feature projections. Strict conversion faults trigger CPU error handling. |
 | Gather | 3 | Direct Int32 or Int64 source with an Int32, Int64 or UInt32 index column. The source must fit. Also supports scalar positions and up to 4,096 literal indices. Computed indices are excluded. |
 | Interpolation | 1 | Nearest or linear on one Int32 column. Device scans find valid neighbors. CPU finishes linear interpolation in Float64. |
 | Pad | 3 | Direct UTF-8 start, end and zero padding. The device counts code points and identifies a sign. Host assembly is limited to 64 MiB of projected growth. |

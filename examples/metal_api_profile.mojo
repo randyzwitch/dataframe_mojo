@@ -1439,6 +1439,21 @@ def check_partitions() raises -> Int:
     cast_types["x"] = DataType.INT64
     fails += check("cast_frame", times.lazy().cast(cast_types))
     fails += check(
+        "cast_to_double", times.lazy().select(x.cast(DataType.FLOAT64))
+    )
+    var wide_features = DataFrame(
+        [Series("x", Column[Float64]([1e100, -1.25, 0, 9.5]))]
+    )
+    fails += check(
+        "cast_from_double",
+        wide_features.lazy().select_exprs(
+            [
+                x.cast(DataType.FLOAT32).alias("f"),
+                x.cast(DataType.INT64, strict=False).alias("i"),
+            ]
+        ),
+    )
+    fails += check(
         "time_min", observations.lazy().select(x.rolling_min_by("t", "2d"))
     )
     fails += check(
