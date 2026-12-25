@@ -163,5 +163,13 @@ def test_metal_literal_gather_empty_errors_and_size_limit() raises:
             _ = execute_gather_values(query, False)
         with assert_raises(contains="index out of bounds"):
             _ = query.collect(engine="cpu")
+    var schema = DataFrame([Series("v", Column[Int32](List[Int32]()))])
+    for expr in [x.get(0), x.gather([0])]:
+        var probe = schema.lazy().select(expr)
+        assert_true(Bool(plan_gather_values(probe)))
+        with assert_raises(contains="index out of bounds"):
+            _ = execute_gather_values(probe)
+        with assert_raises(contains="index out of bounds"):
+            _ = probe.collect(accelerator=require_metal())
     var large = x.gather(List[Int](length=4097, fill=0))
     assert_false(Bool(plan_gather_values(frame.lazy().select(large))))
