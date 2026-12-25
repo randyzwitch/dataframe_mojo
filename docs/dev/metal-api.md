@@ -405,6 +405,11 @@ grouped means. Multiplication builds the full 106-bit significand product
 in two integer words. Division emits quotient bits and retains a flag for
 the remaining fraction. Both round once to nearest with ties to even,
 including at the boundary between normal and subnormal values.
+Square root processes the normalized binary64 significand two bits at
+a time. The exact remainder determines the final rounding. Negative
+numbers produce NaN and both signs of zero are preserved. For example,
+`(col("x") * col("x") + col("y") * col("y")).sqrt()` stays in one
+program, with ordinary Float64 overflow rules for each product.
 Sign and integral rounding use integer masks. Zero-place
 rounding mirrors the CPU addition of one half before taking the floor of
 the magnitude. Comparison checks include the sign of zero and the exact

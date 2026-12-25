@@ -202,3 +202,39 @@ def divide_binary64(a: UInt64, b: UInt64) -> UInt64:
             rem -= divisor
         q = (q << 1) | UInt64(bit)
     return _rounded_product(sign, (q << 1) | UInt64(rem != 0), exponent)
+
+
+@always_inline
+def sqrt_binary64(raw: UInt64) -> UInt64:
+    var mag = raw & ~_SIGN
+    if mag == 0 or raw == _INFINITY:
+        return raw
+    if mag > _INFINITY:
+        return raw | _QUIET
+    if raw & _SIGN:
+        return _INFINITY | _QUIET
+
+    # Make the exponent even. With this scaling the correctly rounded
+    # significand is the nearest integer to sqrt(mantissa * 2**52).
+    var parts = _normalize(mag)
+    var exponent = parts[1] - 1023
+    var odd = exponent & 1
+    var pairs = parts[0] << UInt64(10 + odd)
+    var root = UInt64(0)
+    var rem = UInt64(0)
+    # Consume the 106-bit radicand two bits at a time. After the top
+    # 54 bits the shift register supplies the 52 implicit zero bits.
+    # Advancing from 2r to 2r+1 increases the square by 4r+1.
+    for _ in range(53):
+        rem = (rem << 2) | (pairs >> 62)
+        pairs <<= 2
+        var delta = (root << 2) | 1
+        var bit = rem >= delta
+        if bit:
+            rem -= delta
+        root = (root << 1) | UInt64(bit)
+    # The midpoint squared is r**2 + r + 1/4. An integer radicand
+    # cannot tie. Every nonzero finite root is a normal number.
+    root += UInt64(rem > root)
+    var biased = (exponent - odd) // 2 + 1023
+    return (UInt64(biased - 1) << 52) + root
