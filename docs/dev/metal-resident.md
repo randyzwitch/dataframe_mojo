@@ -26,10 +26,18 @@ Use `snapshot.collect()` to return the stored columns as a host dataframe,
 including after one or more calls to `filter`. This works after the source
 frame goes out of scope. The snapshot reads up to 65,536 rows at a time,
 reducing that window to fit its remaining budget. Filters run on Metal.
-For each window with matches, the host downloads the column values and
-corresponding validity bytes and gathers matching rows in their original
-order. Empty windows skip the column downloads. Budget for the final host
+In each window with matches, the host downloads the requested columns and
+validity bytes between the first and last requested positions, then gathers
+the matching rows in input order. Empty windows skip column downloads. Budget for the final host
 dataframe separately. Use `select` for a summary to avoid reading back rows.
+
+For a preview use
+`snapshot.filter(col("score") > 3).collect(columns=["score"], offset=1, limit=5)`.
+This skips the first matching row and returns up to five more, stopping
+after the window that supplies the fifth row. A predicate may read a field
+omitted from the result. An empty column list requests every field.
+The offset must be nonnegative. Omit the limit or use `-1` for all
+remaining matches. A zero limit returns just the requested schema.
 
 ## Repeated summaries and ranking
 

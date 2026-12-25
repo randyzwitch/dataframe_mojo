@@ -235,42 +235,82 @@ struct ResidentFrame(Movable):
             previous = row
         return result^
 
-    def collect(self) raises -> DataFrame:
-        """Read snapshot rows in input order, applying deferred filters.
+    def collect(
+        self,
+        *,
+        columns: List[String] = List[String](),
+        offset: Int = 0,
+        limit: Int = -1,
+    ) raises -> DataFrame:
+        """Read a page in input order, counting the offset after filtering.
 
-        Each window borrows the original device buffers. Only predicate
-        metadata and block offsets are uploaded. The host gathers selected
-        rows after downloading each nonempty window.
+        Empty columns select all fields. A limit of -1 reads the remainder.
+        Filter fields stay available even if absent from the result. Only
+        the requested payload between the first and last matching position
+        of each window is read back.
         """
+        if offset < 0 or limit < -1:
+            raise Error("Resident collect requires offset >= 0 and limit >= -1")
+        var schema = self._schema.copy()
+        if columns:
+            var fields = List[Series]()
+            var seen = List[String]()
+            for name in columns:
+                if name in seen:
+                    raise Error("Duplicate resident column " + name)
+                fields.append(self._schema.column(name))
+                seen.append(name.copy())
+            schema = DataFrame(fields^)
         var plan = Optional[RowFilterPlan]()
         if self._filters:
             plan = plan_row_filter(self._region())
             if not plan:
                 raise Error("Unsupported resident filter")
-        if not self._rows:
-            return self._schema.copy()
+        if offset >= self._rows or limit == 0:
+            return schema^
         var window = self._selection_window(plan, 65536)
         var pieces = List[List[Series]]()
-        for _ in range(self._schema.width()):
+        for _ in range(schema.width()):
             pieces.append(List[Series]())
         var height = 0
-        for start in range(0, self._rows, window):
-            var count = min(window, self._rows - start)
+        var skip = offset if plan else 0
+        var first = 0 if plan else offset
+        var end = self._rows
+        if not plan and limit >= 0:
+            end = first + min(limit, end - first)
+        for start in range(first, end, window):
+            var count = min(window, end - start)
             var selected = List[Int]()
+            var left = 0
+            var span = count
+            var taken = count
             if plan:
-                selected = self._selected_window(plan.value(), start, count)
-                if not selected:
+                var matches = self._selected_window(plan.value(), start, count)
+                if skip >= len(matches):
+                    skip -= len(matches)
                     continue
-            height += len(selected) if plan else count
-            for i in range(self._schema.width()):
-                ref field = self._schema._columns[i]
-                var view = self._columns[field.name()].view(start, count)
+                taken = len(matches) - skip
+                if limit >= 0:
+                    taken = min(taken, limit - height)
+                left = matches[skip]
+                span = matches[skip + taken - 1] + 1 - left
+                if taken != span:
+                    selected.reserve(taken)
+                    for j in range(skip, skip + taken):
+                        selected.append(matches[j] - left)
+                skip = 0
+            height += taken
+            for i in range(schema.width()):
+                ref field = schema._columns[i]
+                var view = self._columns[field.name()].view(start + left, span)
                 var part = view.readback_series(field)
-                if plan and len(selected) != count:
+                if selected:
                     part = part.take(selected)
                 pieces[i].append(part^)
+            if limit >= 0 and height == limit:
+                break
         if height == 0:
-            return self._schema.copy()
+            return schema^
         var output = List[Series]()
         for chunks in pieces:
             output.append(Series._from_chunks(chunks))
