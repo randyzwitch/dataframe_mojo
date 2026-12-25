@@ -1,6 +1,6 @@
 """Exact bounded Int32 rolling pair Metal projections."""
 # contract-group: execution.backends
-from std.testing import assert_false, assert_true
+from std.testing import assert_true
 from dataframe import Column, DataFrame, Series, rolling_corr, rolling_cov
 from dataframe_metal.row_pair_plan import plan_row_pair
 from dataframe_metal.row_pair_reduce import execute_row_pair
@@ -60,14 +60,14 @@ def test_metal_rolling_int32_pair_exact_moments_and_nulls() raises:
 
 
 # requires: metal
-def test_metal_rolling_int32_pair_bounds_and_rejections() raises:
+def test_metal_rolling_int32_pair_width_larger_than_input() raises:
     var wide_window = DataFrame(
         [
             Series("x", Column[Int32]([1, 2])),
             Series("y", Column[Int32]([2, 4])),
         ]
     )
-    assert_false(
+    assert_true(
         Bool(
             plan_row_pair(
                 wide_window.lazy().select(
@@ -123,3 +123,59 @@ def test_metal_thousand_pair_carries() raises:
     assert_true(got.item(1022, "v").is_null())
     assert_true(got.item(1023, "v").float64() == -1024.0)
     assert_true(got.equals(query.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_running_pair_across_tiles() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var rows = 19000
+    var x = List[Int32](length=rows, fill=Int32.min)
+    var y = List[Int32](length=rows, fill=Int32.min)
+    var valid = List[Bool](length=rows, fill=True)
+    for i in range(rows):
+        if i % 2 != 0:
+            y[i] = Int32.max
+        if i % 3 != 0:
+            x[i] = Int32.max
+    valid[0] = False
+    valid[18724] = False
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int32](x^, valid)),
+            Series("y", Column[Int32](y^)),
+        ]
+    )
+    for query in [
+        frame.lazy().select(
+            rolling_cov("x", "y", window_size=1025, min_samples=1024).alias("v")
+        ),
+        frame.lazy().select(
+            rolling_corr("x", "y", window_size=2049, min_samples=2048).alias(
+                "v"
+            )
+        ),
+    ]:
+        var direct = execute_row_pair(query, False)[0].copy()
+        var expected = query.collect(engine="cpu")
+        for row in [0, 1023, 1024, 2048, 18723, 18724, 18725, 18999]:
+            var got = direct.item(row, "v")
+            var want = expected.item(row, "v")
+            assert_true(got.is_null() == want.is_null())
+            if not want.is_null():
+                var value = want.float64()
+                assert_true(
+                    abs(got.float64() - value)
+                    <= 1e-10 * max(Float64(1), abs(value))
+                )
+        var routed = query.profile(accelerator=require_metal())
+        assert_true(routed[0].equals(direct))
+        ref stats = routed[1]
+        assert_true(
+            stats.item(stats.height() - 1, "result_device").string() == "metal"
+        )
+
+        assert_true(stats.item(stats.height() - 1, "result_used").bool())
+        assert_true(
+            stats.item(stats.height() - 1, "gpu_completed_launches").int64() > 0
+        )

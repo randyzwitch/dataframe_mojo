@@ -58,6 +58,8 @@ def execute_row_pair(
         if memory[2] >= 0:
             _ = scope.check(112)
             tile = max(1, min(tile, (memory[2] - memory[0]) // 112))
+        # Carry complete-pair moments across staging tiles.
+        var running = List[Int128](length=6, fill=0)
         for first in range(0, rows, tile):
             var size = min(tile, rows - first)
             var bytes = size * 56
@@ -79,7 +81,7 @@ def execute_row_pair(
                     UInt64(y.value_offset),
                     UInt64(y.validity_bit_offset),
                     UInt32(y.has_validity()),
-                    UInt32(plan.window),
+                    UInt32(min(plan.window, max(rows, 1025))),
                     UInt32(first),
                     UInt32(size),
                     output,
@@ -113,12 +115,6 @@ def execute_row_pair(
             for lane in range(size):
                 var at = lane * 14
                 var count = Int128(words[at + 10])
-                var acceptable = count >= Int128(plan.needed) and count > 0
-                acceptable = acceptable and (
-                    count >= 2 if plan.correlation else True
-                )
-                if not acceptable:
-                    continue
                 var sx = Int128(
                     bitcast[DType.int64](
                         UInt64(words[at]) | (UInt64(words[at + 1]) << 32)
@@ -139,6 +135,25 @@ def execute_row_pair(
                 var sxy = (cross_high << 64) + Int128(
                     UInt64(words[at + 8]) | (UInt64(words[at + 9]) << 32)
                 )
+                if plan.window > 1024:
+                    running[0] += Int128(bitcast[DType.int32](words[at + 10]))
+                    running[1] += sx
+                    running[2] += sy
+                    running[3] += Int128(bitcast[DType.int64](UInt64(sxx)))
+                    running[4] += Int128(bitcast[DType.int64](UInt64(syy)))
+                    running[5] += Int128(bitcast[DType.int64](UInt64(sxy)))
+                    count = running[0]
+                    sx = running[1]
+                    sy = running[2]
+                    sxx = running[3]
+                    syy = running[4]
+                    sxy = running[5]
+                var acceptable = count >= Int128(plan.needed) and count > 0
+                acceptable = acceptable and (
+                    count >= 2 if plan.correlation else True
+                )
+                if not acceptable:
+                    continue
                 var covariance = count * sxy - sx * sy
                 var result: Float64
                 if plan.correlation:
