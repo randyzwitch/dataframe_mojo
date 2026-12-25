@@ -2,10 +2,23 @@
 from std.time import perf_counter_ns
 from std.sys import size_of
 from .accelerator.gpu.target import MetalContext
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.row_shift import shift_native
+from .accelerator.gpu.row_shift_utf8 import shift_utf8
 from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import (
@@ -119,6 +132,186 @@ def _shift_column[
     return result^
 
 
+def _shift_string_column(
+    ctx: MetalContext,
+    scope: Scope,
+    source: Series,
+    plan: RowShiftPlan,
+    mut timings: HandoffTimings,
+) raises -> Series:
+    comptime if not METAL_TARGET:
+        raise Error("String shifts require Metal")
+    else:
+        ref column = source._data[StringColumn]
+        var rows = len(source)
+        var row_offset = column.validity_offset()
+        var source_offsets = column.unsafe_offsets().unsafe_offset(row_offset)
+        var first = Int(source_offsets[])
+        var last = Int(source_offsets[unsafe_offset=rows])
+        if first < 0 or last < first or last > len(column._bytes):
+            raise Error("Invalid string shift input offsets")
+        var input_bytes = last - first
+        var has_validity = len(column._bits) > 0
+        var bit_offset = row_offset % 8
+        var bitmap_bytes = (bit_offset + rows + 7) // 8 if has_validity else 0
+        var literal = plan.string_fill.as_bytes()
+        var starts = List[Int64](capacity=rows + 1)
+        var ends = List[Int64](capacity=rows + 1)
+        starts.append(0)
+        ends.append(0)
+        var valid = List[Bool](length=rows, fill=False)
+        var total = 0
+        var any_null = False
+        for output_row in range(rows):
+            var source_row = output_row - Int(plan.period)
+            var size = len(literal)
+            var is_valid = True
+            if source_row >= 0 and source_row < rows:
+                is_valid = column._valid(source_row)
+                size = Int(
+                    source_offsets[unsafe_offset=source_row + 1]
+                    - source_offsets[unsafe_offset=source_row]
+                ) if is_valid else 0
+            if size < 0 or total > plan.output_bytes - size:
+                raise Error("Invalid string shift output size")
+            total += size
+            valid[output_row] = is_valid
+            any_null = any_null or not is_valid
+            ends.append(Int64(total))
+            starts.append(
+                source_offsets[unsafe_offset=output_row + 1] - Int64(first)
+            )
+        if total != plan.output_bytes:
+            raise Error("String shift output size changed after planning")
+        var output_offsets_bytes = checked_mul(rows + 1, 8)
+        var output_size = max(1, total)
+        var input_size = max(1, input_bytes)
+        var bitmap_size = max(1, bitmap_bytes)
+        var literal_size = max(1, len(literal))
+        var owned = checked_add(
+            checked_mul(output_offsets_bytes, 2),
+            checked_add(
+                input_size,
+                checked_add(
+                    bitmap_size,
+                    checked_add(literal_size, output_size),
+                ),
+            ),
+        )
+        var staging = checked_add(
+            checked_add(output_size, checked_mul(output_offsets_bytes, 2)),
+            rows + (rows + 7) // 8,
+        )
+        var reservation = _NativeReservation(
+            scope, checked_add(owned, staging), owned=owned, staging=staging
+        )
+        var input_starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+        var output_starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+        var input_data = ctx.enqueue_create_buffer[DType.uint8](input_size)
+        var input_bits = ctx.enqueue_create_buffer[DType.uint8](bitmap_size)
+        var literal_buffer = ctx.enqueue_create_buffer[DType.uint8](
+            literal_size
+        )
+        var output_data = ctx.enqueue_create_buffer[DType.uint8](output_size)
+        var host_bytes = List[UInt8](length=total, fill=0)
+        var started = Int(perf_counter_ns())
+        try:
+            ctx.enqueue_copy(input_starts, starts.unsafe_ptr())
+            ctx.enqueue_copy(output_starts, ends.unsafe_ptr())
+            if input_bytes:
+                ctx.enqueue_copy(
+                    input_data, column.unsafe_bytes().unsafe_offset(first)
+                )
+            if bitmap_bytes:
+                ctx.enqueue_copy(
+                    input_bits,
+                    column.unsafe_validity().unsafe_offset(row_offset // 8),
+                )
+            if len(literal):
+                ctx.enqueue_copy(literal_buffer, literal.unsafe_ptr())
+            scope.record_upload(
+                checked_add(
+                    checked_mul(output_offsets_bytes, 2),
+                    checked_add(
+                        input_bytes, checked_add(bitmap_bytes, len(literal))
+                    ),
+                )
+            )
+            timings.upload_ns += Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            ctx.enqueue_function[shift_utf8](
+                input_starts,
+                input_data,
+                input_bits,
+                literal_buffer,
+                output_starts,
+                UInt32(rows),
+                UInt32(bit_offset),
+                UInt32(has_validity),
+                UInt32(len(literal)),
+                plan.period,
+                Int64(input_bytes),
+                Int64(total),
+                output_data,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            if total:
+                scope.enqueue_download(
+                    ctx, output_data, host_bytes.unsafe_ptr()
+                )
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                input_starts^,
+                output_starts^,
+                input_data^,
+                input_bits^,
+                literal_buffer^,
+                output_data^,
+                host_bytes^,
+                starts^,
+                ends^,
+                valid^,
+                literal^,
+                reservation^,
+            )
+            raise error^
+        timings.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var bits = List[UInt8]()
+        if any_null:
+            bits = List[UInt8](length=(rows + 7) // 8, fill=0)
+            for row in range(rows):
+                if valid[row]:
+                    bits[row // 8] |= UInt8(1) << UInt8(row % 8)
+        var result = Series(
+            source.name(),
+            StringColumn(
+                bytes=host_bytes^, offsets=ends^, bits=bits^, length=rows
+            ),
+        )
+        _ = (
+            input_starts^,
+            output_starts^,
+            input_data^,
+            input_bits^,
+            literal_buffer^,
+            output_data^,
+            starts^,
+            valid^,
+            literal^,
+            reservation^,
+        )
+        timings.finish_ns += Int(perf_counter_ns()) - started
+        return result^
+
+
 def execute_row_shift(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -154,6 +347,13 @@ def execute_row_shift(
         var columns = List[Series](capacity=len(plan.columns))
         for i in range(len(plan.columns)):
             var source = frame.column(plan.columns[i])
+            if plan.text_fill:
+                columns.append(
+                    _shift_string_column(
+                        ctx, scope, source, plan, timings
+                    ).rename(plan.outputs[i])
+                )
+                continue
             comptime for j in range(len(ROW_MOVE_TYPES)):
                 comptime D = ROW_MOVE_TYPES[j]
                 if source.dtype() == DataType.of(D):

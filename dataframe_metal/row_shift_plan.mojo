@@ -1,5 +1,5 @@
 """Admission for direct, ungrouped native row shifts, differences and reversals."""
-from dataframe import Column, LazyFrame, DataType, Expr, Series
+from dataframe import Column, LazyFrame, DataType, Expr, Series, StringColumn
 from dataframe.binding import bind
 from dataframe.expr import (
     COL,
@@ -13,9 +13,13 @@ from dataframe.expr import (
     LIT_INT,
     LIT_FLOAT,
     LIT_NULL,
+    LIT_STRING,
 )
 from dataframe.lazy import SCAN_FRAME, SHIFT, SELECT, REVERSE
 from .row_selection_layout import row_scan_frame
+
+comptime MAX_SHIFT_STRING_BYTES = 67_108_864
+comptime MAX_SHIFT_STRING_ROWS = 1_000_000
 
 
 # Reversal copies payloads without arithmetic. Metal natively supports
@@ -60,6 +64,9 @@ struct RowShiftPlan(Copyable, Movable):
     var reverse: Bool
     var fill: Optional[Expr]
     var widen: Bool
+    var text_fill: Bool
+    var string_fill: String
+    var output_bytes: Int
 
 
 def _literal_shift(expr: Expr) -> Bool:
@@ -87,12 +94,32 @@ def _literal_shift(expr: Expr) -> Bool:
         and nodes[6].left == 5
         and nodes[6].min_count == 0
         and nodes[6].integer == nodes[3].integer
-        and nodes[7].op in [LIT_INT, LIT_FLOAT, LIT_NULL]
+        and nodes[7].op in [LIT_INT, LIT_FLOAT, LIT_NULL, LIT_STRING]
         and nodes[8].op == WHEN
         and nodes[8].left == 4
         and nodes[8].right == 6
         and nodes[8].extra == 7
     )
+
+
+def _raw_string_rows(column: Series) -> Bool:
+    if column.dtype() != DataType.STRING or column.n_chunks() > 1:
+        return False
+    for part in column.chunks():
+        if not len(part):
+            continue
+        if not part._data.isa[StringColumn]():
+            return False
+        ref text = part._data[StringColumn]
+        if (
+            text._is_view_storage()
+            or text._codes
+            or text._offsets.repeats()
+            or text._bits.repeats()
+            or text._bytes.repeats()
+        ):
+            return False
+    return True
 
 
 def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
@@ -116,6 +143,9 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     var difference = False
     var fill = Optional[Expr]()
     var widen = False
+    var text_fill = False
+    var string_fill = String()
+    var output_bytes = 0
     var reverse = node.kind == REVERSE
     if reverse:
         n = 0
@@ -189,45 +219,98 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         elif _literal_shift(expr):
             n = Int(expr._nodes[6].integer)
             # Expression fills follow WHEN promotion, unlike frame casts.
-            try:
-                var bound = bind(expr, frame._columns, fuse=False)
-                var dtype = bound.dtypes[len(bound.dtypes) - 1]
-                if dtype != bound.dtypes[0]:
-                    if (
-                        bound.dtypes[0] != DataType.INT32
-                        or dtype != DataType.INT64
-                    ):
-                        return None
-                    widen = True
-            except:
-                return None
-            fill = Expr([expr._nodes[7].copy()], "literal")
+            if frame.column(expr._nodes[0].text).dtype() == DataType.STRING:
+                if expr._nodes[7].op != LIT_STRING:
+                    return None
+                text_fill = True
+                string_fill = expr._nodes[7].text.copy()
+            else:
+                if expr._nodes[7].op == LIT_STRING:
+                    return None
+                try:
+                    var bound = bind(expr, frame._columns, fuse=False)
+                    var dtype = bound.dtypes[len(bound.dtypes) - 1]
+                    if dtype != bound.dtypes[0]:
+                        if (
+                            bound.dtypes[0] != DataType.INT32
+                            or dtype != DataType.INT64
+                        ):
+                            return None
+                        widen = True
+                except:
+                    return None
+                fill = Expr([expr._nodes[7].copy()], "literal")
         else:
             return None
         columns.append(expr._nodes[0].text.copy())
         outputs.append(expr._name.copy())
     else:
         return None
+    var period = Int32(rows if n >= rows else (-rows if n <= -rows else n))
     var names = frame.columns()
     for name in columns:
         if name not in names:
             return None
         var column = frame.column(name)
-        if not reverse and column.dtype() not in [
-            DataType.INT32,
-            DataType.INT64,
-            DataType.FLOAT32,
-        ]:
-            return None
-        if difference and column.dtype() == DataType.FLOAT32:
-            return None
-        if not _native_rows(column):
-            return None
+        if text_fill:
+            if (
+                not rows
+                or rows > MAX_SHIFT_STRING_ROWS
+                or not _raw_string_rows(column)
+            ):
+                return None
+            var chunks = column.chunks()
+            ref text = chunks[0]._data[StringColumn]
+            var row_offset = text.validity_offset()
+            var offsets = text.unsafe_offsets().unsafe_offset(row_offset)
+            var first = Int(offsets[])
+            var last = Int(offsets[unsafe_offset=len(column)])
+            if first < 0 or last < first or last > len(text._bytes):
+                return None
+            if last - first > MAX_SHIFT_STRING_BYTES:
+                return None
+            var literal_bytes = string_fill.byte_length()
+            if literal_bytes > 1_048_576:
+                return None
+            for output in range(rows):
+                var source_row = output - Int(period)
+                var size = literal_bytes
+                if source_row >= 0 and source_row < rows:
+                    if text._valid(source_row):
+                        size = Int(
+                            offsets[unsafe_offset=source_row + 1]
+                            - offsets[unsafe_offset=source_row]
+                        )
+                    else:
+                        size = 0
+                if size < 0 or output_bytes > MAX_SHIFT_STRING_BYTES - size:
+                    return None
+                output_bytes += size
+        else:
+            if not reverse and column.dtype() not in [
+                DataType.INT32,
+                DataType.INT64,
+                DataType.FLOAT32,
+            ]:
+                return None
+            if difference and column.dtype() == DataType.FLOAT32:
+                return None
+            if not _native_rows(column):
+                return None
     if n == 0 and not difference and not reverse:
         return None
-    var period = Int32(rows if n >= rows else (-rows if n <= -rows else n))
     return RowShiftPlan(
-        rows, period, columns^, outputs^, difference, reverse, fill^, widen
+        rows,
+        period,
+        columns^,
+        outputs^,
+        difference,
+        reverse,
+        fill^,
+        widen,
+        text_fill,
+        string_fill^,
+        output_bytes,
     )
 
 
@@ -251,4 +334,6 @@ def row_shift_key(plan: RowShiftPlan) -> String:
     )
     if plan.fill:
         key += ":literal:widen=" + String(Int(plan.widen))
+    if plan.text_fill:
+        key += ":utf8_fill:bytes=" + String(plan.output_bytes)
     return key^
