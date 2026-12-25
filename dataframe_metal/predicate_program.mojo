@@ -5,7 +5,7 @@ the leaves without a per-row expression interpreter or GPU stack. For filter
 selection, SQL AND and OR compose the leaves' is-true bits even with nulls.
 """
 from std.memory import bitcast
-from dataframe import DataFrame, DataType, Expr
+from dataframe import DataFrame, DataType, Expr, col
 from dataframe.expr import (
     AND,
     LIT_BOOL,
@@ -14,7 +14,9 @@ from dataframe.expr import (
     IS_NULL,
     IS_NOT_NULL,
     IS_NAN,
+    IS_NOT_NAN,
     IS_INFINITE,
+    FILL_NULL,
     NOT,
     NE,
     EQ,
@@ -186,6 +188,26 @@ def _emit(
             not inverted,
             allow_temporal,
         )
+    if (
+        root.op == FILL_NULL
+        and root.left >= 0
+        and root.right >= 0
+        and expression._nodes[root.right].op == LIT_BOOL
+        and expression._nodes[root.right].integer != 0
+        and expression._nodes[root.left].op == IS_NOT_NAN
+    ):
+        var index = expression._nodes[root.left].left
+        if (
+            index < 0
+            or index >= root.left
+            or expression._nodes[index].op != COL
+        ):
+            return False
+        # drop_nans retains nulls. Reuse the standard clause limits and
+        # inversion rules for the equivalent three-valued predicate.
+        var field = col(expression._nodes[index].text)
+        var keep = field.is_not_nan() | field.is_null()
+        return _emit(keep, len(keep._nodes) - 1, frame, clauses, code, inverted, allow_temporal)
     var missing = root.op == EQ_MISSING or root.op == NE_MISSING
     var unequal = root.op == NE or root.op == NE_MISSING
     var equal = expression.copy()
