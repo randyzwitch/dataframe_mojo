@@ -2470,10 +2470,10 @@ def check_partitions() raises -> Int:
     fails += check(
         "greek_cyrillic_lower", sigma.lazy().select(s.to_lowercase())
     )
-    var extended = DataFrame([Series("s", StringColumn(["Ὸ"]))])
-    fails += check(
-        "greek_extended_cpu", extended.lazy().select(s.to_lowercase()), False
+    var extended = DataFrame(
+        [Series("s", StringColumn(["Ὸ", "Ѡ", "KẞȺ", "𐐀İ🙂", "AΣ́"]))]
     )
+    fails += check("unicode_lower", extended.lazy().select(s.to_lowercase()))
     fails += check("regex_repeat", text.lazy().select(s.find("a+")))
     fails += check(
         "regex_count_runs", text.lazy().select(s.count_matches("a+"))

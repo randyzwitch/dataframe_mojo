@@ -65,35 +65,9 @@ def _latin_pair(tail: UInt8) -> Tuple[UInt8, UInt8]:
     return (UInt8(base + lower), UInt8(128 + mark))
 
 
-@always_inline
-def _lower_pair(lead: UInt8, tail: UInt8, second: Bool) -> UInt8:
-    var cp = (Int(lead & 31) << 6) | Int(tail & 63)
-    # Match Mojo 1.3 String.lower(), including U+03A3 -> U+03C3
-    # regardless of position in a word. Both lanes read the original pair.
-    if (
-        0x0391 <= cp <= 0x03A1
-        or 0x03A3 <= cp <= 0x03AB
-        or 0x0410 <= cp <= 0x042F
-    ):
-        cp += 32
-    elif 0x0400 <= cp <= 0x040F:
-        cp += 80
-    elif cp == 0x0386:
-        cp = 0x03AC
-    elif 0x0388 <= cp <= 0x038A:
-        cp += 37
-    elif cp == 0x038C:
-        cp = 0x03CC
-    elif 0x038E <= cp <= 0x038F:
-        cp += 63
-    return UInt8(0x80 | (cp & 63)) if second else UInt8(0xC0 | (cp >> 6))
-
-
 # Each input byte owns two output slots. A decomposed lead emits the
 # base letter, and the continuation emits both bytes of the mark.
-def latin_pairs[
-    lower: Bool
-](
+def latin_decompose(
     data: Pointer[UInt8, UntrackedOrigin[mut=False]],
     extent: Int64,
     output: Pointer[UInt8, MutUntrackedOrigin],
@@ -104,26 +78,13 @@ def latin_pairs[
     var b = data[unsafe_offset=i]
     var first = b
     var extra = UInt8(0)
-    # U+0130 decomposes to I + U+0307 and lowercases to i + U+0307.
+    # U+0130 decomposes to I + U+0307.
     # The continuation lane emits the two bytes of the combining dot.
     if b == 0xC4 and i + 1 < Int(extent) and data[unsafe_offset=i + 1] == 0xB0:
-        first = 105 if lower else 73
+        first = 73
     elif b == 0xB0 and i > 0 and data[unsafe_offset=i - 1] == 0xC4:
         first = 0xCC
         extra = 0x87
-    elif lower:
-        if 0xCE <= b <= 0xD1 and i + 1 < Int(extent):
-            first = _lower_pair(b, data[unsafe_offset=i + 1], False)
-        elif i > 0 and 0xCE <= data[unsafe_offset=i - 1] <= 0xD1:
-            first = _lower_pair(data[unsafe_offset=i - 1], b, True)
-        elif b >= 65 and b <= 90:
-            first = b + 32
-        elif (
-            i > 0
-            and data[unsafe_offset=i - 1] == 0xC3
-            and ((b >= 0x80 and b <= 0x96) or (b >= 0x98 and b <= 0x9E))
-        ):
-            first = b + 32
     elif b == 195 and i + 1 < Int(extent):
         var pair = _latin_pair(data[unsafe_offset=i + 1])
         if pair[0] != 0:

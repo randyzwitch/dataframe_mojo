@@ -658,22 +658,66 @@ def test_metal_latin1_and_cjk_lowercase() raises:
 
 
 # requires: metal
-def test_metal_lowercase_declines_unmapped_scripts() raises:
+def test_metal_unicode_lowercase_width_changes() raises:
+    from dataframe_metal.metal import MetalRuntime
     from tests.support.metal_outcomes import require_metal
 
-    var runtime = require_metal()
-    for token in ["AΣ́", "Ω한", "Ὸ", "Ѡ"]:
-        var frame = DataFrame([Series("text", StringColumn([String(token)]))])
-        var query = frame.lazy().select(col("text").str().to_lowercase())
-        assert_true(not Bool(plan_text_length(query)))
-        var routed = query.profile(accelerator=runtime)
-        assert_true(routed[0].equals(query.collect(engine="cpu")))
-        ref report = routed[1]
-        var last = report.height() - 1
-        assert_true(report.item(last, "result_device").string() == "cpu")
-        assert_true(
-            report.item(last, "device_status").string() == "cpu_fallback"
-        )
+    _ = require_metal()
+
+    var runtime = MetalRuntime(memory_limit_bytes=80)
+    var source = Series(
+        "text",
+        StringColumn(
+            ["skip", "AΣ́", "Ω한", "Ὸ", "Ѡ", "KẞȺ", "𐐀İ\x00🙂", "hidden", ""],
+            [True, True, True, True, True, True, True, False, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(1, 4), source.slice(5, 4)])]
+    )
+    var query = frame.lazy().select(col("text").str().to_lowercase())
+    assert_true(plan_text_length(query).value().paired_lower)
+    query._plan._device_memory_limit = 80
+    var expected = query.collect(engine="cpu")
+    var result = execute_text_length(query)[0].copy()
+    assert_true(result.equals(expected))
+    assert_equal(result.column("text").string().value(4), "kßⱥ")
+    assert_equal(result.column("text").string().value(5), "𐐨i̇\x00🙂")
+    var routed = query.profile(accelerator=runtime)
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 2)
+
+
+# requires: metal
+def test_metal_lowercase_agrees_with_mojo_for_all_scalars() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var inputs = List[String]()
+    var want = List[String]()
+    var row = String()
+    var count = 0
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        row += String(chr(cp))
+        count += 1
+        if count % 512 == 0:
+            want.append(row.lower())
+            inputs.append(row^)
+            row = String()
+    assert_equal(count, 1112064)
+    assert_equal(row.byte_length(), 0)
+    var frame = DataFrame([Series("s", StringColumn(inputs^))])
+    var query = frame.lazy().select(
+        col("s").str().to_lowercase().alias("lower")
+    )
+    var result = execute_text_length(query)[0].copy()
+    var expected = DataFrame([Series("lower", StringColumn(want^))])
+    assert_true(result.equals(expected))
 
 
 # requires: metal
