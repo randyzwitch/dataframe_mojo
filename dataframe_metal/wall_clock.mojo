@@ -1,0 +1,184 @@
+"""Reuse TimeZone's TZif transitions and future rules for naive input."""
+from std.time import perf_counter_ns
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.time.timezone import TimeZone
+from dataframe.time.calendar import days_from_civil, civil_from_days
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
+from .accelerator.gpu.wall_clock import resolve_wall_clock
+from .accelerator.faults import data_fault
+
+
+@fieldwise_init
+struct ZoneRanges(Copyable, Movable):
+    var table: List[Int64]
+    var candidates: Int
+    var policy: UInt32
+
+
+def _boundary(
+    mut table: List[Int64], zone: TimeZone, t: Int64, lower: Int64, upper: Int64
+):
+    if t > lower and t <= upper and t > table[len(table) - 2]:
+        var offset = zone.offset_at(t)
+        if offset != table[len(table) - 1]:
+            table.append(t)
+            table.append(offset)
+
+
+def zone_ranges(
+    source: Series, name: String, options: String
+) raises -> Optional[ZoneRanges]:
+    if "/" not in name:
+        return None
+    var zone: TimeZone
+    try:
+        zone = TimeZone.load(name)
+    except:
+        return None
+    if (
+        not zone._candidates
+        or len(zone._candidates) > 32
+        or len(zone._times) > 4096
+    ):
+        return None
+    for offset in zone._candidates:
+        if offset < -86400 or offset > 86400:
+            return None
+    var rate = source.dtype().per_second()
+    var margin = rate * 172800
+    var lo = Int64.max
+    var hi = Int64.min
+    if len(source):
+        ref column = source._data[Column[Int64]]
+        for row in range(len(source)):
+            if column._valid(row):
+                var wall = column._get(row)
+                if wall <= Int64.min + margin or wall >= Int64.max - margin:
+                    return None
+                lo = min(lo, wall)
+                hi = max(hi, wall)
+    if lo > hi:
+        lo = 0
+        hi = 0
+    lo = lo // rate - 86400
+    hi = hi // rate + 86400
+    if (
+        lo < days_from_civil(1799, 1, 1) * 86400
+        or hi >= days_from_civil(2202, 1, 1) * 86400
+    ):
+        return None
+    var table = zone._candidates.copy()
+    table.append(lo)
+    table.append(zone.offset_at(lo))
+    var last = Int64.min
+    for t in zone._times:
+        last = t
+        _boundary(table, zone, t, lo, hi)
+    if zone._dst >= 0 and zone._std >= 0 and hi >= last:
+        # Mirror TimeZone._rule_type. The rule year is taken in standard
+        # time. Clip both transition instants to that year, including a
+        # boundary at New Year for rules with times outside their day.
+        var std = zone._offsets[zone._std]
+        var dst = zone._offsets[zone._dst]
+        var begin = civil_from_days((max(lo, last) + std) // 86400)[0]
+        var finish = civil_from_days((hi + std) // 86400)[0]
+        for y in range(Int(begin), Int(finish) + 1):
+            var year = Int64(y)
+            var jan = days_from_civil(year, 1, 1) * 86400 - std
+            var next = days_from_civil(year + 1, 1, 1) * 86400 - std
+            var a = zone._start.day_in(year) * 86400 + zone._start.seconds - std
+            var b = zone._end.day_in(year) * 86400 + zone._end.seconds - dst
+            if a > b:
+                swap(a, b)
+            if jan > last:
+                _boundary(table, zone, jan, lo, hi)
+            if a > max(jan, last) and a < next:
+                _boundary(table, zone, a, lo, hi)
+            if b > max(jan, last) and b < next:
+                _boundary(table, zone, b, lo, hi)
+    var policy = UInt32(0)
+    if options.startswith("null,"):
+        policy = 1
+    elif options.startswith("earliest,"):
+        policy = 2
+    elif options.startswith("latest,"):
+        policy = 3
+    if options.endswith(",null"):
+        policy |= 4
+    return ZoneRanges(table^, len(zone._candidates), policy)
+
+
+def localized(
+    region: LazyFrame,
+    source: Series,
+    output: String,
+    dtype: DataType,
+    zone: ZoneRanges,
+    zero_copy: Bool,
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    var times = HandoffTimings()
+    var started = Int(perf_counter_ns())
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var ctx = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var rows = len(source)
+    var entries = len(zone.table)
+    var size = checked_mul(rows + entries, 8)
+    var hold = _NativeReservation(
+        scope, checked_mul(size, 2), owned=size, staging=size
+    )
+    var ticks = source.with_dtype(DataType.INT64)
+    var input = _place[DType.int64](scope, ticks, zero_copy)
+    var table = ctx.enqueue_create_buffer[DType.int64](entries)
+    var result = ctx.enqueue_create_buffer[DType.int64](rows)
+    var values = List[Int64](length=rows, fill=0)
+    try:
+        scope.enqueue_upload(ctx, table, zone.table.unsafe_ptr())
+        times.upload_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[resolve_wall_clock](
+            input.values().create_sub_buffer[DType.int64](
+                input.value_offset, rows
+            ),
+            table,
+            UInt32(rows),
+            dtype.per_second(),
+            UInt32(zone.candidates),
+            UInt32((entries - zone.candidates) // 2),
+            zone.policy,
+            result,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, result, values.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (input^, table^, result^, values^, hold^)
+        raise error^
+    _ = (input^, table^, result^)
+    times.kernel_ns = Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var valid = List[Bool](length=rows, fill=False)
+    ref column = ticks._data[Column[Int64]]
+    for i in range(rows):
+        if column._valid(i):
+            if values[i] == Int64.max:
+                raise data_fault("Ambiguous or non-existent local time")
+            valid[i] = values[i] != Int64.min
+    var answer = Series(output, Column[Int64](values^, valid)).with_dtype(dtype)
+    _ = hold^
+    scope.mark_success()
+    times.finish_ns = Int(perf_counter_ns()) - started
+    return (DataFrame([answer^]), times^)

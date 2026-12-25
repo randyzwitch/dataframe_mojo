@@ -260,6 +260,21 @@ The tests linked below are representative contracts for each family.
 | Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or naive Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
+### Named time zones
+
+For a single native time-zone-naive Datetime column, `replace_time_zone`
+accepts named region/city zones as well as nonzero fixed offsets. The host
+reads the same TZif file and future rules as the CPU. Metal searches the
+transition table for each possible offset and applies the ambiguity and gap
+policies without dropping fractional seconds. When the policy is to raise,
+the CPU determines the error. The host reserves the transition table and
+transfer staging along with the result.
+
+Named zones require at most 4,096 stored transitions, up to 32 candidate
+offsets within one day of UTC and the padded time range within 1799–2201.
+Inputs near either Int64 limit, already zoned columns and other calendar
+operations on named zones can still use the CPU.
+
 ### Wide Int32 rolling windows
 
 For a single native Int32 column, Metal builds a wavelet matrix once per
@@ -285,7 +300,7 @@ and minimum sample counts. These three planes limit wide dense ranks to
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 518 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 520 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -322,7 +337,7 @@ submitted and completed launches for each candidate. Seven controls
 use the CPU with these routes. They cover Float64
 natural log, a metadata-only time unit change,
 a log base near one, multiple combining marks,
-context-sensitive Greek lowercasing, a repeated capture group and a named time zone.
+context-sensitive Greek lowercasing, a repeated capture group and replacement of an existing time zone.
 Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

@@ -747,6 +747,16 @@ def region_key(region: LazyFrame) raises -> String:
         return String("date_offset:v1")
     var date_part = plan_date_part(region)
     if date_part:
+        if date_part.value().zone:
+            ref zone = date_part.value().zone.value()
+            return (
+                String("wall_clock:v1:")
+                + date_part.value().unit
+                + ":policy="
+                + String(zone.policy)
+                + ":entries="
+                + String(len(zone.table))
+            )
         if date_part.value().replacement != 0:
             return (
                 String("calendar_replace:v1:")

@@ -2299,8 +2299,25 @@ def check_partitions() raises -> Int:
     fails += check("regex_contains_dot", text.lazy().select(s.contains("a.")))
     fails += check("regex_group_cpu", text.lazy().select(s.find("(a)+")), False)
     fails += check(
-        "named_zone_cpu",
+        "named_zone",
         local_clock.lazy().select(x.dt().replace_time_zone("America/New_York")),
+    )
+    var dst_clock = DataFrame(
+        [
+            Series(
+                "x", Column[Int64]([1710037800123, 1730597400456])
+            ).with_dtype(DataType.datetime("ms"))
+        ]
+    )
+    fails += check(
+        "dst_fold",
+        dst_clock.lazy().select(
+            x.dt().replace_time_zone("America/New_York", "latest", "null")
+        ),
+    )
+    fails += check(
+        "already_zoned_cpu",
+        t.lazy().select(x.dt().replace_time_zone("America/New_York")),
         False,
     )
     fails += check(
