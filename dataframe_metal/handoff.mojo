@@ -537,9 +537,14 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var date_build = plan_date_build(region)
     if date_build:
-        return String(
-            "time_build:v1:int32"
-        ) if date_build.value().is_time else String("date_build:v1:int32")
+        if date_build.value().is_datetime:
+            return (
+                String("datetime_build:v1:int32:")
+                + date_build.value().dtype.name()
+            )
+        if date_build.value().is_time:
+            return String("time_build:v1:int32")
+        return String("date_build:v1:int32")
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
