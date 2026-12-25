@@ -22,9 +22,7 @@ struct ArrayMetricPlan(Copyable, Movable):
 
 
 def _eligible_array(series: Series, width: Int) raises -> Bool:
-    if series.is_chunked() or series.dtype() != DataType.array(
-        DataType.FLOAT32, width
-    ):
+    if series.is_chunked() or series.dtype().inner() != DataType.FLOAT32:
         return False
     var array = series.list_column()
     if len(array) == 0:
@@ -78,7 +76,7 @@ def plan_array_metrics(region: LazyFrame) raises -> Optional[ArrayMetricPlan]:
         or fold.op != VECTOR_FOLD
         or fold.left != 0
         or fold.right != 1
-        or fold.min_count != 1
+        or fold.min_count not in [0, 1]
         or Int(fold.integer)
         not in [
             VECTOR_INNER_PRODUCT,
@@ -96,9 +94,21 @@ def plan_array_metrics(region: LazyFrame) raises -> Optional[ArrayMetricPlan]:
         return None
     var a = frame.column(left.text)
     var b = frame.column(right.text)
-    if not a.dtype().is_array() or a.dtype() != b.dtype():
+    if (
+        not a.dtype().is_list_like()
+        or a.dtype() != b.dtype()
+        or (fold.min_count == 1 and not a.dtype().is_array())
+        or a.is_chunked()
+        or b.is_chunked()
+    ):
         return None
-    var width = a.dtype().width()
+    # The schema probe has no list rows. The execution probe validates
+    # every span before accepting a uniform list as a fixed-width matrix.
+    var width = 1
+    if a.dtype().is_array():
+        width = a.dtype().width()
+    elif frame.height():
+        width = a.list_column()._physical_count(0)
     if (
         width < 1
         or width > 4096
