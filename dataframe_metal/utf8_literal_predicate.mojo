@@ -26,6 +26,7 @@ from dataframe.expr import (
     EQ_MISSING,
     NE_MISSING,
     STR_IS_IN,
+    STR_CONTAINS_ANY,
     STR_FIND,
     STR_COUNT_MATCHES,
     STR_CONTAINS,
@@ -89,7 +90,8 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         return None
     var mode: Int
     var missing = False
-    var literal = op.text.copy()
+    # Inspect packed bytes in place before allocating the bounded needle.
+    ref literal = expr[1 if at == 2 else at].text
     var binary = False
     if at == 2:
         if (
@@ -98,7 +100,6 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             or op.op not in [EQ, NE, LT, LE, GT, GE, EQ_MISSING, NE_MISSING]
         ):
             return None
-        literal = expr[1].text.copy()
         missing = op.op == EQ_MISSING or op.op == NE_MISSING
         invert = invert != (op.op == NE or op.op == NE_MISSING)
         mode = (op.op if op.op in [LT, LE, GT, GE] else EQ) << 8
@@ -113,6 +114,12 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         if not project or invert or op.integer != 1:
             return None
         mode = op.op << 8
+    elif at == 1 and op.op == STR_CONTAINS_ANY:
+        # An empty set is a binding error. A set containing "" is encoded
+        # as "0:" and matches every present row, including an empty row.
+        if literal.byte_length() == 0 or (op.integer != 0 and op.integer != 1):
+            return None
+        mode = (STR_CONTAINS_ANY << 8) | Int(op.integer)
     elif at == 1 and op.op == STR_IS_IN:
         # The CPU stores membership literals as repeated byte lengths
         # and payloads. Bound the complete encoded set, including prefixes.
@@ -206,9 +213,13 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 
 
 def literal_key(plan: LiteralFilter) -> String:
-    if Int(plan.options >> 8) in [STR_FIND, STR_COUNT_MATCHES]:
+    var op = Int(plan.options >> 8)
+    if op in [STR_CONTAINS_ANY, STR_FIND, STR_COUNT_MATCHES]:
         return (
-            String("utf8_occurrences:v1:")
+            (
+                String("utf8_contains_any:v1:") if op
+                == STR_CONTAINS_ANY else String("utf8_occurrences:v1:")
+            )
             + String(plan.options)
             + ":width="
             + String(len(plan.literal))
