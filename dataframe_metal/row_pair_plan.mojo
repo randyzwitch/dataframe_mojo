@@ -50,7 +50,7 @@ def plan_row_pair(region: LazyFrame) raises -> Optional[RowPair]:
         or op.op not in [ROLLING_CORR, ROLLING_COV]
         or op.left != 2
         or op.integer < 1
-        or op.integer > 128
+        or op.integer > 1024
         or op.floating < -1
         or op.floating > Float64(op.integer)
         or Float64(Int(op.floating)) != op.floating
