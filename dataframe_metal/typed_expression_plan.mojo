@@ -32,6 +32,9 @@ from dataframe.expr import (
     SQRT,
     EXP,
     LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 from .expression_plan import ValueNode, ExpressionTree
 from .expression_format import (
@@ -70,12 +73,27 @@ def compile_typed_expression(
     var standalone_math = False
     var has_native_program = False
     for i in range(last + 1):
-        if expression._nodes[i].op in [SQRT, EXP, LOG, SIN, COS, TANH, LOG1P]:
+        if expression._nodes[i].op in [
+            SQRT,
+            EXP,
+            LOG,
+            SIN,
+            COS,
+            TANH,
+            LOG1P,
+            LOG_BASE,
+            DEGREES,
+            RADIANS,
+        ]:
             if (
                 not projection_math
                 or i != 1
                 or last != 1
                 or expression._nodes[0].op != COL
+                or (
+                    expression._nodes[i].op == LOG_BASE
+                    and expression._nodes[i].floating != 10.0
+                )
             ):
                 return None
             standalone_math = True
@@ -102,6 +120,9 @@ def compile_typed_expression(
             SQRT,
             EXP,
             LOG,
+            LOG_BASE,
+            DEGREES,
+            RADIANS,
         ]
     if not has_native_program:
         return None
@@ -185,6 +206,9 @@ def compile_typed_expression(
             SQRT,
             EXP,
             LOG,
+            LOG_BASE,
+            DEGREES,
+            RADIANS,
         ]:
             if not stack or node.right >= 0 or original.left != stack.pop():
                 return None
@@ -192,11 +216,12 @@ def compile_typed_expression(
             # Integer round retains the existing identity semantics.
             if tag == 2 and node.op == ROUND and node.integer != 0:
                 return None
-            nodes.append(
-                ValueNode(
-                    node.op, "", -1, bitcast[DType.uint64](node.integer), tag
+            var parameter = bitcast[DType.uint64](node.integer)
+            if node.op == LOG_BASE:
+                parameter = UInt64(
+                    bitcast[DType.uint32](Float32(node.floating))
                 )
-            )
+            nodes.append(ValueNode(node.op, "", -1, parameter, tag))
         elif node.op in [
             ADD,
             SUB,

@@ -78,15 +78,16 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
                 negative_zero,
                 1,
                 2,
+                8,
                 nan_value,
                 bitcast[DType.float32](UInt32(0x7F80_0000)),
                 -1,
                 99,
             ],
-            [True, True, True, True, True, True, True, True, False],
+            [True, True, True, True, True, True, True, True, True, False],
         ),
     )
-    var frame = DataFrame([backing.slice(1, 8)])
+    var frame = DataFrame([backing.slice(1, 9)])
     var expressions = List[Expr](
         [
             col("x").sqrt().alias("out"),
@@ -96,6 +97,9 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
             col("x").cos().alias("out"),
             col("x").tanh().alias("out"),
             col("x").log1p().alias("out"),
+            col("x").degrees().alias("out"),
+            col("x").radians().alias("out"),
+            col("x").log10().alias("out"),
         ]
     )
     for expression in expressions:
@@ -132,7 +136,15 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     )
     assert_true(not Bool(plan_projection(frame.lazy().select(col("x").tan()))))
 
-    assert_true(not plan_projection(frame.lazy().select(col("x").log(10.0))))
+    assert_true(Bool(plan_projection(frame.lazy().select(col("x").log10()))))
+    assert_true(not plan_projection(frame.lazy().select(col("x").log(2.0))))
+    var ten = DataFrame([Series("x", Column[Float32]([10]))])
+    var decimal = ten.lazy().select(col("x").log10())
+    assert_true(
+        execute_projection(decimal, plan_projection(decimal).value(), False)[
+            0
+        ].equals(decimal.collect(engine="cpu"))
+    )
     var large = DataFrame([Series("x", Column[Float32]([81]))])
     var overflow = large.lazy().select(col("x").exp())
     var admitted = plan_projection(overflow)
