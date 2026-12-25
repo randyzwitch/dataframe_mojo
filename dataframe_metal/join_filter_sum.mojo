@@ -133,9 +133,10 @@ def filter_join_input(plan: JoinedFilterSum) raises -> LazyFrame:
     var lo = Int32(max(plan.reduction.low, Int64(Int32.min)))
     var hi = Int32(min(plan.reduction.high, Int64(Int32.max)))
     var key = col(plan.predicate_name)
-    join._plan._frames[slot] = join._plan._frames[slot].filter(
+    var filtered = join._plan._frames[slot].filter(
         (key >= lit(lo)) & (key <= lit(hi))
     )
+    join._plan._frames.replace(slot, filtered^)
     return join^
 
 

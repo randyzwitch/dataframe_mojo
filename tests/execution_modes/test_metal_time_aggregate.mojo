@@ -158,8 +158,10 @@ def test_metal_dynamic_tumbling_placement() raises:
     ]
     var query = frame.lazy().group_by_dynamic("t", "2ms").agg(aggregates)
     assert_true(Bool(plan_time_aggregate(query)))
+    assert_true(query._plan._frames[0].equals(frame))
     var cpu = query.collect(engine="cpu")
     var direct = execute_time_aggregate(query, False)[0].copy()
+    assert_true(query._plan._frames[0].equals(frame))
     assert_equal(direct.height(), 4)
     assert_true(
         direct.column("total").equals(

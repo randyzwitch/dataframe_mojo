@@ -1,7 +1,12 @@
 """Lower ungrouped trailing and tumbling frame windows to bounded Metal projections."""
 from dataframe import Column, DataType, DataFrame, LazyFrame, Series, Expr, col
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
-from dataframe.planning.model import SCAN_FRAME, ROLLING, SELECT, GROUP_BY_DYNAMIC
+from dataframe.planning.model import (
+    SCAN_FRAME,
+    ROLLING,
+    SELECT,
+    GROUP_BY_DYNAMIC,
+)
 from dataframe.expr import STRUCT_PACK, ROLLING_AGG, split_names, decode_nodes
 from dataframe.planning.properties import _same_expr
 from dataframe.kernels.temporal import Truncation
@@ -192,8 +197,9 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             ref source = expr._nodes[0].text
             if source == index or source not in frame.columns():
                 return None
-            prefix._plan._frames[nodes[0].source_slot()] = DataFrame(
-                [buckets.value().copy(), frame.column(source)]
+            prefix._plan._frames.replace(
+                nodes[0].source_slot(),
+                DataFrame([buckets.value().copy(), frame.column(source)]),
             )
         var query = prefix.select(projection.alias(expr._name))
         var offer = plan_rolling_by(query)
