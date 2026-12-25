@@ -100,6 +100,9 @@ def test_metal_binary64_projection_values_and_chunk_alignment() raises:
         x.ceil(),
         x.truncate(),
         x.round(),
+        x.sqrt(),
+        x.abs().sqrt(),
+        (x - y).abs().sqrt(),
     ]:
         var q = frame.lazy().select(op.alias("answer"))
         assert_true(plan_double_projection(q))
@@ -620,3 +623,83 @@ def test_metal_binary64_single_input_budget_uses_copied_windows() raises:
     var q = frame.slice(0, 7).lazy().filter(x.is_finite())
     q._plan._device_memory_limit = 256
     assert_true(execute_double_projection(q)[0].equals(q.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_binary64_square_root_rounding_and_domain() raises:
+    _ = require_metal()
+    var data = List[Float64]()
+    for e in range(2047):
+        for fraction in [
+            UInt64(0),
+            UInt64(1),
+            UInt64(0x0007FFFFFFFFFFFF),
+            UInt64(0x000FFFFFFFFFFFFE),
+            UInt64(0x000FFFFFFFFFFFFF),
+        ]:
+            data.append(bitcast[DType.float64]((UInt64(e) << 52) | fraction))
+    var source = Series("x", Column[Float64](data^))
+    var frame = DataFrame([source.copy()])
+    var x = col("x")
+    var q = frame.lazy().select(x.sqrt().alias("answer"))
+    var expected = q.collect(engine="cpu")
+    q._plan._device_memory_limit = 25 * 1024
+    var result = execute_double_projection(q)
+    _check_binary64(result[0], expected)
+    var ends = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float64](
+                    [
+                        bitcast[DType.float64](UInt64(1)),
+                        2.0,
+                        bitcast[DType.float64](UInt64(0x7FEFFFFFFFFFFFFF)),
+                        -0.0,
+                        -1.0,
+                    ]
+                ),
+            )
+        ]
+    )
+    var roots = (
+        execute_double_projection(ends.lazy().select(x.sqrt()))[0]
+        .column("x")
+        .float64()
+    )
+    var exact: List[UInt64] = [
+        0x1E60000000000000,
+        0x3FF6A09E667F3BCD,
+        0x5FEFFFFFFFFFFFFF,
+        0x8000000000000000,
+    ]
+    for i in range(len(exact)):
+        assert_equal(bitcast[DType.uint64](roots.value(i)), exact[i])
+    assert_true(isnan(roots.value(4)))
+
+
+# requires: metal
+def test_metal_binary64_norm_matches_dataframe_rounding() raises:
+    _ = require_metal()
+    # A scalar fused multiply-add would change the root by one ulp.
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float64](
+                    List[Float64](length=9, fill=1.6647456403743955e-146)
+                ),
+            ),
+            Series(
+                "y",
+                Column[Float64](
+                    List[Float64](length=9, fill=4.384943652799071e-154)
+                ),
+            ),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    var q = frame.lazy().select((x * x + y * y).sqrt().alias("answer"))
+    var cpu = q.collect(engine="cpu")
+    _check_binary64(execute_double_projection(q)[0], cpu)

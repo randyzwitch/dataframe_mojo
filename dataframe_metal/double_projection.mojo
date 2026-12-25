@@ -26,6 +26,7 @@ from dataframe.expr import (
     SUB,
     MUL,
     DIV,
+    SQRT,
     NEG,
     ABS,
     SIGN,
@@ -126,6 +127,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
             DIV,
             ABS,
             SIGN,
+            SQRT,
             NEG,
             ROUND,
             FLOOR,
@@ -173,7 +175,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 or stack.pop() != node.left
             ):
                 return None
-        elif op in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
+        elif op in [SQRT, NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
             terminal and classification
         ):
             if (

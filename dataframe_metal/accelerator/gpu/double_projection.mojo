@@ -13,6 +13,7 @@ from dataframe.expr import (
     SUB,
     MUL,
     DIV,
+    SQRT,
     NEG,
     ABS,
     SIGN,
@@ -22,6 +23,7 @@ from dataframe.expr import (
 )
 from dataframe.kernels.float_ops import compare
 from .ordered_value import float64_extreme_code
+from .soft_binary64 import sqrt_binary64
 from .soft_binary64 import add_binary64, multiply_binary64, divide_binary64
 
 comptime _SIGN_BIT = UInt64(1) << 63
@@ -33,6 +35,8 @@ comptime _INF = UInt64(0x7FF0000000000000)
 def _unary(raw: UInt64, op: Int) -> UInt64:
     var sign = raw & _SIGN_BIT
     var mag = raw & ~_SIGN_BIT
+    if op == SQRT:
+        return sqrt_binary64(raw)
     if op == NEG:
         return raw ^ _SIGN_BIT
     if op == ABS:
