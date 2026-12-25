@@ -41,6 +41,7 @@ from .row_filter_plan import (
     row_filter_layout_keys,
 )
 from .row_filter_reduce import execute_row_filter
+from .text_split import plan_text_split, execute_text_split
 from .text_lengths import plan_text_length, execute_text_length
 from .text_replace import plan_text_replace, execute_text_replace
 from .utf8_literal_predicate import (
@@ -217,6 +218,7 @@ def supports(
     try:
         if (
             Bool(plan_row_filter(region, allow_page=True))
+            or Bool(plan_text_split(region))
             or Bool(plan_text_length(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_utf8_filter(region))
@@ -345,6 +347,8 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
+    if plan_text_split(region):
+        return String("text_split:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -764,7 +768,11 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region) or plan_text_replace(region):
+    if (
+        plan_text_split(region)
+        or plan_text_length(region)
+        or plan_text_replace(region)
+    ):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -1275,6 +1283,8 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
+        if plan_text_split(region):
+            return execute_text_split(region)
         if plan_text_length(region):
             return execute_text_length(region)
         var replace = plan_text_replace(region)
