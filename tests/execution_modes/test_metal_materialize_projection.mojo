@@ -378,3 +378,108 @@ def test_metal_float32_hyperbolic_projection_domains_and_edges() raises:
                     abs(got - expected)
                     <= Float32(3e-6) * max(Float32(1), abs(expected))
                 )
+
+
+# requires: metal
+def test_metal_cube_roots_across_normal_exponents_and_signed_edges() raises:
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Float32]()
+    for exponent in range(1, 255):
+        for mantissa in [
+            0,
+            1,
+            0x100000,
+            0x330000,
+            0x400000,
+            0x610000,
+            0x780000,
+            0x7FFFFF,
+        ]:
+            var bits = UInt32(exponent << 23) | UInt32(mantissa)
+            values.append(bitcast[DType.float32](bits))
+            values.append(bitcast[DType.float32](bits | 0x8000_0000))
+    var frame = DataFrame([Series("x", Column[Float32](values^))])
+    var query = frame.lazy().select(col("x").cbrt())
+    var plan = plan_projection(query)
+    assert_true(Bool(plan))
+    var result = (
+        execute_projection(query, plan.value(), False)[0].column("x").float32()
+    )
+    var expected = query.collect(engine="cpu").column("x").float32()
+    for row in range(frame.height()):
+        var want = expected.value(row)
+        var got = result.value(row)
+        assert_true(abs(got - want) <= Float32(6e-7) * abs(want))
+    var edges = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float32](
+                    [
+                        0.0,
+                        bitcast[DType.float32](UInt32(0x8000_0000)),
+                        bitcast[DType.float32](UInt32(0x7F80_0000)),
+                        bitcast[DType.float32](UInt32(0xFF80_0000)),
+                        8,
+                    ],
+                    [True, True, True, True, False],
+                ),
+            )
+        ]
+    )
+    var boundary = edges.lazy().select(col("x").cbrt())
+    var actual = execute_projection(
+        boundary, plan_projection(boundary).value(), False
+    )[0].column("x")
+    assert_equal(actual.null_count(), 1)
+    for i in range(4):
+        assert_equal(
+            bitcast[DType.uint32](actual.float32().value(i)),
+            bitcast[DType.uint32](edges.column("x").float32().value(i)),
+        )
+
+
+# requires: metal
+def test_metal_cube_roots_and_cotangent_guard_domains() raises:
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var angles = List[Float32]()
+    for i in range(2049):
+        var v = Float32(0.3) + Float32(i) / 2048
+        angles.append(v)
+        angles.append(-v)
+    var frame = DataFrame([Series("x", Column[Float32](angles^))])
+    var query = frame.lazy().select(col("x").cot())
+    var actual = (
+        execute_projection(query, plan_projection(query).value(), False)[0]
+        .column("x")
+        .float32()
+    )
+    var expected = query.collect(engine="cpu").column("x").float32()
+    for row in range(frame.height()):
+        var want = expected.value(row)
+        assert_true(
+            abs(actual.value(row) - want)
+            <= Float32(3e-6) * max(Float32(1), abs(want))
+        )
+    var tiny = DataFrame(
+        [Series("x", Column[Float32]([bitcast[DType.float32](UInt32(1))]))]
+    )
+    for expr in [col("x").cbrt(), col("x").cot()]:
+        var unsafe_query = tiny.lazy().select(expr)
+        with assert_raises(contains="checked CPU"):
+            _ = execute_projection(
+                unsafe_query, plan_projection(unsafe_query).value(), False
+            )
+    for angle in [Float32(1.57), Float32(3.14), Float32(9)]:
+        var near = DataFrame([Series("x", Column[Float32]([angle]))])
+        var rejected = near.lazy().select(col("x").cot())
+        with assert_raises(contains="checked CPU"):
+            _ = execute_projection(
+                rejected, plan_projection(rejected).value(), False
+            )
