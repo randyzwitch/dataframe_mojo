@@ -270,7 +270,12 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
-    if plan_rolling_extrema(region):
+    var window = plan_rolling_extrema(region)
+    if window:
+        if window.value().rank:
+            return String("rolling_integer_rank:v1")
+        if window.value().method:
+            return String("rolling_integer_quantile:v1")
         return String("rolling_integer_extrema:v1")
     var row_filter = plan_row_filter(region)
     if row_filter:
