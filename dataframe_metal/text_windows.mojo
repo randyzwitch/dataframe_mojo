@@ -9,6 +9,7 @@ comptime TEXT_BYTE_LENGTH_WINDOW = 2
 comptime TEXT_CASE_WINDOW = 3
 comptime HEX_ENCODE_WINDOW = 4
 comptime HEX_DECODE_WINDOW = 5
+comptime TEXT_INTEGER_WINDOW = 6
 
 
 def text_output_bytes(rows: Int, bytes: Int, mode: Int) raises -> Int:
@@ -51,6 +52,17 @@ def _window_bytes(
         var result = text_output_bytes(rows, bytes, mode)
         var device = checked_add(offsets, max(1, bytes))
         return checked_add(checked_add(device, max(1, result)), result)
+    if mode == TEXT_INTEGER_WINDOW:
+        var bitmap = (
+            checked_add(checked_add(bit_offset, rows), 7)
+            // 8 if has_bitmap else 1
+        )
+        # Device offsets, payload, bitmap, values and two status bytes.
+        # Readback keeps the values, statuses and one mask byte per row.
+        return checked_add(
+            checked_add(offsets, max(1, bytes)),
+            checked_add(bitmap, checked_mul(rows, 21)),
+        )
     if mode == TEXT_CHAR_LENGTH_WINDOW:
         var base = checked_add(
             checked_add(offsets, max(1, bytes)), checked_mul(rows, 16)
@@ -81,7 +93,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > HEX_DECODE_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > TEXT_INTEGER_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()
@@ -93,7 +105,10 @@ def text_windows(
         or span_last > len(column._bytes)
     ):
         raise Error("Invalid string offsets")
-    var bitmap = mode == UTF8_FILTER_WINDOW and len(column._bits) > 0
+    var bitmap = (
+        mode in [UTF8_FILTER_WINDOW, TEXT_INTEGER_WINDOW]
+        and len(column._bits) > 0
+    )
     if (
         available < 0
         or _window_bytes(

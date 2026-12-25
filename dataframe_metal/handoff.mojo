@@ -75,6 +75,7 @@ from .category_codes import (
 )
 from .row_index import plan_row_index, execute_row_index
 from .gather_values import plan_gather_values, execute_gather_values
+from .text_integer import plan_text_integer, execute_text_integer
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -228,6 +229,7 @@ def supports(
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
             or Bool(plan_gather_values(region))
+            or Bool(plan_text_integer(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -407,6 +409,13 @@ def region_key(region: LazyFrame) raises -> String:
             + gather.value().index_dtype.name()
             + ":"
             + String(gather.value().rows)
+        )
+    var integer_text = plan_text_integer(region)
+    if integer_text:
+        return (
+            String("text_integer:v1:")
+            + String(integer_text.value().base)
+            + (":strict" if integer_text.value().strict else ":lenient")
         )
     var date_part = plan_date_part(region)
     if date_part:
@@ -764,7 +773,11 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region) or plan_text_replace(region):
+    if (
+        plan_text_length(region)
+        or plan_text_replace(region)
+        or plan_text_integer(region)
+    ):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -1295,6 +1308,8 @@ def _impl_execute_timed(
             return execute_row_index(region)
         if plan_gather_values(region):
             return execute_gather_values(region, zero_copy)
+        if plan_text_integer(region):
+            return execute_text_integer(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
