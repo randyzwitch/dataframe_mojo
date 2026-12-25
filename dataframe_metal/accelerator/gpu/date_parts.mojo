@@ -1,6 +1,6 @@
 """Gregorian components of physical days and naive timestamp ticks."""
 from max.gpu import global_idx
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
 from dataframe.time.calendar import civil_from_days, days_in_month, is_leap
 from dataframe.kernels.temporal import _iso_fields
 from dataframe.expr import (
@@ -97,65 +97,26 @@ def date_part(
         output[unsafe_offset=row] = date[2]
     else:
         output[unsafe_offset=row] = (date[1] - 1) // 3 + 1
-"""Whole duration units with truncation toward zero and overflow flags."""
-from max.gpu import global_idx
-from std.memory import Pointer, bitcast
 
 
 def duration_total(
     values: Pointer[Int64, UntrackedOrigin[mut=False]],
-    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
-    bit_offset: UInt64,
-    nullable: UInt32,
     rows: UInt32,
-    per_second: Int64,
-    unit: UInt32,
+    divide: Int64,
+    multiply: Int64,
     output: Pointer[Int64, MutUntrackedOrigin],
-    status: Pointer[UInt8, MutUntrackedOrigin],
 ):
+    """Apply the CPU TotalUnits scale. Negative fractions truncate toward zero."""
     var row = global_idx.x
     if row >= Int(rows):
         return
-    var present = nullable == 0 or (
-        (bits[unsafe_offset=Int((bit_offset + UInt64(row)) >> 3)]
-        >> UInt8((bit_offset + UInt64(row)) & 7))
-        & 1
-    ) != 0
-    if not present:
-        output[unsafe_offset=Int(row)] = 0
-        status[unsafe_offset=Int(row)] = 0
-        return
-    var nanos_per_unit = Int64(1)
-    if unit == 0:
-        nanos_per_unit = 86400000000000
-    elif unit == 1:
-        nanos_per_unit = 3600000000000
-    elif unit == 2:
-        nanos_per_unit = 60000000000
-    elif unit == 3:
-        nanos_per_unit = 1000000000
-    elif unit == 4:
-        nanos_per_unit = 1000000
-    elif unit == 5:
-        nanos_per_unit = 1000
-    var nanos_per_tick = Int64(1000000000) // per_second
-    var value = values[unsafe_offset=Int(row)]
-    if nanos_per_unit >= nanos_per_tick:
-        var divisor = nanos_per_unit // nanos_per_tick
-        var result = value // divisor
-        if value < 0 and value % divisor != 0:
-            result += 1
-        output[unsafe_offset=Int(row)] = result
-        status[unsafe_offset=Int(row)] = 1
+    var value = values[unsafe_offset=row]
+    if divide > 0:
+        var whole = value // divide
+        if value < 0 and value % divide != 0:
+            whole += 1
+        output[unsafe_offset=row] = whole
     else:
-        var multiplier = nanos_per_tick // nanos_per_unit
-        var high = Int64.max // multiplier
-        var low = Int64.min // multiplier
-        if Int64.min % multiplier != 0:
-            low += 1
-        if value < low or value > high:
-            output[unsafe_offset=Int(row)] = 0
-            status[unsafe_offset=Int(row)] = 2
-        else:
-            output[unsafe_offset=Int(row)] = value * multiplier
-            status[unsafe_offset=Int(row)] = 1
+        # Preserve the low 64 bits even for finer units at the Int64 limits.
+        var product = bitcast[DType.uint64](value) * UInt64(multiply)
+        output[unsafe_offset=row] = bitcast[DType.int64](product)

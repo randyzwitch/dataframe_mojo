@@ -26,6 +26,7 @@ from dataframe.expr import (
     DT_TOTAL,
 )
 from dataframe.storage.column import _copy_validity
+from dataframe.kernels.temporal import TotalUnits
 from dataframe.storage.boolean import BoolColumn
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .row_filter_plan import _physical_predicate_buffers
@@ -96,10 +97,20 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         return None
     var source = frame.column(input.text)
     var dtype = source.dtype()
-    var unit = root.text if root.op == DT_TOTAL else String()
+    var unit = root.text.copy() if root.op == DT_TOTAL else String()
     if dtype.is_duration():
-        if root.op != DT_TOTAL:
+        if root.op != DT_TOTAL or unit not in [
+            "days",
+            "hours",
+            "minutes",
+            "seconds",
+            "milliseconds",
+            "microseconds",
+            "nanoseconds",
+        ]:
             return None
+    elif root.op == DT_TOTAL:
+        return None
     elif dtype.is_date():
         if not calendar:
             return None
@@ -154,57 +165,30 @@ def execute_date_part(
         )
         var bytes = checked_mul(rows, 8)
         var reservation = _NativeReservation(
-            scope,
-            checked_mul(bytes, 2) + rows,
-            owned=bytes + rows,
-            staging=bytes,
+            scope, checked_mul(bytes, 2), owned=bytes, staging=bytes
         )
         var ctx = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var input = _place[DType.int64](scope, ticks, zero_copy)
         var output = ctx.enqueue_create_buffer[DType.int64](rows)
-        var status = ctx.enqueue_create_buffer[DType.uint8](rows)
         var values = List[Int64](length=rows, fill=0)
-        var status_host = List[UInt8](length=rows, fill=0)
         times.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
             if plan.part == DT_TOTAL:
-                var unit_code = UInt32(6)
-                if plan.unit == "days":
-                    unit_code = 0
-                elif plan.unit == "hours":
-                    unit_code = 1
-                elif plan.unit == "minutes":
-                    unit_code = 2
-                elif plan.unit == "seconds":
-                    unit_code = 3
-                elif plan.unit == "milliseconds":
-                    unit_code = 4
-                elif plan.unit == "microseconds":
-                    unit_code = 5
-                var validity = input.validity()
-                var empty_bits = ctx.enqueue_create_buffer[DType.uint8](1)
-                var bits = validity.take() if validity else empty_bits.copy()
+                var total = TotalUnits(source.dtype(), plan.unit)
                 ctx.enqueue_function[duration_total](
                     input.values().create_sub_buffer[DType.int64](
                         input.value_offset, rows
                     ),
-                    bits,
-                    UInt64(input.validity_bit_offset),
-                    UInt32(input.has_validity()),
                     UInt32(rows),
-                    rate,
-                    unit_code,
+                    total.divide,
+                    total.multiply,
                     output,
-                    status,
                     grid_dim=(rows + 255) // 256,
                     block_dim=256,
                 )
-                scope.record_launches()
-                scope.enqueue_download(ctx, status, status_host.unsafe_ptr())
-                _ = (bits^, empty_bits^)
             else:
                 ctx.enqueue_function[date_part](
                     input.values().create_sub_buffer[DType.int64](
@@ -217,19 +201,15 @@ def execute_date_part(
                     grid_dim=(rows + 255) // 256,
                     block_dim=256,
                 )
-                scope.record_launches()
+            scope.record_launches()
             scope.enqueue_download(ctx, output, values.unsafe_ptr())
             scope.synchronize()
-            if plan.part == DT_TOTAL:
-                for row in range(rows):
-                    if status_host[row] == 2:
-                        raise Error("duration total overflow")
         except error:
             try:
                 scope.synchronize()
             except:
                 pass
-            _ = (input^, output^, status^, reservation^, values^, status_host^)
+            _ = (input^, output^, reservation^, values^)
             raise error^
         times.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
@@ -251,7 +231,7 @@ def execute_date_part(
                 plan.output, Column[Int64](values=values^, bits=bits^)
             ).with_dtype(dtype)
         var result = DataFrame([field^])
-        _ = (input^, output^, status^, reservation^, status_host^)
+        _ = (input^, output^, reservation^)
         times.finish_ns = Int(perf_counter_ns()) - started
         scope.mark_success()
         return (result^, times^)

@@ -229,6 +229,7 @@ def test_metal_extended_calendar_iso_and_clock_fields() raises:
     assert_true(not plan_date_part(clock.lazy().select(dt.week())))
     assert_true(not plan_date_part(frame.lazy().select(dt.date())))
 
+
 # requires: metal
 def test_metal_duration_totals_all_units_negative_rounding_nulls_and_slice() raises:
     from tests.support.metal_outcomes import require_metal
@@ -240,11 +241,9 @@ def test_metal_duration_totals_all_units_negative_rounding_nulls_and_slice() rai
         var dtype = DataType.duration(unit)
         var source = Series(
             "d",
-            Column[Int64](
-                [1, -1, -1501, 1501, -1001], valid.copy()
-            ),
+            Column[Int64]([1, -1, -1501, 1501, -1001], valid.copy()),
         ).with_dtype(dtype)
-        var frame = DataFrame([source])
+        var frame = DataFrame([source^])
         for sliced in [False, True]:
             var selected = frame.copy() if not sliced else frame.slice(1, 4)
             var exprs = [
@@ -259,12 +258,12 @@ def test_metal_duration_totals_all_units_negative_rounding_nulls_and_slice() rai
             for expr in exprs:
                 var query = selected.lazy().select(expr.alias("d"))
                 assert_true(Bool(plan_date_part(query)))
-                var actual = execute_date_part(query, False)[0]
+                var actual = execute_date_part(query, sliced)[0].copy()
                 assert_true(actual.equals(query.collect(engine="cpu")))
 
 
 # requires: metal
-def test_metal_duration_total_nanoseconds_detects_overflow() raises:
+def test_metal_duration_total_nanoseconds_extreme_ticks() raises:
     from tests.support.metal_outcomes import require_metal
 
     _ = require_metal()
@@ -275,9 +274,15 @@ def test_metal_duration_total_nanoseconds_detects_overflow() raises:
             )
         ]
     )
-    var query = frame.lazy().select(
-        col("d").dt().total_nanoseconds()
-    )
+    var query = frame.lazy().select(col("d").dt().total_nanoseconds())
     assert_true(Bool(plan_date_part(query)))
-    with assert_raises(contains="overflow"):
-        _ = execute_date_part(query, False)
+    var result = execute_date_part(query, False)[0].copy()
+    assert_true(result.equals(query.collect(engine="cpu")))
+    assert_equal(result.item(0, "d").int64(), Int64(-1000000))
+    assert_equal(result.item(1, "d").int64(), Int64(0))
+    assert_true(
+        not plan_date_part(
+            frame.lazy().select(col("d").dt().total("fortnights"))
+        )
+    )
+    assert_true(not plan_date_part(frame.lazy().select(col("d").dt().week())))
