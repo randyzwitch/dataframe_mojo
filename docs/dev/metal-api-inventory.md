@@ -16,7 +16,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Region | 16 | Groups expressions. Eligibility depends on the entire region and its input layout. |
 | Filter | 4 | Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host. |
 | Predicate | 24 | Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type. |
-| Projection | 11 | Float32 sqrt, exp, natural or decimal log, log1p, tanh, degrees, radians and range-checked sin or cos in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation. |
+| Projection | 15 | Float32 sqrt, exp, natural or decimal log, log1p, tanh, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation. |
 | Fused | 43 | A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. |
 | Reduction | 23 | Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic. |
 | Logical | 7 | Supported Boolean or validity counts. Null policy and column representation matter. |
@@ -24,8 +24,9 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Distinct | 7 | Exact distinct counts or a stable sort of eligible key columns for frame deduplication, unique values, first-appearance frequencies and all modes. |
 | Moments | 4 | Native variance and standard deviation with CPU adjudication when required. |
 | Order | 34 | Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties. |
-| Join | 10 | Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix. |
-| Window | 16 | Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks. |
+| Join | 13 | Direct frame equality joins, restricted single-key semi/anti joins, or an as-of search over sorted non-null right keys with at most one shared non-null right Int32 grouping column. See the shape matrix. |
+| Partition | 6 | Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows. |
+| Window | 18 | Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks. |
 | Mask | 6 | Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key. |
 | Epoch | 2 | Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant. |
 | Duration | 8 | One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero. |
@@ -36,12 +37,13 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | BitCount | 6 | One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved. |
 | Horizontal | 18 | Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator. |
 | NestedBool | 4 | Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null. |
+| NestedExtrema | 8 | Direct min, max or zero-based first extremum position for Int32 child runs of at most 65,536 entries. Null or empty reductions return null. |
 | Positions | 8 | One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch. |
 | Vector | 6 | Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math. |
 | Text | 30 | Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
 | Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation. |
-| Unmatched | 366 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Unmatched | 343 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -56,13 +58,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `all`, `any`
 
+**NestedExtrema**
+
+`arg_max`, `arg_min`, `max`, `min`
+
 **Positions**
 
 `first`, `get`, `last`, `len`
 
 **Unmatched**
 
-`arg_max`, `arg_min`, `contains` (6), `count_matches` (2), `dot`, `explode`, `join`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `shift`, `sort`, `std`, `sum`, `to_list`, `to_struct`, `unique`, `var`
+`contains` (6), `count_matches` (2), `dot`, `explode`, `join`, `mean`, `median`, `n_unique`, `reverse`, `shift`, `sort`, `std`, `sum`, `to_list`, `to_struct`, `unique`, `var`
 
 
 ## `ArrowArray`
@@ -253,7 +259,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Projection**
 
-`cos`, `degrees`, `exp`, `log` (2), `log10`, `log1p`, `radians`, `sin`, `sqrt`, `tanh`
+`arccos`, `arcsin`, `arctan`, `cos`, `degrees`, `exp`, `log` (2), `log10`, `log1p`, `radians`, `sin`, `sqrt`, `tan`, `tanh`
 
 **Fused**
 
@@ -283,9 +289,13 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `arg_sort`, `bottom_k`, `bottom_k_by` (4), `max_by` (2), `min_by` (2), `sort`, `sort_by` (4), `top_k`, `top_k_by` (4)
 
+**Partition**
+
+`over` (6)
+
 **Window**
 
-`backward_fill`, `cum_count`, `cum_max`, `cum_min`, `cum_sum`, `diff`, `fill_null`, `forward_fill`, `rank`, `rolling_max`, `rolling_mean`, `rolling_min`, `rolling_sum`, `shift`
+`backward_fill`, `cum_count`, `cum_max`, `cum_min`, `cum_sum`, `diff`, `fill_null`, `forward_fill`, `rank`, `rolling_max`, `rolling_mean`, `rolling_min`, `rolling_std`, `rolling_sum`, `rolling_var`, `shift`
 
 **Mask**
 
@@ -317,7 +327,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`__pow__`, `__rlshift__`, `__rpow__`, `__rrshift__`, `approx_n_unique`, `approx_quantile`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctanh`, `bin_intervals` (2), `cbrt`, `cosh`, `cot`, `cum_prod`, `cut`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `explode`, `extend_constant` (2), `fill_null`, `filter` (2), `gather` (2), `get`, `hash`, `head`, `hist` (2), `implode`, `interpolate`, `interpolate_by`, `is_close`, `kurtosis`, `map_batches`, `map_elements`, `max_by` (2), `min_by` (2), `nan_max`, `nan_min`, `over` (7), `pct_change`, `pow`, `product`, `qcut`, `repeat_by` (2), `replace` (8), `replace_strict` (13), `reverse`, `rle`, `rle_id`, `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_max_by` (2), `rolling_mean_by` (2), `rolling_median_by` (2), `rolling_min_by` (2), `rolling_quantile_by` (2), `rolling_rank_by` (2), `rolling_skew`, `rolling_std`, `rolling_std_by` (2), `rolling_sum_by` (2), `rolling_var`, `rolling_var_by` (2), `sample`, `search_sorted` (2), `shift` (4), `shuffle`, `sinh`, `skew`, `slice`, `tail`, `tan`, `value_counts`
+`__pow__`, `__rlshift__`, `__rpow__`, `__rrshift__`, `approx_n_unique`, `approx_quantile`, `arccosh`, `arcsinh`, `arctanh`, `bin_intervals` (2), `cbrt`, `cosh`, `cot`, `cum_prod`, `cut`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `explode`, `extend_constant` (2), `fill_null`, `filter` (2), `gather` (2), `get`, `hash`, `head`, `hist` (2), `implode`, `interpolate`, `interpolate_by`, `is_close`, `kurtosis`, `map_batches`, `map_elements`, `max_by` (2), `min_by` (2), `nan_max`, `nan_min`, `over`, `pct_change`, `pow`, `product`, `qcut`, `repeat_by` (2), `replace` (8), `replace_strict` (13), `reverse`, `rle`, `rle_id`, `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_max_by` (2), `rolling_mean_by` (2), `rolling_median_by` (2), `rolling_min_by` (2), `rolling_quantile_by` (2), `rolling_rank_by` (2), `rolling_skew`, `rolling_std_by` (2), `rolling_sum_by` (2), `rolling_var_by` (2), `sample`, `search_sorted` (2), `shift` (4), `shuffle`, `sinh`, `skew`, `slice`, `tail`, `value_counts`
 
 
 ## `FeatureMatrix`
@@ -410,7 +420,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Join**
 
-`join` (4), `join_asof` (6)
+`join` (4), `join_asof` (9)
 
 **Window**
 
@@ -426,7 +436,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`cast` (4), `clear`, `concat`, `describe`, `drop` (3), `explode` (3), `fill_null` (2), `gather` (2), `gather_every`, `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `head`, `insert_column`, `join`, `join_asof` (3), `join_where`, `limit`, `map_batches` (2), `merge_sorted` (2), `n_unique`, `pivot` (3), `product`, `rename` (3), `reverse`, `rolling` (3), `slice`, `tail`, `unique`, `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (3)
+`cast` (4), `clear`, `concat`, `describe`, `drop` (3), `explode` (3), `fill_null` (2), `gather` (2), `gather_every`, `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `head`, `insert_column`, `join`, `join_where`, `limit`, `map_batches` (2), `merge_sorted` (2), `n_unique`, `pivot` (3), `product`, `rename` (3), `reverse`, `rolling` (3), `slice`, `tail`, `unique`, `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (3)
 
 
 ## `LazyGroupBy`
@@ -479,13 +489,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `all`, `any`
 
+**NestedExtrema**
+
+`arg_max`, `arg_min`, `max`, `min`
+
 **Positions**
 
 `first`, `get`, `last`, `len`
 
 **Unmatched**
 
-`agg`, `arg_max`, `arg_min`, `concat` (2), `contains` (6), `count_matches` (2), `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `gather`, `gather_every`, `head`, `item`, `join`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `slice`, `sort`, `std`, `sum`, `tail`, `to_array`, `to_struct`, `unique`, `var`
+`agg`, `concat` (2), `contains` (6), `count_matches` (2), `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `gather`, `gather_every`, `head`, `item`, `join`, `mean`, `median`, `n_unique`, `reverse`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `slice`, `sort`, `std`, `sum`, `tail`, `to_array`, `to_struct`, `unique`, `var`
 
 
 ## `NamedRowIterator`
