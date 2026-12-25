@@ -66,6 +66,8 @@ RULES = {
         "Partition": "over",
         "Replace": "replace replace_strict",
         "Runs": "rle rle_id",
+        "Frequency": "value_counts",
+        "Insertion": "search_sorted",
         "Reverse": "reverse",
         "Window": "rolling_mean rolling_sum rolling_var rolling_std rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
@@ -83,6 +85,7 @@ RULES = {
         "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
     "DtNamespace": {
+        "Business": "is_business_day",
         "Epoch": "epoch timestamp",
         "Buckets": "round truncate",
         "Host": "convert_time_zone with_time_unit",
@@ -102,6 +105,8 @@ RULES = {
         "Slices": "slice head tail",
         "Trim": "strip_prefix strip_suffix strip_chars strip_chars_start strip_chars_end",
         "Hex": "encode decode",
+        "TextReverse": "reverse",
+        "LiteralReplace": "replace replace_all",
         "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
     },
     "BinNamespace": {"Hex": "encode decode", "Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
@@ -128,6 +133,7 @@ RULES = {
         ),
         "Paired": "corr cov",
         "RollingPair": "rolling_corr rolling_cov",
+        "Business": "business_day_count",
         "Fused": "when coalesce",
         "Logical": "len",
     },
@@ -184,6 +190,11 @@ ROUTES = {
     "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "Frequency": "One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization.",
+    "Insertion": "Sorted Int32 or Int64 input and a matching query column, null or representable integer literal. Binary search in lookup tiles. The source must fit.",
+    "Business": "Weekday flags for Date or naive Datetime and signed business day counts for aligned Date columns. The CPU corrects for holidays.",
+    "TextReverse": "Reverse Unicode scalar order per UTF-8 row in bounded byte windows, preserving the original byte counts.",
+    "LiteralReplace": "Direct literal substitution with a nonempty match and up to 256 UTF-8 bytes per argument. Device match positions and host variable-width assembly.",
     "Cardinality": "Count distinct rows on direct sortable keys. A host pass counts adjacent groups in the sorted Metal tickets, including null keys.",
     "GroupedQuantile": "One direct Int32 grouping column and one Int32 median or quantile. Stable device sort followed by host interpolation in encounter order.",
     "Runs": "Consecutive Int32 or Int64 runs. Metal finds the starts in overlapping windows. The host produces labels or length and first-value structs.",
@@ -210,6 +221,8 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if route == "Insertion" and "element: String" in signature:
+        return "Unmatched"
     if route == "Replace" and "String" in signature:
         return "Unmatched"
     if route == "NestedSearch" and any(
