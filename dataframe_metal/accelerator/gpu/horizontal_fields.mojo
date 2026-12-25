@@ -1,7 +1,7 @@
-"""Checked two-column signed horizontal arithmetic and extrema."""
+"""Checked horizontal integer arithmetic, extrema, and Boolean logic."""
 from max.gpu import global_idx
 from std.memory import Pointer
-from dataframe.expr import H_SUM, H_MIN
+from dataframe.expr import H_ANY, H_MIN, H_SUM
 from .filter_sum import _valid
 
 
@@ -44,3 +44,58 @@ def horizontal_fields[
         value = a if lv else b
     output[unsafe_offset=row] = value
     status[unsafe_offset=row] = state
+
+
+def horizontal_bool_fields(
+    left: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    right: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    left_validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    right_validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    left_value_bit_offset: UInt32,
+    right_value_bit_offset: UInt32,
+    left_validity_bit_offset: UInt32,
+    right_validity_bit_offset: UInt32,
+    options: UInt32,
+    kind: Int32,
+    rows: UInt32,
+    output: Pointer[UInt8, MutUntrackedOrigin],
+    status: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = Int(global_idx.x)
+    if row >= Int(rows):
+        return
+    var has_left_bits = (options & 1) != 0
+    var has_right_bits = (options & 2) != 0
+    var ignore_nulls = (options & 4) != 0
+    var left_valid = not has_left_bits or _valid(
+        left_validity, left_validity_bit_offset, row
+    )
+    var right_valid = not has_right_bits or _valid(
+        right_validity, right_validity_bit_offset, row
+    )
+    var left_bit = Int(left_value_bit_offset) + row
+    var right_bit = Int(right_value_bit_offset) + row
+    var left_value = (
+        left_valid
+        and ((left[unsafe_offset=left_bit // 8] >> UInt8(left_bit % 8)) & 1)
+        != 0
+    )
+    var right_value = (
+        right_valid
+        and ((right[unsafe_offset=right_bit // 8] >> UInt8(right_bit % 8)) & 1)
+        != 0
+    )
+    var any_kind = kind == Int32(H_ANY)
+    var decisive: Bool
+    var value: Bool
+    if any_kind:
+        decisive = (left_valid and left_value) or (right_valid and right_value)
+        value = decisive
+    else:
+        decisive = (left_valid and not left_value) or (
+            right_valid and not right_value
+        )
+        value = not decisive
+    var valid = decisive or ignore_nulls or (left_valid and right_valid)
+    output[unsafe_offset=row] = UInt8(value)
+    status[unsafe_offset=row] = UInt8(valid)
