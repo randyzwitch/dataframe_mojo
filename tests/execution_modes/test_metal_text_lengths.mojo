@@ -224,14 +224,16 @@ def test_metal_ascii_case_sliced_nullable_and_empty_strings() raises:
     )
     assert_true(actual_lower.equals(lower.collect(engine="cpu")))
     assert_equal(observation[].completed_launches.load(), Int64(2))
+    # The null slot still spans six bytes ("hidden"). One row requires
+    # two Int64 offsets plus input, output and staging for all six bytes.
     var bounded = ArcPointer(DeviceObservation())
-    upper._plan._device_memory_limit = 31
+    upper._plan._device_memory_limit = 34
     upper._plan._device_observation = bounded
     assert_true(execute_text_length(upper)[0].equals(actual_upper))
     assert_true(bounded[].completed_launches.load() > 2)
     var declined = ArcPointer(DeviceObservation())
     upper._plan._device_observation = declined
-    upper._plan._device_memory_limit = 30
+    upper._plan._device_memory_limit = 33
     with assert_raises(contains="budget"):
         _ = execute_text_length(upper)
     assert_equal(declined[].completed_launches.load(), Int64(0))

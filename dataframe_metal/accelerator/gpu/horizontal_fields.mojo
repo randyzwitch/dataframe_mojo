@@ -1,7 +1,7 @@
 """Checked horizontal integer arithmetic, extrema, and Boolean logic."""
 from max.gpu import global_idx
 from std.memory import Pointer
-from dataframe.expr import H_ANY, H_MIN, H_SUM
+from dataframe.expr import H_ANY, H_MEAN, H_MIN, H_SUM
 from .filter_sum import _valid
 
 
@@ -38,6 +38,15 @@ def horizontal_fields[
                 state = 2
             else:
                 value = a + b
+    elif kind == Int32(H_MEAN):
+        state = 0
+        if lv and rv:
+            var total = Int64(a) + Int64(b)
+            value = Scalar[D](total >> 1)
+            state = UInt8(3) if (total & 1) != 0 else UInt8(1)
+        elif (options & 4) != 0 and (lv or rv):
+            value = a if lv else b
+            state = 1
     elif lv and rv:
         value = min(a, b) if kind == Int32(H_MIN) else max(a, b)
     else:

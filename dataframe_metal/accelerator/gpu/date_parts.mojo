@@ -1,11 +1,17 @@
 """Gregorian components of physical days and naive timestamp ticks."""
 from max.gpu import global_idx
 from std.memory import Pointer, bitcast
-from dataframe.time.calendar import civil_from_days, days_in_month, is_leap
+from dataframe.time.calendar import (
+    civil_from_days,
+    days_in_month,
+    is_leap,
+)
 from dataframe.kernels.temporal import _iso_fields
 from dataframe.expr import (
     DT_YEAR,
     DT_MONTH,
+    DT_MONTH_START,
+    DT_MONTH_END,
     DT_DAY,
     DT_WEEKDAY,
     DT_HOUR,
@@ -76,6 +82,17 @@ def date_part(
         output[unsafe_offset=row] = ((days % 7 + 3) % 7) + 1
         return
     var date = civil_from_days(days)
+    if part == DT_MONTH_START or part == DT_MONTH_END:
+        var target_day = Int64(1) if part == DT_MONTH_START else days_in_month(
+            date[0], date[1]
+        )
+        # The day displacement is at most 30 days at any resolution.
+        # Add in unsigned storage. The host checks the direction to
+        # distinguish Int64 wraparound from a valid change of month day.
+        var delta = (target_day - date[2]) * (per_day if per_day else Int64(1))
+        var moved = bitcast[DType.uint64](ticks) + bitcast[DType.uint64](delta)
+        output[unsafe_offset=row] = bitcast[DType.int64](moved)
+        return
     if part == DT_CENTURY:
         output[unsafe_offset=row] = (date[0] - 1) // 100 + 1
     elif part == DT_MILLENNIUM:

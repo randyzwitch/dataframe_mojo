@@ -352,8 +352,19 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var bits = plan_bit_counts(region)
     if bits:
+        if bits.value().reduces():
+            return (
+                String("bit_reduction:v1:")
+                + bits.value().dtype.name()
+                + ":"
+                + String(bits.value().op)
+            )
         return (
-            String("bit_counts:v1:")
+            (
+                String(
+                    "bit_transform:v1:"
+                ) if bits.value().transform else String("bit_counts:v1:")
+            )
             + bits.value().dtype.name()
             + ":"
             + String(bits.value().op)
