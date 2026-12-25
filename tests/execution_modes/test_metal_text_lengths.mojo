@@ -317,3 +317,125 @@ def test_metal_binary_get_sliced_windows_signed_indices_and_bounds() raises:
     with assert_raises(contains="budget"):
         _ = execute_text_length(fault)
     assert_equal(rejected[].completed_launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_text_slice_bounds_unicode_binary_chunks_and_empty() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var raw = Series(
+        "x",
+        StringColumn(
+            ["skip", "aé🙂", "éb", "", "null", "abc", "雪a", "z"],
+            [True, True, True, True, False, True, True, True],
+        ),
+    )
+    var parts = Series._from_chunks([raw.slice(1, 4), raw.slice(5, 3)])
+    var frame = DataFrame([parts.copy()])
+    var s = col("x").str()
+    var inputs = [
+        s.slice(1, 1),
+        s.head(2),
+        s.tail(1),
+        s.slice(-8, 2),
+        s.slice(-2),
+        s.tail(0),
+        s.slice(20, 1),
+    ]
+    var answers: List[List[String]] = [
+        ["é", "́", "", "", "b", "a", ""],
+        ["aé", "é", "", "", "ab", "雪a", "z"],
+        ["🙂", "b", "", "", "c", "a", "z"],
+        ["aé", "é", "", "", "ab", "雪a", "z"],
+        ["é🙂", "́b", "", "", "bc", "雪a", "z"],
+        ["", "", "", "", "", "", ""],
+        ["", "", "", "", "", "", ""],
+    ]
+    for i in range(len(inputs)):
+        var query = frame.lazy().select(inputs[i].alias("y"))
+        var seen = ArcPointer(DeviceObservation())
+        query._plan._device_memory_limit = 70
+        query._plan._device_observation = seen
+        var actual = execute_text_length(query)[0].copy()
+        var expected = Series(
+            "y",
+            StringColumn(
+                answers[i].copy(), [True, True, True, False, True, True, True]
+            ),
+        )
+        assert_true(actual.column("y").equals(expected))
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_true(seen[].completed_launches.load() >= 4)
+        assert_true(seen[].peak_reserved_bytes.load() <= 70)
+    var binary = DataFrame([raw.slice(1, 7).with_dtype(DataType.BINARY)])
+    var b = col("x").bin()
+    for expr in [
+        b.slice(-8, 2),
+        b.head(2),
+        b.tail(1),
+        b.slice(1, 3),
+        b.tail(0),
+    ]:
+        var query = binary.lazy().select(expr.alias("y"))
+        query._plan._device_memory_limit = 60
+        var actual = execute_text_length(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_true(actual.column("y").dtype() == DataType.BINARY)
+        assert_true(actual.item(3, "y").is_null())
+    var clipped = execute_text_length(binary.lazy().select(b.slice(-8, 2)))[
+        0
+    ].copy()
+    assert_true(
+        clipped.column("x").equals(
+            Series(
+                "x",
+                StringColumn(
+                    ["a", "", "", "", "", "", ""],
+                    [True, True, True, False, True, True, True],
+                ),
+            ).with_dtype(DataType.BINARY)
+        )
+    )
+    assert_true(not plan_text_length(binary.lazy().select(b.slice(0, -2))))
+    assert_true(not plan_text_length(frame.lazy().select(s.slice(0, -2))))
+    var empty = binary.clear()
+    assert_true(
+        execute_text_length(empty.lazy().select(b.head(1)))[0].equals(empty)
+    )
+
+
+# requires: metal
+def test_metal_category_slice_reuses_label_bounds() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe.dtype import CategoricalDictionary
+
+    _ = require_metal()
+    var labels = CategoricalDictionary()
+    labels.append("a🙂")
+    labels.append("雪é")
+    labels.append("")
+    var cat = Series(
+        "x",
+        Column[UInt32](
+            [2, 0, 1, UInt32.max, 0, 2], [True, True, True, False, True, True]
+        ),
+    ).with_dtype(DataType.categorical(labels^))
+    var enum_values = Series(
+        "x",
+        Column[UInt8](
+            [2, 0, 1, 255, 0, 2], [True, True, True, False, True, True]
+        ),
+    ).with_dtype(DataType.enum(["a🙂", "雪é", ""]))
+    for values in [cat^, enum_values^]:
+        var frame = DataFrame([values.slice(1, 5)])
+        var query = frame.lazy().select(col("x").cat().slice(-2, 1).alias("y"))
+        var actual = execute_text_length(query)[0].copy()
+        var expected = Series(
+            "y",
+            StringColumn(
+                ["a", "e", "", "a", ""], [True, True, False, True, True]
+            ),
+        )
+        assert_true(actual.column("y").equals(expected))
+        assert_true(actual.equals(query.collect(engine="cpu")))
