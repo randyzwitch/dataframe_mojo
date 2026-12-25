@@ -132,3 +132,54 @@ def test_metal_array_metrics_declines_float64_and_nullable_children() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_uniform_list_metrics_and_ragged_decline() raises:
+    from dataframe import (
+        list_distance,
+        list_cosine_similarity,
+        list_inner_product,
+        Expr,
+    )
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var a = Series(
+        "a",
+        ListColumn(
+            [0, 2, 4, 6], Series("item", Column[Float32]([1, 0, 0, 1, 1, 0]))
+        ),
+    )
+    var b = Series(
+        "b",
+        ListColumn(
+            [0, 2, 4, 6], Series("item", Column[Float32]([0, 1, 0, -1, 1, 0]))
+        ),
+    )
+    var source = DataFrame([a.copy(), b^])
+    var exprs: List[Expr] = [
+        list_inner_product(col("a"), col("b")),
+        list_distance(col("a"), col("b")),
+        list_cosine_similarity(col("a"), col("b")),
+    ]
+    for expr in exprs:
+        var q = source.lazy().select(expr.alias("value"))
+        assert_true(Bool(plan_array_metrics(q)))
+        var cpu = q.collect(engine="cpu")
+        assert_true(execute_array_metrics(q)[0].equals(cpu))
+        var profile = q.profile(accelerator=runtime)
+        assert_true(profile[0].equals(cpu))
+        ref report = profile[1]
+        var i = report.height() - 1
+        assert_true(report.item(i, "result_device").string() == "metal")
+        assert_true(report.item(i, "result_used").bool())
+        assert_true(report.item(i, "gpu_completed_launches").int64() > 0)
+    var ragged = Series(
+        "b",
+        ListColumn(
+            [0, 2, 3, 6], Series("item", Column[Float32]([1, 0, 0, 1, 1, 0]))
+        ),
+    )
+    var mixed = DataFrame([a^, ragged^])
+    assert_false(Bool(plan_array_metrics(mixed.lazy().select(exprs[0]))))
