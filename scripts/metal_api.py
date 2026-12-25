@@ -23,7 +23,7 @@ RULES = {
         "Region": "select select_exprs with_columns group_by",
         "Filter": "filter drop_nulls",
         "Order": "sort top_k bottom_k",
-        "Join": "join",
+        "Join": "join join_asof",
         "Reduction": "sum mean count min max",
         "Moments": "std var",
         "Logical": "null_count",
@@ -50,18 +50,20 @@ RULES = {
             "__rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __neg__ "
             "abs cast sign ceil floor truncate round clip clip_min clip_max fill_nan fill_null"
         ),
+        "Projection": "sqrt exp log",
         "Reduction": "sum count mean min max",
         "Logical": "len any all null_count",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
         "Distinct": "n_unique",
         "Moments": "std var",
-        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum shift rank",
+        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank",
         "Quantile": "median quantile",
         "BitCount": (
             "bitwise_count_ones bitwise_count_zeros bitwise_leading_zeros "
             "bitwise_trailing_zeros bitwise_leading_ones bitwise_trailing_ones"
         ),
         "Order": "sort arg_sort",
+        "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
     "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
     "StrNamespace": {
@@ -120,6 +122,7 @@ ROUTES = {
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates or supported Boolean forms. Row gathering can finish on the host.",
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter.",
+    "Projection": "Float32 sqrt, exp or natural log in an eligible materialized projection. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
@@ -127,20 +130,26 @@ ROUTES = {
     "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
     "Order": "Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties.",
-    "Join": "Direct frame equality joins or restricted single-key semi/anti joins. See the shape matrix.",
-    "Window": "Eligible integer rolling sums, means, extrema and prefixes, numeric shifts without fill, or one ordinal rank.",
+    "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix.",
+    "Window": "Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, or direct average, min, max, dense or ordinal ranks.",
+    "Mask": "One eligible sort key. Stable GPU tickets and CPU equality produce duplicate, unique and first or last distinct Boolean masks.",
     "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Standalone two-column signed Int32 or Int64 row-wise sum/min/max projections. Inputs must match in type. Null and overflow behavior follows each operation.",
-    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
+    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
-    "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. CPU finishes interpolation and each output sorts in sequence.",
+    "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
 }
 
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if key == ("Expr", "log") and "base:" in signature:
+        return "Unmatched"
+    if key == ("LazyFrame", "join_asof") and "by: String," in signature:
+        # A scalar by argument always supplies a grouping column.
+        return "Unmatched"
     if key == ("Expr", "shift") and "fill_value:" in signature:
         return "Unmatched"
     if key == ("LazyFrame", "join") and "on:" not in signature:
