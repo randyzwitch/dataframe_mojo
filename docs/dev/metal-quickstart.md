@@ -72,10 +72,12 @@ explains calibration identity, numerical replay and device limits.
 The examples below describe regions over in-memory frames. A file scan can
 remain on the CPU, and one supported operation does not guarantee that a
 larger expression is supported. For repeated queries, the explicit
-[snapshot APIs](metal-resident.md) accept numeric columns (Int32, Int64,
-Float32) or dense, non-null fixed-width Float32 embedding arrays.
-They reject unsupported shapes. Keep the original frame for CPU execution
-on other nested data, including variable-length lists and structs.
+[snapshot APIs](metal-resident.md) keep inputs on the device across calls.
+A resident page or Top-K result can include String and Binary labels,
+temporal fields, dictionary codes and other supported payloads. Summary
+and ranking keys still use Int32, Int64 or Float32. Embedding search uses
+dense, non-null fixed-width Float32 arrays. Keep the original frame for
+CPU replay because snapshots reject unsupported requests.
 
 | Query or operation | Candidate for Metal | Common reason to stay on CPU |
 |---|---|---|
@@ -88,7 +90,20 @@ on other nested data, including variable-length lists and structs.
 | `n_unique()` | Up to four native inputs, bounded to 1,048,576 distinct group/value pairs per input | Excess capacity or probe limit |
 | Ordering and Top-K | Native multi-key sorts. An eligible numeric filter can feed a single Int32 or Int64 sort key with a limit of 1–1,024, retaining the mask until ranking | Unsupported key type or shape. Other sorts can still use the general sort path |
 | Equijoin | Supported resident inner, left and right equality joins on native or dictionary keys | Unsupported join conditions, geometry or fanout |
-| Rolling sum or mean | Unweighted fixed-row integer windows with supported native buffers | Weighted windows, time-based windows or partitioned expressions |
+| Fixed windows | Integer sums, means and extrema. Int32 median, quantile and deterministic rank can use an index for wide windows. | Weights, unsupported layouts or too little scratch space |
+| Time windows | Direct Int32 median, quantile and deterministic rank on sorted Date or naive Datetime. Wide spans and inputs above 65,536 rows use an index. Sum, mean and extrema have smaller limits. | Null or unsorted time keys, arbitrary calendar periods and random ranks |
+| Time zones | Change or remove a Datetime zone while preserving the local time, including named zones with bounded transition tables. | Time-unit retagging, unsupported zone data or timestamps near Int64 limits |
+| Strings | Byte or character lengths, literal search, selected case conversions and bounded regular expressions on native UTF-8. | General regex, full Unicode normalization and unsupported views |
+| Repeated pages | A numeric filter can keep positions on the device until the selected String and Binary bytes are gathered. | Text as a snapshot ranking key, or a packed field larger than 2,147,483,647 bytes |
+
+For example, standardize a Float64 feature using training statistics
+with `frame.lazy().select(((col("x") - 1.25) / 0.5).alias("z"))`.
+The [Float64 tests](../../tests/execution_modes/test_metal_double_projection.mojo)
+check exact finite results, signed zeros, missing values and budget replay.
+See the [time window](../../tests/execution_modes/test_metal_rolling_by.mojo),
+[zone](../../tests/execution_modes/test_metal_date_parts.mojo) and
+[snapshot](../../tests/execution_modes/test_metal_resident.mojo) contracts
+for edge cases. The [API audit](metal-api.md) gives the detailed limits.
 
 [Filter](../../tests/execution_modes/test_metal_row_filter.mojo),
 [Top-K](../../tests/execution_modes/test_metal_topk.mojo),

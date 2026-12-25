@@ -23,8 +23,10 @@ counts and Int32, Int64 or Float32 sums, means, minima and maxima.
 These string keys also support FIRST/LAST, ARG_MIN/ARG_MAX and exact
 N_UNIQUE on native Int32, Int64, Float32, Float64 and Bool values.
 Numeric value expressions can feed the same grouped reductions.
-Numeric value programs read Int32, Int64 and Float32 inputs. Direct
-grouped means also read Float64 columns. Boolean, ordered and distinct
+Reduction value programs read Int32, Int64 and Float32 inputs. Direct
+grouped means also read Float64 columns. Separately, a
+[Float64 projection](metal-api.md#float64-projection-boundaries) can
+combine two fields with literals using integer encodings of binary64. Boolean, ordered and distinct
 reductions read packed Bool columns. Float64 value columns support native
 MIN, MAX, FIRST, LAST, ARG_MIN, ARG_MAX and N_UNIQUE globally and within
 supported groups. These operators read binary64 payloads as integer words.
@@ -124,8 +126,9 @@ integer intermediate overflow is detected even if a final sum would cancel.
 Overflow and non-finite Float32 partials use CPU adjudication. These shapes
 have separate `arithmetic_sum:` calibration keys. Deeper arithmetic uses the
 bounded tree path below. Explicit casts can reconcile native operand types;
-integer true division and Float64 results remain on CPU. The general value
-program also supports native numeric operations described below.
+integer true division and Float64 arithmetic inside this reduction stay
+on CPU. The general value program also supports native numeric operations
+described below.
 Arithmetic expressions can also appear inside SUM, COUNT and MEAN in the
 same projection as column aggregates, for example:
 
@@ -172,8 +175,8 @@ work and expressions evaluated before filters. These are schema-only
 transformations in the Metal backend; the CPU optimizer is unchanged.
 
 New fused projections have separate `fused_reductions:` calibration keys;
-without a measurement they stay on CPU in automatic mode. Float64 input
-columns continue to run on CPU.
+without a measurement they stay on CPU in automatic mode. This reduction
+path excludes Float64 input columns.
 
 A projection can also combine native `min` and `max` over up to four
 distinct Int32, Int64 or Float32 columns, with the same optional range
@@ -687,8 +690,11 @@ the CPU, in the same query.
 
 - **Arithmetic.** Apple GPU kernels use native integer and Float32 operations.
   Direct grouped means can read Float64 bit patterns and use integer operations
-  for each correctly rounded addition in input order. Other Float64 arithmetic
-  runs on the CPU.
+  for each correctly rounded addition in input order. A single Float64
+  projection can combine addition, subtraction, multiplication, division
+  and selected unary operations. It uses up to two native inputs, 31
+  expression nodes and eight live values. General Float64 logarithms and
+  ungrouped sums can still use the CPU.
 - **Kernels.** The backend uses typed column buffers, fused kernels and
   parallel reductions. Each operator first checks MAX's GPU kernel libraries (warp and block
   reductions, 32-bit atomics and `elementwise` run on Apple GPUs) before
