@@ -88,6 +88,68 @@ def _matches_set(
 
 
 @always_inline
+def _in_class(literal: Bytes, byte: UInt8) -> Bool:
+    if byte >= 128:
+        return False
+    return Bool(
+        literal[unsafe_offset=3 + (Int(byte) >> 3)] & (UInt8(1) << (byte & 7))
+    )
+
+
+@always_inline
+def _class_result(
+    data: Bytes,
+    start: Int,
+    end: Int,
+    literal: Bytes,
+    width: Int,
+    op: Int,
+) -> UInt32:
+    # Header = prefix length, zero atom width, flags, 128 membership bits.
+    var prefix = Int(literal[unsafe_offset=0])
+    var flags = literal[unsafe_offset=2]
+    var suffix = width - 19 - prefix
+    var count = UInt32(0)
+    var pos = start
+    while pos < end - prefix - suffix:
+        if flags & 2 and pos != start:
+            break
+        var first = pos + prefix
+        if (
+            not _in_class(literal, data[unsafe_offset=first])
+            or _compare(data, pos, prefix, literal, 19, prefix) != 0
+        ):
+            pos += 1
+            continue
+        var stop = first + 1
+        if flags & 1:
+            while stop < end and _in_class(literal, data[unsafe_offset=stop]):
+                stop += 1
+        # A suffix can start inside the run, as in [0-9]+23. Prefer the
+        # longest match, giving back at most all but the first member.
+        var after = min(stop, end - suffix)
+        while after > first:
+            if flags & 4 and after + suffix != end:
+                after = first
+                break
+            if _compare(data, after, suffix, literal, 19 + prefix, suffix) == 0:
+                break
+            after -= 1
+        if after > first:
+            if op == STR_FIND:
+                return UInt32(pos - start)
+            if op == STR_CONTAINS:
+                return 1
+            count += 1
+            pos = after + suffix
+        else:
+            # Starting later in this same run only removes candidate ends.
+            # Retain possible overlapping prefixes for the next run.
+            pos = stop - prefix
+    return UInt32.max if op == STR_FIND else count
+
+
+@always_inline
 def _regex_result(
     data: Bytes,
     start: Int,
@@ -186,7 +248,11 @@ def utf8_literal_flags(
         or comparison == STR_COUNT_MATCHES
         or comparison == STR_CONTAINS
     ):
-        var result = _regex_result(data, start, end, literal, width, comparison)
+        var result: UInt32
+        if mode == 3 and literal[unsafe_offset=1] == 0:
+            result = _class_result(data, start, end, literal, width, comparison)
+        else:
+            result = _regex_result(data, start, end, literal, width, comparison)
         if comparison == STR_CONTAINS and (options & 4):
             result = 1 - result
         output[unsafe_offset=row] = result
