@@ -211,7 +211,7 @@ def test_metal_rolling_order_nullable_ties_and_median() raises:
     assert_false(
         Bool(
             plan_rolling_extrema(
-                frame.lazy().select(col("x").rolling_median(17))
+                frame.lazy().select(col("x").rolling_median(65))
             )
         )
     )
@@ -288,3 +288,36 @@ def test_metal_rolling_order_matches_cpu_interpolation_and_ranks() raises:
                 query.collect(engine="cpu")
             )
         )
+
+
+# requires: metal
+def test_metal_rolling_order_rank_steps() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Int32]()
+    for i in range(72):
+        values.append(Int32(71 - i))
+    var frame = DataFrame([Series("x", Column[Int32](values^))])
+    var x = col("x")
+    for width in [17, 32, 33, 63, 64]:
+        var full = frame.lazy().select(
+            x.rolling_quantile(1.0, "linear", width, 1)
+        )
+        var got = execute_rolling_extrema(full)[0].copy()
+        for row in range(72):
+            assert_true(
+                got.item(row, "x").float64()
+                == Float64(71 - max(0, row + 1 - width))
+            )
+        for expression in [
+            x.rolling_median(width, 1),
+            x.rolling_quantile(0.73, "higher", width, 1),
+            x.rolling_rank(width, "dense", min_samples=1),
+        ]:
+            var query = frame.lazy().select(expression)
+            assert_true(
+                execute_rolling_extrema(query)[0].equals(
+                    query.collect(engine="cpu")
+                )
+            )

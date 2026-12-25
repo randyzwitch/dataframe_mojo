@@ -71,7 +71,7 @@ def test_metal_rolling_int32_pair_bounds_and_rejections() raises:
         Bool(
             plan_row_pair(
                 wide_window.lazy().select(
-                    rolling_corr("x", "y", window_size=129).alias("corr")
+                    rolling_corr("x", "y", window_size=1025).alias("corr")
                 )
             )
         )
@@ -102,3 +102,24 @@ def test_metal_rolling_pair_signed_product_carries_and_budget() raises:
     )
     var r = execute_row_pair(corr, False)[0].copy()
     assert_true(r.item(127, "r").float64() == -1.0)
+
+
+# requires: metal
+def test_metal_thousand_pair_carries() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var a = List[Int32](length=1024, fill=Int32.max)
+    var b = List[Int32](length=1024, fill=Int32.min)
+    a[0] -= 1024
+    b[0] += 1024
+    var frame = DataFrame(
+        [Series("x", Column[Int32](a^)), Series("y", Column[Int32](b^))]
+    )
+    var query = frame.lazy().select(
+        rolling_cov("x", "y", window_size=1024).alias("v")
+    )
+    var got = execute_row_pair(query, False)[0].copy()
+    assert_true(got.item(1022, "v").is_null())
+    assert_true(got.item(1023, "v").float64() == -1024.0)
+    assert_true(got.equals(query.collect(engine="cpu")))
