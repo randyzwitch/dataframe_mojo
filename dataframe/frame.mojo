@@ -5970,6 +5970,11 @@ struct TimeGroupBy(Copyable):
         """One row per window: the `group_by` keys, the index column (the
         window's label) and the aggregations.
 
+        An expression that reduces a window's rows gives its one value. One
+        that still has a value per row (`col("x")`, `col("x").cum_sum()`,
+        `col("x") - col("x").mean()`) gives the list of them, in the
+        window's time order; an empty rolling window gives an empty list.
+
         Runs as the lazy plan's time window does: a plan of one
         `group_by_dynamic` or `rolling` node over the columns it reads,
         executed through the same pipelines as `LazyFrame.collect`, whose

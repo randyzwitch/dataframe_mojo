@@ -4036,20 +4036,26 @@ struct Expr(Copyable):
         none) says which of its ends belong to it. Durations are written as
         in `DataFrame.rolling`, which computes the same aggregations.
 
-        The expression must reduce a window to one value (`implode()`
-        collects its rows), and can be used anywhere a column can: in
-        arithmetic, beside other windows, in a filter, or under `over()`,
-        where windows stay inside the partition. An `over()` inside the
-        expression partitions each window's rows. The index must be a Date or Datetime
-        without nulls, in ascending order (per partition under `over()`);
-        any other index raises.
+        An expression that reduces a window gives its one value; one that
+        still has a value per row (a bare column, a running sum) gives the
+        list of the window's values, as `DataFrame.rolling(...).agg` does.
+        It can be used anywhere a column can: in arithmetic, beside other
+        windows, in a filter, or under `over()`, where windows stay inside
+        the partition. An `over()` inside the expression partitions each
+        window's rows. The index must be a Date or Datetime without nulls,
+        in ascending order (per partition under `over()`); any other index
+        raises.
         """
         from dataframe.time.windows import negate_period
 
         var nodes = index_column._nodes.copy()
         var names: List[String] = [ROLLING_INDEX]
         var fields: List[Int] = [len(nodes) - 1]
+        # A row's result is one value: its window's rows, when the
+        # expression does not reduce them, as a list.
         var body = self._nodes.copy()
+        if group_sequence_rows(self):
+            body = self.implode()._nodes.copy()
         # Binding refuses a selector inside a horizontal reduction (see
         # ROLLING_AGG).
         var horizontal = False

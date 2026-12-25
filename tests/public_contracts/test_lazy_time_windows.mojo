@@ -8,10 +8,12 @@ from dataframe import (
     DataType,
     Expr,
     LazyFrame,
+    ListColumn,
     Series,
     StringColumn,
     col,
     len as row_len,
+    lit,
 )
 from tests.support.coverage_compare import (
     assert_frame,
@@ -1548,3 +1550,183 @@ def test_calendar_window_bit_folds_match_their_bits_reduced_apart() raises:
                 if not dynamic and offset == "3d":
                     # Windows ahead of the last rows hold none.
                     assert_true(nulls > 0)
+
+
+def _int_lists(
+    name: String,
+    offsets: List[Int64],
+    items: List[Int64],
+    nulls: List[Int] = List[Int](),
+) raises -> Series:
+    """A list column of Int64: `items` cut at `offsets`, null at the
+    item positions in `nulls`."""
+    var valid = List[Bool](length=len(items), fill=True)
+    for at in nulls:
+        valid[at] = False
+    return Series(
+        name,
+        ListColumn(
+            offsets.copy(), Series("item", Column[Int64](items.copy(), valid))
+        ),
+    )
+
+
+def _window_lists_source() raises -> DataFrame:
+    """Four days in order, a null value on the last."""
+    return DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1, 2, 3])).with_dtype(DataType.DATE),
+            Series("x", Column[Int64]([1, 2, 3, 0], [True, True, True, False])),
+            Series("g", StringColumn(["a", "a", "b", "a"])),
+        ]
+    )
+
+
+def _days(values: List[Int64]) raises -> Series:
+    return Series("t", Column[Int64](values.copy())).with_dtype(DataType.DATE)
+
+
+def test_unreduced_expressions_give_a_list_per_window() raises:
+    """An expression that keeps a value per row gives each window's values
+    as a list, in time order, beside reductions that give one value
+    (#1774). The expected values are Polars 2.0's."""
+    var frame = _window_lists_source()
+    var exprs: List[Expr] = [
+        col("x").alias("xs"),
+        col("x").cum_sum().alias("c"),
+        col("x").filter(col("x") > 1).alias("f"),
+        col("g").alias("gs"),
+        (col("x").sum() + 1).alias("s"),
+        col("x").shift(1).alias("sh"),
+        col("x").head(1).alias("h"),
+    ]
+    # Windows (t - 2d, t].
+    var rolled = DataFrame(
+        [
+            _days([0, 1, 2, 3]),
+            _int_lists("xs", [0, 1, 3, 5, 7], [1, 1, 2, 2, 3, 3, 0], [6]),
+            _int_lists("c", [0, 1, 3, 5, 7], [1, 1, 3, 2, 5, 3, 0], [6]),
+            _int_lists("f", [0, 0, 1, 3, 4], [2, 2, 3, 3]),
+            Series(
+                "gs",
+                ListColumn(
+                    [Int64(0), 1, 3, 5, 7],
+                    Series(
+                        "item",
+                        StringColumn(["a", "a", "a", "a", "b", "b", "a"]),
+                    ),
+                ),
+            ),
+            Series("s", Column[Int64]([2, 4, 6, 4])),
+            _int_lists(
+                "sh", [0, 1, 3, 5, 7], [0, 0, 1, 0, 2, 0, 3], [0, 1, 3, 5]
+            ),
+            _int_lists("h", [0, 1, 2, 3, 4], [1, 1, 2, 3]),
+        ]
+    )
+    assert_frame(frame.rolling("t", "2d").agg(exprs), rolled)
+    _assert_collects(frame.lazy().rolling("t", "2d").agg(exprs), rolled)
+    # Windows [0d, 2d) and [2d, 4d).
+    var dynamic = DataFrame(
+        [
+            _days([0, 2]),
+            _int_lists("xs", [0, 2, 4], [1, 2, 3, 0], [3]),
+            _int_lists("c", [0, 2, 4], [1, 3, 3, 0], [3]),
+            _int_lists("f", [0, 1, 2], [2, 3]),
+            Series(
+                "gs",
+                ListColumn(
+                    [Int64(0), 2, 4],
+                    Series("item", StringColumn(["a", "a", "b", "a"])),
+                ),
+            ),
+            Series("s", Column[Int64]([4, 4])),
+            _int_lists("sh", [0, 2, 4], [0, 1, 0, 3], [0, 2]),
+            _int_lists("h", [0, 1, 2], [1, 3]),
+        ]
+    )
+    assert_frame(frame.group_by_dynamic("t", "2d").agg(exprs), dynamic)
+    _assert_collects(
+        frame.lazy().group_by_dynamic("t", "2d").agg(exprs), dynamic
+    )
+
+
+def test_window_lists_by_group_empty_windows_and_unsorted_rows() raises:
+    var frame = _window_lists_source()
+    var xs: List[Expr] = [col("x").alias("xs"), col("x").cum_sum().alias("c")]
+    # Windows stay inside each group.
+    var grouped = DataFrame(
+        [
+            Series("g", StringColumn(["a", "a", "a", "b"])),
+            _days([0, 1, 3, 2]),
+            _int_lists("xs", [0, 1, 3, 4, 5], [1, 1, 2, 0, 3], [3]),
+            _int_lists("c", [0, 1, 3, 4, 5], [1, 1, 3, 0, 3], [3]),
+        ]
+    )
+    assert_frame(frame.rolling("t", "2d", group_by="g").agg(xs), grouped)
+    _assert_collects(
+        frame.lazy().rolling("t", "2d", group_by="g").agg(xs), grouped
+    )
+    # Windows (t - 3d, t - 2d]: the first two hold no row, and give an
+    # empty list.
+    var late = DataFrame(
+        [
+            _days([0, 1, 2, 3]),
+            _int_lists("xs", [0, 0, 0, 1, 2], [1, 2]),
+            _int_lists("c", [0, 0, 0, 1, 2], [1, 2]),
+        ]
+    )
+    assert_frame(frame.rolling("t", "1d", offset="-3d").agg(xs), late)
+    _assert_collects(
+        frame.lazy().rolling("t", "1d", offset="-3d").agg(xs), late
+    )
+    # Rows out of time order: each list is in time order, and the output
+    # rows in input order.
+    var shuffled = frame.take([3, 1, 0, 2])
+    var listed = DataFrame(
+        [
+            _days([3, 1, 0, 2]),
+            _int_lists("xs", [0, 2, 4, 5, 7], [3, 0, 1, 2, 1, 2, 3], [1]),
+            _int_lists("c", [0, 2, 4, 5, 7], [3, 0, 1, 3, 1, 2, 5], [1]),
+        ]
+    )
+    assert_frame(shuffled.rolling("t", "2d").agg(xs), listed)
+    _assert_collects(shuffled.lazy().rolling("t", "2d").agg(xs), listed)
+    # No rows: no windows, the same list types.
+    var none = frame.clear()
+    assert_frame(none.rolling("t", "2d").agg(xs), listed.head(0))
+    _assert_collects(none.lazy().rolling("t", "2d").agg(xs), listed.head(0))
+    assert_frame(none.group_by_dynamic("t", "2d").agg(xs), listed.head(0))
+
+
+def test_a_literal_is_every_windows_value() raises:
+    var frame = _window_lists_source()
+    var exprs: List[Expr] = [
+        lit(Int64(7)).alias("k"),
+        col("x").sum().alias("s"),
+        (lit(Int64(2)) * lit(Int64(3))).alias("six"),
+    ]
+    var rolled = DataFrame(
+        [
+            _days([0, 1, 2, 3]),
+            Series("k", Column[Int64]([7, 7, 7, 7])),
+            Series("s", Column[Int64]([1, 3, 5, 3])),
+            Series("six", Column[Int64]([6, 6, 6, 6])),
+        ]
+    )
+    assert_frame(frame.rolling("t", "2d").agg(exprs), rolled)
+    _assert_collects(frame.lazy().rolling("t", "2d").agg(exprs), rolled)
+    var dynamic = DataFrame(
+        [
+            _days([0, 2]),
+            Series("k", Column[Int64]([7, 7])),
+            Series("s", Column[Int64]([3, 3])),
+            Series("six", Column[Int64]([6, 6])),
+        ]
+    )
+    assert_frame(frame.group_by_dynamic("t", "2d").agg(exprs), dynamic)
+    _assert_collects(
+        frame.lazy().group_by_dynamic("t", "2d").agg(exprs), dynamic
+    )
+    var none = frame.clear()
+    assert_frame(none.rolling("t", "2d").agg(exprs), rolled.head(0))

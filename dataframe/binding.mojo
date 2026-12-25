@@ -923,7 +923,8 @@ def _rolling_agg_type(
         else:
             fields.append(Series.full_null(names[k], dtypes[k], 0))
     var body = bind(Expr(decode_nodes(node.text), "rolling"), fields)
-    if body.shape() != AGGREGATE:
+    # A value without rows (a literal) is every window's value.
+    if body.shape() != AGGREGATE and body.shape() != SCALAR:
         raise Error(
             "rolling requires an expression that reduces each window to one"
             " value, such as sum() or implode()"
