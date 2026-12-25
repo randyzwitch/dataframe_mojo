@@ -30,6 +30,7 @@ from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
 from .feature_columns import supports_features, execute_features
 from dataframe.expr import LIST_CONTAINS
+from .nested_fields import plan_nested_fields, execute_nested_fields
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_dot_plan import plan_array_dot
@@ -370,6 +371,7 @@ def supports(
             supports_horizontal(region)
             or plan_array_dot(region)
             or plan_array_metrics(region)
+            or plan_nested_fields(region)
             or plan_list_position(region)
         ):
             return True
@@ -914,6 +916,9 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_mixed:v1"
         return key^
+    var nested = plan_nested_fields(region)
+    if nested:
+        return String("nested_fields:v1:") + String(len(nested.value().names))
     var position = plan_list_position(region)
     if position:
         if position.value().membership:
@@ -1118,6 +1123,7 @@ def _derive_layout_keys(
         or supports_horizontal(region)
         or plan_array_dot(region)
         or plan_array_metrics(region)
+        or plan_nested_fields(region)
         or plan_list_position(region)
     ):
         return (String(), String())
@@ -1899,6 +1905,8 @@ def _impl_execute_timed(
             return execute_ordered(region, zero_copy)
         if plan_array_dot(region):
             return execute_array_dot(region, zero_copy)
+        if plan_nested_fields(region):
+            return execute_nested_fields(region, zero_copy)
         if plan_list_position(region):
             return execute_list_position(region)
         if plan_array_metrics(region):
