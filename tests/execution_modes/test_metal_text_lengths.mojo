@@ -863,7 +863,7 @@ def test_metal_nfc_latin_composition_and_row_boundaries() raises:
     var last = routed[1].height() - 1
     assert_true(routed[1].item(last, "result_device").string() == "metal")
     assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)
-    for unsupported in ["́", "á̀", "Ế", "a̧", "ë́", "가", "Ā", "ẏ"]:
+    for unsupported in ["́", "á̧", "Ệ", "a̧", "ë̕", "가", "Ā", "ẏ"]:
         var other = DataFrame([Series("s", StringColumn(["e", unsupported]))])
         assert_true(not Bool(plan_text_length(other.lazy().select(expr))))
 
@@ -920,3 +920,54 @@ def test_metal_greek_cyrillic_lowercase_mixed_chunks() raises:
         col("s").str().normalize("NFC"),
     ]:
         assert_true(not Bool(plan_text_length(frame.lazy().select(op))))
+
+
+# requires: metal
+def test_metal_nfc_latin_combining_sequences() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe.text.unicode.normalization import normalize_series
+
+    var runtime = require_metal()
+    # Each decomposable Latin-1 letter, precomposed and split, followed
+    # by every pair of class-230 marks in U+0300..0314. Include split İ.
+    var original = List[String]()
+    for cp in range(0xC0, 0x100):
+        original.append(String(chr(cp)))
+    original.append("İ")
+    var series = Series("s", StringColumn(original^))
+    var nfd = normalize_series(series, "NFD").string()
+    var values = List[String]()
+    for i in range(len(nfd)):
+        var pair = nfd.value(i)
+        if pair.byte_length() != 3:
+            continue
+        for a in range(0x300, 0x315):
+            for b in range(0x300, 0x315):
+                var marks = String(chr(a)) + String(chr(b))
+                values.append(pair + marks)
+                if i < 64:
+                    values.append(series.string().value(i) + marks)
+    var input = Series("s", StringColumn(values^))
+    var expected = normalize_series(input, "NFC").rename("s")
+    var frame = DataFrame([input^])
+    var query = frame.lazy().select(col("s").str().normalize("NFC"))
+    query._plan._device_memory_limit = 8192
+    var actual = execute_text_length(query)[0].column("s")
+    assert_true(actual.equals(expected))
+    var sliced = Series(
+        "s",
+        StringColumn(
+            ["skip", "á̀", "Ế", "ë́", "Ḉ", "Ǚ", "À́", "́", ""],
+            [True, True, True, True, True, True, True, False, True],
+        ),
+    )
+    var mixed = DataFrame(
+        [Series._from_chunks([sliced.slice(1, 3), sliced.slice(4, 5)])]
+    )
+    var routed = mixed.lazy().select(col("s").str().normalize("NFC"))
+    routed._plan._device_memory_limit = 48
+    var result = routed.profile(accelerator=runtime)
+    assert_true(result[0].equals(routed.collect(engine="cpu")))
+    var last = result[1].height() - 1
+    assert_equal(result[1].item(last, "result_device").string(), "metal")
+    assert_true(result[1].item(last, "gpu_completed_launches").int64() > 2)

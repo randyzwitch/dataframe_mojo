@@ -536,7 +536,7 @@ def region_key(region: LazyFrame) raises -> String:
     var length = plan_text_length(region)
     if length:
         if length.value().composes():
-            return String("utf8_compose:v1")
+            return String("utf8_compose:v2")
         if length.value().expanded_case:
             return String("utf8_unicode_case:v1:") + String(length.value().op)
         if length.value().categorical:
