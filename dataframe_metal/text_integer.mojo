@@ -1,4 +1,4 @@
-"""Bounded direct integer and ISO date parsing on Metal."""
+"""Bounded direct integer, date, time, and datetime parsing on Metal."""
 from std.time import perf_counter_ns
 from dataframe import (
     Column,
@@ -15,6 +15,7 @@ from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.iso_date_text import iso_date_text
 from .accelerator.gpu.iso_time_text import iso_time_text
+from .accelerator.gpu.iso_datetime_text import iso_datetime_text
 from .accelerator.gpu.parse_integer_text import parse_integer_text
 from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
@@ -30,6 +31,7 @@ struct TextIntegerPlan(Copyable, Movable):
     var base: Int
     var date: Bool
     var time: Bool
+    var datetime: Bool
     var strict: Bool
     var rows: Int
 
@@ -60,11 +62,25 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
         and operation.text2 == "time"
         and not operation.text
     )
+    var datetime = False
+    if (
+        operation.op == DT_STRPTIME
+        and not operation.text
+        and len(operation.dtypes) == 1
+        and operation.dtypes[0]
+    ):
+        var target = operation.dtypes[0].value()
+        datetime = (
+            target.is_datetime()
+            and target.unit() == "us"
+            and target.time_zone().byte_length() == 0
+        )
     if operation.left != 0 or operation.right >= 0:
         return None
     if (
         not date
         and not time
+        and not datetime
         and (
             operation.op != STR_TO_INTEGER
             or operation.min_count < 2
@@ -97,9 +113,10 @@ def plan_text_integer(region: LazyFrame) raises -> Optional[TextIntegerPlan]:
     return TextIntegerPlan(
         source_node.text.copy(),
         expr._name.copy(),
-        operation.min_count if not date and not time else 0,
+        operation.min_count if not date and not time and not datetime else 0,
         date,
         time,
+        datetime,
         operation.integer == 1,
         len(source),
     )
@@ -113,6 +130,7 @@ def _parse_window(
     base: Int,
     date: Bool,
     time: Bool,
+    datetime: Bool,
     mut times: HandoffTimings,
 ) raises -> Tuple[List[Int64], List[Bool], Int, Int]:
     var row_offset = column.validity_offset() + start
@@ -169,6 +187,21 @@ def _parse_window(
         started = Int(perf_counter_ns())
         if date:
             ctx.enqueue_function[iso_date_text](
+                device_offsets,
+                device_data,
+                device_validity,
+                UInt32(row_offset % 8),
+                UInt32(has_null),
+                UInt32(rows),
+                Int64(byte_count),
+                output,
+                output_validity,
+                failure_buffer,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        elif datetime:
+            ctx.enqueue_function[iso_datetime_text](
                 device_offsets,
                 device_data,
                 device_validity,
@@ -307,6 +340,7 @@ def execute_text_integer(
                     plan.base,
                     plan.date,
                     plan.time,
+                    plan.datetime,
                     times,
                 )
                 started = Int(perf_counter_ns())
@@ -316,12 +350,16 @@ def execute_text_integer(
                 parts.append(Series(plan.output, Column[Int64](values^, valid)))
                 times.finish_ns += Int(perf_counter_ns()) - started
         if plan.strict and failures > 0:
-            if plan.date or plan.time:
+            if plan.date or plan.time or plan.datetime:
                 # Preserve the CPU parser diagnostic for the first invalid row.
                 try:
                     _ = parse(
                         first_failure,
-                        DataType.DATE if plan.date else DataType.TIME,
+                        (
+                            DataType.DATE if plan.date else DataType.TIME if plan.time else DataType.datetime(
+                                "us"
+                            )
+                        ),
                     )
                 except error:
                     raise data_fault(String(error))
@@ -339,6 +377,8 @@ def execute_text_integer(
             result = result.with_dtype(DataType.DATE)
         elif plan.time:
             result = result.with_dtype(DataType.TIME)
+        elif plan.datetime:
+            result = result.with_dtype(DataType.datetime("us"))
         scope.mark_success()
         times.finish_ns += Int(perf_counter_ns()) - started
         return (DataFrame([result^]), times^)
