@@ -1,5 +1,6 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
 from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col, lit
+from dataframe.row_expressions import int_range, len as row_len
 from dataframe.planning.properties import _same_expr
 from dataframe.storage.boolean import BoolColumn
 from dataframe.kernels.binary import validity
@@ -8,6 +9,7 @@ from dataframe.expr import (
     COL,
     GT,
     EQ,
+    INT_RANGE,
     OVER,
     LEN,
     COUNT,
@@ -555,6 +557,62 @@ def _plan_cardinality(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     )
 
 
+def _ordered_index(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    """Recognize int_range(len()).over(order_by=...) and with_row_index."""
+    ref exprs = region._plan._nodes[1].exprs
+    ref expr = exprs[0]
+    ref nodes = expr._nodes
+    if (
+        len(nodes) not in [4, 6]
+        or nodes[2].op != INT_RANGE
+        or nodes[3].op != OVER
+    ):
+        return None
+    ref window = nodes[3]
+    if not window.min_count:
+        return None
+    var frame = row_scan_frame(region, 0)
+    var names = frame.columns()
+    if len(exprs) > 1:
+        if len(exprs) != len(names) + 1 or expr._name in names:
+            return None
+        for i in range(len(names)):
+            if not _same_expr(exprs[i + 1], col(names[i])):
+                return None
+    var keys = split_names(window.text)
+    for key in keys:
+        if key not in names:
+            return None
+    var descending = (window.integer & 1) != 0
+    var nulls_last = (window.integer & 2) != 0
+    var expected = int_range(row_len()).over(
+        order_by=keys, descending=descending, nulls_last=nulls_last
+    )
+    if len(nodes) == 6:
+        var offset = nodes[4].integer
+        if frame.height() and offset > Int64.max - Int64(frame.height() - 1):
+            return None
+        expected = expected + lit(offset)
+    if not _same_expr(expr, expected.alias(expr._name)):
+        return None
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    var accepted = plan_general_sort(
+        prefix.sort(
+            keys,
+            descending=descending,
+            nulls_last=nulls_last,
+            maintain_order=True,
+        )
+    )
+    if not accepted:
+        return None
+    var mode = String("with_row_index") if len(exprs) > 1 else String("range")
+    return OrdinalRankPlan(
+        String(), expr._name.copy(), INT_RANGE, mode^, accepted.take(), False
+    )
+
+
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if len(region._plan._nodes) in [3, 6]:
         ref source = region._plan._nodes[0]
@@ -571,7 +629,12 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     if root.kind == UNIQUE:
         return _plan_unique_rows(region)
-    if root.kind != SELECT or len(root.exprs) != 1:
+    if root.kind != SELECT or not root.exprs:
+        return None
+    ref tree = root.exprs[0]._nodes
+    if len(tree) >= 3 and tree[2].op == INT_RANGE:
+        return _ordered_index(region)
+    if len(root.exprs) != 1:
         return None
     ref expression = root.exprs[0]
     if (
@@ -726,7 +789,20 @@ def execute_rank_ordinal(
             scope.mark_success()
         var finish = Int(perf_counter_ns())
         var result: DataFrame
-        if plan.op == OVER:
+        if plan.op == INT_RANGE:
+            ref exprs = region._plan._nodes[1].exprs
+            ref tree = exprs[0]._nodes
+            var offset = tree[4].integer if len(tree) == 6 else Int64(0)
+            var positions = List[Int64](length=rows, fill=0)
+            for i in range(rows):
+                positions[Int(sorted_rows[i])] = offset + Int64(i)
+            var columns = List[Series]()
+            columns.append(Series(plan.output, Column[Int64](positions^)))
+            if len(exprs) > 1:
+                for column in frame._columns:
+                    columns.append(column.copy())
+            result = DataFrame(columns^)
+        elif plan.op == OVER:
             ref nodes = region._plan._nodes[1].exprs[0]._nodes
             var partitions = len(split_names(nodes[len(nodes) - 1].text2))
             result = DataFrame(
