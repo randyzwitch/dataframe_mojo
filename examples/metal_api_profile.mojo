@@ -1232,6 +1232,75 @@ def check_partitions() raises -> Int:
     fails += check("pad_end", text.lazy().select(s.pad_end(4, "é")))
     fails += check("pad_zero", text.lazy().select(s.zfill(4)))
     fails += check("gather_column", times.lazy().select(x.gather(col("t"))))
+    var numbers = DataFrame(
+        [
+            Series(
+                "s", StringColumn(["-17", "+543", "9223372036854775807", "02"])
+            )
+        ]
+    )
+    fails += check(
+        "parse_integer", numbers.lazy().select(col("s").str().to_integer())
+    )
+    fails += check(
+        "parse_hex", text.lazy().select(s.to_integer(base=16, strict=False))
+    )
+    fails += check(
+        "time_variance", observations.lazy().select(x.rolling_var_by("t", "2d"))
+    )
+    fails += check(
+        "time_deviation",
+        observations.lazy().select(x.rolling_std_by("t", "2d")),
+    )
+    fails += check("list_slice", seq.lazy().select(x.list().slice(-2, 2)))
+    fails += check("list_head", seq.lazy().select(x.list().head(2)))
+    fails += check("list_tail", seq.lazy().select(x.list().tail(1)))
+    fails += check("list_stride", seq.lazy().select(x.list().gather_every(2)))
+    fails += check(
+        "literal_indices", times.lazy().select(x.gather([-1, 1, 0, 1]))
+    )
+    fails += check("scalar_index", times.lazy().select(x.get(-1)))
+    fails += check(
+        "time_median",
+        observations.lazy().select(x.rolling_median_by("t", "2d")),
+    )
+    fails += check(
+        "time_quantile",
+        observations.lazy().select(
+            x.rolling_quantile_by("t", "2d", 0.75, "linear")
+        ),
+    )
+    var day_text = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    [
+                        "0000-01-01",
+                        "-0400-02-29",
+                        "2000-02-29",
+                        "2024-03-31",
+                        "10000-01-01",
+                    ]
+                ),
+            )
+        ]
+    )
+    fails += check("date_iso", day_text.lazy().select(col("s").str().to_date()))
+    fails += check(
+        "date_lenient", text.lazy().select(s.strptime("date", "", False))
+    )
+    fails += check("integer_power", times.lazy().select(x.pow(3)))
+    fails += check(
+        "literal_power", times.lazy().select((2**x).alias("raised"))
+    )
+    fails += check("column_power", times.lazy().select(x ** col("t")))
+    fails += check("frame_gather", times.lazy().gather([-1, 1, 0, 1]))
+    var pick_rows = DataFrame([Series("indices", Column[Int32]([-1, 2, 8, 0]))])
+    fails += check(
+        "frame_gather_null",
+        times.lazy().gather(pick_rows.lazy(), null_on_oob=True),
+    )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
