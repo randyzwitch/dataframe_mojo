@@ -36,7 +36,7 @@ from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
 from .accelerator.gpu.base64_encode import base64_rows
-from .accelerator.gpu.text_escape import escape_bytes, latin_nfd
+from .accelerator.gpu.text_escape import escape_bytes, latin_pairs
 from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -85,6 +85,7 @@ struct TextLengthPlan(Copyable, Movable):
     var null_on_oob: Bool
     var length: Int
     var fill: String
+    var expanding_lower: Bool
 
 
 comptime _CODE_DTYPES: Array[DType, 3] = [
@@ -222,7 +223,9 @@ def _category_lengths[
         return result^
 
 
-def _text_scalars_supported(part: Series, allow_latin_cjk: Bool) -> Bool:
+def _text_scalars_supported(
+    part: Series, allow_latin_cjk: Bool, mut dotted: Bool
+) -> Bool:
     if not len(part):
         return True
     if not part._data.isa[StringColumn]():
@@ -253,6 +256,10 @@ def _text_scalars_supported(part: Series, allow_latin_cjk: Bool) -> Bool:
                 var width = unsafe_codepoint_width(lead)
                 if at + width > len(raw):
                     return False
+                if lead == 0xC4 and raw[at + 1] == 0xB0:
+                    dotted = True
+                    at += width
+                    continue
                 if not (
                     lead == 0xC2
                     or lead == 0xC3
@@ -315,6 +322,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             False,
             root.min_count,
             String(),
+            False,
         )
     if len(expr._nodes) != 2:
         return None
@@ -391,9 +399,10 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if case_op or root.op == STR_NORMALIZE:
         if dtype != DataType.STRING:
             return None
+        var dotted = False
         for part in frame.column(source.text).chunks():
             if not _text_scalars_supported(
-                part, root.op in [STR_LOWER, STR_NORMALIZE]
+                part, root.op in [STR_LOWER, STR_NORMALIZE], dotted
             ):
                 return None
         return TextLengthPlan(
@@ -405,6 +414,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             False,
             0,
             String(),
+            dotted and root.op == STR_LOWER,
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -439,6 +449,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         root.min_count,
         root.text.copy() if root.op
         in [STR_PAD, STR_ENCODE, BIN_ENCODE] else String(),
+        False,
     )
 
 
@@ -554,7 +565,15 @@ def _byte_projection(
                 block_dim=256,
             )
         elif plan.op == STR_NORMALIZE:
-            ctx.enqueue_function[latin_nfd](
+            ctx.enqueue_function[latin_pairs[False]](
+                data,
+                Int64(count),
+                output,
+                grid_dim=max(1, (count + 255) // 256),
+                block_dim=256,
+            )
+        elif plan.expanding_lower:
+            ctx.enqueue_function[latin_pairs[True]](
                 data,
                 Int64(count),
                 output,
@@ -631,7 +650,7 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
-    if plan.op == STR_NORMALIZE:
+    if plan.op == STR_NORMALIZE or plan.expanding_lower:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -953,7 +972,10 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
-    if plan.op in [STR_UPPER, STR_LOWER, STR_TITLECASE, STR_REVERSE]:
+    if plan.expanding_lower:
+        # Same two-slot reservation and host compaction as decomposition.
+        mode = HEX_ENCODE_WINDOW
+    elif plan.op in [STR_UPPER, STR_LOWER, STR_TITLECASE, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
     elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX, STR_NORMALIZE]:
         mode = BASE64_WINDOW if plan.fill == "base64" else HEX_ENCODE_WINDOW
