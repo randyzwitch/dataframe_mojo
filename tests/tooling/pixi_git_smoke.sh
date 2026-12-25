@@ -28,11 +28,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # read_csv.mojo opens examples/sales.csv relative to the working directory.
 mkdir "$work/examples"
-# The Metal example asserts real GPU launches and needs a Metal device.
+# Hardware checks run separately in scripts/test_metal_local.sh.
 for example in "$root"/examples/*.mojo; do
-    if [[ "$(basename "$example")" != apple_metal.mojo ]]; then
-        cp "$example" "$work/examples/"
-    fi
+    case "$(basename "$example")" in
+        apple_metal.mojo|metal_api_profile.mojo) continue ;;
+    esac
+    cp "$example" "$work/examples/"
 done
 cp "$root/examples/sales.csv" "$work/examples/"
 cd "$work"
@@ -104,11 +105,20 @@ output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /
     mkdir -p bin
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        mojo build "$example" -o "bin/$name" >&2
+        # The DLPack example exports a C entry point for NumPy consumers.
+        if [[ "$name" == dlpack ]]; then
+            library="bin/dlpack.${native##*.}"
+            mojo build --emit shared-lib "$example" -o "$library" >&2
+            test -s "$library"
+        else
+            mojo build "$example" -o "bin/$name" >&2
+        fi
     done
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        if [[ "$name" == sales ]]; then
+        if [[ "$name" == dlpack ]]; then
+            continue
+        elif [[ "$name" == sales ]]; then
             bin/sales
         else
             bin/"$name" >&2
