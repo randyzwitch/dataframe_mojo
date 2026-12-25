@@ -49,6 +49,8 @@ from .equijoin import (
     plan_equijoin_group,
     execute_equijoin_group,
 )
+from .asof_search_plan import plan_asof_search
+from .asof_search_reduce import execute_asof_search
 from .join_filter_sum import (
     execute_join_filter_sum,
     filter_join_input,
@@ -155,6 +157,7 @@ def supports(
             or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
+            or Bool(plan_asof_search(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
@@ -305,6 +308,8 @@ def region_key(region: LazyFrame) raises -> String:
             logical_key(logical.value())
             + underlying if underlying else String()
         )
+    if plan_asof_search(region):
+        return String("asof_search:v1")
     var moments = plan_moments(region)
     if moments:
         var key = moment_key(moments.value())
@@ -408,6 +413,8 @@ def layout_keys(
         var cached = layout.value()[].lookup()
         if cached:
             return cached.take()
+    if plan_asof_search(region):
+        return (String(), String())
     var keys = _derive_layout_keys(region, require_calibration)
     if layout and keys[0]:
         layout.value()[].publish(keys)
@@ -921,6 +928,8 @@ def _impl_execute_timed(
             result[1].kernel_ns += joined[1].kernel_ns
             result[1].finish_ns += filtering_ns + joined[1].finish_ns
             return result^
+        if plan_asof_search(region):
+            return execute_asof_search(region, zero_copy)
         var joined_group = plan_equijoin_group(region)
         if joined_group:
             return execute_equijoin_group(
