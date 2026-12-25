@@ -1315,6 +1315,29 @@ struct LazyFrame(Copyable, Deinitable, Movable):
             )
         var left_names = self._input_schema().columns()
         var right_names = other._input_schema().columns()
+        return self._update_with_names(
+            other,
+            left_on,
+            right_on,
+            how,
+            include_nulls,
+            maintain_order,
+            left_names,
+            right_names,
+        )
+
+    def _update_with_names(
+        self,
+        other: Self,
+        left_on: List[String],
+        right_on: List[String],
+        how: String,
+        include_nulls: Bool,
+        maintain_order: String,
+        left_names: List[String],
+        right_names: List[String],
+    ) raises -> Self:
+        """Lower an update with resolved column names and validated options."""
         for name in left_on:
             if name not in left_names:
                 raise Error("update: left join column not found: " + name)
