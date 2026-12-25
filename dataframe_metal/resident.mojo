@@ -1,5 +1,11 @@
 """Opt-in snapshots for repeated queries over the same numeric columns."""
-from dataframe import DataFrame, DataType, Expr, Series
+from dataframe import Column, DataFrame, DataType, Expr, Series
+from dataframe.expr import COUNT, NULL_COUNT
+from .composition_reduce import _scan, finish_composition, ComposedScan
+from .composition_plan import needs_general_values
+from .moment_plan import plan_moments
+from .moment_reduce import moment_masks, finish_global_moments_math
+from .predicate_plan import plan_predicates, PredicateComposition
 from .accelerator.gpu.query_scope import Scope, ScopeMemory
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _partials
 from .accelerator.gpu.typed_storage import (
@@ -12,6 +18,7 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
 
@@ -74,13 +81,117 @@ struct ResidentFrame(Movable):
         """Cumulative upload and download bytes, launches and waits."""
         return self._scope.transfers()
 
+    def _summary_scan[
+        moments: Bool
+    ](
+        self,
+        binding: PredicateComposition,
+        mask: UInt32 = 0,
+        proof: UInt32 = UInt32.max,
+    ) raises -> ComposedScan:
+        ref bundle = binding.bundle
+        if needs_general_values(bundle):
+            raise Error(
+                "Resident summaries do not support conditional expressions"
+            )
+        var floats = 0
+        var int32s = 0
+        for field in bundle.fields:
+            floats += Int(field.dtype == DataType.FLOAT32)
+            int32s += Int(field.dtype == DataType.INT32)
+        # The field grid handles mixed types with one workgroup per field
+        # and partition. Use wide bins from the start for exact Float32 sums.
+        var timings = HandoffTimings()
+        return _scan[
+            True,
+            True,
+            1,
+            0,
+            False,
+            mixed=True,
+            compound=True,
+            trees=True,
+            moments=moments,
+        ](
+            bundle,
+            self._schema,
+            self._scope,
+            False,
+            timings,
+            Optional(binding.program.copy()),
+            mask,
+            proof,
+            floats,
+            int32s,
+            resident=self._columns,
+        )
+
+    def select(
+        mut self, expressions: List[Expr], *, predicate: Optional[Expr] = None
+    ) raises -> DataFrame:
+        """Compute one row of numeric summaries sharing up to four value fields."""
+        var requested = expressions.copy()
+        var nulls = List[String]()
+        for idx in range(len(requested)):
+            ref expr = requested[idx]
+            if not expr._nodes:
+                raise Error("Empty resident expression")
+            ref root = expr._nodes[len(expr._nodes) - 1]
+            if root.op == NULL_COUNT:
+                if predicate:
+                    raise Error(
+                        "Resident null_count requires an unfiltered table"
+                    )
+                root.op = COUNT
+                nulls.append(expr._name.copy())
+        var region = resident_region(self._schema)
+        if predicate:
+            region = region.filter(predicate.value())
+        region = region.select_exprs(requested)
+        var moments = plan_moments(region)
+        var result: DataFrame
+        if moments:
+            ref plan = moments.value()
+            var masks = moment_masks(plan)
+            var scan = self._summary_scan[True](
+                plan.selected, masks[0], masks[1]
+            )
+            result = finish_global_moments_math(plan, scan, cpu_compatible=True)
+        else:
+            var matched = plan_predicates(region, allow_simple=True)
+            if not matched:
+                raise Error("Unsupported resident summary")
+            ref plan = matched.value()
+            var scan = self._summary_scan[False](plan)
+            result = finish_composition(
+                plan.bundle,
+                (
+                    scan.integers.copy(),
+                    scan.floating.copy(),
+                    scan.counts.copy(),
+                ),
+                scan.extrema,
+            )
+        if not nulls:
+            return result^
+        var rows = self._columns[self._schema.columns()[0]].length
+        var columns = List[Series]()
+        for name in result.columns():
+            var column = result.column(name)
+            if name in nulls:
+                column = Series(
+                    name, Column[Int64]([Int64(rows) - column.int64().value(0)])
+                )
+            columns.append(column^)
+        return DataFrame(columns^)
+
     def select(
         mut self, expression: Expr, *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
-        """Run a sum with an optional same-column range predicate."""
+        """Run a summary, keeping the specialized single-sum path."""
         var accepted = plan_sum(expression, self._schema)
         if not accepted:
-            raise Error("Expected a sum over one resident column")
+            return self.select([expression.copy()], predicate=predicate)
         var plan = accepted.take()
         if predicate:
             ref condition = predicate.value()

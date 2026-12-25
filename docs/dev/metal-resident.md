@@ -29,6 +29,11 @@ def main() raises:
     var data = ResidentFrame(frame, memory_limit_bytes=16 * 1024 * 1024)
     for cutoff in [3, 4, 8]:
         print(data.select(col("score").sum(), predicate=col("score") > cutoff))
+    print(data.select([
+        col("score").count().alias("n"),
+        col("score").mean().alias("average"),
+        col("score").std(ddof=1).alias("sample_sd"),
+    ]))
     print(frame.take(data.topk_indices("score", 2)))
     print(data.transfers())
     print(data.memory_info().peak_reserved)
@@ -50,10 +55,21 @@ build/resident_example
 ```
 
 `ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
-just the columns you need before constructing it. `select` accepts a single
-sum, its alias and minimum count, and an optional range predicate on that
-same column. The snapshot uses the provider's existing sum kernels and
-overflow checks. `topk_indices` accepts an Int32 or Int64 key and a limit
+just the columns you need before constructing it. Pass one expression or
+a list to `select` for a one-row result. Give each output a distinct name.
+A single scan can summarize up to four distinct numeric values using
+`sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Unfiltered queries also
+support `null_count`. Counts exclude nulls. Variance and standard deviation
+default to a sample estimate and accept `ddof=0` for a population estimate.
+An empty or insufficient sample yields a null estimate.
+
+The list form accepts a numeric `predicate` on any resident column. A single
+sum with a range on the same column retains the specialized sum kernel.
+General summaries upload query metadata and read partials for host finishing.
+They reuse the device columns. If precision checks require CPU evaluation,
+the snapshot raises an error. Use the original frame for CPU evaluation.
+
+`topk_indices` accepts an Int32 or Int64 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
 their original order. The indices refer to the complete snapshot.
