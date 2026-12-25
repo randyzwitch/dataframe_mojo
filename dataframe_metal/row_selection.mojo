@@ -44,14 +44,20 @@ def gather_row_tickets(
     return DataFrame(columns^, height=len(tickets))
 
 
-def compact_row_flags(
+def compact_row_flags[
+    packed: Bool = False
+](
     ctx: DeviceContext,
     scope: Scope,
     flags: DeviceBuffer[DType.uint32],
     rows: Int,
 ) raises -> List[UInt32]:
     """Compact nonzero input flags; only block counts and selected tickets are downloaded."""
-    if rows < 0 or rows > Int(UInt32.max) or rows > len(flags):
+    if (
+        rows < 0
+        or rows > Int(UInt32.max)
+        or rows > len(flags) * (32 if packed else 1)
+    ):
         raise Error("Metal row flags do not cover the logical input")
     if rows == 0:
         return List[UInt32]()
@@ -61,7 +67,7 @@ def compact_row_flags(
     var counts = ctx.enqueue_create_buffer[DType.uint32](blocks)
     var starts = List[UInt32](length=blocks, fill=0)
     try:
-        ctx.enqueue_function[row_flag_counts](
+        ctx.enqueue_function[row_flag_counts[packed]](
             flags, counts, UInt32(rows), grid_dim=blocks, block_dim=TICKET_BLOCK
         )
         scope.record_launches(1)
@@ -91,7 +97,7 @@ def compact_row_flags(
     try:
         ctx.enqueue_copy(counts, starts.unsafe_ptr())
         scope.record_upload(block_bytes)
-        ctx.enqueue_function[scatter_row_flags](
+        ctx.enqueue_function[scatter_row_flags[packed]](
             flags,
             counts,
             output,

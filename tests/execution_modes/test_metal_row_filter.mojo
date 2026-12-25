@@ -329,3 +329,47 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
         assert_true(gpu[0].equals(cpu))
         var empty = frame.clear().lazy().filter(expr)
         assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_packed_filter_word_boundaries() raises:
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+    from tests.support.metal_outcomes import require_metal
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+
+    _ = require_metal()
+    for n in [31, 32, 33, 255, 256, 257, 511, 513]:
+        var ids = List[Int64]()
+        var valid = List[Bool]()
+        var expected = List[Int]()
+        for i in range(n):
+            ids.append(Int64(i))
+            valid.append(i % 9 != 0)
+            if valid[i] and i >= 2 and i < n - 1:
+                expected.append(i)
+        var frame = DataFrame(
+            [
+                _chunks[DType.int64]("a", ids, valid, 3),
+                _chunks[DType.int64]("b", ids, valid, n - 2),
+            ]
+        )
+        var q = frame.lazy().filter(col("a") >= 2).filter(col("b") < (n - 1))
+        assert_true(
+            execute_row_filter(q, packed=True)[0].equals(frame.take(expected))
+        )
+
+    var dense = DataFrame(
+        [Series("v", Column[Int64](List[Int64](length=65537, fill=1)))]
+    )
+    var selected = dense.lazy().filter(col("v") > 0)
+    var obs = ArcPointer(DeviceObservation())
+    selected._plan._device_observation = obs
+    assert_true(
+        execute_row_filter(selected, False, packed=True)[0].equals(dense)
+    )
+    selected._plan._device_memory_limit = Int(obs[].peak_reserved_bytes.load())
+    assert_true(execute_row_filter(selected, False)[0].equals(dense))
+    from std.testing import assert_raises
+
+    with assert_raises():
+        _ = execute_row_filter(selected, False, packed=False)

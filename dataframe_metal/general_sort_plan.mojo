@@ -38,6 +38,7 @@ struct GeneralSort(Copyable, Movable):
     var planes: Int
     var limit: Int
     var maintain_order: Bool
+    var compact: Bool
 
 
 def sort_key_span_supported[D: DType](chunk: Series) -> Bool:
@@ -81,12 +82,17 @@ def plan_general_sort(region: LazyFrame) raises -> Optional[GeneralSort]:
         return None
     var fields = List[SortField]()
     var planes = 0
+    # Codes share one allocation and stride. A 32-bit key may need all
+    # ranks, so reserve the wider encoding if any such key has validity.
+    var compact = True
     for i in range(len(node.sort_keys())):
         ref name = node.sort_keys()[i]
         if name not in frame.columns():
             return None
         var source = frame.column(name)
         var dtype = source.dtype()
+        if dtype.bit_width() > 32:
+            compact = False
         var supported = False
         var class_plane = False
         if dtype == DataType.BOOL:
@@ -117,6 +123,8 @@ def plan_general_sort(region: LazyFrame) raises -> Optional[GeneralSort]:
                     if not sort_key_span_supported[D](chunk):
                         return None
                     ref physical = chunk._data[Column[Scalar[D]]]
+                    if dtype.bit_width() == 32 and len(physical._bits[]):
+                        compact = False
                     if dtype.bit_width() >= 64 and len(physical._bits[]):
                         class_plane = True
         if not supported:
@@ -134,7 +142,9 @@ def plan_general_sort(region: LazyFrame) raises -> Optional[GeneralSort]:
         planes += 1 + Int(dtype.bit_width() == 128) + Int(class_plane)
         if planes > Int(UInt32.max):
             return None
-    return GeneralSort(fields^, planes, node.sort_limit(), node.maintain_order)
+    return GeneralSort(
+        fields^, planes, node.sort_limit(), node.maintain_order, compact
+    )
 
 
 def general_sort_key(region: LazyFrame, plan: GeneralSort) raises -> String:
@@ -167,6 +177,8 @@ def general_sort_layout_keys(
     if not payload[0] or not payload[1]:
         return (String(), String())
     var device = general_sort_key(region, plan)
+    if plan.compact:
+        device += ":codes=32"
     var family = device.copy()
     for field in plan.fields:
         var s = frame.column(field.name)

@@ -57,12 +57,12 @@ struct _SortInputs(Movable):
 
 
 def _enqueue_span[
-    width: Int, signed_key: Bool, floating: Bool
+    width: Int, signed_key: Bool, floating: Bool, C: DType
 ](
     ctx: MetalContext,
     scope: Scope,
     field: SortField,
-    codes: DeviceBuffer[DType.uint64],
+    codes: DeviceBuffer[C],
     raw: DeviceBuffer[DType.uint8],
     bits: DeviceBuffer[DType.uint8],
     rows: Int,
@@ -84,7 +84,7 @@ def _enqueue_span[
             | (UInt32(value_bit_offset) << 5)
         )
         var started = Int(perf_counter_ns())
-        ctx.enqueue_function[encode_sort_span[width, signed_key, floating]](
+        ctx.enqueue_function[encode_sort_span[width, signed_key, floating, C]](
             raw,
             bits,
             codes,
@@ -101,13 +101,15 @@ def _enqueue_span[
         times.kernel_ns += Int(perf_counter_ns()) - started
 
 
-def _encode_packed_field(
+def _encode_packed_field[
+    C: DType
+](
     ctx: MetalContext,
     scope: Scope,
     source: Series,
     field: SortField,
     mut owners: _SortInputs,
-    codes: DeviceBuffer[DType.uint64],
+    codes: DeviceBuffer[C],
     zero_copy: Bool,
     mut times: HandoffTimings,
 ) raises:
@@ -127,7 +129,7 @@ def _encode_packed_field(
         )
         ref key = views[0]
         times.upload_ns += Int(perf_counter_ns()) - started
-        _enqueue_span[1, False, False](
+        _enqueue_span[1, False, False, C](
             ctx,
             scope,
             field,
@@ -149,14 +151,14 @@ def _encode_packed_field(
 
 
 def _encode_field[
-    D: DType
+    D: DType, C: DType
 ](
     scope: Scope,
     ctx: MetalContext,
     source: Series,
     field: SortField,
     mut owners: _SortInputs,
-    codes: DeviceBuffer[DType.uint64],
+    codes: DeviceBuffer[C],
     empty: DeviceBuffer[DType.uint8],
     zero_copy: Bool,
     mut times: HandoffTimings,
@@ -192,7 +194,7 @@ def _encode_field[
             var validity = key.validity()
             var bits = validity.take() if validity else empty.copy()
             times.upload_ns += Int(perf_counter_ns()) - started
-            _enqueue_span[8 * bytes, D.is_signed(), D.is_floating_point()](
+            _enqueue_span[8 * bytes, D.is_signed(), D.is_floating_point(), C](
                 ctx,
                 scope,
                 field,
@@ -213,7 +215,9 @@ def _encode_field[
             raise Error("Metal sort inputs do not cover the declared row count")
 
 
-def _sorted_rows(
+def _sorted_rows[
+    C: DType
+](
     scope: Scope,
     frame: DataFrame,
     plan: GeneralSort,
@@ -225,11 +229,14 @@ def _sorted_rows(
     var count = checked_mul(n, plan.planes)
     var capacity = ticket_capacity(n, limit)
     var scratch = checked_add(
-        1, checked_add(checked_mul(count, 8), checked_mul(capacity, 8))
+        1,
+        checked_add(
+            checked_mul(count, size_of[Scalar[C]]()), checked_mul(capacity, 8)
+        ),
     )
     var reservation = _NativeReservation(scope, scratch)
     var ctx = scope.context()
-    var codes = ctx.enqueue_create_buffer[DType.uint64](count)
+    var codes = ctx.enqueue_create_buffer[C](count)
     var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
     var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
@@ -238,7 +245,7 @@ def _sorted_rows(
     try:
         for field in plan.fields:
             if field.dtype == DataType.BOOL:
-                _encode_packed_field(
+                _encode_packed_field[C](
                     ctx,
                     scope,
                     frame.column(field.name),
@@ -251,20 +258,21 @@ def _sorted_rows(
                 continue
             comptime for t in range(len(SORT_DTYPES)):
                 comptime D = SORT_DTYPES[t]
-                if field.dtype == DataType.of(D):
-                    _encode_field[D](
-                        scope,
-                        ctx,
-                        frame.column(field.name),
-                        field,
-                        owners,
-                        codes,
-                        empty,
-                        zero_copy,
-                        times,
-                    )
+                comptime if C == DType.uint64 or size_of[Scalar[D]]() <= 4:
+                    if field.dtype == DataType.of(D):
+                        _encode_field[D, C](
+                            scope,
+                            ctx,
+                            frame.column(field.name),
+                            field,
+                            owners,
+                            codes,
+                            empty,
+                            zero_copy,
+                            times,
+                        )
         var started = Int(perf_counter_ns())
-        var result = sort_tickets(
+        var result = sort_tickets[C](
             ctx, scope, codes, n, plan.planes, limit, first, second
         )
         ctx.enqueue_copy(
@@ -308,7 +316,15 @@ def execute_general_sort(
     var started = Int(perf_counter_ns())
     _ = scope.context()
     times.context_ns = Int(perf_counter_ns()) - started
-    var tickets = _sorted_rows(scope, frame, plan, limit, zero_copy, times)
+    var tickets: List[UInt32]
+    if plan.compact:
+        tickets = _sorted_rows[DType.uint32](
+            scope, frame, plan, limit, zero_copy, times
+        )
+    else:
+        tickets = _sorted_rows[DType.uint64](
+            scope, frame, plan, limit, zero_copy, times
+        )
     started = Int(perf_counter_ns())
     var result = gather_row_tickets(frame, tickets, ordered=False)
     times.finish_ns = Int(perf_counter_ns()) - started
