@@ -2,12 +2,24 @@
 from std.time import perf_counter_ns
 from .accelerator.gpu.target import MetalContext
 from dataframe import DataFrame, DataType, LazyFrame, Series
-from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
-from .accelerator.gpu.asof_search import asof_search
+from .accelerator.gpu.asof_search import (
+    asof_search,
+    asof_group_search,
+)
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .asof_search_plan import AsOfSearchPlan, plan_asof_search
+from .asof_search_plan import (
+    AsOfSearchPlan,
+    plan_asof_search,
+    index_asof_groups,
+)
 from .row_selection_layout import row_scan_frame
 
 
@@ -83,6 +95,114 @@ def _matches[
     return matches^
 
 
+def _matches_grouped[
+    dtype: DType,
+](
+    ctx: MetalContext,
+    scope: Scope,
+    left: Series,
+    right: Series,
+    plan: AsOfSearchPlan,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> List[Int]:
+    var started = Int(perf_counter_ns())
+    var lhs = _place[dtype](scope, left, zero_copy)
+    var rhs = _place[dtype](scope, right, zero_copy)
+    var left_validity = lhs.validity()
+    var bits = (
+        left_validity.take() if left_validity else ctx.enqueue_create_buffer[
+            DType.uint8
+        ](1)
+    )
+    var rows = plan.rows
+    var groups = len(plan.group_starts)
+    var ids_bytes = checked_mul(rows, 4)
+    var bounds_bytes = checked_mul(groups, 8)
+    var group_bytes = checked_add(ids_bytes, bounds_bytes)
+    var group_reservation = _NativeReservation(
+        scope,
+        checked_mul(group_bytes, 2),
+        owned=group_bytes,
+        staging=group_bytes,
+    )
+    var group_ids = ctx.enqueue_create_buffer[DType.int32](rows)
+    var group_starts = ctx.enqueue_create_buffer[DType.int32](groups)
+    var group_stops = ctx.enqueue_create_buffer[DType.int32](groups)
+    var tickets = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var host = List[UInt32](length=rows, fill=UInt32.max)
+    try:
+        scope.enqueue_upload(ctx, group_ids, plan.left_group_ids.unsafe_ptr())
+        scope.enqueue_upload(ctx, group_starts, plan.group_starts.unsafe_ptr())
+        scope.enqueue_upload(ctx, group_stops, plan.group_stops.unsafe_ptr())
+        scope.synchronize()
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[asof_group_search[dtype]](
+            lhs.values(),
+            bits,
+            rhs.values(),
+            group_ids,
+            group_starts,
+            group_stops,
+            UInt32(rows),
+            UInt32(groups),
+            Int64(lhs.value_offset),
+            Int64(lhs.validity_bit_offset),
+            Int64(rhs.value_offset),
+            UInt32(lhs.has_validity()),
+            UInt32(plan.strategy == "forward"),
+            UInt32(plan.strategy == "nearest"),
+            UInt32(plan.exact),
+            UInt32(plan.has_tolerance),
+            plan.tolerance,
+            tickets,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(host.unsafe_ptr(), tickets)
+        scope.synchronize()
+        scope.record_download(4 * rows)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            lhs^,
+            rhs^,
+            bits^,
+            group_ids^,
+            group_starts^,
+            group_stops^,
+            tickets^,
+            host^,
+            group_reservation^,
+        )
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    var matches = List[Int](length=rows, fill=-1)
+    for row in range(rows):
+        if host[row] != UInt32.max:
+            var ticket = Int(host[row])
+            if ticket < 0 or ticket >= len(plan.right_order):
+                raise Error("Invalid Metal grouped as-of row ticket")
+            matches[row] = plan.right_order[ticket]
+    _ = (
+        lhs^,
+        rhs^,
+        bits^,
+        group_ids^,
+        group_starts^,
+        group_stops^,
+        tickets^,
+        host^,
+        group_reservation^,
+    )
+    return matches^
+
+
 def execute_asof_search(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -125,7 +245,36 @@ def execute_asof_search(
         var left_key = left.column(plan.left_key)
         var right_key = right.column(plan.right_key)
         var matches: List[Int]
-        if plan.dtype.physical() == DataType.INT32:
+        if plan.grouped:
+            started = Int(perf_counter_ns())
+            index_asof_groups(
+                plan,
+                left.column(plan.group_key).rechunk(),
+                right.column(plan.group_key).rechunk(),
+            )
+            var grouped_right_key = right_key.take(plan.right_order)
+            times.upload_ns += Int(perf_counter_ns()) - started
+            if plan.dtype.physical() == DataType.INT32:
+                matches = _matches_grouped[DType.int32](
+                    ctx,
+                    scope,
+                    left_key,
+                    grouped_right_key,
+                    plan,
+                    zero_copy,
+                    times,
+                )
+            else:
+                matches = _matches_grouped[DType.int64](
+                    ctx,
+                    scope,
+                    left_key,
+                    grouped_right_key,
+                    plan,
+                    zero_copy,
+                    times,
+                )
+        elif plan.dtype.physical() == DataType.INT32:
             matches = _matches[DType.int32](
                 ctx,
                 scope,
