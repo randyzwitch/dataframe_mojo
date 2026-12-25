@@ -75,6 +75,7 @@ from .category_codes import (
 )
 from .row_index import plan_row_index, execute_row_index
 from .gather_values import plan_gather_values, execute_gather_values
+from .repeat_values import plan_repeat, execute_repeat
 from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
@@ -229,6 +230,7 @@ def supports(
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
             or Bool(plan_gather_values(region))
+            or Bool(plan_repeat(region))
             or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
@@ -400,6 +402,16 @@ def region_key(region: LazyFrame) raises -> String:
         )
     if plan_row_index(region):
         return String("row_index:v1:int64")
+    var repeated = plan_repeat(region)
+    if repeated:
+        return (
+            String("repeat_by:v1:")
+            + repeated.value().dtype.name()
+            + ":literal="
+            + String(Int(repeated.value().literal))
+            + ":children="
+            + String(repeated.value().total)
+        )
     var exploded = plan_list_explode(region)
     if exploded:
         return (
@@ -791,6 +803,7 @@ def _derive_layout_keys(
         or plan_category_code_compare(region)
         or plan_row_index(region)
         or plan_gather_values(region)
+        or plan_repeat(region)
         or plan_list_explode(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
@@ -1304,6 +1317,8 @@ def _impl_execute_timed(
             return execute_category_code_compare(region, zero_copy)
         if plan_row_index(region):
             return execute_row_index(region)
+        if plan_repeat(region):
+            return execute_repeat(region)
         if plan_list_explode(region):
             return execute_list_explode(region, zero_copy)
         if plan_gather_values(region):
