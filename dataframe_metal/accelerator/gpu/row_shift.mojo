@@ -19,10 +19,13 @@ def shift_native[
     bit_offset: Int64,
     nullable: UInt32,
     difference: UInt32,
+    reverse: UInt32,
 ):
     var output = global_idx.x
     if output < Int(rows):
         var source = Int64(output) - Int64(period)
+        if reverse:
+            source = Int64(rows) - 1 - Int64(output)
         var valid = source >= 0 and source < Int64(rows)
         if valid and nullable != 0:
             var bit = Int(bit_offset + source)
