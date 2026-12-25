@@ -4,6 +4,7 @@ from std.sys import size_of
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.storage.boolean import BoolColumn
+from dataframe.series import Storage
 from dataframe.kernels.search_sorted import _less
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.lexicographic_sort import SORT_TILE
@@ -216,7 +217,7 @@ def _encode_field[
             raise Error("Metal sort inputs do not cover the declared row count")
 
 
-def _sorted_rows[
+def _sort_window[
     C: DType
 ](
     scope: Scope,
@@ -228,9 +229,6 @@ def _sorted_rows[
     *,
     ranks: List[Int] = List[Int](),
 ) raises -> List[UInt32]:
-    for rank in ranks:
-        if rank < 0 or rank >= limit:
-            raise Error("Metal sort rank outside selected prefix")
     var n = frame.height()
     var count = checked_mul(n, plan.planes)
     var capacity = ticket_capacity(n, limit)
@@ -354,13 +352,86 @@ def _merge_runs[
     return output^
 
 
-def _merge_int32_runs(
-    keys: List[Column[Int32]],
-    fields: List[SortField],
+def _chunk_index(ends: List[Int], row: Int) -> Int:
+    var lo = 0
+    var hi = len(ends)
+    while lo < hi:
+        var mid = lo + (hi - lo) // 2
+        if row < ends[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _compare_storage(
+    a: Storage, i: Int, b: Storage, j: Int, field: SortField
+) raises -> Int:
+    # Negative means the older (left) row precedes the right row.
+    # A tie must leave the next key in control, including NaNs and zeros.
+    if a.isa[BoolColumn]():
+        ref x = a[BoolColumn]
+        ref y = b[BoolColumn]
+        var vx = x._valid(i)
+        var vy = y._valid(j)
+        if vx != vy:
+            return -1 if vx == field.nulls_last else 1
+        if not vx or x._get(i) == y._get(j):
+            return 0
+        return -1 if x._get(i) == field.descending else 1
+    comptime for t in range(len(SORT_DTYPES)):
+        comptime D = SORT_DTYPES[t]
+        if a.isa[Column[Scalar[D]]]():
+            ref x = a[Column[Scalar[D]]]
+            ref y = b[Column[Scalar[D]]]
+            var vx = x._valid(i)
+            var vy = y._valid(j)
+            if vx != vy:
+                return -1 if vx == field.nulls_last else 1
+            if not vx:
+                return 0
+            var order = Int(_less[D](y._get(j), x._get(i))) - Int(
+                _less[D](x._get(i), y._get(j))
+            )
+            return -order if field.descending else order
+    raise Error("Unsupported physical storage in Metal sort merge")
+
+
+def _compare_rows(key: Series, a: Int, b: Int, field: SortField) raises -> Int:
+    if not key.is_chunked():
+        return _compare_storage(key._data, a, key._data, b, field)
+    # Use the existing cumulative offsets and borrow each chunk's buffers.
+    # Fields may have unrelated boundaries and nonzero bit offsets.
+    ref chunks = key._chunked.value()[]
+    var i = _chunk_index(chunks.ends, a)
+    var j = _chunk_index(chunks.ends, b)
+    var left = a - (chunks.ends[i - 1] if i else 0)
+    var right = b - (chunks.ends[j - 1] if j else 0)
+    return _compare_storage(
+        chunks.arrays[i], left, chunks.arrays[j], right, field
+    )
+
+
+def _merge_key_runs(
+    keys: List[Series],
+    plan: GeneralSort,
     left: List[UInt32],
     right: List[UInt32],
     limit: Int,
-) -> List[UInt32]:
+) raises -> List[UInt32]:
+    # Keep the typed loop for a single contiguous numeric key.
+    if len(keys) == 1 and not keys[0].is_chunked():
+        ref source = keys[0]
+        comptime for t in range(len(SORT_DTYPES)):
+            comptime D = SORT_DTYPES[t]
+            if source._data.isa[Column[Scalar[D]]]():
+                return _merge_runs[D](
+                    source._data[Column[Scalar[D]]],
+                    plan.fields[0],
+                    left,
+                    right,
+                    limit,
+                )
     var count = min(limit, len(left) + len(right))
     var output = List[UInt32](capacity=count)
     var i = 0
@@ -368,21 +439,12 @@ def _merge_int32_runs(
     while len(output) < count:
         var take_right = i == len(left)
         if not take_right and j < len(right):
-            var a = Int(left[i])
-            var b = Int(right[j])
-            # Equal keys, including pairs of nulls, advance to the next
-            # field. The older run wins when every field ties.
             for k in range(len(keys)):
-                ref key = keys[k]
-                var va = key._valid(a)
-                var vb = key._valid(b)
-                if va != vb:
-                    take_right = vb == fields[k].nulls_last
-                    break
-                if va and key._get(a) != key._get(b):
-                    take_right = (key._get(a) < key._get(b)) == fields[
-                        k
-                    ].descending
+                var order = _compare_rows(
+                    keys[k], Int(left[i]), Int(right[j]), plan.fields[k]
+                )
+                if order:
+                    take_right = order > 0
                     break
         if take_right:
             output.append(right[j])
@@ -393,28 +455,7 @@ def _merge_int32_runs(
     return output^
 
 
-def _merge_key_runs(
-    sources: List[Series],
-    plan: GeneralSort,
-    keys: List[Column[Int32]],
-    left: List[UInt32],
-    right: List[UInt32],
-    limit: Int,
-) raises -> List[UInt32]:
-    if keys:
-        return _merge_int32_runs(keys, plan.fields, left, right, limit)
-    ref source = sources[0]
-    ref field = plan.fields[0]
-    comptime for i in range(len(SORT_DTYPES)):
-        comptime D = SORT_DTYPES[i]
-        if source._data.isa[Column[Scalar[D]]]():
-            return _merge_runs[D](
-                source._data[Column[Scalar[D]]], field, left, right, limit
-            )
-    raise Error("Metal sort run merge requires one physical key")
-
-
-def _bounded_tickets[
+def _sorted_rows[
     C: DType
 ](
     scope: Scope,
@@ -423,27 +464,38 @@ def _bounded_tickets[
     limit: Int,
     zero_copy: Bool,
     mut times: HandoffTimings,
+    *,
+    ranks: List[Int] = List[Int](),
 ) raises -> List[UInt32]:
+    """Stable prefix or requested global ranks, under the query's device limit."""
+    for rank in ranks:
+        if rank < 0 or rank >= limit:
+            raise Error("Metal sort rank outside selected prefix")
     var info = scope.info()
     if info[2] < 0:
-        return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
+        return _sort_window[C](
+            scope, frame, plan, limit, zero_copy, times, ranks=ranks
+        )
     var sources = List[Series]()
     var names = List[String]()
-    var keys = List[Column[Int32]]()
-    # Code planes, two ticket buffers and download staging are shared.
-    # Each field retains its exact value span and unaligned validity span.
-    var row_bytes = plan.planes * size_of[Scalar[C]]() + 12
+    var keys = List[Series]()
+    # Every input row can occupy all planes, two ticket buffers and one
+    # readback slot. Budget for a separate validity span per source chunk.
+    var row_bytes = checked_add(
+        checked_mul(plan.planes, size_of[Scalar[C]]()), 12
+    )
     for field in plan.fields:
-        if field.dtype == DataType.BOOL or (
-            len(plan.fields) > 1 and field.dtype != DataType.INT32
-        ):
-            return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
         var source = frame.column(field.name)
-        if source.n_chunks() != 1 or source.is_chunked():
-            return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
-        if len(plan.fields) > 1:
-            keys.append(source._data[Column[Int32]].copy())
-        row_bytes += field.dtype.bit_width() // 8 + 2
+        keys.append(source.copy())
+        if field.dtype == DataType.BOOL:
+            # Two packed bitmaps, both in staging and on the device.
+            # A one-row fragment still needs one byte for each bitmap.
+            row_bytes = checked_add(row_bytes, 4)
+        else:
+            var physical = (
+                field.dtype.physical() if field.dtype.is_temporal() else field.dtype
+            )
+            row_bytes = checked_add(row_bytes, physical.bit_width() // 8 + 2)
         if field.name not in names:
             names.append(field.name.copy())
             sources.append(source^)
@@ -451,6 +503,16 @@ def _bounded_tickets[
     if window < 1:
         _ = scope.check(1 + row_bytes)
         raise Error("Invalid Metal sort window")
+    if window >= frame.height():
+        # A single run can transfer just the selected ranks. Copy exact
+        # slices so that page-aligned mappings cannot exhaust the budget.
+        var bytes = checked_mul(len(ranks) if ranks else limit, 4)
+        var staging = _NativeReservation(scope, bytes, staging=bytes)
+        var result = _sort_window[C](
+            scope, frame, plan, limit, False, times, ranks=ranks
+        )
+        _ = staging^
+        return result^
     var runs = List[List[UInt32]]()
     for start in range(0, frame.height(), min(window, frame.height())):
         var count = min(window, frame.height() - start)
@@ -461,7 +523,7 @@ def _bounded_tickets[
         var piece = DataFrame(spans^)
         var bytes = checked_mul(retained, 4)
         var staging = _NativeReservation(scope, bytes, staging=bytes)
-        var tickets = _sorted_rows[C](
+        var tickets = _sort_window[C](
             scope, piece, plan, retained, False, times
         )
         _ = staging^
@@ -472,9 +534,7 @@ def _bounded_tickets[
         # outside a run's first K positions cannot make the global top K.
         var level = 0
         while level < len(runs) and runs[level]:
-            tickets = _merge_key_runs(
-                sources, plan, keys, runs[level], tickets, limit
-            )
+            tickets = _merge_key_runs(keys, plan, runs[level], tickets, limit)
             runs[level] = List[UInt32]()
             level += 1
         if level == len(runs):
@@ -487,11 +547,16 @@ def _bounded_tickets[
     for level in range(len(runs)):
         if runs[level]:
             if result:
-                result = _merge_key_runs(
-                    sources, plan, keys, runs[level], result, limit
-                )
+                result = _merge_key_runs(keys, plan, runs[level], result, limit)
             else:
                 swap(result, runs[level])
+    # Ranks index the merged prefix, never a local run. Preserve order
+    # and duplicates because interpolation consumers supply their own map.
+    if ranks:
+        var selected = List[UInt32](capacity=len(ranks))
+        for rank in ranks:
+            selected.append(result[rank])
+        result = selected^
     times.finish_ns += Int(perf_counter_ns()) - began
     return result^
 
@@ -521,11 +586,11 @@ def execute_general_sort(
     times.context_ns = Int(perf_counter_ns()) - started
     var tickets: List[UInt32]
     if plan.compact:
-        tickets = _bounded_tickets[DType.uint32](
+        tickets = _sorted_rows[DType.uint32](
             scope, frame, plan, limit, zero_copy, times
         )
     else:
-        tickets = _bounded_tickets[DType.uint64](
+        tickets = _sorted_rows[DType.uint64](
             scope, frame, plan, limit, zero_copy, times
         )
     started = Int(perf_counter_ns())

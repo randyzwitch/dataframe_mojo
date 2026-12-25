@@ -89,6 +89,29 @@ row propagates the budget refusal to the caller. Other execution errors are
 propagated immediately. Explicit mask-format probes keep a single window so
 their reported allocation remains comparable.
 
+## Device-limited ordering
+
+With a finite `MetalRuntime(memory_limit_bytes=...)`, the general sorter
+budgets for key slices, their validity bits, comparison codes, two row-index
+buffers and the readback. It uploads slices to avoid mapping whole pages.
+The keys can be any mix of eligible numeric, temporal and packed Boolean
+columns, even when their chunk boundaries differ. If one row exceeds the
+budget, the sorter declines before submitting a kernel.
+
+Metal sorts each run. The host merges original row positions, comparing keys
+in order and keeping the earlier row on ties. For a prefix of K rows, it
+keeps at most K positions from each run and each intermediate merge. When
+a single run fits, quantiles can read just the requested ranks. With several
+runs, the host selects those ranks after merging the prefixes. The same
+sorter supports ordinal rank, ordered payloads, value counts, grouped
+quantiles and grouped head and tail.
+
+The input and final frame remain on the host. A full order can still need
+memory proportional to the input row count for intermediate and final row
+positions. There is no disk spill. The separate filtered Top-K path has
+its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
+and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
+
 ## Duplicate-key joins
 
 A sorted equijoin can have a small input and a large result. For example,

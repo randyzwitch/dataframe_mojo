@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_true, assert_equal, assert_raises
-from dataframe import Column, DataFrame, Series
+from dataframe import Column, DataFrame, LazyFrame, Series, col
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.general_sort_reduce import execute_general_sort
 
@@ -172,3 +172,117 @@ def test_metal_sort_runs_two_key_budget_declines_before_submission() raises:
         with assert_raises(contains="memory budget before submission"):
             _ = execute_general_sort(query, True)
         assert_equal(stats[].launches.load(), Int64(0))
+
+
+@no_inline
+def _check_limited_order(query: LazyFrame, budget: Int) raises:
+    from dataframe_metal.metal import MetalRuntime
+
+    var expected = query.collect(engine="cpu")
+    var actual = query.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=budget)
+    )
+    assert_true(actual[0].equals(expected))
+    var used = False
+    for row in range(actual[1].height()):
+        if (
+            actual[1].item(row, "result_used").bool()
+            and actual[1].item(row, "result_device").string() == "metal"
+        ):
+            var launches = actual[1].item(row, "gpu_launches").int64()
+            assert_true(launches > 1)
+            assert_equal(
+                actual[1].item(row, "gpu_completed_launches").int64(), launches
+            )
+            var peak = actual[1].item(row, "peak_reserved_bytes").int64()
+            assert_true(peak > 0 and peak <= Int64(budget))
+            used = True
+    assert_true(used)
+
+
+# requires: metal
+def test_metal_sort_runs_fragmented_boolean_and_float_keys() raises:
+    from dataframe.storage.boolean import BoolColumn
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var nan = Float64(0) / Float64(0)
+    var classes: List[Float64] = [nan, 0.0, -0.0, 2.0, -3.0, nan]
+    var flags = List[Bool]()
+    var valid = List[Bool]()
+    var values = List[Float64]()
+    var present = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(264):
+        flags.append(i % 5 < 2)
+        valid.append(i % 11 != 0)
+        values.append(classes[i % len(classes)])
+        present.append(i % 7 != 0)
+        ids.append(Int32(i))
+    var a = Series("a", BoolColumn(flags^, valid^))
+    var b = Series("b", Column[Float64](values^, present^))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [a.slice(3, 27), a.slice(30, 103), a.slice(133, 127)]
+            ),
+            Series._from_chunks([b.slice(5, 81), b.slice(86, 176)]),
+            Series("id", Column[Int32](ids^)).slice(0, 257),
+        ]
+    )
+    for reverse in [False, True]:
+        var query = frame.lazy().sort(
+            ["a", "b"],
+            descending=[reverse, not reverse],
+            nulls_last=[not reverse, reverse],
+            maintain_order=True,
+        )
+        _check_limited_order(query, 1024)
+        _check_limited_order(query.head(37), 1024)
+
+
+# requires: metal
+def test_metal_sort_runs_global_ranks_and_group_consumers() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var groups = List[Int32]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for row in range(257):
+        groups.append(Int32(row % 9))
+        values.append(Int32(row * 37 % 23 - 11))
+        valid.append(row % 17 != 0)
+    var frame = DataFrame(
+        [
+            Series("g", Column[Int32](groups^)),
+            Series("v", Column[Int32](values^, valid^)),
+        ]
+    )
+    var x = col("v")
+    # Quantile ranks and the last ordered row must refer to the global order.
+    _check_limited_order(
+        frame.lazy().select_exprs(
+            [
+                x.quantile(0.87, "linear").alias("q"),
+                x.quantile(0.07, "midpoint").alias("p"),
+                x.median().alias("med"),
+            ]
+        ),
+        1024,
+    )
+    _check_limited_order(frame.lazy().select(x.rank("ordinal")), 1024)
+    _check_limited_order(frame.lazy().select(x.last("g")), 1024)
+    _check_limited_order(frame.lazy().select(x.value_counts(sort=True)), 1024)
+    _check_limited_order(
+        frame.lazy()
+        .group_by("g", maintain_order=True)
+        .agg(x.quantile(0.25, "linear").alias("p")),
+        1024,
+    )
+    _check_limited_order(
+        frame.lazy().group_by("g", maintain_order=True).head(2), 1024
+    )
+    _check_limited_order(
+        frame.lazy().group_by("g", maintain_order=True).tail(2), 1024
+    )
