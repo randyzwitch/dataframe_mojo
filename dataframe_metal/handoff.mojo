@@ -55,6 +55,7 @@ from .string_concat import (
     string_concat_key,
     execute_string_concat,
 )
+from .text_branches import plan_text_branch, execute_text_branch
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -258,6 +259,7 @@ def supports(
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
             or Bool(plan_string_concat(region))
+            or Bool(plan_text_branch(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -424,6 +426,18 @@ def region_key(region: LazyFrame) raises -> String:
     var concatenation = plan_string_concat(region)
     if concatenation:
         return string_concat_key(concatenation.value())
+    var branch = plan_text_branch(region)
+    if branch:
+        return (
+            String("text_branch:v1:")
+            + branch.value().dtype.name()
+            + ":op="
+            + String(branch.value().op)
+            + ":yes="
+            + String(branch.value().yes.byte_length())
+            + ":no="
+            + String(branch.value().no.byte_length())
+        )
     var replace = plan_text_replace(region)
     if replace:
         return (
@@ -958,6 +972,7 @@ def _derive_layout_keys(
         or plan_text_fill_null(region)
         or plan_text_recode(region)
         or plan_string_concat(region)
+        or plan_text_branch(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1504,6 +1519,9 @@ def _impl_execute_timed(
         var concatenation = plan_string_concat(region)
         if concatenation:
             return execute_string_concat(region, concatenation.value())
+        var branch = plan_text_branch(region)
+        if branch:
+            return execute_text_branch(region, branch.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
