@@ -16,10 +16,16 @@ from dataframe.expr import (
     BIN_SLICE,
     BIN_SIZE,
     BIN_GET,
+    BIN_ENCODE,
+    BIN_DECODE,
+    STR_ENCODE,
+    STR_DECODE,
     STR_UPPER,
     STR_LOWER,
 )
 from dataframe.text.bytes import _Bytes
+from dataframe.storage.string import StringBuilder
+from dataframe.text.functions import _end_row
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
@@ -35,6 +41,7 @@ from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
     ascii_case,
+    hex_rows,
     text_slice_bounds,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -44,6 +51,9 @@ from .row_selection_layout import row_scan_frame
 from .text_windows import (
     TEXT_BYTE_LENGTH_WINDOW,
     TEXT_CASE_WINDOW,
+    HEX_ENCODE_WINDOW,
+    HEX_DECODE_WINDOW,
+    text_output_bytes,
     TEXT_CHAR_LENGTH_WINDOW,
     TextWindow,
     text_windows,
@@ -277,10 +287,16 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         return None
     if root.op in [STR_SLICE, BIN_SLICE] and root.min_count < -1:
         return None
-    var binary = root.op in [BIN_SLICE, BIN_GET] or (
+    if root.op in [STR_ENCODE, STR_DECODE, BIN_ENCODE, BIN_DECODE] and (
+        root.text != "hex" or (root.integer != 0 and root.integer != 1)
+    ):
+        return None
+    var binary = root.op in [BIN_SLICE, BIN_GET, BIN_ENCODE, BIN_DECODE] or (
         root.op == BIN_SIZE and root.text == "b"
     )
     if not binary and root.op not in [
+        STR_ENCODE,
+        STR_DECODE,
         STR_LEN_CHARS,
         STR_LEN_BYTES,
         STR_SLICE,
@@ -336,7 +352,36 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     )
 
 
-def _ascii_case(
+def _decoded_hex(
+    column: StringColumn, plan: TextLengthPlan, data: List[UInt8], size: Int
+) raises -> Series:
+    var rows = len(column)
+    var offsets = column.unsafe_offsets().unsafe_offset(
+        column.validity_offset()
+    )
+    var result = StringBuilder(rows, size // 2)
+    for i in range(rows):
+        if not column._valid(i):
+            result.append_null()
+            continue
+        if data[size // 2 + i] == 2:
+            raise Error("Invalid string row offsets")
+        if data[size // 2 + i] == 0:
+            if plan.index == 1:
+                raise data_fault(
+                    "invalid `hex` encoding found; try setting `strict=False` to ignore"
+                )
+            result.append_null()
+            continue
+        var left = Int(offsets[unsafe_offset=i] - offsets[]) // 2
+        var right = Int(offsets[unsafe_offset=i + 1] - offsets[]) // 2
+        result._bytes.extend(Span(data)[left:right])
+        _end_row(result)
+    return Series(plan.output, result^.finish()).with_dtype(DataType.BINARY)
+
+
+def _byte_projection(
+    mode: Int,
     scope: Scope,
     column: StringColumn,
     plan: TextLengthPlan,
@@ -353,8 +398,10 @@ def _ascii_case(
     var count = last - first
     var buffer_bytes = max(1, count)
     var offsets_bytes = checked_mul(rows + 1, 8)
-    var device = checked_add(offsets_bytes, checked_mul(buffer_bytes, 2))
-    var staging = count
+    var staging = text_output_bytes(rows, count, mode)
+    var device = checked_add(
+        offsets_bytes, checked_add(buffer_bytes, max(1, staging))
+    )
     var reservation = _NativeReservation(
         scope,
         checked_add(device, staging),
@@ -364,11 +411,16 @@ def _ascii_case(
     var ctx = scope.context()
     var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
     var data = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
-    var output = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
-    var host_bytes = List[UInt8](length=count, fill=0)
-    var result_offsets = List[Int64](capacity=rows + 1)
-    for row in range(rows + 1):
-        result_offsets.append(source_offsets[unsafe_offset=row] - Int64(first))
+    var output = ctx.enqueue_create_buffer[DType.uint8](max(1, staging))
+    var host_bytes = List[UInt8](length=staging, fill=0)
+    var result_offsets = List[Int64]()
+    if mode != HEX_DECODE_WINDOW:
+        result_offsets.reserve(rows + 1)
+        var scale = Int64(2 if mode == HEX_ENCODE_WINDOW else 1)
+        for row in range(rows + 1):
+            result_offsets.append(
+                (source_offsets[unsafe_offset=row] - Int64(first)) * scale
+            )
     try:
         ctx.enqueue_copy(starts, source_offsets)
         if count:
@@ -376,18 +428,33 @@ def _ascii_case(
         scope.record_upload(offsets_bytes + count)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[ascii_case](
-            starts,
-            data,
-            UInt32(rows),
-            Int64(count),
-            UInt32(plan.op == STR_UPPER),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if mode == TEXT_CASE_WINDOW:
+            ctx.enqueue_function[ascii_case](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                UInt32(plan.op == STR_UPPER),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            if mode == HEX_DECODE_WINDOW:
+                # Malformed rows can leave gaps between decoded byte spans.
+                ctx.enqueue_memset(output, UInt8(0))
+            ctx.enqueue_function[hex_rows](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                UInt32(mode == HEX_DECODE_WINDOW),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
-        if count:
+        if staging:
             scope.enqueue_download(ctx, output, host_bytes.unsafe_ptr())
         scope.synchronize()
     except error:
@@ -407,6 +474,10 @@ def _ascii_case(
     _ = (starts^, data^, output^, reservation^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if mode == HEX_DECODE_WINDOW:
+        var decoded = _decoded_hex(column, plan, host_bytes, count)
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return decoded^
     var bits = _copy_validity(column._bits[], row_offset, rows)
     var result = Series(
         plan.output,
@@ -571,7 +642,7 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
-        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER]:
+        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER, STR_ENCODE, BIN_ENCODE]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
                 HandoffTimings(),
@@ -579,7 +650,7 @@ def execute_text_length(
         var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
         if plan.op == BIN_GET:
             dtype = DataType.UINT8
-        if plan.op == BIN_SLICE:
+        if plan.op in [BIN_SLICE, STR_DECODE, BIN_DECODE]:
             dtype = DataType.BINARY
         return (
             DataFrame([Series.full_null(plan.output, dtype, 0)]),
@@ -623,16 +694,22 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     if plan.op == STR_UPPER or plan.op == STR_LOWER:
         mode = TEXT_CASE_WINDOW
+    elif plan.op in [STR_ENCODE, BIN_ENCODE]:
+        mode = HEX_ENCODE_WINDOW
+    elif plan.op in [STR_DECODE, BIN_DECODE]:
+        mode = HEX_DECODE_WINDOW
     for part in source.chunks():
         windows.append(text_windows(part._data[StringColumn], available, mode))
     var chunk = 0
     for part in source.chunks():
         for window in windows[chunk]:
-            if mode == TEXT_CASE_WINDOW:
+            if mode in [TEXT_CASE_WINDOW, HEX_ENCODE_WINDOW, HEX_DECODE_WINDOW]:
                 var portion = part._data[StringColumn].slice(
                     window.start, window.rows
                 )
-                parts.append(_ascii_case(scope, portion, plan, times))
+                parts.append(
+                    _byte_projection(mode, scope, portion, plan, times)
+                )
                 continue
             parts.append(
                 _lengths(
