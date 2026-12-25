@@ -27,6 +27,7 @@ from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
+from .feature_columns import supports_features, execute_features
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_metrics import execute_array_metrics
@@ -197,6 +198,7 @@ def supports(
             or Bool(plan_peak(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
+            or supports_features(region)
         ):
             return True
         if (
@@ -275,6 +277,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if supports_features(region):
+        return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
     if window:
         if window.value().rank:
@@ -570,7 +574,8 @@ def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
     if (
-        supports_horizontal(region)
+        supports_features(region)
+        or supports_horizontal(region)
         or plan_array_metrics(region)
         or plan_list_position(region)
     ):
@@ -1086,6 +1091,8 @@ def _impl_execute_timed(
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)
+        if supports_features(region):
+            return execute_features(region, zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
         var paired = plan_pair_select(region)
