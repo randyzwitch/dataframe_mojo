@@ -1,7 +1,9 @@
 """Lower ungrouped trailing frame windows to bounded Metal projections."""
 from dataframe import DataFrame, LazyFrame, Series, Expr, col
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
-from dataframe.planning.model import SCAN_FRAME, ROLLING
+from dataframe.planning.model import SCAN_FRAME, ROLLING, SELECT
+from dataframe.expr import STRUCT_PACK, ROLLING_AGG, split_names, decode_nodes
+from dataframe.planning.properties import _same_expr
 from dataframe.time.windows import negate_period
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
@@ -14,9 +16,70 @@ struct TimeAggregate(Copyable, Movable):
     var index: String
     var queries: List[LazyFrame]
     var key: String
+    var include_index: Bool
+
+
+def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
+    ref root = region._plan._nodes[1]
+    if root.left != 0 or root.right >= 0 or len(root.exprs) != 1:
+        return None
+    ref expr = root.exprs[0]
+    ref tree = expr._nodes
+    if (
+        len(tree) != 4
+        or tree[0].op != COL
+        or tree[1].op != COL
+        or tree[2].op != STRUCT_PACK
+        or tree[3].op != ROLLING_AGG
+    ):
+        return None
+    # Accept only the complete public lowering of a direct trailing window.
+    # This excludes window expressions with a computed index or extra fields.
+    var settings = split_names(tree[3].text2)
+    if len(settings) != 3 or settings[1] != negate_period(settings[0]):
+        return None
+    var body = decode_nodes(tree[3].text)
+    if (
+        len(body) != 2
+        or body[0].op != COL
+        or body[1].op not in [SUM, MIN, MAX, MEAN]
+    ):
+        return None
+    var reduction = Expr(body^, expr._name.copy())
+    var expected = reduction.rolling(
+        tree[0].text, settings[0], closed=settings[2]
+    )
+    if not _same_expr(expr, expected):
+        return None
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    var frame = prefix.rolling(
+        tree[0].text, settings[0], closed=settings[2]
+    ).agg(reduction)
+    var planned = _plan_frame_aggregate(frame)
+    if not planned:
+        return None
+    var result = planned.take()
+    var key = String("projection:") + result.key
+    result.key = key^
+    result.include_index = False
+    return result^
 
 
 def plan_time_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) != 2
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+    ):
+        return None
+    if nodes[1].kind == SELECT:
+        return _rolling_projection(region)
+    return _plan_frame_aggregate(region)
+
+
+def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     ref nodes = region._plan._nodes
     if (
         len(nodes) != 2
@@ -85,7 +148,7 @@ def plan_time_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         )
         names.append(expr._name.copy())
         accepted.append(query^)
-    return TimeAggregate(index.copy(), accepted^, key^)
+    return TimeAggregate(index.copy(), accepted^, key^, True)
 
 
 def execute_time_aggregate(
@@ -99,7 +162,9 @@ def execute_time_aggregate(
     var plan = offered.take()
     var times = HandoffTimings()
     var frame = row_scan_frame(region, 0)
-    var columns: List[Series] = [frame.column(plan.index)]
+    var columns = List[Series]()
+    if plan.include_index:
+        columns.append(frame.column(plan.index))
     for query in plan.queries:
         var output, elapsed = execute_rolling_by(query, zero_copy)
         columns.append(output._columns[0].copy())
