@@ -41,7 +41,11 @@ struct _Model(Movable):
             var frame = DataFrame([series.copy()])
             var third = len(values) // 3
             series = concat(
-                [frame.head(third), frame.slice(third, 1), frame.slice(third + 1)]
+                [
+                    frame.head(third),
+                    frame.slice(third, 1),
+                    frame.slice(third + 1),
+                ]
             ).column(name)
         self.series.append(series^)
         self.values.append(values.copy())
@@ -65,13 +69,13 @@ def _check(model: _Model, scratch_bytes: Int) raises:
                 model.valid[j],
                 rows,
             ).spearman
-            var where = String(i) + "," + String(j)
+            var pair = String(i) + "," + String(j)
             if isnan(want):
-                assert_true(isnan(got[at]), where)
+                assert_true(isnan(got[at]), pair)
             else:
-                assert_almost_equal(got[at], want, where, atol=1e-12)
+                assert_almost_equal(got[at], want, pair, atol=1e-12)
                 if i == j:
-                    assert_equal(got[at], 1.0, where)
+                    assert_equal(got[at], 1.0, pair)
             at += 1
 
 
