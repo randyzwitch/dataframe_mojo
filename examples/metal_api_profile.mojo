@@ -2225,13 +2225,20 @@ def check_partitions() raises -> Int:
         "indexed_rank",
         offsets.lazy().select(x.rolling_rank(769, "average", min_samples=2)),
     )
-    fails += check("indexed_min", offsets.lazy().select(x.rolling_min(129, 1)))
+    fails += check("wide_min", offsets.lazy().select(x.rolling_min(129, 1)))
     fails += check(
-        "indexed_max", offsets.lazy().select(x.rolling_max(511, 1, center=True))
+        "wide_max", offsets.lazy().select(x.rolling_max(511, 1, center=True))
     )
     fails += check(
         "indexed_dense_rank",
         offsets.lazy().select(x.rolling_rank(256, "dense", min_samples=1)),
+    )
+    var wide_keys = DataFrame(
+        [Series("x", Column[UInt64]([UInt64.max, 0, 1, 2]))]
+    )
+    fails += check(
+        "wide_unsigned",
+        wide_keys.lazy().select(x.rolling_max(4096, 1, center=True)),
     )
     var samples = List[Int32]()
     var observed = List[Bool]()

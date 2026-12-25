@@ -44,7 +44,9 @@ def test_metal_rolling_extrema_declines_weights_and_oversize_windows() raises:
     var frame = DataFrame([Series("x", Column[Int64]([1, 2, 3]))])
     assert_false(
         Bool(
-            plan_rolling_extrema(frame.lazy().select(col("x").rolling_min(129)))
+            plan_rolling_extrema(
+                frame.lazy().select(col("x").rolling_min(2147483648))
+            )
         )
     )
     assert_false(
@@ -111,6 +113,17 @@ def _check_rolling_extrema_dtype[
         var gpu = execute_rolling_extrema(query, False)
         assert_true(gpu[0].equals(cpu))
         assert_true(gpu[0].column("v").dtype() == frame.column("x").dtype())
+        var wide = (
+            col("x")
+            .rolling_max(512, 1, center=True) if maximum else col("x")
+            .rolling_min(129, 1)
+        )
+        var longer = frame.lazy().select(wide.alias("wide"))
+        assert_true(
+            execute_rolling_extrema(longer)[0].equals(
+                longer.collect(engine="cpu")
+            )
+        )
 
 
 # requires: metal
@@ -500,3 +513,65 @@ def test_metal_rolling_dense_rank_entry_expiry_and_memory() raises:
             assert_true(
                 execute_rolling_extrema(query, center)[0].equals(expected)
             )
+
+
+# requires: metal
+def test_metal_wide_extrema_tile_carries_and_clipped_edges() raises:
+    from std.testing import assert_equal, assert_raises
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = List[UInt64]()
+    var valid = List[Bool]()
+    for i in range(33544):
+        var v = UInt64(i * 1181 % 2099)
+        if i % 257 == 0:
+            v = UInt64.max
+        elif i % 89 == 0:
+            v = 0
+        values.append(v)
+        valid.append(i % 7 != 0 and (i < 1024 or i >= 2757))
+    var frame = DataFrame(
+        [Series("x", Column[UInt64](values^, valid)).slice(5, 33539)]
+    )
+    var x = col("x")
+    for center in [False, True]:
+        for width in [129, 256, 257, 16384, 16385, 16641, 70000]:
+            for expr in [
+                x.rolling_min(width, 129, center=center),
+                x.rolling_max(width, 0, center=center),
+            ]:
+                var query = frame.lazy().select(expr.alias("result"))
+                var expected = query.collect(engine="cpu")
+                var obs = ArcPointer(DeviceObservation())
+                query._plan._device_observation = obs
+                assert_true(
+                    execute_rolling_extrema(query, center)[0].equals(expected)
+                )
+                assert_equal(
+                    obs[].download_bytes.load(), Int64(frame.height() * 9)
+                )
+                assert_equal(
+                    obs[].completed_launches.load(),
+                    Int64(3 if width <= 16384 else 4),
+                )
+    var query = frame.lazy().select(x.rolling_max(16385, 256, center=True))
+    var expected = query.collect(engine="cpu")
+    var profile = query.profile(accelerator=runtime)
+    assert_true(profile[0].equals(expected))
+    var last = profile[1].height() - 1
+    assert_equal(profile[1].item(last, "result_device").string(), "metal")
+    assert_equal(
+        profile[1].item(last, "gpu_completed_launches").int64(), Int64(4)
+    )
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_rolling_extrema(query, False)[0].equals(expected))
+    var peak = Int(obs[].peak_reserved_bytes.load())
+    query._plan._device_memory_limit = peak - 1
+    with assert_raises(contains="memory budget"):
+        _ = execute_rolling_extrema(query, False)
+    query._plan._device_memory_limit = peak
+    assert_true(execute_rolling_extrema(query, False)[0].equals(expected))
