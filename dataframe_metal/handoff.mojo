@@ -42,6 +42,7 @@ from .row_filter_plan import (
 )
 from .row_filter_reduce import execute_row_filter
 from .text_lengths import plan_text_length, execute_text_length
+from .text_replace import plan_text_replace, execute_text_replace
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -60,6 +61,13 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .value_counts import (
+    plan_value_counts,
+    execute_value_counts,
+    value_counts_key,
+)
+from .business_days_plan import plan_business_day
+from .business_days import execute_business_day
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -94,6 +102,8 @@ from .semijoin import (
 )
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
+from .search_sorted_plan import plan_search_sorted, search_sorted_key
+from .search_sorted_reduce import execute_search_sorted
 from .peak_plan import plan_peak, peak_key
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
@@ -194,9 +204,12 @@ def supports(
         if (
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
+            or Bool(plan_text_replace(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
+            or Bool(plan_business_day(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_value_counts(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -211,6 +224,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
+            or Bool(plan_search_sorted(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
@@ -313,15 +327,40 @@ def region_key(region: LazyFrame) raises -> String:
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
+    var replace = plan_text_replace(region)
+    if replace:
+        return (
+            String("utf8_replace_literal:v1:width=")
+            + String(len(replace.value().pattern))
+            + ":output="
+            + String(replace.value().replacement.byte_length())
+            + ":limit="
+            + String(replace.value().limit)
+        )
     var utf8 = plan_utf8_filter(region)
     if utf8:
         return literal_key(utf8.value())
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
+    var business = plan_business_day(region)
+    if business:
+        ref plan = business.value()
+        var key = String("business_day:v1:op=") + String(plan.op)
+        key += ":mask=" + String(Int(plan.week_mask))
+        key += (
+            ":holidays="
+            + String(len(plan.holidays))
+            + ":ticks="
+            + String(plan.per_day)
+        )
+        return key^
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
+    var counts = plan_value_counts(region)
+    if counts:
+        return value_counts_key(counts.value())
     var bucket = plan_time_bucket(region)
     if bucket:
         return time_bucket_key(bucket.value())
@@ -363,6 +402,9 @@ def region_key(region: LazyFrame) raises -> String:
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
+    var searched = plan_search_sorted(region)
+    if searched:
+        return search_sorted_key(searched.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
@@ -629,7 +671,7 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region):
+    if plan_text_length(region) or plan_text_replace(region):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -639,7 +681,9 @@ def _derive_layout_keys(
     if topk:
         return topk_layout_keys(region, topk.value())
     if (
-        plan_date_part(region)
+        plan_business_day(region)
+        or plan_date_part(region)
+        or plan_value_counts(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -651,7 +695,11 @@ def _derive_layout_keys(
     var quantile = plan_quantile(region)
     if quantile:
         return shape_keys(region, quantile_key(quantile.value()))
-    if plan_rank_ordinal(region) or plan_group_edges(region):
+    if (
+        plan_rank_ordinal(region)
+        or plan_group_edges(region)
+        or plan_search_sorted(region)
+    ):
         return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
@@ -1126,13 +1174,21 @@ def _impl_execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
+        var replace = plan_text_replace(region)
+        if replace:
+            return execute_text_replace(region, replace.value())
         var utf8 = plan_utf8_filter(region)
         if utf8:
             return execute_utf8_filter(region, utf8.value())
         if plan_topk(region):
             return execute_topk(region, zero_copy)
+        if plan_business_day(region):
+            return execute_business_day(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        var counts = plan_value_counts(region)
+        if counts:
+            return execute_value_counts(region, counts.value(), zero_copy)
         if plan_time_bucket(region):
             return execute_time_bucket(region, zero_copy)
         if plan_replace_map(region):
@@ -1200,6 +1256,8 @@ def _impl_execute_timed(
             return execute_equijoin_group(
                 region, joined_group.take(), zero_copy
             )
+        if plan_search_sorted(region):
+            return execute_search_sorted(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
