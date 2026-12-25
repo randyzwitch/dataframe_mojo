@@ -1004,3 +1004,127 @@ def test_metal_dense_left_calibration_requires_exact_build_range() raises:
     var duplicate = DataFrame([Series("k", Column[Int32](keys^))])
     var declined = left.lazy().join(duplicate.lazy(), on=["k"], how="left")
     assert_equal(layout_keys(declined)[0], String())
+
+
+def _assert_used_key_operator(
+    report: DataFrame, operation: String, label: String
+) raises:
+    # A physical join can be followed by a projection restoring the
+    # public column order. Check the operator that owns the key work.
+    var used = 0
+    for row in range(report.height()):
+        if (
+            report.item(row, "operator").string().startswith(operation)
+            and report.item(row, "result_used").bool()
+        ):
+            used += 1
+            var launches = report.item(row, "gpu_launches").int64()
+            var completed = report.item(row, "gpu_completed_launches").int64()
+            if (
+                report.item(row, "result_device").string() != "metal"
+                or report.item(row, "device_status").string() != "completed"
+                or launches == 0
+                or completed != launches
+            ):
+                raise Error(
+                    label,
+                    report.item(row, "operator").string(),
+                    report.item(row, "device_status").string(),
+                    report.item(row, "fallback_reason").string(),
+                    launches,
+                    completed,
+                )
+    assert_true(used == 1, label)
+
+
+# requires: metal
+def test_metal_narrow_signed_tuple_keys_in_joins_and_groups() raises:
+    from dataframe import col
+    from dataframe_metal.group_keys import sample_key_word
+
+    var runtime = require_metal()
+    var valid: List[Bool] = [True, True, True, True, False, True, True]
+    var left = DataFrame(
+        [
+            _cut[DType.int8]("k", [-128, -1, -1, 0, 8, 127, -1], valid, 3),
+            _cut[DType.int16](
+                "b", [-32768, -1, -1, 1, 2, 32767, 255], valid, 5
+            ),
+            Series("lid", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int8]("k", [-128, -1, -1, 0, 8, 127, -3], valid, 4),
+            _cut[DType.int16](
+                "b", [-32768, -1, -1, 1, 2, 32767, 255], valid, 2
+            ),
+            Series("rid", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    assert_equal(sample_key_word(left.item(0, "k"), DataType.INT8), Int64(-128))
+    assert_equal(
+        sample_key_word(left.item(0, "b"), DataType.INT16), Int64(-32768)
+    )
+    var order: List[String] = ["lid", "rid"]
+    for keys in [
+        List[String](["k"]),
+        List[String](["b"]),
+        List[String](["k", "b"]),
+    ]:
+        for how in ["inner", "left", "right", "full"]:
+            var q = left.lazy().join(
+                right.lazy(), on=keys, how=how, coalesce=True
+            )
+            assert_true(Bool(plan_equijoin(q)))
+            var cpu = q.collect(engine="cpu").sort(order, nulls_last=True)
+            for mapped in [False, True]:
+                var result = execute_equijoin(q, mapped)
+                assert_true(result[0].sort(order, nulls_last=True).equals(cpu))
+            var observed = q.profile(accelerator=runtime)
+            assert_true(observed[0].sort(order, nulls_last=True).equals(cpu))
+            _assert_used_key_operator(
+                observed[1],
+                "JOIN ",
+                String(how) + " " + keys[0] + String(len(keys)),
+            )
+        var groups = (
+            left.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(col("lid").sum())
+        )
+        var answer = groups.profile(accelerator=runtime)
+        assert_true(answer[0].equals(groups.collect(engine="cpu")))
+        _assert_used_key_operator(
+            answer[1], "GROUP_BY ", keys[0] + String(len(keys))
+        )
+        for key in keys:
+            assert_equal(
+                answer[0].column(key).dtype(), left.column(key).dtype()
+            )
+
+
+# requires: metal
+def test_metal_requested_join_survives_plain_projection() raises:
+    from dataframe import col
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2, 2])),
+            Series("id", Column[Int32]([1, 2, 3])),
+        ]
+    )
+    var right = DataFrame(
+        [Series("k", Column[Int32]([2, 4])), Series("p", Column[Int32]([5, 6]))]
+    )
+    var query = (
+        left.lazy()
+        .join(right.lazy(), on=["k"], how="left")
+        .select_exprs([col("p").alias("result"), col("id")])
+    )
+    var actual = query.profile(accelerator=runtime)
+    assert_true(
+        actual[0].sort("id").equals(query.collect(engine="cpu").sort("id"))
+    )
+    _assert_used_key_operator(actual[1], "JOIN ", "projected left join")

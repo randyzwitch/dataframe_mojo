@@ -52,7 +52,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Plain UTF-8 filters | One literal prefix, suffix or contains test, optionally negated, on standard large UTF-8 storage. A projection of source columns may follow. Forced execution accepts patterns up to 256 bytes. Regex, native string views and unmeasured automatic placement stay on CPU. |
-| Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
+| Grouping | Up to four Bool, Int8/16/32/64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | Dictionary label filters | Categorical prefixes and suffixes, plus literal prefix, suffix and contains on UTF-8 with direct codes. The host matches at most 4,096 immutable labels and 1 MiB of dictionary data. Metal tests the row codes against that set. |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Lag and lead | Ungrouped shifts on Int32, Int64 and Float32, for a single selected expression or a whole frame of compatible columns. Vacated positions are null. Explicit fills and skipping nulls stay on CPU. |
@@ -953,7 +953,7 @@ before automatic execution selects Metal.
 
 ### Bounded grouped reductions
 
-Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
+Up to four Bool, Int8/16/32/64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
 values, including CASE, membership conditions and bounded arithmetic trees.
 Each key has independent validity. Nulls compare equal in the same tuple position.
 Floating keys group all NaN encodings together and treat both signs of zero as equal.
@@ -1196,8 +1196,8 @@ Int64 values.
 
 One scan shares up to four distinct `(column, drop_nulls)` states across the
 ordered outputs. Inputs can have nullable, sliced or chunked native storage.
-Bool values remain bit-packed. Grouping accepts up to four Bool, Int32,
-Int64, UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
+Bool values remain bit-packed. Grouping accepts up to four Bool, Int8/16/32/64,
+UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
 string keys, with at most 65,536 groups.
 
 FIRST/LAST and ARG_MIN/MAX on native columns with optional DROP_NULLS can
