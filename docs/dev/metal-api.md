@@ -167,11 +167,18 @@ The tests linked below are representative contracts for each family.
 | Powers | Checked integer exponentiation [#2114](https://github.com/randyzwitch/dataframe_mojo/pull/2114). | Int32 or Int64 column operands with the same width or an integer literal. Strict overflow and negative exponents require CPU error handling. |
 | List subranges | Slice, head and tail [#2115](https://github.com/randyzwitch/dataframe_mojo/pull/2115) and stride [#2116](https://github.com/randyzwitch/dataframe_mojo/pull/2116). | Contiguous Int32 children. Host output offsets and device gathers. Steps must be positive and fit UInt32. |
 | Frame gather | Reorder native numeric columns using a separate index input [#2117](https://github.com/randyzwitch/dataframe_mojo/pull/2117). | Int32 or Int64 indices. Each Int32, Int64 or Float32 payload column is placed separately. Invalid indices obey null_on_oob. |
+| Sequence selection | Filter values or remove nulls or NaNs [#2118](https://github.com/randyzwitch/dataframe_mojo/pull/2118), or page a projection [#2125](https://github.com/randyzwitch/dataframe_mojo/pull/2125). | One direct column, optionally after frame predicates. NaN removal applies to Float32 and preserves null rows. |
+| Clock parsing | Convert ISO time strings to nanoseconds [#2119](https://github.com/randyzwitch/dataframe_mojo/pull/2119). | Empty format. A timezone suffix is invalid for a time without a date. The CPU reports the first strict error. |
+| Products | Reduce [#2120](https://github.com/randyzwitch/dataframe_mojo/pull/2120) or scan in either direction [#2123](https://github.com/randyzwitch/dataframe_mojo/pull/2123). | Int32 and Int64 inputs. Both check ordered overflow, including before zeros. Reduction combines partial products on the host. |
+| Time-based ranks | Compute rank counts [#2121](https://github.com/randyzwitch/dataframe_mojo/pull/2121). | Sorted clock and Int32 values. At most 32 rows in windows including the current timestamp. Host rank formulas. Random tie breaking stays on CPU. |
+| List validity | Drop null children [#2122](https://github.com/randyzwitch/dataframe_mojo/pull/2122) or shift within parents [#2124](https://github.com/randyzwitch/dataframe_mojo/pull/2124). | Native List(Int32). Host offsets preserve parent validity and hidden children never move into neighboring rows. |
+| Pattern matching | Match SQL LIKE [#2126](https://github.com/randyzwitch/dataframe_mojo/pull/2126). | Percent matches any sequence and underscore matches one Unicode code point. Raw UTF-8 strings and patterns up to 128 bytes. |
+| Reflected shifts | Shift scalar values by column counts [#2127](https://github.com/randyzwitch/dataframe_mojo/pull/2127). | Bare integer literals with signed or unsigned integer counts up to 64 bits. Negative counts raise. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 301 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 322 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -197,7 +204,7 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Thirteen controls
-use the CPU on the combined branches through #2117. They cover Float64
+use the CPU on the combined branches through #2127. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
