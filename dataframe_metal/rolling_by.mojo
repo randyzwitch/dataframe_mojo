@@ -12,6 +12,7 @@ from dataframe.expr import (
     ROLLING_STD_BY,
     ROLLING_VAR_BY,
     ROLLING_QUANTILE_BY,
+    ROLLING_RANK_BY,
 )
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
@@ -20,6 +21,7 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.rolling_by import (
     rolling_int32_by,
     rolling_int32_quantile_by,
+    rolling_int32_rank_by,
 )
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
@@ -49,9 +51,15 @@ def execute_rolling_by(
             plan.op == ROLLING_STD_BY or plan.op == ROLLING_VAR_BY
         )
         var quantile_mode = plan.op == ROLLING_QUANTILE_BY
+        var rank_mode = plan.op == ROLLING_RANK_BY
         var output_dtype = (
-            DataType.INT32 if extrema_mode else DataType.FLOAT64 if (
-                mean_mode or moments_mode or quantile_mode
+            DataType.INT32 if extrema_mode else DataType.UINT32 if (
+                rank_mode and plan.method != 0
+            ) else DataType.FLOAT64 if (
+                mean_mode
+                or moments_mode
+                or quantile_mode
+                or (rank_mode and plan.method == 0)
             ) else DataType.INT64
         )
         var times = HandoffTimings()
@@ -69,7 +77,10 @@ def execute_rolling_by(
         var bytes = checked_mul(rows, 28 if moments_mode else 12)
         var device = bytes + 1
         var staging = bytes
-        if quantile_mode:
+        if rank_mode:
+            device = checked_mul(rows, 144) + 1
+            staging = checked_mul(rows, 16)
+        elif quantile_mode:
             # Scratch, two selected Int32 values, counts, rank table and
             # dummy validity. Download only the selected pair and counts.
             device = checked_mul(rows, 140) + 65
@@ -177,6 +188,97 @@ def execute_rolling_by(
                 sizes^,
                 scratch^,
                 quantile_output^,
+                reservation^,
+            )
+            times.finish_ns += Int(perf_counter_ns()) - started
+            scope.mark_success()
+            return (DataFrame([result^], height=rows), times^)
+        if rank_mode:
+            started = Int(perf_counter_ns())
+            var scratch = ctx.enqueue_create_buffer[DType.int32](rows * 32)
+            var rank_output = ctx.enqueue_create_buffer[DType.int32](rows * 3)
+            var rank_counts = List[Int32](length=rows * 3, fill=0)
+            try:
+                ctx.enqueue_function[rolling_int32_rank_by](
+                    input.values(),
+                    bitmap,
+                    ticks.values(),
+                    Int64(ticks.value_offset),
+                    plan.offset,
+                    UInt32(plan.closed_left),
+                    UInt32(plan.closed_right),
+                    UInt64(input.value_offset),
+                    UInt64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    UInt32(rows),
+                    scratch,
+                    rank_output,
+                    counts,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches(1)
+                scope.enqueue_download(
+                    ctx, rank_output, rank_counts.unsafe_ptr()
+                )
+                scope.enqueue_download(ctx, counts, sizes.unsafe_ptr())
+                scope.synchronize()
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (
+                    input^,
+                    ticks^,
+                    counts^,
+                    bitmap^,
+                    sizes^,
+                    scratch^,
+                    rank_output^,
+                    rank_counts^,
+                    reservation^,
+                )
+                raise error^
+            times.kernel_ns = Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            var valid = List[Bool](capacity=rows)
+            for row in range(rows):
+                valid.append(
+                    Int(sizes[row]) >= plan.min_samples
+                    and rank_counts[3 * row] >= 0
+                )
+            var result: Series
+            if plan.method == 0:
+                var ranks = List[Float64](length=rows, fill=0)
+                for row in range(rows):
+                    if valid[row]:
+                        var less = rank_counts[3 * row]
+                        var equal = rank_counts[3 * row + 1]
+                        ranks[row] = Float64(less) + Float64(equal + 1) / 2
+                result = Series(plan.output, Column[Float64](ranks^, valid))
+            else:
+                var ranks = List[UInt32](length=rows, fill=0)
+                for row in range(rows):
+                    if valid[row]:
+                        var less = UInt32(rank_counts[3 * row])
+                        var equal = UInt32(rank_counts[3 * row + 1])
+                        var dense_less = UInt32(rank_counts[3 * row + 2])
+                        if plan.method == 1:
+                            ranks[row] = less + 1
+                        elif plan.method == 2:
+                            ranks[row] = less + equal
+                        else:
+                            ranks[row] = dense_less + 1
+                result = Series(plan.output, Column[UInt32](ranks^, valid))
+            _ = (
+                input^,
+                ticks^,
+                counts^,
+                bitmap^,
+                sizes^,
+                scratch^,
+                rank_output^,
                 reservation^,
             )
             times.finish_ns += Int(perf_counter_ns()) - started

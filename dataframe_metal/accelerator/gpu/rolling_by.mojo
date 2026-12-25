@@ -138,3 +138,80 @@ def rolling_int32_quantile_by(
     output[unsafe_offset=2 * row + 1] = sorted_values[
         unsafe_offset=base + upper
     ]
+
+
+# Rank kernels keep every device value integral. The host finishes average ranks.
+def rolling_int32_rank_by(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    ticks: Pointer[Int64, UntrackedOrigin[mut=False]],
+    tick_offset: Int64,
+    shift: Int64,
+    closed_left: UInt32,
+    closed_right: UInt32,
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    has_validity: UInt32,
+    rows: UInt32,
+    sorted_values: Pointer[Int32, MutUntrackedOrigin],
+    rank_counts: Pointer[Int32, MutUntrackedOrigin],
+    counts: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var base = row * 32
+    var count = 0
+    var tick = ticks[unsafe_offset=Int(tick_offset) + row]
+    var begin = _bound[DType.int64](
+        ticks, Int(tick_offset), 0, Int(rows), tick + shift, closed_left == 0
+    )
+    var end = _bound[DType.int64](
+        ticks, Int(tick_offset), begin, Int(rows), tick, closed_right != 0
+    )
+    for item in range(Int(begin), Int(end)):
+        if has_validity != 0:
+            var bit = bit_offset + UInt64(item)
+            if (
+                (validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1
+            ) == 0:
+                continue
+        var value = values[unsafe_offset=Int(value_offset) + item]
+        var at = count
+        while at > 0 and sorted_values[unsafe_offset=base + at - 1] > value:
+            sorted_values[unsafe_offset=base + at] = sorted_values[
+                unsafe_offset=base + at - 1
+            ]
+            at -= 1
+        sorted_values[unsafe_offset=base + at] = value
+        count += 1
+    counts[unsafe_offset=row] = UInt32(count)
+    var current_valid = True
+    if has_validity != 0:
+        var bit = bit_offset + UInt64(row)
+        current_valid = (
+            (validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1
+        ) != 0
+    var base_out = 3 * row
+    if not current_valid:
+        rank_counts[unsafe_offset=base_out] = -1
+        rank_counts[unsafe_offset=base_out + 1] = 0
+        rank_counts[unsafe_offset=base_out + 2] = 0
+        return
+    var current = values[unsafe_offset=Int(value_offset) + row]
+    var less = 0
+    var equal = 0
+    var dense_less = 0
+    var previous = Int32(0)
+    for i in range(count):
+        var value = sorted_values[unsafe_offset=base + i]
+        if value < current:
+            less += 1
+            if i == 0 or value != previous:
+                dense_less += 1
+        elif value == current:
+            equal += 1
+        previous = value
+    rank_counts[unsafe_offset=base_out] = Int32(less)
+    rank_counts[unsafe_offset=base_out + 1] = Int32(equal)
+    rank_counts[unsafe_offset=base_out + 2] = Int32(dense_less)
