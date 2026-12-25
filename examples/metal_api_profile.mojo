@@ -2353,9 +2353,15 @@ def check_partitions() raises -> Int:
     var expands = DataFrame([Series("s", StringColumn(["İ"]))])
     fails += check("expanding_lower", expands.lazy().select(s.to_lowercase()))
     fails += check("dotted_nfd", expands.lazy().select(s.normalize("NFD")))
-    var sigma = DataFrame([Series("s", StringColumn(["ΟΣ"]))])
+    var sigma = DataFrame(
+        [Series("s", StringColumn(["ΟΣ", "ΣΑ", "İΣ", "Ήλιος", "ЩЁЛК", "Юлия"]))]
+    )
     fails += check(
-        "final_sigma_cpu", sigma.lazy().select(s.to_lowercase()), False
+        "greek_cyrillic_lower", sigma.lazy().select(s.to_lowercase())
+    )
+    var extended = DataFrame([Series("s", StringColumn(["Ὸ"]))])
+    fails += check(
+        "greek_extended_cpu", extended.lazy().select(s.to_lowercase()), False
     )
     fails += check("regex_repeat", text.lazy().select(s.find("a+")))
     fails += check(

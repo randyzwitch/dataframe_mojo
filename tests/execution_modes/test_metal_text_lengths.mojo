@@ -658,11 +658,11 @@ def test_metal_latin1_and_cjk_lowercase() raises:
 
 
 # requires: metal
-def test_metal_lowercase_declines_final_sigma() raises:
+def test_metal_lowercase_declines_unmapped_scripts() raises:
     from tests.support.metal_outcomes import require_metal
 
     var runtime = require_metal()
-    for token in ["İΣ", "ΟΣ"]:
+    for token in ["AΣ́", "Ω한", "Ὸ", "Ѡ"]:
         var frame = DataFrame([Series("text", StringColumn([String(token)]))])
         var query = frame.lazy().select(col("text").str().to_lowercase())
         assert_true(not Bool(plan_text_length(query)))
@@ -737,7 +737,7 @@ def test_metal_dotted_i_lowercase_and_decomposition() raises:
         assert_true(result[1].item(last, "result_device").string() == "metal")
         assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
     var mapped = frame.lazy().select(s.to_lowercase())
-    assert_true(plan_text_length(mapped).value().expanding_lower)
+    assert_true(plan_text_length(mapped).value().paired_lower)
     var lower = execute_text_length(mapped)[0].column("s").string()
     assert_true(lower.value(0) == "i̇")
     assert_true(lower.value(1) == "ii̇i̇i")
@@ -789,3 +789,54 @@ def test_metal_nfc_latin_composition_and_row_boundaries() raises:
     for unsupported in ["́", "á̀", "Ế", "a̧", "ë́", "가", "Ā", "ẏ"]:
         var other = DataFrame([Series("s", StringColumn(["e", unsupported]))])
         assert_true(not Bool(plan_text_length(other.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_greek_cyrillic_lowercase_mixed_chunks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var labels = List[String]()
+    var valid = List[Bool]()
+    for cp in range(0x0386, 0x0460):
+        if cp in [0x038B, 0x038D, 0x03A2] or (cp > 0x03CE and cp < 0x0400):
+            continue
+        var raw: List[UInt8] = [
+            UInt8(0xC0 | (cp >> 6)),
+            UInt8(0x80 | (cp & 63)),
+        ]
+        var token = String(unsafe_from_utf8=Span(raw))
+        labels.append("İÉΣ" + token + "雪")
+        valid.append(True)
+        labels.append(token + "Σ")
+        valid.append(True)
+    labels.append("ignored🙂")
+    valid.append(False)
+    labels.append("")
+    valid.append(True)
+    var size = len(labels)
+    var source = Series("s", StringColumn(labels^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [source.slice(1, 59), source.slice(60, size - 60)]
+            )
+        ]
+    )
+    var query = frame.lazy().select(
+        col("s").str().to_lowercase().alias("lower")
+    )
+    var want = query.collect(engine="cpu")
+    assert_true(plan_text_length(query).value().paired_lower)
+    query._plan._device_memory_limit = 2048
+    assert_true(execute_text_length(query)[0].equals(want))
+    var result = query.profile(accelerator=require_metal())
+    assert_true(result[0].equals(want))
+    var last = result[1].height() - 1
+    assert_equal(result[1].item(last, "result_device").string(), "metal")
+    assert_true(result[1].item(last, "gpu_completed_launches").int64() > 1)
+    for op in [
+        col("s").str().to_uppercase(),
+        col("s").str().normalize("NFD"),
+        col("s").str().normalize("NFC"),
+    ]:
+        assert_true(not Bool(plan_text_length(frame.lazy().select(op))))
