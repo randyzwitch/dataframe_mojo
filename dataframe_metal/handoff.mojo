@@ -150,6 +150,8 @@ from .multi_plan import plan_bundle, bundle_key
 from .multi_reduce import execute_bundle
 from .arithmetic_plan import plan_arithmetic, arithmetic_key
 from .arithmetic_sum import execute_arithmetic
+from .integer_power_plan import plan_integer_power, integer_power_key
+from .integer_power_reduce import execute_integer_power
 from .composition_plan import plan_composition, composition_key
 from .composition_reduce import execute_composition
 from .extrema_plan import plan_extrema, extrema_key
@@ -255,6 +257,7 @@ def supports(
             or Bool(plan_rolling_by(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
+            or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
             or supports_features(region)
         ):
@@ -522,6 +525,9 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    var integer_power = plan_integer_power(region)
+    if integer_power:
+        return integer_power_key(integer_power.value())
     var projection = plan_projection(region)
     if projection:
         return projection_key(projection.value())
@@ -849,6 +855,9 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    var integer_power = plan_integer_power(region)
+    if integer_power:
+        return shape_keys(region, integer_power_key(integer_power.value()))
     var projection = plan_projection(region)
     if projection:
         return shape_keys(region, projection_key(projection.value()))
@@ -1348,6 +1357,9 @@ def _impl_execute_timed(
             return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        var integer_power = plan_integer_power(region)
+        if integer_power:
+            return execute_integer_power(region, zero_copy)
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)
