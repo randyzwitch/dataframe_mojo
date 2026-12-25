@@ -267,12 +267,14 @@ def test_metal_digest_unit_centroids() raises:
 def test_metal_digest_batches() raises:
     from tests.support.metal_outcomes import require_metal
     from dataframe.kernels.tdigest import TDigest
+    from tests.public_contracts.test_approx_quantile import _within
 
     _ = require_metal()
     for size in [1, 63, 64, 799, 800, 801, 3581, 65536]:
         var entries = List[Int32]()
         var valid = List[Bool]()
         var sketch = TDigest()
+        var sorted = List[Float64]()
         for i in range(size):
             var v = Int32((i * 683) % 1999 - 968)
             if i == 0:
@@ -284,6 +286,8 @@ def test_metal_digest_batches() raises:
             valid.append(keep)
             if keep:
                 sketch.add(Float64(v))
+                sorted.append(Float64(v))
+        sort(sorted)
         var raw = Series("x", Column[Int32](entries^, valid))
         var frame = DataFrame(
             [
@@ -308,7 +312,20 @@ def test_metal_digest_batches() raises:
         assert_equal(
             direct.item(0, "q").int32(), Int32(round(sketch.quantile(0.98)))
         )
-        assert_true(direct.equals(query.collect(engine="cpu")))
+        # Metal sorts the batches of a single CPU sketch and must match
+        # that sketch exactly. The public CPU scheduler can merge several
+        # partial sketches in a different order. Check the documented rank
+        # bound for both results against the original sorted sample.
+        var reference = query.collect(engine="cpu")
+        for result in [direct.copy(), reference.copy()]:
+            assert_true(result.columns() == List[String](["p", "q"]))
+            assert_equal(result.height(), 1)
+            for name in ["p", "q"]:
+                assert_true(result.column(name).dtype() == DataType.INT32)
+                var q = 0.39 if name == "p" else 0.98
+                _within(sorted, q, Float64(result.item(0, name).int32()), name)
+        if size < 64:
+            assert_true(direct.equals(reference))
     var nulls = DataFrame([Series.full_null("x", DataType.INT32, 5)])
     var empty = nulls.lazy().select(col("x").approx_quantile(0.5))
     var output = execute_quantile(empty, plan_quantile(empty).value(), True)[
