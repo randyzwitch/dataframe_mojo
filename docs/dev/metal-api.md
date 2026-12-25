@@ -130,6 +130,13 @@ The tests linked below are representative contracts for each family.
 | Nested dispersion | Int32 list and array standard deviation and variance [#2072](https://github.com/randyzwitch/dataframe_mojo/pull/2072). | Bounded device sums and squared totals. The host centers them in Int128 before Float64 division. |
 | Value replacement | Replace Int32 values and nulls using at most 32 literal mappings [#2073](https://github.com/randyzwitch/dataframe_mojo/pull/2073). | Strict mode needs explicit Int32 output and a scalar literal default. Duplicate keys and nonliteral mappings decline. |
 | Rolling pairs | Int32 covariance and correlation [#2074](https://github.com/randyzwitch/dataframe_mojo/pull/2074). | Trailing windows of at most 128 rows. Both inputs must fit. Metal computes exact integer totals in tiles and the CPU finishes in Float64. |
+| Hex conversion | Hexadecimal encode and decode for strings and binary [#2076](https://github.com/randyzwitch/dataframe_mojo/pull/2076). | Lowercase output, strict or nullable malformed input. Base64 stays on CPU. |
+| Distinct rows | Count distinct row key tuples [#2078](https://github.com/randyzwitch/dataframe_mojo/pull/2078). | Direct key projection, default unique and row count. The CPU counts boundaries after the device sort. |
+| Grouped order statistics | Group median and quantile [#2079](https://github.com/randyzwitch/dataframe_mojo/pull/2079). | One direct Int32 key and one Int32 measure. Host interpolation reads at most two ranks per nonempty group. |
+| Resident selection | Return selected indices in input order [#2080](https://github.com/randyzwitch/dataframe_mojo/pull/2080). | At most 4,194,304 rows per device window. The full host list must fit. |
+| String stripping | Strip a prefix, suffix or set of characters [#2081](https://github.com/randyzwitch/dataframe_mojo/pull/2081). | Literal up to 256 UTF-8 bytes. Empty character sets use the CPU default of six ASCII whitespace characters. |
+| Run lengths | Run labels and run-length encoding [#2082](https://github.com/randyzwitch/dataframe_mojo/pull/2082). | One Int32 or Int64 field. Null runs can cross input chunk and device window boundaries. |
+| Array dot product | Same-width Array dot products [#2083](https://github.com/randyzwitch/dataframe_mojo/pull/2083). | Widths up to 4096. Contiguous child storage with one common Int32 or Float32 dtype. Null pairs contribute nothing. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
