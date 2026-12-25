@@ -88,16 +88,14 @@ def _partials_on_device(
         return host^
 
 
-def resident_pairs(
-    scope: Scope,
-    columns: Dict[String, NativeColumnAny],
-    region: LazyFrame,
-    exprs: List[Expr],
-) raises -> DataFrame:
+def paired_columns(exprs: List[Expr]) -> List[String]:
+    """A nonempty list identifies the shared ordered pair, including self-pairs."""
+    if not exprs:
+        return List[String]()
     var names = List[String]()
     for expr in exprs:
         if len(expr._nodes) != 3:
-            raise Error("Expected paired reductions on two columns")
+            return List[String]()
         ref root = expr._nodes[2]
         if (
             expr._nodes[0].op != COL
@@ -110,18 +108,28 @@ def resident_pairs(
             )
             or expr._name in names
         ):
-            raise Error(
-                "Expected distinct names and Pearson corr or cov with nonnegative ddof"
-            )
+            return List[String]()
         names.append(expr._name.copy())
         for i in range(2):
-            ref name = expr._nodes[i].text
-            if (
-                name != exprs[0]._nodes[i].text
-                or name not in columns
-                or columns[name].logical != DataType.INT32
-            ):
-                raise Error("Expected one pair of resident Int32 columns")
+            if expr._nodes[i].text != exprs[0]._nodes[i].text:
+                return List[String]()
+    return [exprs[0]._nodes[0].text.copy(), exprs[0]._nodes[1].text.copy()]
+
+
+def resident_pairs(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    exprs: List[Expr],
+) raises -> DataFrame:
+    var pair = paired_columns(exprs)
+    if not pair:
+        raise Error(
+            "Expected named Pearson or covariance reductions on one pair"
+        )
+    for name in pair:
+        if name not in columns or columns[name].logical != DataType.INT32:
+            raise Error("Expected one pair of resident Int32 columns")
     var parts = _partials_on_device(
         scope,
         columns,
