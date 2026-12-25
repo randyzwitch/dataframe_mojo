@@ -841,6 +841,11 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     from dataframe import col
     from dataframe_metal.handoff import execute_timed
 
+    from dataframe_metal.join_filter_sum import (
+        plan_join_filter_sum,
+        filter_join_input,
+    )
+
     var runtime = require_metal()
     var left = DataFrame(
         [
@@ -880,6 +885,16 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
         .select(col("v").sum(min_count=1).alias("total")),
     ]
     for i in range(len(cases)):
+        var joined = plan_join_filter_sum(cases[i])
+        assert_true(Bool(joined))
+        var pruned = filter_join_input(joined.value())
+        assert_true(cases[i]._plan._frames[0].equals(left))
+        assert_true(cases[i]._plan._frames[1].equals(right))
+        var slot = 0 if i == 1 else 1
+        assert_true(
+            pruned._plan._frames[slot].height()
+            < cases[i]._plan._frames[slot].height()
+        )
         var obs = ArcPointer(DeviceObservation())
         cases[i]._plan._device_observation = obs
         var total = Int64(19 if i == 0 else (12 if i == 1 else 0))
