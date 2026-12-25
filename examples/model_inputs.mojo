@@ -1,4 +1,5 @@
 """Split first, fit bounded preprocessing on training rows, then pack model inputs."""
+from std.os import makedirs
 from dataframe import (
     Column,
     DataFrame,
@@ -100,6 +101,7 @@ def main() raises:
     var holdout_features = make_features(holdout, labels, mean_area)
 
     # Keep an interoperable CPU table boundary while model tooling evolves.
+    makedirs("build/model-inputs", exist_ok=True)
     write_ipc(train_features, "build/model-inputs/train.arrow")
     write_ipc(holdout_features, "build/model-inputs/holdout.arrow")
     var train_from_ipc = read_ipc("build/model-inputs/train.arrow")
