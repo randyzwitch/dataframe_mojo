@@ -182,9 +182,29 @@ def _whole_selection(self: QueryContext) -> Bool:
     return _context_supports(self)
 
 
-def _direct_merge_sorted_context(
+def _direct_concat_context(
     self: QueryContext, index: Int
 ) -> Optional[QueryContext]:
+    if (
+        index == 2
+        and len(self._nodes) == 3
+        and self._nodes[index].kind == CONCAT
+    ):
+        if (
+            self._nodes[0].kind != SCAN_FRAME
+            or self._nodes[1].kind != SCAN_FRAME
+        ):
+            return None
+        if self._prefetched and len(self._prefetched.value()[]) > 0:
+            return None
+        for i in range(2):
+            if self._nodes[i].source_failure or plan_computed_slot(
+                self, self._nodes[i].source_slot()
+            ):
+                return None
+        var direct = self.copy()
+        direct._handoff = HANDOFF_OFF
+        return direct^
     if index != 3 or len(self._nodes) != 4:
         return None
     ref left_scan = self._nodes[0]
@@ -222,8 +242,8 @@ def plan_handoff_region(
     it would have; otherwise counted once the input has run, and the CPU
     then runs the node on those columns, so nothing runs twice."""
     var kind = self._nodes[index].kind
-    if kind == SORT and self._handoff == HANDOFF_FORCED:
-        var merge_offer = _direct_merge_sorted_context(self, index)
+    if kind in [SORT, CONCAT] and self._handoff == HANDOFF_FORCED:
+        var merge_offer = _direct_concat_context(self, index)
         if merge_offer:
             var region = merge_offer.take()
             if _context_supports(region):
@@ -238,7 +258,8 @@ def plan_handoff_region(
                     index,
                     region^,
                     rows,
-                    "stable sorted two-input merge",
+                    "concat promotion" if kind
+                    == CONCAT else "stable sorted two-input merge",
                     streaming,
                     batch_size,
                 )

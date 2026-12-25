@@ -4,7 +4,7 @@ from std.sys import size_of
 from dataframe import Column, DataFrame, DataType, Series, LazyFrame
 from dataframe.binding import bind
 from dataframe.expr import COL, CAST
-from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.lazy import SCAN_FRAME, SELECT, CONCAT
 from .accelerator.faults import data_fault
 from .accelerator.gpu.cast_column import cast_column
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
@@ -136,14 +136,17 @@ def _convert[
 
 
 def execute_cast_column(
-    region: LazyFrame, plan: CastColumnPlan, zero_copy: Bool = True
+    region: LazyFrame,
+    plan: CastColumnPlan,
+    zero_copy: Bool = True,
+    scan_index: Int = 0,
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal numeric casts require an Apple target")
     else:
         if region._plan._device_observation:
             region._plan._device_observation.value()[].provider = "metal"
-        var source = row_scan_frame(region, 0).column(plan.source)
+        var source = row_scan_frame(region, scan_index).column(plan.source)
         var times = HandoffTimings()
         var started = Int(perf_counter_ns())
         var scope = Scope(
@@ -162,3 +165,58 @@ def execute_cast_column(
                         scope.mark_success()
                         return (DataFrame([result^]), times^)
         raise Error("Unsupported numeric cast")
+
+
+def promotion_side(region: LazyFrame) raises -> Int:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) != 3
+        or nodes[2].kind != CONCAT
+        or nodes[2].left != 0
+        or nodes[2].right != 1
+    ):
+        return -1
+    for i in range(2):
+        if nodes[i].kind != SCAN_FRAME or nodes[i].source_failure:
+            return -1
+    var left = row_scan_frame(region, 0)
+    var right = row_scan_frame(region, 1)
+    if (
+        len(left.columns()) != 1
+        or len(right.columns()) != 1
+        or left.columns()[0] != right.columns()[0]
+    ):
+        return -1
+    if left.height() + right.height() > 1048576:
+        return -1
+    var name = left.columns()[0].copy()
+    var a = left.column(name)
+    var b = right.column(name)
+    if (
+        a.dtype() == DataType.INT32
+        and b.dtype() == DataType.INT64
+        and _native_input[DType.int32](a)
+    ):
+        return 0
+    if (
+        b.dtype() == DataType.INT32
+        and a.dtype() == DataType.INT64
+        and _native_input[DType.int32](b)
+    ):
+        return 1
+    return -1
+
+
+def execute_promotion(
+    region: LazyFrame, side: Int, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    from dataframe import concat
+
+    var narrow = row_scan_frame(region, side)
+    var name = narrow.columns()[0].copy()
+    var cast = CastColumnPlan(name.copy(), name.copy(), 0, 1, True)
+    var converted = execute_cast_column(region, cast, zero_copy, side)
+    var other = row_scan_frame(region, 1 - side)
+    if side == 0:
+        return (concat([converted[0].copy(), other^]), converted[1].copy())
+    return (concat([other^, converted[0].copy()]), converted[1].copy())
