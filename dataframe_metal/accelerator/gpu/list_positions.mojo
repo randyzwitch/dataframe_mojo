@@ -1,5 +1,6 @@
 """Compute per-parent lengths or nullable child positions from Arrow offsets."""
-from max.gpu import global_idx
+from max.gpu import block_idx, global_idx, thread_idx
+from max.gpu.primitives import block
 from std.memory import Pointer, bitcast
 
 
@@ -51,6 +52,79 @@ def list_bool_reduce(
             result = reduce_all == 0
             break
     output[unsafe_offset=row] = UInt8(result)
+
+
+# One lane per child. Cap the pairwise first-occurrence search at 2016
+# comparisons per row, without allocating a per-parent hash table.
+comptime UNIQUE_WIDTH = 64
+
+
+@always_inline
+def _unique_present(
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    bit_offset: UInt64,
+    nullable: UInt32,
+    index: Int,
+) -> Bool:
+    if nullable == 0:
+        return True
+    var bit = bit_offset + UInt64(index)
+    var mask = UInt8(1) << UInt8(bit & 7)
+    return (bits[unsafe_offset=Int(bit >> 3)] & mask) != 0
+
+
+def list_int32_n_unique(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    child_first: Int64,
+    child_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+    valid_output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = block_idx.x
+    var lane = thread_idx.x
+    if row >= Int(rows):
+        return
+    var start = offsets[unsafe_offset=row] - child_first
+    var end = offsets[unsafe_offset=row + 1] - child_first
+    if (
+        start < 0
+        or end < start
+        or end > Int64(child_rows)
+        or end - start > UNIQUE_WIDTH
+    ):
+        if lane == 0:
+            output[unsafe_offset=row] = 0
+            valid_output[unsafe_offset=row] = UInt32.max
+        return
+
+    var selected = UInt32(0)
+    var index = Int(start) + lane
+    if index < Int(end):
+        var present = _unique_present(bits, bit_offset, nullable, index)
+        var value = Int32(0)
+        if present:
+            value = values[unsafe_offset=Int(child_offset) + index]
+        selected = 1
+        for previous in range(Int(start), index):
+            if _unique_present(bits, bit_offset, nullable, previous) != present:
+                continue
+            # All null children form one distinct class.
+            if (
+                not present
+                or values[unsafe_offset=Int(child_offset) + previous] == value
+            ):
+                selected = 0
+                break
+    var total = block.sum[block_size=UNIQUE_WIDTH, broadcast=False](selected)
+    if lane == 0:
+        output[unsafe_offset=row] = Int64(total)
+        valid_output[unsafe_offset=row] = 1
 
 
 def list_int32_reduction(
