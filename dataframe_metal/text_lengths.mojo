@@ -22,6 +22,7 @@ from dataframe.expr import (
     STR_DECODE,
     STR_UPPER,
     STR_LOWER,
+    STR_TITLECASE,
     STR_PAD,
     STR_REVERSE,
 )
@@ -332,6 +333,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_TITLECASE,
             STR_REVERSE,
             STR_PAD,
         ]
@@ -347,7 +349,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if checked_mul(frame.height(), extra) > 67108864:
             return None
     var dtype = frame.column(source.text).dtype()
-    var case_op = root.op == STR_UPPER or root.op == STR_LOWER
+    var case_op = root.op in [STR_UPPER, STR_LOWER, STR_TITLECASE]
     if case_op:
         if dtype != DataType.STRING:
             return None
@@ -492,6 +494,7 @@ def _byte_projection(
                 UInt32(rows),
                 Int64(count),
                 UInt32(plan.op == STR_UPPER),
+                UInt32(plan.op == STR_TITLECASE),
                 output,
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
@@ -569,7 +572,9 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(pattern)
+        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(
+            pattern
+        )
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
@@ -762,6 +767,7 @@ def execute_text_length(
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_TITLECASE,
             STR_REVERSE,
             STR_PAD,
         ]:
@@ -833,7 +839,7 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
-    if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
+    if plan.op in [STR_UPPER, STR_LOWER, STR_TITLECASE, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
     elif plan.op in [STR_ENCODE, BIN_ENCODE]:
         mode = HEX_ENCODE_WINDOW
