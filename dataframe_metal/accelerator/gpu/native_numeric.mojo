@@ -379,6 +379,10 @@ def float32_math_bits(
         if magnitude < 0x0080_0000:
             return (UInt32(0), True)
         var x = bitcast[DType.float32](raw)
+        if parameter == 0x4000_0000 and (magnitude & 0x007F_FFFF) == 0:
+            # Match CPU log2f exactly for normal powers of two.
+            var exponent = Int32(magnitude >> 23) - 127
+            return (bitcast[DType.uint32](Float32(exponent)), False)
         var base = bitcast[DType.float32](parameter)
         return (bitcast[DType.uint32](log(x) / log(base)), False)
     if op == ARCSIN or op == ARCCOS or op == ARCTAN:
