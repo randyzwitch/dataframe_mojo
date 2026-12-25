@@ -12,11 +12,15 @@ from dataframe.expr import (
     COL,
     STR_LEN_CHARS,
     STR_LEN_BYTES,
+    STR_SLICE,
+    BIN_SLICE,
     BIN_SIZE,
     BIN_GET,
     STR_UPPER,
     STR_LOWER,
 )
+from dataframe.text.bytes import _Bytes
+from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -31,6 +35,7 @@ from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
     ascii_case,
+    text_slice_bounds,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from std.time import perf_counter_ns
@@ -53,6 +58,7 @@ struct TextLengthPlan(Copyable, Movable):
     var categorical: Bool
     var index: Int64
     var null_on_oob: Bool
+    var length: Int
 
 
 comptime _CODE_DTYPES: Array[DType, 3] = [
@@ -110,7 +116,15 @@ def _category_lengths[
         # materialized, even when a long label occurs many times.
         for i in range(count):
             var label = labels[].get(i).as_bytes()
-            if plan.op == STR_LEN_BYTES:
+            if plan.op == STR_SLICE:
+                var left, right = codepoint_slice_bounds(
+                    labels[].get(i), Int(plan.index), plan.length
+                )
+                var base = labels[].offsets[i]
+                lengths[i] = ((base + Int64(left)) << 32) | (
+                    base + Int64(right)
+                )
+            elif plan.op == STR_LEN_BYTES:
                 lengths[i] = Int64(len(label))
             else:
                 for byte in label:
@@ -154,6 +168,27 @@ def _category_lengths[
             if host[i] < 0 and codes.is_valid(i):
                 raise Error("Invalid category code")
         var bits = _copy_validity(codes._bits[], codes._offset, rows)
+        if plan.op == STR_SLICE:
+            var bytes = List[UInt8]()
+            var offsets = List[Int64](capacity=rows + 1)
+            offsets.append(0)
+            for row in range(rows):
+                if codes.is_valid(row):
+                    var left = Int(host[row] >> 32)
+                    var right = Int(host[row] & 0xFFFF_FFFF)
+                    if left < 0 or left > right or right > len(labels[].bytes):
+                        raise Error("Invalid category slice")
+                    for at in range(left, right):
+                        bytes.append(labels[].bytes[at])
+                offsets.append(Int64(len(bytes)))
+            var sliced = Series(
+                plan.output,
+                StringColumn(
+                    bytes=bytes^, offsets=offsets^, bits=bits^, length=rows
+                ),
+            )
+            times.finish_ns += Int(perf_counter_ns()) - started
+            return sliced^
         var result = Series(
             plan.output.copy(), Column[Int64](values=host^, bits=bits^)
         )
@@ -210,7 +245,8 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             or cast.dtypes[0].value() != DataType.STRING
             or root.left != 1
             or root.right >= 0
-            or root.op not in [STR_LEN_CHARS, STR_LEN_BYTES]
+            or root.op not in [STR_LEN_CHARS, STR_LEN_BYTES, STR_SLICE]
+            or (root.op == STR_SLICE and root.min_count < -1)
         ):
             return None
         var frame = row_scan_frame(region, 0)
@@ -225,7 +261,13 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             if not _eligible_codes(part):
                 return None
         return TextLengthPlan(
-            source.text.copy(), expr._name.copy(), root.op, True, 0, False
+            source.text.copy(),
+            expr._name.copy(),
+            root.op,
+            True,
+            root.integer,
+            False,
+            root.min_count,
         )
     if len(expr._nodes) != 2:
         return None
@@ -233,12 +275,15 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     ref root = expr._nodes[1]
     if source.op != COL or root.left != 0 or root.right >= 0:
         return None
-    var binary = root.op == BIN_GET or (
+    if root.op in [STR_SLICE, BIN_SLICE] and root.min_count < -1:
+        return None
+    var binary = root.op in [BIN_SLICE, BIN_GET] or (
         root.op == BIN_SIZE and root.text == "b"
     )
     if not binary and root.op not in [
         STR_LEN_CHARS,
         STR_LEN_BYTES,
+        STR_SLICE,
         STR_UPPER,
         STR_LOWER,
     ]:
@@ -255,7 +300,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             if not _ascii_case_supported(part):
                 return None
         return TextLengthPlan(
-            source.text.copy(), expr._name.copy(), root.op, False, 0, False
+            source.text.copy(), expr._name.copy(), root.op, False, 0, False, 0
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -265,6 +310,13 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if not part._data.isa[StringColumn]():
             return None
         ref text = part._data[StringColumn]
+        # Each endpoint occupies 32 bits in a device result. Binary
+        # payloads stay on the host so the window budget alone does not
+        # bound the length of an individual row.
+        if root.op in [BIN_SLICE, STR_SLICE] and len(text._bytes) >= Int(
+            Int32.max
+        ):
+            return None
         if (
             text._is_view_storage()
             or text._codes
@@ -280,6 +332,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         False,
         root.integer,
         root.min_count == 1,
+        root.min_count,
     )
 
 
@@ -387,7 +440,7 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op == STR_LEN_CHARS
+        var characters = plan.op == STR_LEN_CHARS or plan.op == STR_SLICE
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
@@ -409,18 +462,32 @@ def _lengths(
             scope.record_upload((rows + 1) * 8 + count)
             times.upload_ns += Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
-            ctx.enqueue_function[text_lengths](
-                starts,
-                data,
-                UInt32(rows),
-                UInt32(characters),
-                UInt32(plan.op == BIN_GET),
-                plan.index,
-                Int64(last - first),
-                output,
-                grid_dim=(rows + 255) // 256,
-                block_dim=256,
-            )
+            if plan.op in [STR_SLICE, BIN_SLICE]:
+                ctx.enqueue_function[text_slice_bounds](
+                    starts,
+                    data,
+                    UInt32(rows),
+                    UInt32(characters),
+                    plan.index,
+                    Int64(plan.length),
+                    Int64(last - first),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            else:
+                ctx.enqueue_function[text_lengths](
+                    starts,
+                    data,
+                    UInt32(rows),
+                    UInt32(characters),
+                    UInt32(plan.op == BIN_GET),
+                    plan.index,
+                    Int64(last - first),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
             scope.record_launches()
             scope.enqueue_download(ctx, output, result.unsafe_ptr())
             scope.synchronize()
@@ -458,7 +525,29 @@ def _lengths(
             return bytes^
         var bits = _copy_validity(column._bits[], offset, rows)
         var answer: Series
-        if plan.op == BIN_SIZE:
+        if plan.op in [STR_SLICE, BIN_SLICE]:
+            var bytes = List[UInt8]()
+            var ends = List[Int64](capacity=rows + 1)
+            ends.append(0)
+            var source = _Bytes(column)
+            for i in range(rows):
+                if column._valid(row_start + i):
+                    var row = source.get(row_start + i)
+                    var left = Int(result[i] >> 32)
+                    var right = Int(result[i] & 0xFFFF_FFFF)
+                    if left < 0 or left > right or right > len(row):
+                        raise Error("Invalid text slice")
+                    bytes.extend(row[left:right])
+                ends.append(Int64(len(bytes)))
+            answer = Series(
+                plan.output,
+                StringColumn(
+                    bytes=bytes^, offsets=ends^, bits=bits^, length=rows
+                ),
+            )
+            if plan.op == BIN_SLICE:
+                answer = answer.with_dtype(DataType.BINARY)
+        elif plan.op == BIN_SIZE:
             var sizes = List[UInt32](capacity=rows)
             for n in result:
                 sizes.append(UInt32(n))
@@ -482,7 +571,7 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
-        if plan.op == STR_UPPER or plan.op == STR_LOWER:
+        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
                 HandoffTimings(),
@@ -490,6 +579,8 @@ def execute_text_length(
         var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
         if plan.op == BIN_GET:
             dtype = DataType.UINT8
+        if plan.op == BIN_SLICE:
+            dtype = DataType.BINARY
         return (
             DataFrame([Series.full_null(plan.output, dtype, 0)]),
             HandoffTimings(),
@@ -511,7 +602,13 @@ def execute_text_length(
             comptime for i in range(len(_CODE_DTYPES)):
                 comptime D = _CODE_DTYPES[i]
                 if part.dtype().code_type() == DataType.of(D):
-                    parts.append(_category_lengths[D](scope, part, plan, times))
+                    for start in range(0, len(part), 65536):
+                        var chunk = part.slice(
+                            start, min(len(part) - start, 65536)
+                        )
+                        parts.append(
+                            _category_lengths[D](scope, chunk, plan, times)
+                        )
         var answer = DataFrame([Series._from_chunks(parts)])
         scope.mark_success()
         return (answer^, times^)
@@ -520,8 +617,10 @@ def execute_text_length(
     var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
     var mode = (
         TEXT_CHAR_LENGTH_WINDOW if plan.op
-        in [STR_LEN_CHARS, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
+        in [STR_LEN_CHARS, STR_SLICE, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
     )
+    if plan.op in [STR_SLICE, BIN_SLICE]:
+        available = min(available, 1048576) if available >= 0 else 1048576
     if plan.op == STR_UPPER or plan.op == STR_LOWER:
         mode = TEXT_CASE_WINDOW
     for part in source.chunks():

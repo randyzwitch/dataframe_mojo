@@ -82,3 +82,67 @@ def ascii_case(
         elif uppercase == 0 and byte >= 65 and byte <= 90:
             byte += 32
         output[unsafe_offset=at] = byte
+
+
+def text_slice_bounds(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    characters: UInt32,
+    index: Int64,
+    length: Int64,
+    extent: Int64,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
+    """Two relative byte positions per row, packed into one machine word."""
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var first = offsets[]
+    var start = offsets[unsafe_offset=row]
+    var end = offsets[unsafe_offset=row + 1]
+    if start < first or end < start or end - first > extent:
+        output[unsafe_offset=row] = -1
+        return
+    var size = end - start
+    var left = Int64(0)
+    var right = size
+    if characters:
+        var base = Int(start - first)
+        # Walk backwards for a tail so a short suffix of a long value
+        # never needs a full character count. A code point starts at a
+        # byte outside the UTF-8 continuation range.
+        if index < 0:
+            left = size
+            var remaining = index
+            while left > 0 and remaining < 0:
+                left -= 1
+                if (data[unsafe_offset=base + Int(left)] & 0xC0) != 0x80:
+                    remaining += 1
+        else:
+            var remaining = index
+            while left < size and remaining > 0:
+                left += 1
+                if (
+                    left == size
+                    or (data[unsafe_offset=base + Int(left)] & 0xC0) != 0x80
+                ):
+                    remaining -= 1
+        if length >= 0:
+            right = left
+            var remaining = length
+            while right < size and remaining > 0:
+                right += 1
+                if (
+                    right == size
+                    or (data[unsafe_offset=base + Int(right)] & 0xC0) != 0x80
+                ):
+                    remaining -= 1
+    else:
+        # Binary slices clip both endpoints independently. A start before
+        # the first byte consumes part of a finite requested length.
+        var pos = size + index if index < 0 else index
+        left = min(size, max(Int64(0), pos))
+        if length >= 0 and pos < size:
+            right = max(left, min(size, pos + length))
+    output[unsafe_offset=row] = (left << 32) | right
