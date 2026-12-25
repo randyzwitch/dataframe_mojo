@@ -89,9 +89,9 @@ The tests linked below are representative contracts for each family.
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 30 small
-queries. It compares the CPU result with both automatic and forced placement
-and prints the final operator's device, status, submitted launches, completed
+The [profile example](../../examples/metal_api_profile.mojo) runs 52 small
+queries and eight empty-input checks. It compares the CPU result with both
+automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
 can launch on Metal while its parent reduction finishes on CPU.
 
@@ -114,9 +114,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. The Float64 logarithm
-is a negative control and must stay on CPU. Automatic execution must submit
-no GPU work without calibration. A checkout with only some of the companion
+submitted and completed launches for each candidate. The Float64 logarithm,
+a base-10 logarithm and a shift with a fill expression must stay on CPU.
+The Float32 square root, exponential and natural logarithm cases compare
+finite answers within `3e-6 * max(1, abs(expected))` and require matching
+infinities. Empty-input checks require CPU parity with zero launches.
+Automatic execution must submit no GPU work without calibration. A checkout with only some of the companion
 changes can fail strict mode even when it returns correct answers.
 These fixtures check routing and correctness. Use the benchmark suite to
 estimate runtime on representative data.
