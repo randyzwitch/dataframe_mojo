@@ -99,7 +99,7 @@ The tests linked below are representative contracts for each family.
 | Multiple quantiles | Direct bundles of median and quantile expressions support all 13 native numeric sort widths [#1996](https://github.com/randyzwitch/dataframe_mojo/pull/1996). CPU finishes interpolation. | Outputs sharing one input reuse sorted tickets and download distinct requested positions [#2001](https://github.com/randyzwitch/dataframe_mojo/pull/2001). Decimal, Boolean and grouped summaries decline. |
 | Float32 filtered Top-K | Stable filtered Top-K compares Float32 words without changing NaN payloads or signed-zero bits [#1997](https://github.com/randyzwitch/dataframe_mojo/pull/1997). | This adds no automatic timing estimate. |
 | Resident selection indices | `ResidentFrame.selected_indices()` returns selected original row positions in source order [#1998](https://github.com/randyzwitch/dataframe_mojo/pull/1998). Unfiltered snapshots return identity indices without a launch. | Opt-in resident methods are outside the CPU inventory. |
-| Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single signed or unsigned integer field through 64 bits [#2006](https://github.com/randyzwitch/dataframe_mojo/pull/2006) with an unweighted width of 1–128 rows. Int32 also supports wider windows through 2,147,483,647 rows. |
+| Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single signed or unsigned integer field through 64 bits [#2006](https://github.com/randyzwitch/dataframe_mojo/pull/2006) with an unweighted width from 1 to 2,147,483,647 rows. |
 | As-of joins | Metal searches ordered right keys for backward and forward matches [#2002](https://github.com/randyzwitch/dataframe_mojo/pull/2002) and nearest matches [#2010](https://github.com/randyzwitch/dataframe_mojo/pull/2010) with optional tolerance [#2004](https://github.com/randyzwitch/dataframe_mojo/pull/2004). The host gathers payloads. | One Int32, Int64, Date, Datetime or Duration key. The right keys must be sorted within each group and non-null. One shared Int32 grouping column [#2055](https://github.com/randyzwitch/dataframe_mojo/pull/2055) can partition the search. The host indexes groups and permutes the right keys. Null right groups decline. |
 | Tied ranks | Metal sorts tickets. Host tie detection and scatter implement average, dense, minimum and maximum ranks [#2003](https://github.com/randyzwitch/dataframe_mojo/pull/2003). | One eligible key. Ties use CPU equality, including NaNs and signed zeros. |
 | Boolean text features | A direct literal prefix, suffix or containment projection returns nullable Booleans [#2005](https://github.com/randyzwitch/dataframe_mojo/pull/2005). Decoded string filters retain the dictionary in placement probes [#2009](https://github.com/randyzwitch/dataframe_mojo/pull/2009). | Dictionary code matching applies to filters. General regex remains on CPU. |
@@ -275,10 +275,19 @@ offsets within one day of UTC and the padded time range within 1799–2201.
 Inputs near either Int64 limit, already zoned columns and other calendar
 operations on named zones can still use the CPU.
 
-### Wide Int32 rolling windows
+### Wide integer rolling windows
+
+For unweighted integer minima and maxima wider than 128 rows, Metal
+computes a prefix and a suffix for each aligned group of window width.
+The kernel scans 128-row tiles and recursively summarizes complete tiles.
+Each output combines at most two edges. The final readback contains
+one value and one validity byte per row. The provider reserves both
+directions of every level, output storage and readback staging.
+The path uses two to six launches, depending on the effective width.
+It has a separate calibration key from the earlier Int32 index.
 
 For a single native Int32 column, Metal builds a wavelet matrix once per
-query for unweighted extrema wider than 128 rows and for medians, quantiles
+query for unweighted medians, quantiles
 and average, minimum, maximum or dense ranks wider than 255 rows. Centered and
 trailing windows use the same index. Weights use the CPU.
 
@@ -300,7 +309,7 @@ and minimum sample counts. These three planes limit wide dense ranks to
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 520 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 521 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter

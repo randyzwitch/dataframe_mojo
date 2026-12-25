@@ -27,7 +27,10 @@ struct RollingExtremaPlan(Copyable, Movable):
     var rank: String
 
     def uses_index(self) -> Bool:
-        return self.width > (255 if self.method or self.rank else 128)
+        return self.width > 255 and (Bool(self.method) or Bool(self.rank))
+
+    def uses_edges(self) -> Bool:
+        return self.width > 128 and not self.method and not self.rank
 
 
 def plan_rolling_extrema(
@@ -75,9 +78,6 @@ def plan_rolling_extrema(
     var options = rolling_options(window)
     if options.weights:
         return None
-    if window.op in [ROLLING_MIN, ROLLING_MAX] and window.integer > 128:
-        if series.dtype() != DataType.INT32 or WARP_SIZE != 32:
-            return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
         if series.dtype() != DataType.INT32:
             return None

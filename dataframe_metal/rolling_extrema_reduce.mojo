@@ -20,6 +20,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .rolling_extrema_plan import RollingExtremaPlan, plan_rolling_extrema
 from .window_index import indexed_window
+from .extrema_scan import scan_extrema
 from .row_rolling_plan import ROW_INTEGER_TYPES
 from .row_selection_layout import row_scan_frame
 
@@ -34,6 +35,8 @@ def _run[
     zero_copy: Bool,
     mut timings: HandoffTimings,
 ) raises -> Series:
+    if plan.uses_edges():
+        return scan_extrema[dtype](scope, source, plan, zero_copy, timings)
     var started = Int(perf_counter_ns())
     var input = _place[dtype](scope, source, zero_copy)
     var rows = input.length

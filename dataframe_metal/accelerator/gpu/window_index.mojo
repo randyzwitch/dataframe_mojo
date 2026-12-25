@@ -7,8 +7,6 @@ from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 
 comptime INDEX_LEVELS = 33
 comptime INDEX_DENSE = UInt32(4)
-comptime INDEX_MIN = UInt32(5)
-comptime INDEX_MAX = UInt32(6)
 comptime SIGN = UInt32(0x80000000)
 
 
@@ -253,18 +251,9 @@ def read_window_order(
     var missing = (
         directory[unsafe_offset=2 + 2 * (row // 32)] >> UInt32(row % 32)
     ) & 1
-    if (
-        n == 0
-        or n < Int(needed)
-        or (rank > 0 and rank < INDEX_MIN and missing != 0)
-    ):
+    if n == 0 or n < Int(needed) or (rank > 0 and missing != 0):
         return
     result[unsafe_offset=out_at] = UInt32(n)
-    if rank == INDEX_MIN or rank == INDEX_MAX:
-        result[unsafe_offset=out_at + 1] = _kth(
-            directory, rows, stride, lo, hi, 0 if rank == INDEX_MIN else n - 1
-        )
-        return
     if rank == 0:
         var k = Int(positions[unsafe_offset=n])
         result[unsafe_offset=out_at + 1] = _kth(

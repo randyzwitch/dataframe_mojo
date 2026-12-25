@@ -13,8 +13,6 @@ from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.row_selection import TICKET_BLOCK, scan_ticket_counts
 from .accelerator.gpu.window_index import (
     INDEX_LEVELS,
-    INDEX_MIN,
-    INDEX_MAX,
     INDEX_DENSE,
     dense_codes,
     dense_events,
@@ -55,8 +53,6 @@ def indexed_window(
     var method = 0
     if plan.rank:
         rank = UInt32(rank_method_code(plan.rank) + 1)
-    elif not plan.method:
-        rank = INDEX_MIN if plan.minimum else INDEX_MAX
     else:
         method = _method_code(plan.method)
         for count in range(1, lookup):
@@ -202,11 +198,9 @@ def indexed_window(
     timings.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     var valid = List[Bool](length=rows, fill=False)
-    var extrema = rank == INDEX_MIN or rank == INDEX_MAX
-    var integers = List[Int32](length=rows if extrema else 0, fill=0)
     var numeric = rank == 0 or rank == 1
     var floats = List[Float64](length=rows if numeric else 0, fill=0)
-    var ranks = List[UInt32](length=0 if numeric or extrema else rows, fill=0)
+    var ranks = List[UInt32](length=0 if numeric else rows, fill=0)
     for i in range(rows):
         var count = Int(host[3 * i])
         if count == 0:
@@ -216,9 +210,7 @@ def indexed_window(
         valid[i] = True
         var a = host[3 * i + 1]
         var b = host[3 * i + 2]
-        if extrema:
-            integers[i] = bitcast[DType.int32](a)
-        elif rank:
+        if rank:
             if a == 0 or b < a or Int(b) > count:
                 raise Error("Invalid Metal rolling rank range")
             if rank == 1:
@@ -234,9 +226,7 @@ def indexed_window(
                 )
     _ = (host^, hold^)
     var output: Series
-    if extrema:
-        output = Series(plan.output, Column[Int32](integers^, valid))
-    elif numeric:
+    if numeric:
         output = Series(plan.output, Column[Float64](floats^, valid))
     else:
         output = Series(plan.output, Column[UInt32](ranks^, valid))

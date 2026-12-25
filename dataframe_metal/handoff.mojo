@@ -479,9 +479,15 @@ def region_key(region: LazyFrame) raises -> String:
         return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
     if window:
-        if window.value().uses_index():
+        if window.value().uses_index() or window.value().uses_edges():
             return (
-                String("rolling_index:v1:width=")
+                (
+                    String(
+                        "rolling_edges:v1:width="
+                    ) if window.value().uses_edges() else String(
+                        "rolling_index:v1:width="
+                    )
+                )
                 + String(window.value().width)
                 + ":rank="
                 + window.value().rank
