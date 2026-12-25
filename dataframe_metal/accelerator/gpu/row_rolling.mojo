@@ -1,5 +1,5 @@
 """Inclusive 96-bit integer prefixes with a simultaneous exact valid count."""
-from std.memory import Pointer, unsafe_stack_allocation
+from std.memory import Pointer, unsafe_stack_allocation, bitcast
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 
@@ -125,3 +125,58 @@ def rolling_ranges(
     output.unsafe_bitcast[State]()[unsafe_offset=local] = State(
         UInt32(low), UInt32(low >> 32), high, valid_count | flags
     )
+
+
+# A 128-row window needs at most 70 magnitude bits for Int32 squares.
+# Each row emits a 64-bit sum, a 96-bit square sum and a count.
+def rolling_moments(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    before: UInt32,
+    after: UInt32,
+    needed: UInt32,
+    ddof: UInt32,
+    start: UInt32,
+    length: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var local = global_idx.x
+    if local >= Int(length):
+        return
+    var row = Int(start) + local
+    var lo = max(0, row - Int(before))
+    var hi = min(Int(rows), row + Int(after))
+    var count = UInt32(0)
+    var total = Int64(0)
+    var squares_low = UInt64(0)
+    var squares_high = UInt32(0)
+    for i in range(lo, hi):
+        var bit = bit_offset + UInt64(i)
+        var valid = nullable == 0 or (
+            ((bits[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1) != 0
+        )
+        if valid:
+            var value = values[unsafe_offset=Int(value_offset) + i].cast[
+                DType.int64
+            ]()
+            total += value
+            var square = UInt64(value * value)
+            var before_add = squares_low
+            squares_low += square
+            if squares_low < before_add:
+                squares_high += 1
+            count += 1
+    if count < needed or count <= ddof:
+        count = 0
+    var at = local * 6
+    var total_bits = bitcast[DType.uint64](total)
+    output[unsafe_offset=at] = UInt32(total_bits)
+    output[unsafe_offset=at + 1] = UInt32(total_bits >> 32)
+    output[unsafe_offset=at + 2] = UInt32(squares_low)
+    output[unsafe_offset=at + 3] = UInt32(squares_low >> 32)
+    output[unsafe_offset=at + 4] = squares_high
+    output[unsafe_offset=at + 5] = count
