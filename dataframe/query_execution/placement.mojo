@@ -54,6 +54,7 @@ from dataframe.planning.model import (
     GATHER,
     SHIFT,
     UNPIVOT,
+    ROLLING,
     SORT,
     WITH_COLUMNS,
 )
@@ -116,6 +117,7 @@ def _handoff_kind(kind: Int) -> Bool:
         GATHER,
         SHIFT,
         UNPIVOT,
+        ROLLING,
         ASOF,
         RANGE_JOIN,
         UNIQUE,
