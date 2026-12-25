@@ -195,6 +195,7 @@ from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .struct_field import supports_field, execute_field
 from .approx_distinct import plan_approx_distinct, execute_approx_distinct
+from .hash_rows import plan_hash_rows, execute_hash_rows
 from .integer_bits import plan_bit_counts, execute_bit_counts
 from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
 from .reverse_shift_reduce import execute_reverse_shift
@@ -369,6 +370,7 @@ def supports(
             or Bool(plan_reverse_shift(region))
             or supports_field(region)
             or Bool(plan_approx_distinct(region))
+            or Bool(plan_hash_rows(region))
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -886,6 +888,8 @@ def region_key(region: LazyFrame) raises -> String:
         return String("struct_field:i32:v1")
     if plan_approx_distinct(region):
         return String("approx_distinct:v1:int32")
+    if plan_hash_rows(region):
+        return String("hash_rows:v1:int32")
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -1261,7 +1265,11 @@ def _derive_layout_keys(
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return shape_keys(region, reverse_shift_key(reflected_shift.value()))
-    if supports_field(region) or plan_approx_distinct(region):
+    if (
+        supports_field(region)
+        or plan_approx_distinct(region)
+        or plan_hash_rows(region)
+    ):
         return (String(), String())
     if plan_bit_counts(region):
         return (String(), String())
@@ -1929,6 +1937,9 @@ def _impl_execute_timed(
         var sketch = plan_approx_distinct(region)
         if sketch:
             return execute_approx_distinct(region, sketch.value(), zero_copy)
+        var hashes = plan_hash_rows(region)
+        if hashes:
+            return execute_hash_rows(region, hashes.value(), zero_copy)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)
