@@ -104,9 +104,21 @@ def _shift_column[
         if valid_bytes[row] > 1:
             raise data_fault("integer subtraction overflow")
         valid[row] = valid_bytes[row] != 0
-    var result = Series(
-        source.name(), Column[Scalar[result_type]](values^, valid)
-    )
+    var result: Series
+    if plan.relative:
+        # The GPU has already checked both validities and the integer
+        # subtraction. Preserve the CPU Float64 division, including +/-inf.
+        ref original = source._data[Column[Scalar[dtype]]]
+        var ratios = List[Float64](length=rows, fill=0)
+        for row in range(rows):
+            if valid[row]:
+                var previous = original._get(row - Int(plan.period))
+                ratios[row] = Float64(values[row]) / Float64(previous)
+        result = Series(source.name(), Column[Float64](ratios^, valid))
+    else:
+        result = Series(
+            source.name(), Column[Scalar[result_type]](values^, valid)
+        )
     _ = (
         input^,
         output_values^,
@@ -138,7 +150,9 @@ def execute_row_shift(
             var empty = List[Series]()
             for i in range(len(plan.columns)):
                 var source = frame.column(plan.columns[i])
-                if plan.widen:
+                if plan.relative:
+                    source = source.cast(DataType.FLOAT64)
+                elif plan.widen:
                     source = source.cast(DataType.INT64)
                 empty.append(source.rename(plan.outputs[i]))
             return (DataFrame(empty^), HandoffTimings())
