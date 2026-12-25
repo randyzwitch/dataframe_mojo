@@ -1168,19 +1168,22 @@ def readback_float32(
     return readback_native[DType.float32](column)
 
 
+def _validity_span[dtype: DType](column: NativeColumn[dtype]) raises -> Int:
+    # A view can occupy only a few bits of a page-aligned allocation.
+    if not column.has_validity() or not column.length:
+        return 0
+    return checked_add(column.length, column.validity_bit_offset % 8 + 7) // 8
+
+
 def _native_readback_bytes[
     dtype: DType
 ](column: NativeColumn[dtype]) raises -> Int:
     var bytes = checked_mul(column.length, size_of[Scalar[dtype]]())
-    var validity = column.validity()
-    if validity:
-        bytes = checked_add(bytes, len(validity.value()))
-        var packed_bytes = checked_add(column.length, 7) // 8
-        if (
-            column.validity_bit_offset != 0
-            or len(validity.value()) != packed_bytes
-        ):
-            bytes = checked_add(bytes, packed_bytes)
+    var span = _validity_span[dtype](column)
+    if span:
+        bytes = checked_add(bytes, span)
+        if column.validity_bit_offset % 8:
+            bytes = checked_add(bytes, checked_add(column.length, 7) // 8)
     var errors = column.errors()
     if errors:
         bytes = checked_add(
@@ -1208,10 +1211,10 @@ def readback_native[
     """Bulk-read a native view and adopt values plus a compact validity bitmap."""
     var scope = column.scope()
     var validity = column.validity()
-    var raw_validity_bytes = len(validity.value()) if validity else 0
+    var raw_validity_bytes = _validity_span[dtype](column)
     var packed_validity_bytes = checked_add(column.length, 7) // 8
     var needs_repacked_validity = validity and (
-        column.validity_bit_offset != 0
+        column.validity_bit_offset % 8 != 0
         or raw_validity_bytes != packed_validity_bytes
     )
     var host_bytes = _native_readback_bytes[dtype](column)
@@ -1243,7 +1246,10 @@ def readback_native[
                     checked_mul(column.length, size_of[Scalar[dtype]]()),
                 )
             if len(validity_bytes):
-                ctx.enqueue_copy(validity_bytes.unsafe_ptr(), validity.value())
+                var bitmap = validity.value().create_sub_buffer[DType.uint8](
+                    column.validity_bit_offset // 8, raw_validity_bytes
+                )
+                ctx.enqueue_copy(validity_bytes.unsafe_ptr(), bitmap)
                 transferred = checked_add(transferred, len(validity_bytes))
             if transferred:
                 scope.record_download(transferred)
@@ -1258,7 +1264,7 @@ def readback_native[
         return Column[Scalar[dtype]](values^)
     if needs_repacked_validity:
         var packed = _copy_bits(
-            validity_bytes, column.validity_bit_offset, column.length
+            validity_bytes, column.validity_bit_offset % 8, column.length
         )
         validity_bytes = packed^
     _ = error_codes^

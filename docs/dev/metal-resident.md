@@ -22,6 +22,15 @@ Use that API for general expressions, automatic CPU fallback or a one-off
 query. A snapshot rejects incompatible inputs, unsupported operations and
 insufficient budgets with an error.
 
+Use `snapshot.collect()` to return the stored columns as a host dataframe,
+including after one or more calls to `filter`. This works after the source
+frame goes out of scope. The snapshot reads up to 65,536 rows at a time,
+reducing that window to fit its remaining budget. Filters run on Metal.
+For each window with matches, the host downloads the column values and
+corresponding validity bytes and gathers matching rows in their original
+order. Empty windows skip the column downloads. Budget for the final host
+dataframe separately. Use `select` for a summary to avoid reading back rows.
+
 ## Repeated summaries and ranking
 
 Save the following as `build/resident_example.mojo` in a checkout.
@@ -43,6 +52,7 @@ def main() raises:
         col("score").std(ddof=1).alias("sample_sd"),
     ]))
     print(frame.take(data.topk_indices("score", 2)))
+    print(data.filter(col("score") > 3).collect())
     print(data.transfers())
     print(data.memory_info().peak_reserved)
 
