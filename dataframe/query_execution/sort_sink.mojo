@@ -17,7 +17,11 @@ from dataframe.frame import DataFrame
 from dataframe.kernels.gather import GatherRounds
 from dataframe.parallel import Rounds, worker_count
 from dataframe.series import Series
-from dataframe.sorting.run_merge import RunMergeRounds, run_merge_key
+from dataframe.sorting.run_merge import (
+    RunMergeRounds,
+    run_merge_key,
+    starts_in_runs,
+)
 from dataframe.sorting.sort import SortRounds, TopNRounds, top_n
 
 # The round that ran last.
@@ -83,7 +87,12 @@ struct SortSink(Movable, Rounds):
             self.top.append(
                 TopNRounds(keys, descending, nulls_last, maintain_order, limit)
             )
-        elif len(keys) == 1 and run_merge_key(keys[0]):
+        elif (
+            len(keys) == 1
+            and input.height() > 1
+            and run_merge_key(keys[0])
+            and starts_in_runs(keys[0], descending[0], nulls_last[0])
+        ):
             # The key is read as one contiguous column; the gather below
             # gets the same column, so it is not made contiguous twice.
             flat.append(

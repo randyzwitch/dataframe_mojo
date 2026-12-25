@@ -10,11 +10,13 @@ The work is two rounds of tasks. The first reads the key once and counts
 the places where a row sorts before the row above it: none means the rows
 are in order already, one is the boundary between two runs, and at two a
 task stops reading, since the column then needs a real sort (`merged`
-stays False and the caller sorts). The second merges. So that every thread
-has its own share, the longer run is cut into equal pieces and a binary
-search finds, for each cut, the row of the other run that the cut's key
-sends to the same place; each task then merges one piece of both runs and
-writes the rows straight to its range of the order.
+stays False and the caller sorts). `starts_in_runs` asks the same of the
+first rows alone, before the key is made contiguous. The second round
+merges. So that every thread has its own share, the longer run is cut
+into equal pieces and a binary search finds, for each cut, the row of the
+other run that the cut's key sends to the same place; each task then
+merges one piece of both runs and writes the rows straight to its range
+of the order.
 
 Rows with equal keys keep their input order: a tie takes the first run's
 row, and the cuts send equal keys of the two runs to the same side in that
@@ -208,6 +210,31 @@ def run_merge_key(key: Series) -> Bool:
         if chunk._data.isa[Column[Scalar[D]]]():
             return True
     return False
+
+
+# Rows read by `starts_in_runs`.
+comptime _HEAD = 1024
+
+
+def starts_in_runs(
+    key: Series, descending: Bool, nulls_last: Bool
+) raises -> Bool:
+    """Whether the first rows of `key` are at most two sorted runs. Rows in
+    no order show it at once, so a False here spares the caller making the
+    whole key contiguous only to learn it must sort."""
+    var head = key.slice(0, min(len(key), _HEAD))
+    var rounds = RunMergeRounds(
+        head.rechunk() if head.is_chunked() else head.copy(),
+        descending,
+        nulls_last,
+    )
+    var tasks = rounds.next_round()
+    for task in range(tasks):
+        rounds.round_task(task)
+    var count = 0
+    for entry in rounds.found:
+        count += entry[0]
+    return count <= 1
 
 
 struct RunMergeRounds(Movable, Rounds):

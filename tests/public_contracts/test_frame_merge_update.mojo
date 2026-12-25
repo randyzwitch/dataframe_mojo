@@ -329,6 +329,20 @@ def test_sort_of_one_run_and_of_three_runs() raises:
         assert_frame(
             three.lazy().sort("k", maintain_order=True).collect(), expected
         )
+        # Rows in no order from the first row on, and frames too short to
+        # hold two runs.
+        var mixed = _keyed(0, 5000, kind)
+        assert_frame(
+            mixed.sort("k", maintain_order=True),
+            _by_key_then_position(mixed, False, False),
+        )
+        for rows in range(3):
+            var short = mixed.head(rows)
+            assert_frame(
+                short.sort("k", descending=True, maintain_order=True),
+                _by_key_then_position(short, True, False),
+            )
+            assert_frame(short.merge_sorted(short.head(0), "k"), short)
         # All rows equal, and every row of the second run before the first.
         var flat = one.with_columns((col("v") * 0).alias("k"))
         assert_frame(
