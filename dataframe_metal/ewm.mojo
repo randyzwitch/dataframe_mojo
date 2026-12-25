@@ -1,7 +1,7 @@
 """Single unpartitioned Float32 EWM with bounded serial device work."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, EWM, EWM_ADJUST, EWM_IGNORE_NULLS
+from dataframe.expr import COL, EWM, EWM_ADJUST, EWM_BIAS, EWM_IGNORE_NULLS
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -17,7 +17,8 @@ struct EwmPlan(Copyable, Movable):
     var source: String
     var output: String
     var alpha: Float32
-    var summed: Bool
+    var kind: String
+    var bias: Bool
     var adjust: Bool
     var ignore: Bool
     var needed: Int
@@ -44,7 +45,7 @@ def plan_ewm(region: LazyFrame) raises -> Optional[EwmPlan]:
         or tree[1].text2 != ""
         or tree[1].left != 0
         or tree[1].right >= 0
-        or tree[1].text not in ["mean", "sum"]
+        or tree[1].text not in ["mean", "sum", "var", "std"]
         or not (tree[1].floating > 0 and tree[1].floating <= 1)
         or Float32(tree[1].floating) < Float32(1.17549435e-38)
     ):
@@ -63,7 +64,8 @@ def plan_ewm(region: LazyFrame) raises -> Optional[EwmPlan]:
         name.copy(),
         expression._name.copy(),
         Float32(node.floating),
-        node.text == "sum",
+        node.text.copy(),
+        (node.min_count & EWM_BIAS) != 0,
         (node.min_count & EWM_ADJUST) != 0,
         (node.min_count & EWM_IGNORE_NULLS) != 0,
         min(max(Int(node.integer), 1), frame.height() + 1),
@@ -109,7 +111,10 @@ def _weighted(
             UInt32(n),
             plan.alpha,
             UInt32(plan.needed),
-            UInt32(plan.summed),
+            UInt32(plan.kind == "sum"),
+            UInt32(plan.kind == "var" or plan.kind == "std"),
+            UInt32(plan.kind == "std"),
+            UInt32(plan.bias),
             UInt32(plan.adjust),
             UInt32(plan.ignore),
             grid_dim=1,

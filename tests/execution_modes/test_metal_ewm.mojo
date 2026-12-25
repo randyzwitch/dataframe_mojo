@@ -18,6 +18,9 @@ def test_metal_ewm() raises:
     for expr in [
         col("x").ewm_mean(alpha=0.5, min_samples=2).alias("m"),
         col("x").ewm_mean(com=1, adjust=False, ignore_nulls=True),
+        col("x").ewm_var(alpha=0.5).alias("v"),
+        col("x").ewm_std(alpha=0.5, bias=True, adjust=False),
+        col("x").ewm_var(alpha=0.5, ignore_nulls=True, min_samples=3),
         col("x").ewm_sum(alpha=0.5),
         col("x").ewm_sum(alpha=1, ignore_nulls=True),
     ]:
@@ -53,6 +56,6 @@ def test_metal_ewm_declines() raises:
     for expr in [
         col("x").ewm_mean(alpha=0.5, min_samples=-1),
         col("x").ewm_mean(),
-        col("x").ewm_var(alpha=0.5),
+        col("x").ewm_var(alpha=0.5, min_samples=-1),
     ]:
         assert_false(Bool(plan_ewm(floats.lazy().select(expr))))
