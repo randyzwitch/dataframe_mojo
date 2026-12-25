@@ -51,3 +51,55 @@ def list_bool_reduce(
             result = reduce_all == 0
             break
     output[unsafe_offset=row] = UInt8(result)
+
+
+def list_int32_extrema(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    child_rows: UInt32,
+    child_first: Int64,
+    child_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    largest: UInt32,
+    argument: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+    valid_output: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var start = offsets[unsafe_offset=row] - child_first
+    var end = offsets[unsafe_offset=row + 1] - child_first
+    if start < 0 or end < start or end > Int64(child_rows):
+        output[unsafe_offset=row] = 0
+        valid_output[unsafe_offset=row] = 2
+        return
+    var found = False
+    var best = Int32(0)
+    var best_index = UInt32(0)
+    for element in range(Int(start), Int(end)):
+        var bit = bit_offset + UInt64(element)
+        if nullable != 0 and (
+            ((bits[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1) == 0
+        ):
+            continue
+        var value = values[unsafe_offset=Int(child_offset) + element]
+        var index = UInt32(element - Int(start))
+        if not found:
+            best = value
+            best_index = index
+            found = True
+        elif largest != 0:
+            if value > best:
+                best = value
+                best_index = index
+        elif value < best:
+            best = value
+            best_index = index
+    output[unsafe_offset=row] = Int64(best_index) if argument != 0 else Int64(
+        best
+    )
+    valid_output[unsafe_offset=row] = UInt8(found)

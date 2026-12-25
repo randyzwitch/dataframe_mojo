@@ -399,6 +399,8 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var position = plan_list_position(region)
     if position:
+        if position.value().extreme:
+            return String("list_extrema:v1:") + String(position.value().extreme)
         if position.value().truth:
             return String("list_truth:v1:") + (
                 "all" if position.value().all else "any"
