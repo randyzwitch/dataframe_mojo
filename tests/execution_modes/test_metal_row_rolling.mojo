@@ -518,3 +518,96 @@ def test_metal_directional_fill_sliced_chunk_limits_and_payloads() raises:
             plan_row_rolling(table.lazy().select((col("v") + 1).forward_fill()))
         )
     )
+
+
+# requires: metal
+def test_metal_short_int32_rolling_variance_std_match_cpu() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = Series(
+        "x",
+        Column[Int32](
+            [
+                100000000,
+                100000001,
+                100000004,
+                100000008,
+                100000009,
+                Int32.max,
+                Int32.min,
+                100000003,
+            ],
+            [True, True, False, True, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame([values^])
+    for center in [False, True]:
+        var names = ["var", "std"]
+        var expressions = [
+            col("x").rolling_var(4, 2, 1, center=center).alias("var"),
+            col("x").rolling_std(4, 2, 1, center=center).alias("std"),
+        ]
+        for k in range(len(expressions)):
+            var name = names[k]
+            var one = frame.lazy().select(expressions[k])
+            var plan = plan_row_rolling(one)
+            assert_true(Bool(plan))
+            var actual = execute_row_rolling(one)[0].copy()
+            var expected = one.collect(engine="cpu")
+            for row in range(frame.height()):
+                assert_equal(
+                    actual.item(row, name).is_null(),
+                    expected.item(row, name).is_null(),
+                )
+                if not expected.item(row, name).is_null():
+                    var difference = abs(
+                        actual.item(row, name).float64()
+                        - expected.item(row, name).float64()
+                    )
+                    assert_true(
+                        difference
+                        <= 1e-10
+                        * max(
+                            Float64(1),
+                            abs(expected.item(row, name).float64()),
+                        )
+                    )
+        var rejected = frame.lazy().select(col("x").rolling_var(129))
+        assert_false(Bool(plan_row_rolling(rejected)))
+        var weighted = frame.lazy().select(
+            col("x").rolling_std(4, weights=[1, 1, 1, 1])
+        )
+        assert_false(Bool(plan_row_rolling(weighted)))
+
+    var budgeted = frame.lazy().select(col("x").rolling_var(4))
+    var observation = ArcPointer(DeviceObservation())
+    budgeted._plan._device_observation = observation
+    budgeted._plan._device_memory_limit = 1
+    with assert_raises(contains="budget"):
+        _ = execute_row_rolling(budgeted)
+    assert_equal(observation[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_rolling_variance_carries_and_bounded_output() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 271
+    var values = List[Int32](capacity=n)
+    for i in range(n):
+        values.append(Int32.min if i % 2 == 0 else Int32.max)
+    var frame = DataFrame([Series("x", Column[Int32](values^))])
+    var q = frame.lazy().select(col("x").rolling_var(128, 128, 0))
+    var observation = ArcPointer(DeviceObservation())
+    q._plan._device_observation = observation
+    q._plan._device_memory_limit = 4096
+    var result = execute_row_rolling(q, False)[0].copy()
+    var out = result.column("x")
+    assert_equal(out.null_count(), 127)
+    for row in range(127, n):
+        assert_equal(out.float64().value(row), Float64(2147483647.5) ** 2)
+    assert_true(observation[].completed_launches.load() > 1)
+    assert_true(observation[].peak_reserved_bytes.load() <= 4096)
+    assert_true(result.equals(q.collect(engine="cpu")))
