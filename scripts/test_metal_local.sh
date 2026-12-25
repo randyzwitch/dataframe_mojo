@@ -44,6 +44,12 @@ pixi run --locked mojo build -O3 -I . scripts/check_metal_float_division_device.
 build/contract-tests/metal-float-division-device \
   build/contract-tests/metal-division-oracle/fixtures.csv
 
+echo "== Exact rational oracle for binary64 arithmetic on Metal"
+pixi run --locked python scripts/check_metal_binary64.py build/contract-tests/binary64.csv
+pixi run --locked mojo build -O2 -j 1 --target-accelerator=metal:1 -I . \
+  scripts/check_metal_binary64.mojo -o build/contract-tests/metal-binary64
+build/contract-tests/metal-binary64 build/contract-tests/binary64.csv
+
 echo "== Parquet reader (the file-source contracts read Parquet)"
 pixi run --locked prepare-native
 
