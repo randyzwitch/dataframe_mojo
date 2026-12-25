@@ -28,11 +28,12 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # read_csv.mojo opens examples/sales.csv relative to the working directory.
 mkdir "$work/examples"
-# The Metal example asserts real GPU launches and needs a Metal device.
+# Hardware checks run separately in scripts/test_metal_local.sh.
 for example in "$root"/examples/*.mojo; do
-    if [[ "$(basename "$example")" != apple_metal.mojo ]]; then
-        cp "$example" "$work/examples/"
-    fi
+    case "$(basename "$example")" in
+        apple_metal.mojo|metal_api_profile.mojo) continue ;;
+    esac
+    cp "$example" "$work/examples/"
 done
 cp "$root/examples/sales.csv" "$work/examples/"
 cd "$work"
