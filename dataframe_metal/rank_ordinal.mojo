@@ -609,7 +609,7 @@ def _ordered_index(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     var mode = String("with_row_index") if len(exprs) > 1 else String("range")
     return OrdinalRankPlan(
-        String(), expr._name.copy(), INT_RANGE, mode^, accepted.take(), False
+        String(), expr._name.copy(), INT_RANGE, mode^, accepted.take(), False, False, 0
     )
 
 
