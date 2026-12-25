@@ -35,12 +35,14 @@ from dataframe.planning.model import (
     RANGE_JOIN,
     FILL_NULL_STRATEGY,
     UNIQUE,
+    DROP,
     FILTER,
     HANDOFF_AUTO,
     HANDOFF_FORCED,
     HANDOFF_OFF,
     JOIN,
     SCAN_FRAME,
+    CONCAT,
     ROW_INDEX,
     SELECT,
     REVERSE,
@@ -100,6 +102,7 @@ def _handoff_kind(kind: Int) -> Bool:
         SELECT,
         AGG,
         FILTER,
+        DROP,
         WITH_COLUMNS,
         SORT,
         JOIN,
@@ -148,6 +151,30 @@ def _whole_selection(self: QueryContext) -> Bool:
     return _context_supports(self)
 
 
+def _direct_merge_sorted_context(
+    self: QueryContext, index: Int
+) -> Optional[QueryContext]:
+    if index != 3 or len(self._nodes) != 4:
+        return None
+    ref left_scan = self._nodes[0]
+    ref right_scan = self._nodes[1]
+    ref concat = self._nodes[2]
+    ref sort = self._nodes[3]
+    if (
+        left_scan.kind != SCAN_FRAME
+        or right_scan.kind != SCAN_FRAME
+        or concat.kind != CONCAT
+        or concat.left != 0
+        or concat.right != 1
+        or sort.kind != SORT
+        or sort.left != 2
+    ):
+        return None
+    var context = self.copy()
+    context._handoff = HANDOFF_OFF
+    return context^
+
+
 def plan_handoff_region(
     self: QueryContext, index: Int, streaming: Bool, batch_size: Int
 ) raises -> Optional[DataFrame]:
@@ -166,6 +193,26 @@ def plan_handoff_region(
     var kind = self._nodes[index].kind
     if not _handoff_kind(kind):
         return None
+    if kind == SORT and self._handoff == HANDOFF_FORCED:
+        var merge_offer = _direct_merge_sorted_context(self, index)
+        if merge_offer:
+            var region = merge_offer.take()
+            if _context_supports(region):
+                ref left_scan = region._nodes[0]
+                ref right_scan = region._nodes[1]
+                var rows = (
+                    region._frames[left_scan.source_slot()].height()
+                    + region._frames[right_scan.source_slot()].height()
+                )
+                return _execute_handoff(
+                    self,
+                    index,
+                    region^,
+                    rows,
+                    "stable sorted two-input merge",
+                    streaming,
+                    batch_size,
+                )
     if (
         index == len(self._nodes) - 1
         and kind == SELECT

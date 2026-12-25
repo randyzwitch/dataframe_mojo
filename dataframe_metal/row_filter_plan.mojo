@@ -29,7 +29,15 @@ from dataframe.expr import (
 )
 from .filter_plan import FilterSum
 from .membership_plan import integer_key, MAX_MEMBERS
-from dataframe.lazy import FILTER, SCAN_FRAME, SELECT, SLICE, TAIL, GATHER_EVERY
+from dataframe.lazy import (
+    DROP,
+    FILTER,
+    SCAN_FRAME,
+    SELECT,
+    SLICE,
+    TAIL,
+    GATHER_EVERY,
+)
 from .predicate_program import (
     MAX_CLAUSES,
     MEMBERSHIP_CLAUSE,
@@ -249,6 +257,7 @@ def plan_row_filter(
     var terminal = n - 1
     ref root = plan._nodes[terminal]
     var project = root.kind == SELECT
+    var dropping = allow_page and root.kind == DROP
     # Predicate consumers such as Top-K and paired reductions cannot
     # discard a row limit when borrowing only the predicate program.
     var paged = allow_page and root.kind in [SLICE, TAIL, GATHER_EVERY]
@@ -276,10 +285,12 @@ def plan_row_filter(
                 elif len(tree) == 2 and last.op == EXPR_SLICE:
                     direct_page = True
     var end = (
-        terminal if (project and (not sequence or direct_page)) or paged else n
+        terminal if (project and (not sequence or direct_page))
+        or paged
+        or dropping else n
     )
     if (end < 2 and not direct_page) or (
-        (project or paged) and root.left != terminal - 1
+        (project or paged or dropping) and root.left != terminal - 1
     ):
         return None
     var frame = row_scan_frame(region, 0)
@@ -432,6 +443,20 @@ def plan_row_filter(
                 return None
             sources.append(expr._nodes[0].text.copy())
             outputs.append(expr._name.copy())
+    elif dropping:
+        # Retain predicate inputs until selection, but never gather
+        # columns the caller drops. Leave invalid schemas to the CPU.
+        var seen = List[String]()
+        for name in root.names:
+            if name not in names or name in seen:
+                return None
+            seen.append(name.copy())
+        for name in names:
+            if name not in seen:
+                sources.append(name.copy())
+        if not sources:
+            return None
+        outputs = sources.copy()
     else:
         sources = names^
         outputs = sources.copy()

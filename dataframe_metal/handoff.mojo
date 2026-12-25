@@ -44,7 +44,12 @@ from .row_filter_plan import (
 from .row_filter_reduce import execute_row_filter
 from .text_lengths import plan_text_length, execute_text_length
 from .text_like import plan_text_like, execute_text_like
+from .text_fill_null import (
+    plan_text_fill_null,
+    execute_text_fill_null,
+)
 from .text_replace import plan_text_replace, execute_text_replace
+from .text_recode import plan_text_recode, execute_text_recode
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -91,6 +96,8 @@ from .grouped_quantiles import (
     grouped_quantile_key,
 )
 from .general_sort_reduce import execute_general_sort
+from .merge_ordered_plan import plan_merge_ordered, merge_ordered_key
+from .merge_ordered_reduce import execute_merge_ordered
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
@@ -234,7 +241,9 @@ def supports(
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
             or Bool(plan_text_like(region))
+            or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
+            or Bool(plan_text_recode(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -249,6 +258,7 @@ def supports(
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
+            or Bool(plan_merge_ordered(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
@@ -370,11 +380,24 @@ def region_key(region: LazyFrame) raises -> String:
     var text_like = plan_text_like(region)
     if text_like:
         return String("utf8_text_like:v1")
+    var text_fill = plan_text_fill_null(region)
+    if text_fill:
+        return String("utf8_fill_null:v1:literal_bytes=") + String(
+            text_fill.value().literal.byte_length()
+        )
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
+    var string_mapping = plan_text_recode(region)
+    if string_mapping:
+        return (
+            String("text_recode:v1:")
+            + String(len(string_mapping.value().keys))
+            + (":strict" if string_mapping.value().strict else ":replace")
+            + (":default" if string_mapping.value().has_default else "")
+        )
     var replace = plan_text_replace(region)
     if replace:
         return (
@@ -429,7 +452,11 @@ def region_key(region: LazyFrame) raises -> String:
     if gather:
         return (
             String("gather_values:v1:")
-            + ("literal:" if gather.value().literal else "column:")
+            + (
+                "sample:" if gather.value()
+                .sampled else "literal:" if gather.value()
+                .literal else "column:"
+            )
             + gather.value().value_dtype.name()
             + ":"
             + gather.value().index_dtype.name()
@@ -445,6 +472,13 @@ def region_key(region: LazyFrame) raises -> String:
         if integer_text.value().time:
             return String("iso_time:v1") + (
                 ":strict" if integer_text.value().strict else ":lenient"
+            )
+        if integer_text.value().target.is_datetime():
+            return (
+                String("iso_datetime_")
+                + integer_text.value().target.unit()
+                + ":v1"
+                + (":strict" if integer_text.value().strict else ":lenient")
             )
         return (
             String("text_integer:v1:")
@@ -466,6 +500,9 @@ def region_key(region: LazyFrame) raises -> String:
     var grouped_quantile = plan_grouped_quantile(region)
     if grouped_quantile:
         return grouped_quantile_key(grouped_quantile.value())
+    var ordered_merge = plan_merge_ordered(region)
+    if ordered_merge:
+        return merge_ordered_key(ordered_merge.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
@@ -829,6 +866,8 @@ def _derive_layout_keys(
         or plan_text_replace(region)
         or plan_text_integer(region)
         or plan_text_like(region)
+        or plan_text_fill_null(region)
+        or plan_text_recode(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -852,6 +891,9 @@ def _derive_layout_keys(
         or plan_grouped_quantile(region)
     ):
         return (String(), String())
+    var ordered_merge = plan_merge_ordered(region)
+    if ordered_merge:
+        return shape_keys(region, merge_ordered_key(ordered_merge.value()))
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_layout_keys(region, general_sort.value())
@@ -1356,6 +1398,12 @@ def _impl_execute_timed(
             return execute_text_like(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
+        var text_fill = plan_text_fill_null(region)
+        if text_fill:
+            return execute_text_fill_null(region, text_fill.value())
+        var string_mapping = plan_text_recode(region)
+        if string_mapping:
+            return execute_text_recode(region, string_mapping.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
@@ -1392,6 +1440,8 @@ def _impl_execute_timed(
             return execute_grouped_quantile(
                 region, grouped_quantile.value(), zero_copy
             )
+        if plan_merge_ordered(region):
+            return execute_merge_ordered(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
         var quantile = plan_quantile(region)
