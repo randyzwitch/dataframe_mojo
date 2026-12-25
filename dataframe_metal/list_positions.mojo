@@ -26,6 +26,7 @@ from dataframe.expr import (
     LIST_ARG_MAX,
     LIST_SUM,
     LIST_N_UNIQUE,
+    LIST_UNIQUE,
     LIST_MEAN,
     LIST_MEDIAN,
     LIST_STD,
@@ -51,8 +52,9 @@ from .accelerator.gpu.list_positions import (
     list_positions,
     list_bool_reduce,
     UNIQUE_WIDTH,
-    list_int32_n_unique,
     list_bool_membership,
+    UNIQUE_NULL,
+    list_int32_unique,
     list_int32_reduction,
     list_int32_median,
     list_int32_membership,
@@ -158,6 +160,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             LIST_ARG_MAX,
             LIST_SUM,
             LIST_N_UNIQUE,
+            LIST_UNIQUE,
             LIST_MEAN,
             LIST_MEDIAN,
             LIST_STD,
@@ -209,17 +212,15 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         or op.op == LIST_ARG_MAX
         or op.op == LIST_SUM
         or op.op == LIST_N_UNIQUE
+        or op.op == LIST_UNIQUE
         or op.op == LIST_MEAN
         or op.op == LIST_MEDIAN
         or op.op == LIST_STD
         or op.op == LIST_VAR
     )
-    var width_limit = UNIQUE_WIDTH if op.op == LIST_N_UNIQUE else LIST_SORT_LIMIT if op.op == LIST_MEDIAN else 65536
-    if (
-        op.op == LIST_N_UNIQUE
-        and dtype.is_array()
-        and dtype.width() > width_limit
-    ):
+    var distinct = op.op in [LIST_N_UNIQUE, LIST_UNIQUE]
+    var width_limit = UNIQUE_WIDTH if distinct else LIST_SORT_LIMIT if op.op == LIST_MEDIAN else 65536
+    if distinct and dtype.is_array() and dtype.width() > width_limit:
         return None
     if reduction and dtype.inner() != DataType.INT32:
         return None
@@ -374,7 +375,11 @@ comptime _EXTREMA_PARENT_LIMIT = 4096
 
 
 def _int32_reduction_rows(
-    lists: ListColumn, start: Int, budget: Int, moments: Bool
+    lists: ListColumn,
+    start: Int,
+    budget: Int,
+    moments: Bool,
+    compact: Bool = False,
 ) raises -> Int:
     var first = lists._start(start)
     var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
@@ -389,6 +394,9 @@ def _int32_reduction_rows(
         # compact copies so that page-aligned mappings cannot exceed it.
         var child_bytes = 4 * count + 2 * ((count + 7) // 8)
         var peak = (64 if moments else 32) * candidate + 9 + child_bytes
+        if compact:
+            # One Int64 per potential child on the device and in staging.
+            peak += 16 * count
         if budget >= 0 and peak > budget:
             break
         rows = candidate
@@ -397,6 +405,40 @@ def _int32_reduction_rows(
             "Metal device memory budget cannot fit a list reduction row"
         )
     return rows
+
+
+def _unique_lists(
+    lists: ListColumn,
+    name: String,
+    start: Int,
+    rows: Int,
+    packed: List[Int64],
+    status: List[UInt32],
+) raises -> Series:
+    """Join device-compacted spans, discarding hidden null-parent payloads."""
+    var offsets = List[Int64](capacity=rows + 1)
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    var first = lists._start(start)
+    offsets.append(0)
+    for row in range(rows):
+        var parent = start + row
+        if lists._valid(parent) and len(packed):
+            var count = Int(packed[row])
+            var width = lists._end(parent) - lists._start(parent)
+            if status[row] != 1 or count < 0 or count > width:
+                raise Error("Invalid Metal list unique count")
+            var base = rows + lists._start(parent) - first
+            for index in range(base, base + count):
+                var value = packed[index]
+                valid.append(value != UNIQUE_NULL)
+                values.append(
+                    Int32(value) if value != UNIQUE_NULL else Int32(0)
+                )
+        offsets.append(Int64(len(values)))
+    var bits = _copy_validity(lists._bits[], lists._offset + start, rows)
+    var child = Series("item", Column[Int32](values^, valid^))
+    return Series(name, ListColumn(offsets^, child^, bits^))
 
 
 def _int32_reduction_window(
@@ -414,7 +456,12 @@ def _int32_reduction_window(
     var values_i64 = List[Int64](length=rows, fill=0)
     var values_f64 = List[Float64](length=rows, fill=0)
     var valid = List[Bool](length=rows, fill=False)
+    var compact = plan.reduction == LIST_UNIQUE
     if child_count == 0:
+        if compact:
+            return _unique_lists(
+                lists, plan.output, start, rows, List[Int64](), List[UInt32]()
+            )
         if plan.reduction in [LIST_SUM, LIST_N_UNIQUE]:
             for row in range(rows):
                 valid[row] = lists._valid(start + row)
@@ -430,7 +477,11 @@ def _int32_reduction_window(
     var offset_bytes = checked_mul(rows + 1, 8)
     var moments_mode = plan.reduction in [LIST_STD, LIST_VAR]
     var output_count = 3 * rows if moments_mode else rows
-    var output_bytes = checked_mul(rows, 28 if moments_mode else 12)
+    if compact:
+        output_count = checked_add(rows, child_count)
+    var output_bytes = checked_add(
+        checked_mul(output_count, 8), checked_mul(rows, 4)
+    )
     var owned = checked_add(checked_add(offset_bytes, output_bytes), 1)
     var staging = output_bytes
     var reservation = _NativeReservation(
@@ -467,8 +518,11 @@ def _int32_reduction_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        if plan.reduction == LIST_N_UNIQUE:
-            ctx.enqueue_function[list_int32_n_unique](
+        if plan.reduction in [LIST_N_UNIQUE, LIST_UNIQUE]:
+            if compact:
+                # Unselected tail slots in each parent are downloaded too.
+                ctx.enqueue_memset(output, Int64(0))
+            ctx.enqueue_function[list_int32_unique](
                 offsets,
                 input.values(),
                 bits,
@@ -478,6 +532,7 @@ def _int32_reduction_window(
                 UInt64(input.value_offset),
                 UInt64(input.validity_bit_offset),
                 UInt32(input.has_validity()),
+                UInt32(compact),
                 output,
                 result_valid,
                 grid_dim=rows,
@@ -545,6 +600,25 @@ def _int32_reduction_window(
         raise error^
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if compact:
+        var nested = _unique_lists(
+            lists, plan.output, start, rows, host, host_valid
+        )
+        _ = (
+            child^,
+            input^,
+            offsets^,
+            output^,
+            result_valid^,
+            empty^,
+            host^,
+            host_valid^,
+            bits^,
+            child_bits^,
+            reservation^,
+        )
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return nested^
     for row in range(rows):
         if host_valid[row] == UInt32.max:
             raise Error("Invalid Metal list reduction offsets")
@@ -883,6 +957,11 @@ def execute_list_position(
     var source = row_scan_frame(region, 0).column(plan.source)
     var times = HandoffTimings()
     if not len(source):
+        if plan.reduction == LIST_UNIQUE:
+            var empty = Series.full_null(
+                plan.output, DataType.list(DataType.INT32), 0
+            )
+            return (DataFrame([empty^]), times^)
         if plan.truth:
             return (
                 DataFrame(
@@ -913,6 +992,7 @@ def execute_list_position(
     var rows = 65536
     var budget = region._plan.device_memory_limit()
     var moments = plan.reduction in [LIST_STD, LIST_VAR]
+    var compact = plan.reduction == LIST_UNIQUE
     if (plan.truth or plan.bool_membership) and budget >= 0:
         # Reject even a late oversized list before submitting any work.
         for part in source.chunks():
@@ -927,7 +1007,7 @@ def execute_list_position(
             var cursor = 0
             while cursor < len(part):
                 cursor += _int32_reduction_rows(
-                    part._data[ListColumn], cursor, budget, moments
+                    part._data[ListColumn], cursor, budget, moments, compact
                 )
     elif budget >= 0:
         _ = scope.check(32)
@@ -973,7 +1053,7 @@ def execute_list_position(
                 )
             elif plan.reduction:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget, moments
+                    part._data[ListColumn], start, budget, moments, compact
                 )
                 parts.append(
                     _int32_reduction_window(
