@@ -276,3 +276,113 @@ def test_metal_list_positions_ragged_nullable_sliced_and_array_bounds() raises:
         assert_true(actual[0].height() == 4)
     assert_false(Bool(plan_list_position(fixed.lazy().select(array.get(2)))))
     assert_false(Bool(plan_list_position(frame.lazy().select(array.first()))))
+
+
+# requires: metal
+def test_metal_list_and_array_boolean_truth_reductions() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.list_positions import (
+        execute_list_position,
+        plan_list_position,
+    )
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var list_values = Series(
+        "item",
+        Column[Bool](
+            [True, False, True, False, False, True],
+            [True, False, True, True, False, True],
+        ),
+    )
+    var list_source = DataFrame(
+        [
+            Series(
+                "items",
+                ListColumn(
+                    [0, 2, 2, 4, 5, 6],
+                    list_values^,
+                    [15],
+                ),
+            )
+        ]
+    )
+    var cases = [False, True]
+    for sliced in cases:
+        var frame = list_source.slice(1, 4) if sliced else list_source.copy()
+        for reduce_all in cases:
+            var expression = (
+                col("items")
+                .list()
+                .all() if reduce_all else col("items")
+                .list()
+                .any()
+            )
+            var query = frame.lazy().select(expression.alias("truth"))
+            assert_true(Bool(plan_list_position(query)))
+            var observation = ArcPointer(DeviceObservation())
+            query._plan._device_observation = observation
+            var actual = execute_list_position(query)[0].copy()
+            var expected = query.collect(engine="cpu")
+            assert_true(actual.equals(expected))
+            if not sliced:
+                var values: List[Bool] = [
+                    True,
+                    True,
+                    False,
+                    True,
+                    False,
+                ] if reduce_all else [True, False, True, False, False]
+                var valid: List[Bool] = [True, True, True, True, False]
+                assert_true(
+                    actual.column("truth").equals(
+                        Series("truth", Column[Bool](values^, valid^))
+                    )
+                )
+                assert_true(observation[].completed_launches.load() == 1)
+                var bounded = ArcPointer(DeviceObservation())
+                query._plan._device_observation = bounded
+                query._plan._device_memory_limit = 20
+                assert_true(execute_list_position(query)[0].equals(actual))
+                assert_true(bounded[].completed_launches.load() == 4)
+                assert_true(bounded[].peak_reserved_bytes.load() <= 20)
+                var failed = ArcPointer(DeviceObservation())
+                query._plan._device_observation = failed
+                query._plan._device_memory_limit = 19
+                with assert_raises(contains="budget"):
+                    _ = execute_list_position(query)
+                assert_true(failed[].completed_launches.load() == 0)
+
+    var fixed = DataFrame(
+        [
+            Series(
+                "items",
+                ListColumn(
+                    [0, 2, 4, 6],
+                    Series(
+                        "item",
+                        Column[Bool](
+                            [True, False, False, True, False, True],
+                            [True, False, True, True, True, True],
+                        ),
+                    ),
+                ),
+            ).cast(DataType.array(DataType.BOOL, 2))
+        ]
+    )
+    for reduce_all in cases:
+        var expression = (
+            col("items").arr().all() if reduce_all else col("items").arr().any()
+        )
+        var query = fixed.lazy().select(expression.alias("truth"))
+        assert_true(Bool(plan_list_position(query)))
+        var actual = execute_list_position(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+    var empty = fixed.clear()
+    var empty_query = empty.lazy().select(
+        col("items").arr().any().alias("truth")
+    )
+    var empty_actual = execute_list_position(empty_query)[0].copy()
+    assert_true(empty_actual.column("truth").dtype() == DataType.BOOL)
+    assert_true(empty_actual.equals(empty_query.collect(engine="cpu")))
