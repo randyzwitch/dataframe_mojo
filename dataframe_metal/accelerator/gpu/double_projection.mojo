@@ -2,6 +2,8 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 from dataframe.expr import (
+    COL,
+    LIT_FLOAT,
     ADD,
     SUB,
     MUL,
@@ -52,6 +54,46 @@ def _unary(raw: UInt64, op: Int) -> UInt64:
     return sign | whole
 
 
+@always_inline
+def _binary(left: UInt64, right: UInt64, op: Int) -> UInt64:
+    if op == MUL:
+        return multiply_binary64(left, right)
+    if op == DIV:
+        return divide_binary64(left, right)
+    return add_binary64(left, right ^ _SIGN_BIT if op == SUB else right)
+
+
+def evaluate_binary64(
+    a: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    b: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    program: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    steps: UInt32,
+    output: Pointer[UInt64, MutUntrackedOrigin],
+):
+    var at = global_idx.x
+    if at >= Int(rows):
+        return
+    var x = a[unsafe_offset=at]
+    var y = b[unsafe_offset=at]
+    # The host validates the postfix tree and maximum stack depth before
+    # upload. Every operation propagates nulls from both arguments.
+    var values = SIMD[DType.uint64, 8](0)
+    var depth = 0
+    for i in range(Int(steps)):
+        var op = Int(program[unsafe_offset=2 * i])
+        if op == COL or op == LIT_FLOAT:
+            var arg = program[unsafe_offset=2 * i + 1]
+            values[depth] = arg if op == LIT_FLOAT else (x if arg == 0 else y)
+            depth += 1
+        elif op == ADD or op == SUB or op == MUL or op == DIV:
+            depth -= 1
+            values[depth - 1] = _binary(values[depth - 1], values[depth], op)
+        else:
+            values[depth - 1] = _unary(values[depth - 1], op)
+    output[unsafe_offset=at] = values[0]
+
+
 def project_binary64(
     a: Pointer[UInt64, UntrackedOrigin[mut=False]],
     b: Pointer[UInt64, UntrackedOrigin[mut=False]],
@@ -64,14 +106,7 @@ def project_binary64(
         return
     var op = Int(operation)
     var raw = a[unsafe_offset=at]
-    if op == MUL:
-        output[unsafe_offset=at] = multiply_binary64(raw, b[unsafe_offset=at])
-    elif op == DIV:
-        output[unsafe_offset=at] = divide_binary64(raw, b[unsafe_offset=at])
-    elif op == ADD or op == SUB:
-        var right = b[unsafe_offset=at]
-        if op == SUB:
-            right ^= _SIGN_BIT
-        output[unsafe_offset=at] = add_binary64(raw, right)
+    if op == ADD or op == SUB or op == MUL or op == DIV:
+        output[unsafe_offset=at] = _binary(raw, b[unsafe_offset=at], op)
     else:
         output[unsafe_offset=at] = _unary(raw, op)
