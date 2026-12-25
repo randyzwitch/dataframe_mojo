@@ -277,6 +277,8 @@ def region_key(region: LazyFrame) raises -> String:
         return row_filter_key(row_filter.value())
     var length = plan_text_length(region)
     if length:
+        if length.value().categorical:
+            return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
     var utf8 = plan_utf8_filter(region)
     if utf8:
