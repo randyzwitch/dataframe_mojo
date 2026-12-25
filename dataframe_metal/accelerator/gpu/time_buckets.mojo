@@ -1,5 +1,5 @@
 """Signed fixed-width temporal bucket arithmetic."""
-from dataframe.time.calendar import civil_from_days
+from dataframe.time.calendar import civil_from_days, days_from_civil
 from max.gpu import global_idx
 from std.memory import Pointer, bitcast
 
@@ -17,17 +17,32 @@ def temporal_bucket(
     if row >= Int(rows):
         return
     var value = values[unsafe_offset=row]
-    if step == 0:
-        # Month start preserves the clock, but truncation returns midnight.
-        var days = value // origin
-        var day = civil_from_days(days)[2]
-        var elapsed = (day - 1) * origin + (value % origin)
-        var start = bitcast[DType.uint64](value) - bitcast[DType.uint64](
-            elapsed
-        )
-        var boundary = bitcast[DType.int64](start)
-        output[unsafe_offset=row] = boundary
-        faults[unsafe_offset=row] = UInt32(boundary > value)
+    if step < 0:
+        # Align to January of year zero, including years before that origin.
+        var date = civil_from_days(value // origin)
+        var index = date[0] * 12 + date[1] - 1
+        var months = -step
+        # Subtract the floor remainder so even very large intervals avoid
+        # overflowing a negative quotient times the month count.
+        var remainder_months = index % months
+        if index < Int64.min + remainder_months:
+            faults[unsafe_offset=row] = 1
+            output[unsafe_offset=row] = 0
+            return
+        var first = index - remainder_months
+        # Reject an unrepresentable midnight before converting civil days
+        # or multiplying by ticks per day.
+        var earliest = civil_from_days(Int64.min // origin)
+        var minimum = earliest[0] * 12 + earliest[1] - 1
+        if first < minimum or (
+            first == minimum and (earliest[2] != 1 or Int64.min % origin != 0)
+        ):
+            faults[unsafe_offset=row] = 1
+            output[unsafe_offset=row] = 0
+            return
+        var days = days_from_civil(first // 12, first % 12 + 1, 1)
+        output[unsafe_offset=row] = days * origin
+        faults[unsafe_offset=row] = 0
         return
     # Avoid subtracting the origin from a potentially minimal timestamp.
     # Distances stay in [0, step). Rounding can select a representable upper
