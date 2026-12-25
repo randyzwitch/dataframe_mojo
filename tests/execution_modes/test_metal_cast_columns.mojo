@@ -101,11 +101,15 @@ def test_metal_cast_columns_frame_placement_and_errors() raises:
 
 # requires: metal
 def test_metal_binary64_feature_cast_boundaries_and_faults() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
     from std.memory import bitcast
     from std.math import isnan
     from std.testing import assert_equal
 
-    var device = require_metal()
+    _ = require_metal()
+    var device = MetalRuntime(memory_limit_bytes=120)
     var raw: List[UInt64] = [
         0,
         0x8000000000000000,
@@ -138,7 +142,7 @@ def test_metal_binary64_feature_cast_boundaries_and_faults() raises:
         [Series._from_chunks([doubles.slice(1, 7), doubles.slice(8, 10)])]
     )
     var x = col("x")
-    var query = frame.lazy().select(
+    var query = frame.lazy().select_exprs(
         [
             x.cast(DataType.FLOAT32).alias("f"),
             x.cast(DataType.INT32, strict=False).alias("i"),
