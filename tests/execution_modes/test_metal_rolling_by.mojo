@@ -293,3 +293,69 @@ def test_metal_rolling_by_int32_moments_cancellation_and_window_limit() raises:
     for i in range(4096):
         var want = expected.item(i, "x").float64()
         assert_true(abs(actual.item(i, "x").float64() - want) < 1e-12)
+
+
+# requires: metal
+def test_metal_rolling_by_int32_quantiles_interpolation_and_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 0, 0, 1, 1, 2, 2, 2])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "x",
+                Column[Int32](
+                    [9, 1, 50, 3, 7, -2, 5, 4],
+                    [True, True, False, True, True, True, True, True],
+                ),
+            ),
+        ]
+    )
+    for closed in ["right", "left", "both", "none"]:
+        for method in [
+            "nearest",
+            "lower",
+            "higher",
+            "midpoint",
+            "linear",
+            "equiprobable",
+        ]:
+            var qs: Array[Float64, 5] = [0.0, 0.25, 0.5, 0.73, 1.0]
+            for j in range(5):
+                var quantile = qs[j]
+                var query = frame.lazy().select(
+                    col("x")
+                    .rolling_quantile_by("t", "1d", quantile, method, closed, 2)
+                    .alias("q")
+                )
+                assert_true(Bool(plan_rolling_by(query)))
+                var actual = execute_rolling_by(query)[0].copy()
+                assert_true(actual.equals(query.collect(engine="cpu")))
+                assert_true(query.collect(accelerator=runtime).equals(actual))
+        var median = frame.lazy().select(
+            col("x").rolling_median_by("t", "1d", closed, 2).alias("median")
+        )
+        assert_true(Bool(plan_rolling_by(median)))
+        var actual_median = execute_rolling_by(median)[0].copy()
+        assert_true(actual_median.equals(median.collect(engine="cpu")))
+        assert_true(median.collect(accelerator=runtime).equals(actual_median))
+    var wide = DataFrame(
+        [
+            Series(
+                "t", Column[Int64](List[Int64](length=33, fill=0))
+            ).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](List[Int32](length=33, fill=1))),
+        ]
+    )
+    var too_wide = wide.lazy().select(
+        col("x").rolling_median_by("t", "1d").alias("median")
+    )
+    assert_false(Bool(plan_rolling_by(too_wide)))
+    assert_true(
+        too_wide.collect(accelerator=runtime).equals(
+            too_wide.collect(engine="cpu")
+        )
+    )

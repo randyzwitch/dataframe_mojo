@@ -12,6 +12,7 @@ Int32, Int64, Float32 and Bool predicate inputs retain their physical widths.
 Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
+from std.memory import bitcast
 from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
@@ -501,6 +502,10 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.min_samples)
             + ":ddof="
             + String(plan.ddof)
+            + ":method="
+            + String(plan.method)
+            + ":q="
+            + String(bitcast[DType.uint64](plan.quantile))
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
