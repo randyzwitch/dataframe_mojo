@@ -2210,13 +2210,17 @@ def check_partitions() raises -> Int:
     fails += check(
         "order_limit_cpu", times.lazy().select(x.rolling_median(256, 1)), False
     )
-    var tall = DataFrame(
-        [Series("x", Column[Int32](List[Int32](length=4097, fill=7)))]
+    var samples = List[Int32]()
+    var observed = List[Bool]()
+    for row in range(4097):
+        samples.append(Int32(row))
+        observed.append(row < 33 or row > 4060)
+    var tall = DataFrame([Series("x", Column[Int32](samples^, observed))])
+    fails += check(
+        "shift_cross_block", tall.lazy().select(x.shift(2, ignore_nulls=True))
     )
     fails += check(
-        "shift_limit_cpu",
-        tall.lazy().select(x.shift(2, ignore_nulls=True)),
-        False,
+        "lead_cross_block", tall.lazy().select(x.shift(-2, ignore_nulls=True))
     )
     fails += check(
         "offset_cov",

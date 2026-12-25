@@ -1,5 +1,7 @@
 """Shift native numeric values and validity without moving them through the CPU."""
-from max.gpu import global_idx
+from max.gpu import global_idx, block_idx, thread_idx
+from max.gpu.primitives import block
+from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 from std.memory import Pointer, unsafe_stack_allocation
 from max.gpu.sync import barrier
 
@@ -124,3 +126,80 @@ def shift_valid_int32(
             value = values[unsafe_offset=Int(value_offset) + source]
         output_values[unsafe_offset=row] = value
         output_validity[unsafe_offset=row] = UInt8(valid)
+
+
+@always_inline
+def _present(
+    bits: ReadValidity, offset: Int64, nullable: UInt32, rows: UInt32
+) -> UInt32:
+    var row = global_idx.x
+    if row >= Int(rows):
+        return 0
+    if not nullable:
+        return 1
+    var bit = Int(offset) + row
+    return UInt32((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1)
+
+
+def index_valid_rows[
+    scatter: Bool
+](
+    bits: ReadValidity,
+    counts: WriteWords,
+    positions: WriteWords,
+    rows: UInt32,
+    offset: Int64,
+    nullable: UInt32,
+):
+    var selected = _present(bits, offset, nullable, rows)
+    comptime if scatter:
+        var rank = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=True](
+            selected
+        )
+        if selected:
+            var start = counts[unsafe_offset=block_idx.x]
+            positions[unsafe_offset=Int(start + rank)] = UInt32(global_idx.x)
+    else:
+        var count = block.sum[block_size=TICKET_BLOCK, broadcast=False](
+            selected
+        )
+        if thread_idx.x == 0:
+            counts[unsafe_offset=block_idx.x] = count
+
+
+def shift_indexed[
+    dtype: DType
+](
+    values: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
+    bits: ReadValidity,
+    output: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    valid: WriteValidity,
+    counts: ReadWords,
+    positions: ReadWords,
+    rows: UInt32,
+    period: Int32,
+    value_offset: Int64,
+    bit_offset: Int64,
+    nullable: UInt32,
+):
+    # Prefixes count valid observations strictly before the current row.
+    # Lead must also step over a valid current row, lag must exclude it.
+    var present = _present(bits, bit_offset, nullable, rows)
+    var before = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=True](
+        present
+    )
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var blocks = (Int(rows) + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var total = Int(counts[unsafe_offset=blocks])
+    var rank = Int(counts[unsafe_offset=block_idx.x] + before) - Int(period)
+    if period < 0:
+        rank += Int(present) - 1
+    var take = rank >= 0 and rank < total
+    var value = Scalar[dtype](0)
+    if take:
+        var source = Int(positions[unsafe_offset=rank])
+        value = values[unsafe_offset=Int(value_offset) + source]
+    output[unsafe_offset=row] = value
+    valid[unsafe_offset=row] = UInt8(take)

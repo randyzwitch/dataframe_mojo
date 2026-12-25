@@ -1,5 +1,4 @@
 """Admission for direct, ungrouped native row shifts, differences and reversals."""
-from .accelerator.gpu.row_shift import MAX_SKIP_ROWS
 from dataframe import Column, LazyFrame, DataType, Expr, Series, StringColumn
 from dataframe.binding import bind
 from dataframe.expr import (
@@ -243,8 +242,6 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
                 return None
             n = Int(shift.integer)
             skip_nulls = shift.min_count == SHIFT_IGNORE_NULLS
-            if skip_nulls and rows > MAX_SKIP_ROWS:
-                return None
         elif _literal_shift(expr):
             n = Int(expr._nodes[6].integer)
             # Expression fills follow WHEN promotion, unlike frame casts.
@@ -281,8 +278,6 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         if name not in names:
             return None
         var column = frame.column(name)
-        if skip_nulls and column.dtype() != DataType.INT32:
-            return None
         if text_fill:
             if rows > MAX_SHIFT_STRING_ROWS or not _raw_string_rows(column):
                 return None
