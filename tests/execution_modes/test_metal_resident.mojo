@@ -1054,3 +1054,139 @@ def test_metal_resident_page_budget_switches_between_gathers() raises:
         assert_equal(page.column("day").dtype(), DataType.DATE)
         assert_true(table.memory_info().peak_reserved <= budget)
         assert_equal(table.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_variable_payloads_and_ranked_pages() raises:
+    from dataframe import StringColumn
+
+    var labels = List[String]()
+    var blobs = List[List[UInt8]]()
+    var valid = List[Bool]()
+    var keys = List[Int32]()
+    for i in range(65577):
+        labels.append(String("é🙂") + String(i) + "雪" if i % 13 else String())
+        var raw: List[UInt8] = [0, 255, UInt8(i % 251)]
+        if i % 17 == 0:
+            raw = List[UInt8]()
+        blobs.append(raw^)
+        valid.append(i % 7 != 0)
+        keys.append(Int32(i % 11))
+    var words = Series("s", StringColumn(labels^, valid))
+    var mixed = Series._from_chunks(
+        [words.slice(3, 531), words.slice(534, 65040)]
+    )
+    var bytes = Series("b", StringColumn.from_bytes(blobs, valid)).with_dtype(
+        DataType.BINARY
+    )
+    var frame = DataFrame(
+        [
+            mixed.copy(),
+            Series("x", Column[Int32](keys^)).slice(3, 65571),
+            bytes.slice(3, 65571),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        assert_true(snapshot.collect().equals(frame))
+        var view = snapshot.filter(col("x") >= 3)
+        var ids = view.selected_indices()
+        var expected = frame.take(ids)
+        assert_true(view.collect().equals(expected))
+        var before = view.transfers()
+        var page = view.collect(columns=["b", "s"], offset=3, limit=21)
+        var want = expected.slice(3, 21)
+        var download = 8 + 4 * 22 * 2
+        for name in ["s", "b"]:
+            assert_true(page.column(name).equals(want.column(name)))
+            var field = want.column(name).rechunk()
+            ref column = field._data[StringColumn]
+            for row in range(21):
+                if column.is_valid(row):
+                    download += column._byte_length(row)
+        assert_equal(view.transfers()[1] - before[1], download)
+        var ranked = view.topk_indices("x", 128)
+        assert_true(view.topk("x", 128).equals(frame.take(ranked)))
+        assert_true(
+            view.select([col("x").null_count().alias("n")]).item(0, "n").int64()
+            == 0
+        )
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        var none = view.filter(col("x") < 0).collect()
+        assert_equal(none.height(), 0)
+        assert_equal(none.column("b").dtype(), DataType.BINARY)
+
+
+def _text_view_after_release() raises -> ResidentFrame:
+    from dataframe import StringColumn
+
+    var frame = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    ["hidden", "a\x00b", "", "é", "🙂"],
+                    [False, True, True, True, True],
+                ),
+            ),
+            Series("i", Column[Int32]([0, 1, 2, 3, 4])),
+        ]
+    )
+    return ResidentFrame(frame, map_input=True).filter(col("i") > 0)
+
+
+# requires: metal
+def test_metal_resident_text_lifetime_and_budget() raises:
+    from dataframe import StringColumn
+
+    var view = _text_view_after_release()
+    var expected = Series("s", StringColumn(["a\x00b", "", "é", "🙂"]))
+    assert_true(view.collect(columns=["s"]).column("s").equals(expected))
+    assert_true(
+        view.topk("i", 2, columns=["s"])
+        .column("s")
+        .equals(expected.take([3, 2]))
+    )
+    var only = DataFrame([Series("s", StringColumn(["0123456789", "", "xx"]))])
+    # Four offsets and twelve bytes, staged once at construction.
+    with assert_raises(contains="memory budget"):
+        _ = ResidentFrame(only, memory_limit_bytes=55)
+    var bounded = ResidentFrame(only, memory_limit_bytes=56)
+    assert_equal(bounded.memory_info().live_reserved, 28)
+    assert_true(bounded.collect().equals(only))
+    assert_true(bounded.collect(offset=1, limit=1).equals(only.slice(1, 1)))
+    assert_equal(bounded.memory_info().live_reserved, 28)
+    var empty = only.slice(0, 0)
+    assert_true(
+        ResidentFrame(empty, memory_limit_bytes=0).collect().equals(empty)
+    )
+
+
+# requires: metal
+def test_metal_resident_byte_windows_split_one_value() raises:
+    from dataframe import StringColumn
+
+    # Put a four-byte scalar across a one-MiB transfer boundary.
+    var bytes = List[UInt8](length=1048575, fill=65)
+    var large = String(unsafe_from_utf8=Span(bytes)) + "🙂end"
+    var words = List[String](length=303, fill="ok")
+    words[221] = large.copy()
+    var ids = List[Int32](length=303, fill=0)
+    ids[221] = 3
+    ids[223] = 1
+    var frame = DataFrame(
+        [Series("k", Column[Int32](ids^)), Series("s", StringColumn(words^))]
+    )
+    var resident = ResidentFrame(frame)
+    var live = resident.memory_info().live_reserved
+    var page = resident.filter(col("k") > 0)
+    var before = page.transfers()
+    var result = page.collect(columns=["s"])
+    assert_equal(result.column("s").string().value(0), large)
+    assert_equal(result.column("s").string().value(1), "ok")
+    assert_equal(
+        page.transfers()[1] - before[1], 8 + 12 + large.byte_length() + 2
+    )
+    assert_true(page.topk("k", 2, columns=["s"]).equals(result))
+    assert_equal(resident.memory_info().live_reserved, live)

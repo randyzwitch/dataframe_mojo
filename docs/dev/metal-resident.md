@@ -96,6 +96,23 @@ The dictionary stays on the host. These columns are payloads for collection.
 Ranking and arithmetic cannot treat their stored integers as measurements.
 Decimal128 is unsupported.
 
+String and Binary fields can accompany a numeric ranking or filter key.
+For example, `snapshot.filter(col("score") > 0).topk("score", 10,
+columns=["label"])` can return text labels without retaining the source
+frame. String and Binary payloads are always copied, including with
+`map_input=True`. Each field stores the valid bytes and four bytes per
+offset, including the final offset. The high bit marks nulls. This limits
+each packed field to 2,147,483,647 bytes. Construction charges temporary
+host packing space as well as the retained buffers.
+
+For device-selected pages and ranked results, Metal computes the output
+offsets and gathers the matching bytes. It reads back four bytes per output
+offset and the requested payload, with at most 1 MiB of payload in flight
+per transfer. Contiguous pages can copy the byte range directly. The
+compact offsets and staging buffers must fit the remaining snapshot
+budget. The final host dataframe has its own storage. Text fields cannot
+serve as numeric keys, predicates or summary operands.
+
 A filtered collection can compare a temporal column with a literal
 of exactly the same type, including unit and time zone. Float64 payloads
 retain their original bits. Summaries and Top-K keys still use Int32, Int64
