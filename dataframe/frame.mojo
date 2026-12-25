@@ -111,6 +111,10 @@ from dataframe.kernels.hashing import (
 from .groups import GroupIndices
 from dataframe.kernels.top_k import top_k_mask
 from dataframe.kernels.dummies import indicator_columns
+from dataframe.kernels.rank_correlation import (
+    MAX_RANKED_ROWS,
+    spearman_matrix,
+)
 from dataframe.kernels.transpose import (
     fixed_width as _fixed_width,
     transpose_columns,
@@ -781,9 +785,12 @@ struct DataFrame(Copyable, Sized, Writable):
         Each pair uses the rows where neither column is null (pairwise
         complete, as pandas does). A NaN in those rows gives NaN, and so do
         a constant column and fewer than two rows. `method` is "pearson" or
-        "spearman" (Pearson on average ranks). Every pair is an aggregate
-        of one `select`, so the whole matrix comes from one plan over the
-        data."""
+        "spearman" (Pearson on average ranks; ties share the average of
+        the ranks they span). Pearson pairs are aggregates of one `select`,
+        so the whole matrix comes from one plan over the data. Spearman
+        ranks each column once for all the columns that are null in the
+        same rows, and once more for each different set of rows it is
+        paired on."""
         if method != "pearson" and method != "spearman":
             raise Error(
                 "corr: method must be 'pearson' or 'spearman', got '"
@@ -805,16 +812,21 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error("corr: label collides with column: " + label.value())
         # Correlation is symmetric: compute the upper triangle once, the
         # diagonal included (a constant column's is NaN, not 1).
-        var pairs = List[Expr]()
-        for i in range(n):
-            for j in range(i, n):
-                pairs.append(
-                    _pair_corr(col(names[i]), col(names[j]), method).alias(
-                        String(i) + "," + String(j)
-                    )
-                )
         var values = List[Float64]()
-        if n > 0:
+        if method == "spearman" and self._height <= MAX_RANKED_ROWS:
+            # A column's ranks do not depend on the column it is paired
+            # with, only on the rows the pair shares, so they are computed
+            # per column and set of rows instead of per pair.
+            values = spearman_matrix(self._columns)
+        elif n > 0:
+            var pairs = List[Expr]()
+            for i in range(n):
+                for j in range(i, n):
+                    pairs.append(
+                        _pair_corr(col(names[i]), col(names[j]), method).alias(
+                            String(i) + "," + String(j)
+                        )
+                    )
             var row = self.select_exprs(pairs)
             for column in row._columns:
                 var value = column.get(0)
