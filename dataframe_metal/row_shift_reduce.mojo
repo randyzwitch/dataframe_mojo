@@ -11,7 +11,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import (
     _NativeReservation,
 )
-from .row_shift_plan import RowShiftPlan, plan_row_shift
+from .row_shift_plan import ROW_MOVE_TYPES, RowShiftPlan, plan_row_shift
 from .row_selection_layout import row_scan_frame
 
 
@@ -73,6 +73,7 @@ def _shift_column[
             UInt32(plan.difference),
             fill,
             fill_valid,
+            UInt32(plan.reverse),
             grid_dim=(rows + 255) // 256,
             block_dim=256,
         )
@@ -153,14 +154,41 @@ def execute_row_shift(
         var columns = List[Series](capacity=len(plan.columns))
         for i in range(len(plan.columns)):
             var source = frame.column(plan.columns[i])
-            comptime types: Array[DType, 3] = [
-                DType.int32,
-                DType.int64,
-                DType.float32,
-            ]
-            comptime for j in range(len(types)):
-                comptime D = types[j]
+            comptime for j in range(len(ROW_MOVE_TYPES)):
+                comptime D = ROW_MOVE_TYPES[j]
                 if source.dtype() == DataType.of(D):
+                    if plan.reverse:
+                        # Each window is reversed independently. Read windows
+                        # back to front so no global row permutation is needed.
+                        var info = scope.info()
+                        var window = 65536
+                        if info[2] >= 0:
+                            var per_row = 3 * size_of[Scalar[D]]() + 4
+                            window = min(
+                                window,
+                                max(1, (info[2] - info[0] - 1) // per_row),
+                            )
+                        var pieces = List[Series]()
+                        var end = len(source)
+                        while end > 0:
+                            var n = min(window, end)
+                            var piece = source.slice(end - n, n)
+                            pieces.append(
+                                _shift_column[D, D](
+                                    ctx,
+                                    scope,
+                                    frame,
+                                    piece,
+                                    plan,
+                                    zero_copy and info[2] < 0,
+                                    timings,
+                                )
+                            )
+                            end -= n
+                        columns.append(
+                            Series._from_chunks(pieces).rename(plan.outputs[i])
+                        )
+                        continue
                     var shifted: Series
                     if plan.widen:
                         shifted = _shift_column[DType.int32, DType.int64](

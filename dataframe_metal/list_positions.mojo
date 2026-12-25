@@ -1,5 +1,7 @@
 """Length, element, Boolean and Int32 extrema projections over list and array offsets."""
 from std.time import perf_counter_ns
+from std.math import sqrt
+from std.memory import bitcast
 from dataframe import (
     BoolColumn,
     Column,
@@ -22,6 +24,8 @@ from dataframe.expr import (
     LIST_ARG_MAX,
     LIST_SUM,
     LIST_MEAN,
+    LIST_STD,
+    LIST_VAR,
     LIST_HAS,
     LIST_COUNT_MATCHES,
     LIT_INT,
@@ -61,6 +65,7 @@ struct ListPositionPlan(Copyable, Movable):
     var membership: Int
     var target: Int64
     var target_null: Bool
+    var ddof: Int
 
 
 def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
@@ -134,6 +139,8 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             LIST_ARG_MAX,
             LIST_SUM,
             LIST_MEAN,
+            LIST_STD,
+            LIST_VAR,
         ]
         or op.left != len(nodes) - 2
         or op.right >= 0
@@ -167,6 +174,8 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             target = item.integer
         else:
             return None
+    if op.op in [LIST_STD, LIST_VAR] and op.min_count < 0:
+        return None
     var truth = op.op == LIST_ANY or op.op == LIST_ALL
     var reduction = (
         op.op == LIST_MIN
@@ -175,6 +184,8 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         or op.op == LIST_ARG_MAX
         or op.op == LIST_SUM
         or op.op == LIST_MEAN
+        or op.op == LIST_STD
+        or op.op == LIST_VAR
     )
     if reduction and dtype.inner() != DataType.INT32:
         return None
@@ -224,6 +235,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.op if membership else 0,
         target,
         target_null,
+        op.min_count if op.op == LIST_STD or op.op == LIST_VAR else 0,
     )
 
 
@@ -303,7 +315,7 @@ comptime _EXTREMA_PARENT_LIMIT = 4096
 
 
 def _int32_reduction_rows(
-    lists: ListColumn, start: Int, budget: Int
+    lists: ListColumn, start: Int, budget: Int, moments: Bool
 ) raises -> Int:
     var first = lists._start(start)
     var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
@@ -317,8 +329,8 @@ def _int32_reduction_rows(
         # first bit for a single source bitmap. Inputs under a budget use
         # compact copies so that page-aligned mappings cannot exceed it.
         var child_bytes = 4 * count + 2 * ((count + 7) // 8)
-        var peak = 32 * candidate + 9 + child_bytes
-        if count and budget >= 0 and peak > budget:
+        var peak = (64 if moments else 32) * candidate + 9 + child_bytes
+        if budget >= 0 and peak > budget:
             break
         rows = candidate
     if rows == 0:
@@ -357,7 +369,9 @@ def _int32_reduction_window(
         return Series(plan.output.copy(), Column[Float64](values_f64^, valid))
     var started = Int(perf_counter_ns())
     var offset_bytes = checked_mul(rows + 1, 8)
-    var output_bytes = checked_mul(rows, 12)
+    var moments_mode = plan.reduction in [LIST_STD, LIST_VAR]
+    var output_count = 3 * rows if moments_mode else rows
+    var output_bytes = checked_mul(rows, 28 if moments_mode else 12)
     var owned = checked_add(checked_add(offset_bytes, output_bytes), 1)
     var staging = output_bytes
     var reservation = _NativeReservation(
@@ -370,10 +384,10 @@ def _int32_reduction_window(
     var input = _place[DType.int32](scope, child, False)
     var ctx = scope.context()
     var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
-    var output = ctx.enqueue_create_buffer[DType.int64](rows)
+    var output = ctx.enqueue_create_buffer[DType.int64](output_count)
     var result_valid = ctx.enqueue_create_buffer[DType.uint32](rows)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-    var host = List[Int64](unsafe_uninit_length=rows)
+    var host = List[Int64](unsafe_uninit_length=output_count)
     var host_valid = List[UInt32](unsafe_uninit_length=rows)
     var child_bits = input.validity()
     var bits = child_bits.take() if child_bits else empty.copy()
@@ -408,6 +422,7 @@ def _int32_reduction_window(
             UInt32(argument),
             UInt32(sum_mode),
             UInt32(mean_mode),
+            UInt32(moments_mode),
             output,
             result_valid,
             grid_dim=(rows + 255) // 256,
@@ -453,10 +468,28 @@ def _int32_reduction_window(
         elif plan.reduction == LIST_SUM:
             valid[row] = lists._valid(start + row)
             values_i64[row] = host[row]
-        else:
+        elif plan.reduction == LIST_MEAN:
             valid[row] = host_valid[row] > 0 and lists._valid(start + row)
             if valid[row]:
                 values_f64[row] = Float64(host[row]) / Float64(host_valid[row])
+        else:
+            var count = Int128(host_valid[row])
+            valid[row] = Int(host_valid[row]) > plan.ddof and lists._valid(
+                start + row
+            )
+            if valid[row]:
+                var squares = Int128(
+                    (UInt128(host[2 * rows + row]) << 64)
+                    | UInt128(bitcast[DType.uint64](host[rows + row]))
+                )
+                var centered = count * squares - Int128(host[row]) * Int128(
+                    host[row]
+                )
+                var denominator = count * (count - Int128(plan.ddof))
+                var variance = Float64(centered) / Float64(denominator)
+                values_f64[row] = (
+                    sqrt(variance) if plan.reduction == LIST_STD else variance
+                )
     var result: Series
     if plan.reduction in [LIST_MIN, LIST_MAX]:
         result = Series(plan.output.copy(), Column[Int32](values_i32^, valid))
@@ -729,7 +762,7 @@ def execute_list_position(
                 LIST_ARG_MAX,
             ] else DataType.INT64 if plan.reduction
             == LIST_SUM else DataType.FLOAT64 if plan.reduction
-            == LIST_MEAN else source.dtype().inner()
+            in [LIST_MEAN, LIST_STD, LIST_VAR] else source.dtype().inner()
         )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
     var scope = Scope(
@@ -741,13 +774,14 @@ def execute_list_position(
     # row. Cap the temporary buffers even with an unlimited device budget.
     var rows = 65536
     var budget = region._plan.device_memory_limit()
+    var moments = plan.reduction in [LIST_STD, LIST_VAR]
     if (plan.reduction or plan.membership) and budget >= 0:
         # Check every bounded child scan before submitting any work.
         for part in source.chunks():
             var cursor = 0
             while cursor < len(part):
                 cursor += _int32_reduction_rows(
-                    part._data[ListColumn], cursor, budget
+                    part._data[ListColumn], cursor, budget, moments
                 )
     elif plan.truth and budget >= 0:
         # Reject even a late oversized list before submitting any work.
@@ -768,7 +802,7 @@ def execute_list_position(
             var window = min(rows, len(part) - start)
             if plan.membership:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget
+                    part._data[ListColumn], start, budget, moments
                 )
                 parts.append(
                     _int32_membership_window(
@@ -782,7 +816,7 @@ def execute_list_position(
                 )
             elif plan.reduction:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget
+                    part._data[ListColumn], start, budget, moments
                 )
                 parts.append(
                     _int32_reduction_window(

@@ -21,10 +21,13 @@ def shift_native[
     difference: UInt32,
     fill: Scalar[result],
     fill_valid: UInt32,
+    reverse: UInt32,
 ):
     var output = global_idx.x
     if output < Int(rows):
         var source = Int64(output) - Int64(period)
+        if reverse:
+            source = Int64(rows) - 1 - Int64(output)
         if source < 0 or source >= Int64(rows):
             output_values[unsafe_offset=output] = fill
             output_validity[unsafe_offset=output] = UInt8(fill_valid)
