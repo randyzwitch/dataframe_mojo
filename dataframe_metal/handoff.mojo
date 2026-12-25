@@ -26,6 +26,8 @@ from dataframe.lazy import LazyFrame
 from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
+from .array_metrics_plan import plan_array_metrics
+from .array_metrics import execute_array_metrics
 from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .region_plan import normalize_region
 from .row_filter_plan import (
@@ -165,7 +167,7 @@ def supports(
             or Bool(plan_mixed_ordered(region))
         ):
             return True
-        if supports_horizontal(region):
+        if supports_horizontal(region) or plan_array_metrics(region):
             return True
         if plan_dictionary_selection(region):
             return True
@@ -292,6 +294,14 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_mixed:v1"
         return key^
+    var metric = plan_array_metrics(region)
+    if metric:
+        return (
+            String("array_metric:v1:kind=")
+            + String(metric.value().kind)
+            + ":width="
+            + String(metric.value().width)
+        )
     if supports_horizontal(region):
         return String("integer_horizontal:v1")
     var selected_dictionary = plan_dictionary_selection(region)
@@ -416,7 +426,7 @@ def layout_keys(
 def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
-    if supports_horizontal(region):
+    if supports_horizontal(region) or plan_array_metrics(region):
         return (String(), String())
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
@@ -931,6 +941,8 @@ def _impl_execute_timed(
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
             return execute_ordered(region, zero_copy)
+        if plan_array_metrics(region):
+            return execute_array_metrics(region, zero_copy)
         if supports_horizontal(region):
             return execute_horizontal_fields(region, zero_copy)
         var selected_dictionary = plan_dictionary_selection(region)

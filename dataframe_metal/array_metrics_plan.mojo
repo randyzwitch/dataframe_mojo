@@ -1,9 +1,14 @@
 """Standalone fixed-width Float32 array metric admission."""
 from dataframe import DataType, LazyFrame, Series
-from dataframe.expr import COL, VECTOR_FOLD, VECTOR_INNER_PRODUCT, VECTOR_DISTANCE, VECTOR_COSINE_SIMILARITY
+from dataframe.expr import (
+    COL,
+    VECTOR_FOLD,
+    VECTOR_INNER_PRODUCT,
+    VECTOR_DISTANCE,
+    VECTOR_COSINE_SIMILARITY,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.storage.column import Column
-from dataframe.storage.nested import ListColumn
 from .row_selection_layout import row_scan_frame
 
 
@@ -17,14 +22,20 @@ struct ArrayMetricPlan(Copyable, Movable):
 
 
 def _eligible_array(series: Series, width: Int) raises -> Bool:
-    if series.dtype() != DataType.array(DataType.FLOAT32, width):
+    if series.is_chunked() or series.dtype() != DataType.array(
+        DataType.FLOAT32, width
+    ):
         return False
     var array = series.list_column()
     if len(array) == 0:
         return True
     var start = array._start(0)
     var child = array.child()
-    if start < 0 or start + len(array) * width > len(child):
+    if (
+        child.is_chunked()
+        or start < 0
+        or start + len(array) * width > len(child)
+    ):
         return False
     for row in range(len(array)):
         if array._physical_count(row) != width:
@@ -68,7 +79,8 @@ def plan_array_metrics(region: LazyFrame) raises -> Optional[ArrayMetricPlan]:
         or fold.left != 0
         or fold.right != 1
         or fold.min_count != 1
-        or fold.integer not in [
+        or Int(fold.integer)
+        not in [
             VECTOR_INNER_PRODUCT,
             VECTOR_DISTANCE,
             VECTOR_COSINE_SIMILARITY,
@@ -79,7 +91,7 @@ def plan_array_metrics(region: LazyFrame) raises -> Optional[ArrayMetricPlan]:
     if (
         left.text not in frame.columns()
         or right.text not in frame.columns()
-        or frame.height() > Int(UInt32.max)
+        or frame.height() > Int(Int32.max)
     ):
         return None
     var a = frame.column(left.text)
@@ -87,7 +99,12 @@ def plan_array_metrics(region: LazyFrame) raises -> Optional[ArrayMetricPlan]:
     if not a.dtype().is_array() or a.dtype() != b.dtype():
         return None
     var width = a.dtype().width()
-    if width < 1 or not _eligible_array(a, width) or not _eligible_array(b, width):
+    if (
+        width < 1
+        or width > 4096
+        or not _eligible_array(a, width)
+        or not _eligible_array(b, width)
+    ):
         return None
     return ArrayMetricPlan(
         left.text.copy(),
