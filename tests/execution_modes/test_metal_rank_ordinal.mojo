@@ -265,3 +265,48 @@ def test_metal_rank_ordinal_distinct_float_nan_zero_and_null_equality() raises:
                 actual.item(row, expressions[operation]._name).bool(),
                 expected[operation][row],
             )
+
+
+# requires: metal
+def test_metal_frame_duplicate_masks_multiple_keys_and_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe import lit
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 2, 1, 1, 0, 0, 2],
+                    [True, True, True, True, False, False, True],
+                ),
+            ),
+            Series("y", Column[Int64]([9, 3, 9, 4, 4, 4, 5])),
+        ]
+    )
+    var one = List[String](["x"])
+    var both = List[String](["x", "y"])
+    for keys in [one^, both^]:
+        for duplicate in [True, False]:
+            var query = (
+                frame.lazy()
+                .is_duplicated(keys) if duplicate else frame.lazy()
+                .is_unique(keys)
+            )
+            assert_true(Bool(plan_rank_ordinal(query)))
+            var cpu = query.collect(engine="cpu")
+            assert_true(execute_rank_ordinal(query, duplicate)[0].equals(cpu))
+            var routed = query.profile(accelerator=runtime)
+            assert_true(routed[0].equals(cpu))
+            ref report = routed[1]
+            var i = report.height() - 1
+            assert_true(report.item(i, "result_device").string() == "metal")
+            assert_true(report.item(i, "result_used").bool())
+            assert_true(report.item(i, "gpu_completed_launches").int64() > 0)
+    var other = frame.lazy().select(col("x").len().over("x") > lit(Int64(2)))
+    assert_false(Bool(plan_rank_ordinal(other)))
+    var ordered = frame.lazy().select(
+        col("x").len().over("x", order_by="y") == lit(Int64(1))
+    )
+    assert_false(Bool(plan_rank_ordinal(ordered)))
