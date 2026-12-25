@@ -286,3 +286,113 @@ def test_metal_duration_total_nanoseconds_extreme_ticks() raises:
         )
     )
     assert_true(not plan_date_part(frame.lazy().select(col("d").dt().week())))
+
+
+# requires: metal
+def test_metal_month_edges_preserve_date_and_datetime_time() raises:
+    from dataframe.time.calendar import days_from_civil
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var date_days: List[Int64] = [
+        days_from_civil(2024, 2, 29),
+        days_from_civil(1900, 2, 28),
+        -1,
+        0,
+    ]
+    var date_col = Series(
+        "d", Column[Int64](date_days^, [True, True, True, False])
+    ).with_dtype(DataType.DATE)
+    var date_frame = DataFrame([date_col^])
+    var date_start = date_frame.lazy().select(col("d").dt().month_start())
+    var date_end = date_frame.lazy().select(col("d").dt().month_end())
+    var actual_start = execute_date_part(date_start)[0].copy()
+    var actual_end = execute_date_part(date_end)[0].copy()
+    assert_true(actual_start.equals(date_start.collect(engine="cpu")))
+    assert_true(actual_end.equals(date_end.collect(engine="cpu")))
+    assert_true(actual_start.column("d").dtype() == DataType.DATE)
+    assert_true(actual_end.column("d").dtype() == DataType.DATE)
+    assert_equal(
+        actual_start.column("d").with_dtype(DataType.INT64).int64().value(0),
+        days_from_civil(2024, 2, 1),
+    )
+    assert_equal(
+        actual_end.column("d").with_dtype(DataType.INT64).int64().value(0),
+        days_from_civil(2024, 2, 29),
+    )
+    assert_true(actual_start.item(3, "d").is_null())
+    assert_true(actual_end.item(3, "d").is_null())
+
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var per_day = dtype.per_second() * 86400
+        var wall = (
+            dtype.per_second() * 12 * 3600
+            + dtype.per_second() * 34 * 60
+            + 56 * dtype.per_second()
+            + dtype.per_second() // 2
+        )
+        var ticks: List[Int64] = [
+            -1,
+            days_from_civil(2000, 2, 29) * per_day + wall,
+            days_from_civil(1900, 2, 28) * per_day + wall,
+            0,
+        ]
+        var source = Series(
+            "t", Column[Int64](ticks^, [True, True, True, False])
+        ).with_dtype(dtype)
+        var frame = DataFrame([source^])
+        var start_query = frame.lazy().select(col("t").dt().month_start())
+        var end_query = frame.lazy().select(col("t").dt().month_end())
+        var start = execute_date_part(start_query)[0].copy()
+        var end = execute_date_part(end_query)[0].copy()
+        assert_true(start.equals(start_query.collect(engine="cpu")))
+        assert_true(end.equals(end_query.collect(engine="cpu")))
+        assert_true(start.column("t").dtype() == dtype)
+        assert_true(end.column("t").dtype() == dtype)
+        assert_equal(
+            start.column("t").with_dtype(DataType.INT64).int64().value(0),
+            days_from_civil(1969, 12, 1) * per_day + per_day - 1,
+        )
+        assert_equal(
+            end.column("t").with_dtype(DataType.INT64).int64().value(0),
+            days_from_civil(1969, 12, 31) * per_day + per_day - 1,
+        )
+        assert_equal(
+            start.column("t").with_dtype(DataType.INT64).int64().value(1),
+            days_from_civil(2000, 2, 1) * per_day + wall,
+        )
+        assert_equal(
+            end.column("t").with_dtype(DataType.INT64).int64().value(1),
+            days_from_civil(2000, 2, 29) * per_day + wall,
+        )
+        assert_true(start.item(3, "t").is_null())
+        assert_true(end.item(3, "t").is_null())
+
+        var empty = frame.slice(0, 0)
+        var empty_q = empty.lazy().select(col("t").dt().month_end())
+        assert_true(execute_date_part(empty_q)[0].column("t").dtype() == dtype)
+    var zoned = DataFrame(
+        [
+            Series("t", Column[Int64]([0])).with_dtype(
+                DataType.datetime("ms", "UTC")
+            )
+        ]
+    )
+    assert_true(
+        not plan_date_part(zoned.lazy().select(col("t").dt().month_start()))
+    )
+
+    var extremes = DataFrame(
+        [
+            Series("t", Column[Int64]([Int64.min, Int64.max])).with_dtype(
+                DataType.datetime("ns")
+            )
+        ]
+    )
+    for expr in [col("t").dt().month_start(), col("t").dt().month_end()]:
+        var q = extremes.lazy().select(expr)
+        with assert_raises(contains="overflows Int64"):
+            _ = execute_date_part(q)
+        with assert_raises(contains="overflows Int64"):
+            _ = q.collect(engine="cpu")

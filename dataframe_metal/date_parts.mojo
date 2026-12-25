@@ -5,6 +5,8 @@ from dataframe.expr import (
     COL,
     DT_DAY,
     DT_MONTH,
+    DT_MONTH_START,
+    DT_MONTH_END,
     DT_YEAR,
     DT_QUARTER,
     DT_WEEKDAY,
@@ -34,6 +36,7 @@ from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.faults import data_fault
 from .accelerator.gpu.date_parts import date_part, duration_total
 from .row_selection_layout import row_scan_frame
 
@@ -69,6 +72,8 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     var calendar = root.op in [
         DT_YEAR,
         DT_MONTH,
+        DT_MONTH_START,
+        DT_MONTH_END,
         DT_DAY,
         DT_QUARTER,
         DT_WEEKDAY,
@@ -138,7 +143,9 @@ def execute_date_part(
         var plan = matched.take()
         var source = row_scan_frame(region, 0).column(plan.source)
         var dtype = DataType.INT64
-        if plan.part == DT_DATE:
+        if plan.part in [DT_MONTH_START, DT_MONTH_END]:
+            dtype = source.dtype()
+        elif plan.part == DT_DATE:
             dtype = DataType.DATE
         elif plan.part == DT_TIME:
             dtype = DataType.TIME
@@ -213,9 +220,16 @@ def execute_date_part(
             raise error^
         times.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        # The field transform is total for all Int64 ticks and preserves
-        # the source bitmap, including the bit offset of a slice.
         ref c = ticks._data[Column[Int64]]
+        if plan.part in [DT_MONTH_START, DT_MONTH_END]:
+            for i in range(rows):
+                if not c._valid(i):
+                    continue
+                var before = c._get(i)
+                if (plan.part == DT_MONTH_START and values[i] > before) or (
+                    plan.part == DT_MONTH_END and values[i] < before
+                ):
+                    raise data_fault("temporal value overflows Int64")
         var bits = _copy_validity(c._bits[], c._offset, rows)
         var field: Series
         if plan.part == DT_IS_LEAP_YEAR:
