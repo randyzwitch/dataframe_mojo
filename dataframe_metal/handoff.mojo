@@ -50,6 +50,11 @@ from .text_fill_null import (
 )
 from .text_replace import plan_text_replace, execute_text_replace
 from .text_recode import plan_text_recode, execute_text_recode
+from .string_concat import (
+    plan_string_concat,
+    string_concat_key,
+    execute_string_concat,
+)
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -251,6 +256,7 @@ def supports(
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
             or Bool(plan_text_recode(region))
+            or Bool(plan_string_concat(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -412,6 +418,9 @@ def region_key(region: LazyFrame) raises -> String:
             + (":strict" if string_mapping.value().strict else ":replace")
             + (":default" if string_mapping.value().has_default else "")
         )
+    var concatenation = plan_string_concat(region)
+    if concatenation:
+        return string_concat_key(concatenation.value())
     var replace = plan_text_replace(region)
     if replace:
         return (
@@ -928,6 +937,7 @@ def _derive_layout_keys(
         or plan_text_like(region)
         or plan_text_fill_null(region)
         or plan_text_recode(region)
+        or plan_string_concat(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1470,6 +1480,9 @@ def _impl_execute_timed(
         var string_mapping = plan_text_recode(region)
         if string_mapping:
             return execute_text_recode(region, string_mapping.value())
+        var concatenation = plan_string_concat(region)
+        if concatenation:
+            return execute_string_concat(region, concatenation.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
