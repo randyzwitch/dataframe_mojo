@@ -58,6 +58,7 @@ from .string_concat import (
     execute_string_concat,
 )
 from .text_branches import plan_text_branch, execute_text_branch
+from .text_multiple import plan_text_multiple, execute_text_multiple
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -283,6 +284,7 @@ def supports(
             or Bool(plan_text_recode(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
+            or Bool(plan_text_multiple(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -481,6 +483,14 @@ def region_key(region: LazyFrame) raises -> String:
             + String(branch.value().yes.byte_length())
             + ":no="
             + String(branch.value().no.byte_length())
+        )
+    var multiple = plan_text_multiple(region)
+    if multiple:
+        return (
+            String("utf8_replace_many:v1:")
+            + String(len(multiple.value().widths))
+            + ":"
+            + String(multiple.value().leftmost)
         )
     var replace = plan_text_replace(region)
     if replace:
@@ -1092,6 +1102,7 @@ def _derive_layout_keys(
         or plan_string_concat(region)
         or plan_text_branch(region)
         or plan_text_split(region)
+        or plan_text_multiple(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1652,6 +1663,9 @@ def _impl_execute_timed(
         var branch = plan_text_branch(region)
         if branch:
             return execute_text_branch(region, branch.value())
+        var multiple = plan_text_multiple(region)
+        if multiple:
+            return execute_text_multiple(region, multiple.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
