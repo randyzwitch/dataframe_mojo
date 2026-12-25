@@ -24,6 +24,7 @@ from dataframe.expr import (
     STR_LOWER,
     STR_PAD,
     STR_ESCAPE_REGEX,
+    STR_NORMALIZE,
     STR_REVERSE,
 )
 from dataframe.text.bytes import _Bytes
@@ -33,7 +34,7 @@ from .text_trim import is_text_trim, trim_pattern
 from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
-from .accelerator.gpu.text_escape import escape_bytes
+from .accelerator.gpu.text_escape import escape_bytes, latin_nfd
 from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -337,6 +338,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             STR_LOWER,
             STR_REVERSE,
             STR_ESCAPE_REGEX,
+            STR_NORMALIZE,
             STR_PAD,
         ]
     ):
@@ -351,6 +353,9 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if checked_mul(frame.height(), extra) > 67108864:
             return None
     var dtype = frame.column(source.text).dtype()
+    if root.op == STR_NORMALIZE:
+        if dtype != DataType.STRING or root.text != "NFD":
+            return None
     var case_op = root.op == STR_UPPER or root.op == STR_LOWER
     if case_op:
         if dtype != DataType.STRING:
@@ -391,6 +396,11 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             or text._bits.repeats()
         ):
             return None
+        if root.op == STR_NORMALIZE:
+            for row in range(len(part)):
+                for byte in text._row_bytes(row):
+                    if byte >= 196:
+                        return None
     return TextLengthPlan(
         source.text.copy(),
         expr._name.copy(),
@@ -489,6 +499,14 @@ def _byte_projection(
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
+        elif plan.op == STR_NORMALIZE:
+            ctx.enqueue_function[latin_nfd](
+                data,
+                Int64(count),
+                output,
+                grid_dim=max(1, (count + 255) // 256),
+                block_dim=256,
+            )
         elif plan.op == STR_ESCAPE_REGEX:
             ctx.enqueue_function[escape_bytes](
                 data,
@@ -547,6 +565,21 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
+    if plan.op == STR_NORMALIZE:
+        var written = 0
+        var start = 0
+        for row in range(1, len(result_offsets)):
+            var end = Int(result_offsets[row])
+            for slot in range(start, end, 2):
+                var extra = host_bytes[slot + 1]
+                host_bytes[written] = host_bytes[slot]
+                written += 1
+                if extra:
+                    host_bytes[written] = extra
+                    written += 1
+            result_offsets[row] = Int64(written)
+            start = end
+        host_bytes.resize(written, fill=0)
     if plan.op == STR_ESCAPE_REGEX:
         compact_escape(host_bytes, result_offsets)
     var bits = _copy_validity(column._bits[], row_offset, rows)
@@ -780,6 +813,7 @@ def execute_text_length(
             STR_LOWER,
             STR_REVERSE,
             STR_ESCAPE_REGEX,
+            STR_NORMALIZE,
             STR_PAD,
         ]:
             return (
@@ -852,7 +886,7 @@ def execute_text_length(
     # case conversion budget and offsets also describe the reverse result.
     if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
-    elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX]:
+    elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX, STR_NORMALIZE]:
         mode = HEX_ENCODE_WINDOW
     elif plan.op in [STR_DECODE, BIN_DECODE]:
         mode = HEX_DECODE_WINDOW
