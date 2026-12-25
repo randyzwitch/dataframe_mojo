@@ -51,12 +51,18 @@ def test_metal_string_concat_sliced_nulls_separator_and_ignore_modes() raises:
             var last = report.height() - 1
             assert_true(report.item(last, "result_used").bool())
             assert_true(report.item(last, "result_device").string() == "metal")
-    var schema = frame.slice(0,0).lazy().select(
-        concat_str([col("left"),col("right")]).alias("joined")
+    var schema = (
+        frame.slice(0, 0)
+        .lazy()
+        .select(concat_str([col("left"), col("right")]).alias("joined"))
     )
     var empty_plan = plan_string_concat(schema)
     assert_true(Bool(empty_plan))
-    assert_true(execute_string_concat(schema, empty_plan.value())[0].equals(schema.collect(engine="cpu")))
+    assert_true(
+        execute_string_concat(schema, empty_plan.value())[0].equals(
+            schema.collect(engine="cpu")
+        )
+    )
     var budget = frame.lazy().select(
         concat_str([col("left"), col("right")], separator="·").alias("joined")
     )

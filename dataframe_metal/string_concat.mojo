@@ -112,7 +112,15 @@ def plan_string_concat(region: LazyFrame) raises -> Optional[StringConcatPlan]:
     if not frame.height():
         if left.dtype() != DataType.STRING or right.dtype() != DataType.STRING:
             return None
-        return StringConcatPlan(left_name^,right_name^,expression._name.copy(),separator^,ignore_nulls,0,0)
+        return StringConcatPlan(
+            left_name^,
+            right_name^,
+            expression._name.copy(),
+            separator^,
+            ignore_nulls,
+            0,
+            0,
+        )
     if (
         len(left) != frame.height()
         or len(right) != frame.height()
@@ -203,7 +211,10 @@ def execute_string_concat(
     else:
         var frame = row_scan_frame(region, 0)
         if not frame.height():
-            return (DataFrame([Series(plan.output, StringColumn([]))]), HandoffTimings())
+            return (
+                DataFrame([Series(plan.output, StringColumn([]))]),
+                HandoffTimings(),
+            )
         var left_series = frame.column(plan.left)
         var right_series = frame.column(plan.right)
         ref left = left_series._data[StringColumn]
