@@ -440,3 +440,12 @@ original payload in source order, discarding null predicates. Each
 mask is consumed before the next tile. No full-length ticket vector
 is needed. The result still occupies host memory. This route accepts
 flat payloads and does not retain the filtered frame on the GPU.
+
+### Classifying Float64 results
+
+Use `frame.lazy().filter((col("x") / col("y")).is_finite())` to remove
+rows with invalid ratios. The same program supports `is_nan()`,
+`is_not_nan()` and `is_infinite()` for a native Float64 column or a
+supported expression. Both signs of infinity pass `is_not_nan()`.
+Subnormal values and signed zeros are finite. A null input yields a
+null flag in a projection and the filter drops that row.

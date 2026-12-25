@@ -7,6 +7,10 @@ from dataframe.binding import bind, BoundExpr
 from std.time import perf_counter_ns
 from dataframe import BoolColumn, Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import (
+    IS_NAN,
+    IS_NOT_NAN,
+    IS_FINITE,
+    IS_INFINITE,
     IS_CLOSE,
     _bits_float,
     GT,
@@ -71,9 +75,18 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     if len(tree) < 2 or len(tree) > 31:
         return None
     var root = tree[len(tree) - 1].op
-    var comparison = root in [GT, GE, LT, LE, EQ, NE, IS_CLOSE]
+    var classification = IS_NAN <= root <= IS_INFINITE
+    var comparison = classification or root in [
+        GT,
+        GE,
+        LT,
+        LE,
+        EQ,
+        NE,
+        IS_CLOSE,
+    ]
     # Leave simple comparisons to the existing predicate routes.
-    if comparison and len(tree) <= 3 and root != IS_CLOSE:
+    if root in [GT, GE, LT, LE, EQ, NE] and len(tree) <= 3:
         return None
     var frame = row_scan_frame(region, 0)
     if nodes[1].kind == FILTER and (
@@ -94,6 +107,10 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 return None
             names.append(node.text.copy())
         elif node.op not in [
+            IS_NAN,
+            IS_NOT_NAN,
+            IS_FINITE,
+            IS_INFINITE,
             IS_CLOSE,
             GT,
             GE,
@@ -149,14 +166,16 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 columns += 1
             else:
                 word = bitcast[DType.uint64](node.floating)
-        elif op in [ADD, SUB, MUL, DIV] or terminal:
+        elif op in [ADD, SUB, MUL, DIV] or (terminal and not classification):
             if (
                 len(stack) < 2
                 or stack.pop() != node.right
                 or stack.pop() != node.left
             ):
                 return None
-        elif op in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE]:
+        elif op in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
+            terminal and classification
+        ):
             if (
                 not stack
                 or stack.pop() != node.left

@@ -2,6 +2,10 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 from dataframe.expr import (
+    IS_NAN,
+    IS_NOT_NAN,
+    IS_FINITE,
+    IS_INFINITE,
     IS_CLOSE,
     COL,
     LIT_FLOAT,
@@ -125,6 +129,19 @@ def evaluate_binary64[
             values[depth - 1] = _unary(values[depth - 1], op)
     comptime if D == DType.uint8:
         var op = Int(program[unsafe_offset=2 * end])
+        if IS_NAN <= op <= IS_INFINITE:
+            # The sign does not affect classification. The encodings
+            # immediately above infinity are exactly the NaN payloads.
+            var mag = values[0] & ~_SIGN_BIT
+            var hit = mag == _INF
+            if op == IS_NAN:
+                hit = mag > _INF
+            elif op == IS_NOT_NAN:
+                hit = mag <= _INF
+            elif op == IS_FINITE:
+                hit = mag < _INF
+            output[unsafe_offset=at] = Scalar[D](hit)
+            return
         if op == IS_CLOSE:
             output[unsafe_offset=at] = Scalar[D](
                 _close(
