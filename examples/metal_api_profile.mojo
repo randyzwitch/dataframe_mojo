@@ -5,6 +5,9 @@ from dataframe.storage.nested import StructColumn
 from dataframe import concat_list
 from dataframe import (
     Expr,
+    field,
+    as_struct,
+    format,
     grouping,
     grouping_id,
     element,
@@ -58,6 +61,8 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "degrees",
             "radians",
             "log10",
+            "arbitrary_base",
+            "other_base",
             "decimal_base",
             "tangent",
             "cotangent",
@@ -474,12 +479,12 @@ def check_more() raises -> Int:
     )
     fails += check("logical", bools.lazy().select(col("b").any()))
     fails += check(
-        "ignore_null_shift_cpu",
+        "ignore_null_shift",
         frame.lazy().select(col("x").shift(1, ignore_nulls=True)),
-        False,
     )
     fails += check(
-        "arbitrary_base_cpu", floats.lazy().select(col("x").log(2.0)), False
+        "arbitrary_base",
+        floats.lazy().select(col("x").log(2.0)),
     )
     return fails
 
@@ -541,14 +546,12 @@ def check_ordered_rows() raises -> Int:
         frame.lazy().fill_null(strategy="backward", limit=2, subset=["k"]),
     )
     fails += check(
-        "frame_mean_cpu",
+        "frame_mean",
         frame.lazy().fill_null(strategy="mean", subset=["k"]),
-        False,
     )
     fails += check(
-        "dedup_strings_cpu",
+        "dedup_strings",
         frame.lazy().unique(["s"], maintain_order=True),
-        False,
     )
     fails += check(
         "dedup", frame.lazy().unique(["k"], keep="last", maintain_order=True)
@@ -686,7 +689,8 @@ def check_transforms() raises -> Int:
         ints.lazy().select(x.rolling_rank(4, "dense", min_samples=1)),
     )
     fails += check(
-        "wide_window_cpu", ints.lazy().select(x.rolling_median(17, 1)), False
+        "wide_window",
+        ints.lazy().select(x.rolling_median(17, 1)),
     )
     var f = DataFrame([Series("x", Column[Float32]([0, 0.0000001, 1, 4, 8]))])
     fails += check("sin", f.lazy().select(x.sin()))
@@ -708,9 +712,8 @@ def check_transforms() raises -> Int:
     fails += check("lower", text.lazy().select(x.str().to_lowercase()))
     var unicode_text = DataFrame([Series("x", StringColumn(["Río", "雪"]))])
     fails += check(
-        "unicode_case_cpu",
+        "unicode_case",
         unicode_text.lazy().select(x.str().to_lowercase()),
-        False,
     )
     var elapsed = DataFrame(
         [
@@ -1023,9 +1026,8 @@ def check_partitions() raises -> Int:
     )
     fails += check("time_round", buckets.lazy().select(x.dt().round("15m")))
     fails += check(
-        "calendar_bucket_cpu",
+        "calendar_bucket",
         weeks.lazy().select(x.dt().truncate("1mo")),
-        False,
     )
     fails += check(
         "list_contains", lists.lazy().select(x.list().contains(lit(Int32(2))))
@@ -1081,9 +1083,8 @@ def check_partitions() raises -> Int:
         times.lazy().select(rolling_cov("x", "x", window_size=3)),
     )
     fails += check(
-        "rolling_pair_cpu",
+        "rolling_pair",
         times.lazy().select(rolling_cov("x", "x", window_size=129)),
-        False,
     )
     var seq = DataFrame(
         [
@@ -1142,7 +1143,10 @@ def check_partitions() raises -> Int:
         "binary_unhex",
         hexbytes.lazy().select(col("s").bin().decode("hex", strict=False)),
     )
-    fails += check("base64_cpu", text.lazy().select(s.encode("base64")), False)
+    fails += check(
+        "base64",
+        text.lazy().select(s.encode("base64")),
+    )
     fails += check("array_dot", array_seq.lazy().select(x.arr().dot(x)))
     var arr_f32 = DataFrame(
         [array_seq.column("x").cast(DataType.array(DataType.FLOAT32, 3))]
@@ -1255,9 +1259,8 @@ def check_partitions() raises -> Int:
         observations.lazy().select(x.rolling_mean_by(col("t"), "2d", "both")),
     )
     fails += check(
-        "monthly_cpu",
+        "monthly",
         observations.lazy().select(x.rolling_sum_by("t", "1mo")),
-        False,
     )
     fails += check("row_index", times.lazy().with_row_index("id", offset=7))
     var gapped = DataFrame(
@@ -1844,9 +1847,8 @@ def check_partitions() raises -> Int:
     )
     fails += check("entropy_norm", times.lazy().select(x.entropy(2.0)))
     fails += check(
-        "entropy_raw_cpu",
+        "entropy_raw",
         times.lazy().select(x.entropy(normalize=False)),
-        False,
     )
     fails += check(
         "gather_child", seq.lazy().select(x.list().gather([-1, 1, 0]))
@@ -1950,7 +1952,321 @@ def check_partitions() raises -> Int:
         "level_sets",
         times.lazy().group_by_grouping_sets(level_sets).agg(x.count()),
     )
-    fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
+    fails += check(
+        "hll_int", times.lazy().select(x.approx_n_unique().alias("estimate"))
+    )
+    fails += check("hash_int", times.lazy().select(x.hash(-7).alias("hashed")))
+    fails += check(
+        "format_pair",
+        pair_text.lazy().select(
+            format("<{}:{}>", col("s"), col("z")).alias("name")
+        ),
+    )
+    fails += check(
+        "format_list",
+        pair_text.lazy().select(format("{}/{}", [col("s"), col("z")])),
+    )
+    var patch_rows = times.slice(1, 3)
+    fails += check("update_position", times.lazy().update(patch_rows.lazy()))
+    fails += check(
+        "update_position_nulls",
+        times.lazy().update(patch_rows.lazy(), include_nulls=True),
+    )
+    fails += check(
+        "split_fields",
+        text.lazy().select(col("s").str().split_exact("a", 2, inclusive=True)),
+    )
+    fails += check(
+        "split_remainder", text.lazy().select(col("s").str().splitn("a", 2))
+    )
+    fails += check(
+        "title_ascii", sorted_words.lazy().select(col("s").str().to_titlecase())
+    )
+    fails += check("ewm_variance", vec.lazy().select(x.ewm_var(alpha=0.5)))
+    fails += check(
+        "ewm_deviation", vec.lazy().select(x.ewm_std(alpha=0.5, bias=True))
+    )
+    fails += check("list_draws", seq.lazy().select(x.list().sample(2, seed=42)))
+    fails += check("int_quantiles", times.lazy().select(x.qcut([0.25, 0.75])))
+    fails += check(
+        "join_all_strings", text.lazy().select(col("s").str().join(".."))
+    )
+    var group_clock = DataFrame(
+        [times.column("g"), observations.column("t"), times.column("x")]
+    )
+    fails += check(
+        "keyed_trailing",
+        group_clock.lazy().rolling("t", "2d", group_by="g").agg(x.sum()),
+    )
+    fails += check(
+        "keyed_tumbling",
+        group_clock.lazy()
+        .group_by_dynamic("t", "2d", group_by="g")
+        .agg(x.max()),
+    )
+    var calendar_offset = DataFrame(
+        [grid.column("day"), Series("n", Column[Int64]([-4, 0, 7]))]
+    )
+    fails += check(
+        "weekday_offset",
+        calendar_offset.lazy().select(
+            col("day").dt().add_business_days(col("n"), roll="forward")
+        ),
+    )
+    var object_mask: List[UInt8] = [5]
+    var many_fields = DataFrame(
+        [
+            Series(
+                "s",
+                StructColumn(
+                    [
+                        Series("u", Column[Int32]([1, 2, 3])),
+                        Series("v", Column[Int32]([5, 6, 7])),
+                    ],
+                    object_mask^,
+                ),
+            )
+        ]
+    )
+    fails += check(
+        "multi_fields",
+        many_fields.lazy().select(col("s").struct().field(["v", "u"])),
+    )
+    fails += check(
+        "struct_unpack", many_fields.lazy().select(col("s").struct().unnest())
+    )
+    fails += check(
+        "extend_utf8", text.lazy().select(col("s").extend_constant("!", 2))
+    )
+    fails += check(
+        "extract_literal", text.lazy().select(col("s").str().extract("ab", 0))
+    )
+    fails += check(
+        "extract_matches", text.lazy().select(col("s").str().extract_all("ab"))
+    )
+    var small_grid = DataFrame(
+        [
+            grid.column("day"),
+            Series("g", Column[Int32]([1, 2, 1])),
+            grid.column("x"),
+        ]
+    )
+    fails += check(
+        "daily_by_key",
+        small_grid.lazy().upsample(
+            "day", every="1d", group_by="g", maintain_order=True
+        ),
+    )
+    var dated_vec = DataFrame(
+        [
+            vec.column("x"),
+            Series("t", Column[Int64]([0, 1, 3, 3])).with_dtype(DataType.DATE),
+        ]
+    )
+    fails += check(
+        "dated_mean", dated_vec.lazy().select(x.ewm_mean_by("t", "2d"))
+    )
+    fails += check(
+        "dated_sum", dated_vec.lazy().select(x.ewm_sum_by(col("t"), "2d"))
+    )
+    fails += check(
+        "replace_day",
+        grid.lazy().select(col("day").dt().replace(day=lit(Int64(7)))),
+    )
+    fails += check(
+        "encode_record",
+        many_fields.lazy().select(col("s").struct().json_encode()),
+    )
+    var prices = DataFrame(
+        [Series("s", StringColumn(["1.2", "-4", "0.55", "5.0"]))]
+    )
+    fails += check(
+        "parse_prices", prices.lazy().select(col("s").str().to_decimal(scale=2))
+    )
+    var patch_left = DataFrame([times.column("g"), times.column("x")])
+    var patch_right = DataFrame(
+        [Series("g", Column[Int32]([1, 2])), Series("x", Column[Int32]([8, 9]))]
+    )
+    fails += check(
+        "update_keys", patch_left.lazy().update(patch_right.lazy(), on="g")
+    )
+    var patch_named = DataFrame(
+        [patch_right.column("g").rename("id"), patch_right.column("x")]
+    )
+    fails += check(
+        "update_named",
+        patch_left.lazy().update(
+            patch_named.lazy(), left_on=["g"], right_on=["id"]
+        ),
+    )
+    fails += check("frame_unpack", many_fields.lazy().unnest("s"))
+    var packed_math = as_struct(
+        [x.abs().alias("magnitude"), (x * 2.0).alias("scaled")]
+    )
+    fails += check("pack_struct", vec.lazy().select(packed_math))
+    fails += check(
+        "rename_struct",
+        vec.lazy().select(packed_math.struct().rename_fields(["a", "b"])),
+    )
+    fails += check(
+        "update_struct",
+        many_fields.lazy().select(
+            col("s")
+            .struct()
+            .with_fields([(field("u") + lit(Int32(1))).alias("u")])
+        ),
+    )
+    fails += check(
+        "digest_quartile", times.lazy().select(x.approx_quantile(0.25))
+    )
+    fails += check("list_width", seq.lazy().select(x.list().to_array(3)))
+    var json_numbers = DataFrame(
+        [Series("s", StringColumn(["1", "-12", "4", "0"]))]
+    )
+    fails += check(
+        "json_integer",
+        json_numbers.lazy().select(col("s").str().json_decode(DataType.INT64)),
+    )
+    var small_ints = DataFrame([times.column("x")])
+    var wide_ints = DataFrame([Series("x", Column[Int64]([11, 12]))])
+    fails += check("concat_widen", small_ints.lazy().concat(wide_ints.lazy()))
+    fails += check(
+        "capture_literal", text.lazy().select(s.extract_groups("a(b)"))
+    )
+    var local_clock = DataFrame(
+        [
+            Series("x", Column[Int64]([-1, 1, 2])).with_dtype(
+                DataType.datetime("ms")
+            )
+        ]
+    )
+    fails += check(
+        "localize_offset",
+        local_clock.lazy().select(x.dt().replace_time_zone("+05:30")),
+    )
+    var records = DataFrame(
+        [Series("s", StringColumn(['{"v":12}', "{}", '{"v":"ok"}']))]
+    )
+    fails += check(
+        "json_member", records.lazy().select(s.json_path_match("$.v"))
+    )
+    fails += check("normalize_latin", text.lazy().select(s.normalize("NFD")))
+    fails += check(
+        "digest_blocks",
+        DataFrame(
+            [Series("x", Column[Int32](List[Int32](length=801, fill=11)))]
+        )
+        .lazy()
+        .select(x.approx_quantile(0.9)),
+    )
+    fails += check(
+        "shift_two",
+        DataFrame(
+            [
+                Series(
+                    "x",
+                    Column[Int32](
+                        [1, 2, 3, 4, 5], [True, False, True, True, False]
+                    ),
+                )
+            ]
+        )
+        .lazy()
+        .select(x.shift(2, ignore_nulls=True)),
+    )
+    fails += check(
+        "other_base",
+        DataFrame([Series("x", Column[Float32]([0.25, 1.0, 2.0, 9.0, 1024.0]))])
+        .lazy()
+        .select(x.log(3.0)),
+    )
+    fails += check(
+        "long_order",
+        times.lazy().select(x.rolling_median(65, 1)),
+    )
+    fails += check(
+        "large_cov",
+        times.lazy().select(
+            rolling_cov("x", "x", window_size=1025, min_samples=2)
+        ),
+    )
+    fails += check(
+        "two_months",
+        grid.lazy().select(col("day").dt().truncate("2mo")),
+    )
+    fails += check(
+        "other_nfd",
+        DataFrame([Series("x", StringColumn(["É雪"]))])
+        .lazy()
+        .select(x.str().normalize("NFD")),
+    )
+    var ax = List[Int32](length=1024, fill=Int32.max)
+    var ay = List[Int32](length=1024, fill=Int32.min)
+    ax[0] -= 1024
+    ay[0] += 1024
+    var offsets = DataFrame(
+        [Series("x", Column[Int32](ax^)), Series("y", Column[Int32](ay^))]
+    )
+    fails += check(
+        "order_limit_cpu", times.lazy().select(x.rolling_median(256, 1)), False
+    )
+    var tall = DataFrame(
+        [Series("x", Column[Int32](List[Int32](length=4097, fill=7)))]
+    )
+    fails += check(
+        "shift_limit_cpu",
+        tall.lazy().select(x.shift(2, ignore_nulls=True)),
+        False,
+    )
+    fails += check(
+        "offset_cov",
+        offsets.lazy().select(rolling_cov("x", "y", window_size=1024)),
+    )
+    fails += check(
+        "log_near_one_cpu",
+        DataFrame([Series("x", Column[Float32]([2, 3, 4]))])
+        .lazy()
+        .select(x.log(1.0625)),
+        False,
+    )
+    fails += check(
+        "canonical_compose_cpu", text.lazy().select(s.normalize("NFC")), False
+    )
+    var grouped_labels = DataFrame(
+        [
+            labels.column("g"),
+            labels.column("x"),
+            Series("t", Column[Int32]([2, 1, 1, 0])),
+            labels.column("y"),
+        ]
+    )
+    fails += check(
+        "asof_two_keys",
+        times.lazy().join_asof(grouped_labels.lazy(), on="x", by=["g", "t"]),
+    )
+    fails += check(
+        "two_key_sort",
+        times.lazy().sort(
+            ["g", "x"],
+            descending=[False, True],
+            nulls_last=[True, False],
+            maintain_order=True,
+        ),
+    )
+    var expands = DataFrame([Series("s", StringColumn(["İ"]))])
+    fails += check(
+        "expanding_lower_cpu", expands.lazy().select(s.to_lowercase()), False
+    )
+    fails += check("regex_repeat_cpu", text.lazy().select(s.find("a+")), False)
+    fails += check(
+        "named_zone_cpu",
+        local_clock.lazy().select(x.dt().replace_time_zone("America/New_York")),
+        False,
+    )
+    fails += check(
+        "regex",
+        text.lazy().select(s.find("a.")),
+    )
     var features: List[Expr] = [
         x.sqrt().alias("x"),
         s.len_chars().alias("width"),
