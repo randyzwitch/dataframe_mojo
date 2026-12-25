@@ -1,5 +1,6 @@
 """Native numeric value operations without device Float64 arithmetic."""
 from std.memory import bitcast
+from std.math import sqrt, exp, log
 from std.bit import count_trailing_zeros
 from dataframe.expr import (
     NEG,
@@ -14,6 +15,9 @@ from dataframe.expr import (
     DIV,
     FLOORDIV,
     MOD,
+    SQRT,
+    EXP,
+    LOG,
 )
 
 
@@ -271,3 +275,52 @@ def native_numeric_binary(
         residual = residual + bitcast[DType.float32](right)
     var result = bitcast[DType.uint32](residual)
     return (UInt64(0 if result & 0x7FFF_FFFF == 0 else result), True, UInt32(0))
+
+
+@always_inline
+def float32_math_bits(raw: UInt32, op: Int) -> Tuple[UInt32, Bool]:
+    """Use IEEE identities at the boundaries and request CPU evaluation for
+    subnormals or exponential values near underflow and overflow."""
+    var magnitude = raw & 0x7FFF_FFFF
+    var sign = raw >> 31
+    if magnitude > 0x7F80_0000:
+        return (raw, False)
+    if op == SQRT:
+        if magnitude == 0:
+            return (raw, False)
+        if sign != 0:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        return (
+            bitcast[DType.uint32](sqrt(bitcast[DType.float32](raw))),
+            False,
+        )
+    if op == EXP:
+        if magnitude == 0:
+            return (UInt32(0x3F80_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (UInt32(0) if sign != 0 else raw, False)
+        if magnitude < 0x0080_0000 or magnitude > 0x42A0_0000:
+            return (UInt32(0), True)
+        return (
+            bitcast[DType.uint32](exp(bitcast[DType.float32](raw))),
+            False,
+        )
+    if magnitude == 0:
+        return (UInt32(0xFF80_0000), False)
+    if magnitude == 0x7F80_0000:
+        return (
+            UInt32(0x7FC0_0000) if sign != 0 else raw,
+            False,
+        )
+    if sign != 0:
+        return (UInt32(0x7FC0_0000), False)
+    if magnitude < 0x0080_0000:
+        return (UInt32(0), True)
+    return (
+        bitcast[DType.uint32](log(bitcast[DType.float32](raw))),
+        False,
+    )

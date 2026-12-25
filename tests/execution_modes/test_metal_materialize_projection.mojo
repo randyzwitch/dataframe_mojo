@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.testing import assert_raises, assert_true, assert_equal
 from std.memory import ArcPointer
-from dataframe import Column, DataFrame, Series, col
+from dataframe import Column, DataFrame, Series, col, Expr
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.materialize_projection import (
     plan_projection,
@@ -58,3 +58,80 @@ def test_metal_materialize_float32_projection() raises:
     assert_true(not plan_projection(frame.lazy().select(col("x") + col("y"))))
     assert_true(not plan_projection(frame.lazy().select(col("d") * 2.0)))
     assert_true(not plan_projection(frame.lazy().select(col("x"))))
+
+
+# requires: metal
+def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
+    from std.math import isnan, isinf
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var negative_zero = bitcast[DType.float32](UInt32(0x8000_0000))
+    var nan_value = bitcast[DType.float32](UInt32(0x7FC0_0017))
+    var backing = Series(
+        "x",
+        Column[Float32](
+            [
+                99,
+                0,
+                negative_zero,
+                1,
+                2,
+                nan_value,
+                bitcast[DType.float32](UInt32(0x7F80_0000)),
+                -1,
+                99,
+            ],
+            [True, True, True, True, True, True, True, True, False],
+        ),
+    )
+    var frame = DataFrame([backing.slice(1, 8)])
+    var expressions = List[Expr](
+        [
+            col("x").sqrt().alias("out"),
+            col("x").exp().alias("out"),
+            col("x").log().alias("out"),
+        ]
+    )
+    for expression in expressions:
+        var query = frame.lazy().select(expression)
+        var plan = plan_projection(query)
+        assert_true(Bool(plan))
+        var actual = execute_projection(query, plan.value(), True)[0].column(
+            "out"
+        )
+        var expected = query.collect(engine="cpu").column("out")
+        for row in range(frame.height()):
+            assert_equal(
+                actual.float32().is_valid(row), expected.float32().is_valid(row)
+            )
+            if not expected.float32().is_valid(row):
+                continue
+            var got = actual.float32().value(row)
+            var want = expected.float32().value(row)
+            if isnan(want):
+                assert_true(isnan(got))
+            elif isinf(want):
+                assert_equal(got, want)
+            else:
+                var tolerance = Float32(3e-6) * max(Float32(1), abs(want))
+                assert_true(abs(got - want) <= tolerance)
+    var sqrt_plan = plan_projection(frame.lazy().select(col("x").sqrt()))
+    assert_true(Bool(sqrt_plan))
+    var sqrt_values = execute_projection(
+        frame.lazy().select(col("x").sqrt()), sqrt_plan.value(), True
+    )[0].column("x")
+    assert_equal(
+        bitcast[DType.uint32](sqrt_values.float32().value(1)),
+        UInt32(0x8000_0000),
+    )
+    assert_true(not Bool(plan_projection(frame.lazy().select(col("x").sin()))))
+
+    assert_true(not plan_projection(frame.lazy().select(col("x").log(10.0))))
+    var large = DataFrame([Series("x", Column[Float32]([81]))])
+    var overflow = large.lazy().select(col("x").exp())
+    var admitted = plan_projection(overflow)
+    assert_true(Bool(admitted))
+    with assert_raises(contains="checked CPU"):
+        _ = execute_projection(overflow, admitted.value(), False)
