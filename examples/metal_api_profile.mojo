@@ -64,6 +64,8 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "arbitrary_base",
             "other_base",
             "decimal_base",
+            "log_near_one",
+            "log_below_one",
             "tangent",
             "cotangent",
             "cube_root",
@@ -2256,11 +2258,16 @@ def check_partitions() raises -> Int:
         "offset_cov",
         offsets.lazy().select(rolling_cov("x", "y", window_size=1024)),
     )
+    var near = DataFrame([Series("x", Column[Float32]([0.25, 1, 2, 3, 4]))])
+    fails += check("log_near_one", near.lazy().select(x.log(1.0625)))
     fails += check(
-        "log_near_one_cpu",
+        "log_below_one", near.lazy().select(x.log(0.9999999403953552))
+    )
+    fails += check(
+        "rounded_log_base_cpu",
         DataFrame([Series("x", Column[Float32]([2, 3, 4]))])
         .lazy()
-        .select(x.log(1.0625)),
+        .select(x.log(1.000000001)),
         False,
     )
     fails += check("canonical_compose", text.lazy().select(s.normalize("NFC")))
