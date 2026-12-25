@@ -1,8 +1,8 @@
 """Literal ASCII split over bounded native UTF-8 chunks."""
 from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
-from dataframe.expr import COL, STR_SPLIT
+from dataframe.expr import COL, STR_SPLIT, STR_SPLIT_FIELDS
 from dataframe.lazy import SCAN_FRAME, SELECT
-from dataframe.storage.nested import ListColumn
+from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.storage.column import _copy_validity
 from dataframe.storage.string import StringBuilder
 from dataframe.text.bytes import _Bytes
@@ -21,6 +21,8 @@ struct TextSplitPlan(Copyable, Movable):
     var source: String
     var output: String
     var delimiter: UInt32
+    var width: Int
+    var mode: Int
 
 
 def plan_text_split(region: LazyFrame) raises -> Optional[TextSplitPlan]:
@@ -43,12 +45,14 @@ def plan_text_split(region: LazyFrame) raises -> Optional[TextSplitPlan]:
     ref root = expr._nodes[1]
     if source.op != COL or root.left != 0 or root.right >= 0:
         return None
-    if (
-        root.op != STR_SPLIT
-        or root.min_count > 0
-        or root.integer != 0
-        or root.text.byte_length() != 1
-    ):
+    var width = 0
+    if root.text.byte_length() != 1:
+        return None
+    if root.op == STR_SPLIT_FIELDS:
+        width = root.min_count
+        if width < 1 or width > 16 or root.integer < 0 or root.integer > 2:
+            return None
+    elif root.op != STR_SPLIT or root.min_count > 0 or root.integer != 0:
         return None
     var frame = row_scan_frame(region, 0)
     if source.text not in frame.columns() or frame.height() > 1048576:
@@ -74,7 +78,11 @@ def plan_text_split(region: LazyFrame) raises -> Optional[TextSplitPlan]:
         if payload > 4194304:
             return None
     return TextSplitPlan(
-        source.text.copy(), expr._name.copy(), UInt32(root.text.as_bytes()[0])
+        source.text.copy(),
+        expr._name.copy(),
+        UInt32(root.text.as_bytes()[0]),
+        width,
+        Int(root.integer),
     )
 
 
@@ -138,6 +146,47 @@ def _split_chunk(
     _ = (data^, output^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if plan.width:
+        var fields = List[StringBuilder]()
+        for k in range(plan.width):
+            fields.append(StringBuilder(rows, count // plan.width))
+        var input_bytes = _Bytes(column)
+        for i in range(rows):
+            var base = Int(offsets[unsafe_offset=i]) - first
+            var end = Int(offsets[unsafe_offset=i + 1]) - first
+            if base < 0 or end < base or end > count:
+                raise Error("Invalid split row")
+            var left = 0
+            var size = end - base
+            for k in range(plan.width):
+                if (
+                    not column._valid(i)
+                    or left > size
+                    or (plan.mode == 1 and left == size)
+                ):
+                    fields[k].append_null()
+                    continue
+                var row = input_bytes.get(i)
+                var right = left
+                if plan.mode == 2 and k == plan.width - 1:
+                    right = size
+                else:
+                    while right < size and not host_bytes[base + right]:
+                        right += 1
+                var stop = right
+                if plan.mode == 1 and right < size:
+                    stop += 1
+                fields[k]._bytes.extend(row[left:stop])
+                _end_row(fields[k])
+                left = right + 1
+        var children = List[Series]()
+        for k in range(plan.width):
+            var builder = fields.pop(0)
+            children.append(Series("field_" + String(k), builder^.finish()))
+        var fixed = Series(plan.output, StructColumn(children^))
+        _ = (host_bytes^, reservation^)
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return fixed^
     var ends = List[Int64](capacity=rows + 1)
     ends.append(0)
     var parts = StringBuilder(rows, count)
@@ -189,6 +238,16 @@ def _execute_split(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
+        if plan.width:
+            var fields = List[Series]()
+            for k in range(plan.width):
+                fields.append(
+                    Series("field_" + String(k), StringColumn(List[String]()))
+                )
+            return (
+                DataFrame([Series(plan.output, StructColumn(fields^))]),
+                HandoffTimings(),
+            )
         var child = Series("item", StringColumn(List[String]()))
         var empty = ListColumn([Int64(0)], child^, List[UInt8]())
         return (DataFrame([Series(plan.output, empty^)]), HandoffTimings())
