@@ -20,6 +20,12 @@ struct AsOfSearchPlan(Copyable, Movable):
     var right_rows: Int
     var dtype: DataType
     var outputs: List[Tuple[Int, String]]
+    var grouped: Bool
+    var group_key: String
+    var left_group_ids: List[Int32]
+    var group_starts: List[Int32]
+    var group_stops: List[Int32]
+    var right_order: List[Int]
 
 
 def _ordered_right[D: DType](series: Series) raises -> Bool:
@@ -41,6 +47,56 @@ def _ordered_right[D: DType](series: Series) raises -> Bool:
     return True
 
 
+def _ordered_groups[
+    D: DType
+](right_group: Series, right_key: Series) raises -> Bool:
+    # Validate only the per-group order during support and placement probes.
+    ref groups = right_group._data[Column[Int32]]
+    ref keys = right_key._data[Column[Scalar[D]]]
+    if groups.null_count() or keys.null_count():
+        return False
+    var previous = Dict[Int, Int]()
+    for row in range(len(groups)):
+        var group = Int(groups._get(row))
+        if group in previous and keys._get(row) < keys._get(previous[group]):
+            return False
+        previous[group] = row
+    return True
+
+
+def index_asof_groups(
+    mut plan: AsOfSearchPlan, left_group: Series, right_group: Series
+) raises:
+    # A stable counting scatter keeps the original duplicate order. Only
+    # execution needs the right permutation and one group ID per probe.
+    var ids = Dict[Int, Int]()
+    ref groups = right_group._data[Column[Int32]]
+    for row in range(len(groups)):
+        var group = Int(groups._get(row))
+        if group not in ids:
+            ids[group] = len(plan.group_stops)
+            plan.group_stops.append(0)
+        plan.group_stops[ids[group]] += 1
+    var offset = Int32(0)
+    for i in range(len(plan.group_stops)):
+        var size = plan.group_stops[i]
+        plan.group_starts.append(offset)
+        plan.group_stops[i] = offset
+        offset += size
+    plan.right_order = List[Int](length=len(groups), fill=0)
+    for row in range(len(groups)):
+        var group = ids[Int(groups._get(row))]
+        plan.right_order[Int(plan.group_stops[group])] = row
+        plan.group_stops[group] += 1
+    ref values = left_group._data[Column[Int32]]
+    plan.left_group_ids = List[Int32](length=len(values), fill=-1)
+    for row in range(len(values)):
+        if values._valid(row):
+            var group = Int(values._get(row))
+            if group in ids:
+                plan.left_group_ids[row] = Int32(ids[group])
+
+
 def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
     ref nodes = region._plan._nodes
     if (
@@ -56,7 +112,7 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         node.kind != ASOF
         or node.left != 0
         or node.right != 1
-        or node.asof_group_count() != 0
+        or node.asof_group_count() > 1
         or node.text not in ["backward", "forward", "nearest"]
         or len(node.join_left_keys()) != 1
         or len(node.join_right_keys()) != 1
@@ -83,12 +139,45 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
     comptime for i in range(len(widths)):
         comptime D = widths[i]
         if dtype.physical() == DataType.of(D):
-            if (
-                not _native_input[D](left_series)
-                or not _native_input[D](right_series)
-                or not _ordered_right[D](right_series)
+            if not _native_input[D](left_series) or not _native_input[D](
+                right_series
             ):
                 return None
+    var grouped = node.asof_group_count() == 1
+    var group_key = String()
+    var by = List[String]()
+    if grouped:
+        group_key = node.asof_group(0).copy()
+        if group_key not in left.columns() or group_key not in right.columns():
+            return None
+        var left_group = left.column(group_key)
+        var right_group = right.column(group_key).rechunk()
+        var right_search_key = right_series.rechunk()
+        if (
+            left_group.dtype() != DataType.INT32
+            or right_group.dtype() != DataType.INT32
+            or not _native_input[DType.int32](left_group)
+            or not right_group._data.isa[Column[Int32]]()
+        ):
+            return None
+        var accepted_groups = False
+        comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
+        comptime for i in range(len(widths)):
+            comptime D = widths[i]
+            if dtype.physical() == DataType.of(D):
+                accepted_groups = _ordered_groups[D](
+                    right_group, right_search_key
+                )
+        if not accepted_groups:
+            return None
+        by.append(group_key.copy())
+    else:
+        comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
+        comptime for i in range(len(widths)):
+            comptime D = widths[i]
+            if dtype.physical() == DataType.of(D):
+                if not _ordered_right[D](right_series):
+                    return None
     # CPU key validation and right-column naming, including suffix collisions.
     var checked_tolerance = asof_key_checks(
         left_series, right_series, node.text, node.asof_tolerance
@@ -104,7 +193,7 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         right,
         left_name,
         right_name,
-        List[String](),
+        by,
         node.text,
         node.asof_tolerance,
         node.join_suffix(),
@@ -120,4 +209,10 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         right.height(),
         dtype,
         outputs^,
+        grouped,
+        group_key^,
+        List[Int32](),
+        List[Int32](),
+        List[Int32](),
+        List[Int](),
     )

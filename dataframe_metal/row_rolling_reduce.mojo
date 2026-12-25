@@ -2,6 +2,7 @@
 from max.gpu.host import DeviceBuffer
 from std.memory import bitcast
 from std.time import perf_counter_ns
+from std.math import sqrt
 from std.sys import size_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.kernels.binary import _validity_bytes
@@ -14,7 +15,11 @@ from .accelerator.gpu.query_scope import (
     checked_mul,
     shared_service,
 )
-from .accelerator.gpu.reduction_inputs import HandoffTimings, _place_chunks
+from .accelerator.gpu.reduction_inputs import (
+    HandoffTimings,
+    _place,
+    _place_chunks,
+)
 from .accelerator.gpu.cumulative_extrema import (
     load_extreme_rows,
     load_valid_positions,
@@ -30,6 +35,7 @@ from .accelerator.gpu.row_rolling import (
     cumulative_rows,
     load_row_integer,
     rolling_ranges,
+    rolling_moments,
     scan_row_tiles,
 )
 from .accelerator.gpu.target import METAL_TARGET
@@ -368,6 +374,122 @@ def _scan_field[
     _ = (host^, levels^, chunks^, output^, empty^, src^, reservation^, staging^)
 
 
+def _execute_row_moment(
+    region: LazyFrame, plan: RowRolling, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    ref o = plan.outputs[0]
+    var frame = row_rolling_frame(region)
+    var source = frame.column(o.source)
+    var rows = len(source)
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var times = HandoffTimings()
+    if rows == 0:
+        return (
+            DataFrame([Series.full_null(o.name.copy(), DataType.FLOAT64, 0)]),
+            times^,
+        )
+    var started = Int(perf_counter_ns())
+    var ctx = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var input = _place[DType.int32](scope, source, zero_copy)
+    var bits = input.validity()
+    var dummy = _NativeReservation(scope, 1, owned=1)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var validity = bits.take() if bits else empty.copy()
+    times.upload_ns = Int(perf_counter_ns()) - started
+    var memory = scope.info()
+    # Six words per lane on the device and in the download buffer.
+    var tile = min(rows, (1024 * 1024) // 24)
+    if memory[2] >= 0:
+        _ = scope.check(48)
+        tile = min(tile, (memory[2] - memory[0]) // 48)
+    var values = List[Float64](length=rows, fill=0)
+    var valid = List[Bool](length=rows, fill=False)
+    var after = (o.size + 1) // 2 if o.center else 1
+    for first in range(0, rows, tile):
+        var size = min(rows - first, tile)
+        var bytes = size * 24
+        var reservation = _NativeReservation(
+            scope, bytes * 2, owned=bytes, staging=bytes
+        )
+        var output = ctx.enqueue_create_buffer[DType.uint32](size * 6)
+        var words = List[UInt32](unsafe_uninit_length=size * 6)
+        started = Int(perf_counter_ns())
+        try:
+            ctx.enqueue_function[rolling_moments](
+                input.values(),
+                validity,
+                UInt32(rows),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(o.size - after),
+                UInt32(after),
+                UInt32(o.needed),
+                UInt32(o.ddof),
+                UInt32(first),
+                UInt32(size),
+                output,
+                grid_dim=(size + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, words.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                input^,
+                output^,
+                words^,
+                validity^,
+                empty^,
+                dummy^,
+                reservation^,
+            )
+            raise error^
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        for lane in range(size):
+            var at = lane * 6
+            var count = Int128(words[at + 5])
+            if count > 0:
+                var total_bits = UInt64(words[at]) | (
+                    UInt64(words[at + 1]) << 32
+                )
+                var total = Int128(bitcast[DType.int64](total_bits))
+                var squares_low = UInt64(words[at + 2]) | (
+                    UInt64(words[at + 3]) << 32
+                )
+                var squares = (Int128(words[at + 4]) << 64) | Int128(
+                    squares_low
+                )
+                var numerator = count * squares - total * total
+                var denominator = count * (count - Int128(o.ddof))
+                var variance = (
+                    numerator.cast[DType.float64]()
+                    / denominator.cast[DType.float64]()
+                )
+                values[first + lane] = sqrt(variance) if o.std else variance
+                valid[first + lane] = True
+        _ = (output^, words^, reservation^)
+        times.finish_ns += Int(perf_counter_ns()) - started
+    _ = (input^, validity^, dummy^, empty^)
+    var result = DataFrame(
+        [Series(o.name.copy(), Column[Float64](values^, valid))]
+    )
+    scope.mark_success()
+    return (result^, times^)
+
+
 def execute_row_rolling(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -380,6 +502,8 @@ def execute_row_rolling(
                 "Metal unsupported [handoff]: expected native integer row rolling"
             )
         var plan = matched.take()
+        if len(plan.outputs) == 1 and plan.outputs[0].moment:
+            return _execute_row_moment(region, plan, zero_copy)
         var src = row_rolling_frame(region)
         var started = Int(perf_counter_ns())
         var scope = Scope(
