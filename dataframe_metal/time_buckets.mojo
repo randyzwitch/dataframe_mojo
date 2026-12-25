@@ -65,9 +65,10 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
         truncation = Truncation(dtype, operation.text)
     except:
         return None
-    # A zero step identifies the calendar kernel path. Its origin stores
+    # Negative steps encode calendar months. The origin stores
     # ticks per day so the device can discard the entire time of day.
-    if truncation.months == 1 and operation.op == DT_TRUNCATE:
+    if truncation.months > 0 and operation.op == DT_TRUNCATE:
+        truncation.step = -truncation.months
         truncation.origin = (
             Int64(1) if dtype.is_date() else dtype.per_second() * 86400
         )
