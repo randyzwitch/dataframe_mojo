@@ -454,3 +454,12 @@ rows with invalid ratios. The same program supports `is_nan()`,
 supported expression. Both signs of infinity pass `is_not_nan()`.
 Subnormal values and signed zeros are finite. A null input yields a
 null flag in a projection and the filter drops that row.
+
+### Narrow signed keys
+
+Native Int8 and Int16 columns can participate in materialized inner,
+left, right and full equality joins. Each key must match the dtype on
+the other side. These signed widths also work in supported grouped
+reductions. Sliced columns keep their native widths and the GPU sign
+extends keys for hashing. A null key does not match another null in
+an equality join. Grouping places equivalent null tuples together.

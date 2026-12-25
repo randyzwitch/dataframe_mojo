@@ -1004,3 +1004,71 @@ def test_metal_dense_left_calibration_requires_exact_build_range() raises:
     var duplicate = DataFrame([Series("k", Column[Int32](keys^))])
     var declined = left.lazy().join(duplicate.lazy(), on=["k"], how="left")
     assert_equal(layout_keys(declined)[0], String())
+
+
+# requires: metal
+def test_metal_narrow_signed_tuple_keys_in_joins_and_groups() raises:
+    from dataframe import col
+    from dataframe_metal.group_keys import sample_key_word
+
+    var runtime = require_metal()
+    var valid: List[Bool] = [True, True, True, True, False, True, True]
+    var left = DataFrame(
+        [
+            _cut[DType.int8]("k", [-128, -1, -1, 0, 8, 127, -1], valid, 3),
+            _cut[DType.int16](
+                "b", [-32768, -1, -1, 1, 2, 32767, 255], valid, 5
+            ),
+            Series("lid", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int8]("k", [-128, -1, -1, 0, 8, 127, -3], valid, 4),
+            _cut[DType.int16](
+                "b", [-32768, -1, -1, 1, 2, 32767, 255], valid, 2
+            ),
+            Series("rid", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    assert_equal(sample_key_word(left.item(0, "k"), DataType.INT8), Int64(-128))
+    assert_equal(
+        sample_key_word(left.item(0, "b"), DataType.INT16), Int64(-32768)
+    )
+    var order: List[String] = ["lid", "rid"]
+    for keys in [
+        List[String](["k"]),
+        List[String](["b"]),
+        List[String](["k", "b"]),
+    ]:
+        for how in ["inner", "left", "right", "full"]:
+            var q = left.lazy().join(
+                right.lazy(), on=keys, how=how, coalesce=True
+            )
+            assert_true(Bool(plan_equijoin(q)))
+            var cpu = q.collect(engine="cpu").sort(order, nulls_last=True)
+            for mapped in [False, True]:
+                var result = execute_equijoin(q, mapped)
+                assert_true(result[0].sort(order, nulls_last=True).equals(cpu))
+            var observed = q.profile(accelerator=runtime)
+            assert_true(observed[0].sort(order, nulls_last=True).equals(cpu))
+            var last = observed[1].height() - 1
+            assert_equal(
+                observed[1].item(last, "result_device").string(), "metal"
+            )
+            assert_true(
+                observed[1].item(last, "gpu_completed_launches").int64() > 0
+            )
+        var groups = (
+            left.lazy()
+            .group_by(keys, maintain_order=True)
+            .agg(col("lid").sum())
+        )
+        var answer = groups.profile(accelerator=runtime)
+        assert_true(answer[0].equals(groups.collect(engine="cpu")))
+        var last = answer[1].height() - 1
+        assert_equal(answer[1].item(last, "result_device").string(), "metal")
+        for key in keys:
+            assert_equal(
+                answer[0].column(key).dtype(), left.column(key).dtype()
+            )

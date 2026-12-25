@@ -390,6 +390,38 @@ def check_analytics() raises -> Int:
     fails += check("hour", tm.lazy().select(col("t").dt().hour()))
     var l = DataFrame([Series("k", Column[Int32]([1, 2, 3]))])
     var r = DataFrame([Series("k", Column[Int32]([2, 3, 4]))])
+    var small_left = DataFrame(
+        [
+            Series("k", Column[Int8]([-128, -1, 0, 127])),
+            Series("b", Column[Int16]([-32768, -1, -1, 32767])),
+            Series("v", Column[Int32]([1, 2, 3, 4])),
+        ]
+    )
+    var small_right = DataFrame(
+        [
+            Series("k", Column[Int8]([-1, 127, -128])),
+            Series("b", Column[Int16]([-1, 32767, -32768])),
+            Series("w", Column[Int32]([2, 3, 4])),
+        ]
+    )
+    fails += check(
+        "signed_byte_join",
+        small_left.lazy().join(small_right.lazy(), on=["k"], how="left"),
+    )
+    fails += check(
+        "signed_short_join",
+        small_left.lazy().join(small_right.lazy(), on=["b"], how="inner"),
+    )
+    fails += check(
+        "signed_tuple_join",
+        small_left.lazy().join(small_right.lazy(), on=["k", "b"], how="inner"),
+    )
+    fails += check(
+        "signed_tuple_group",
+        small_left.lazy()
+        .group_by(["k", "b"], maintain_order=True)
+        .agg(col("v").sum()),
+    )
     fails += check("coalesced", l.lazy().join(r.lazy(), on=["k"], how="full"))
 
     var times = DataFrame([Series("t", Column[Int32]([0, 1, 3, 4]))])
