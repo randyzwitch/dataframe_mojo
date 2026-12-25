@@ -1,7 +1,7 @@
 """Intersect struct and child validity for direct Int32 field projections."""
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
 from dataframe.storage.nested import StructColumn
-from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.lazy import SCAN_FRAME, SELECT, UNNEST
 from dataframe.expr import COL, STRUCT_FIELD, STRUCT_UNNEST
 from dataframe.selector_expansion import expand_all
 from .accelerator.gpu.struct_field import _intersect
@@ -18,10 +18,26 @@ def supports_field(region: LazyFrame) raises -> Bool:
         len(nodes) != 2
         or nodes[0].kind != SCAN_FRAME
         or nodes[0].source_failure
-        or nodes[1].kind != SELECT
         or nodes[1].left != 0
-        or len(nodes[1].exprs) != 1
     ):
+        return False
+    if nodes[1].kind == UNNEST:
+        try:
+            var frame = row_scan_frame(region, 0)
+            _ = frame._unnest_position(nodes[1].text)
+            var source = frame.column(nodes[1].text)
+            if frame.height() >= Int(Int32.max):
+                return False
+            var names = source.dtype().field_names()
+            for name in names:
+                if name in frame.columns() or not _supported_child(
+                    source, name
+                ):
+                    return False
+            return len(names) > 0
+        except:
+            return False
+    if nodes[1].kind != SELECT or len(nodes[1].exprs) != 1:
         return False
     ref args = nodes[1].exprs[0]._nodes
     if len(args) != 2 or args[0].op != COL or args[1].left != 0:
@@ -66,7 +82,28 @@ def execute_field(region: LazyFrame) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Struct extraction requires Metal")
     else:
-        ref expr = region._plan._nodes[1].exprs[0]
+        ref node = region._plan._nodes[1]
+        if node.kind == UNNEST:
+
+            var scan = row_scan_frame(region, 0)
+            var child_plan = LazyFrame(_context=region._plan.with_input(scan))
+            var projection = child_plan.select(col(node.text).struct().unnest())
+            projection._plan._device_memory_limit = (
+                region._plan._device_memory_limit
+            )
+            projection._plan._device_observation = (
+                region._plan._device_observation
+            )
+            var expanded = execute_field(projection)
+            var columns = List[Series]()
+            for name in scan.columns():
+                if name == node.text:
+                    for child_name in expanded[0].columns():
+                        columns.append(expanded[0].column(child_name))
+                else:
+                    columns.append(scan.column(name))
+            return (DataFrame(columns^), HandoffTimings())
+        ref expr = node.exprs[0]
         var frame = row_scan_frame(region, 0)
         var fields = expand_all(region._plan._nodes[1].exprs, frame._columns)
         var source = frame.column(expr._nodes[0].text)

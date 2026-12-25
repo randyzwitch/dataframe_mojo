@@ -57,3 +57,35 @@ def test_metal_struct_field() raises:
     query._plan._device_memory_limit = 1
     with assert_raises(contains="budget"):
         _ = execute_field(query)
+    var ordered = DataFrame(
+        [
+            Series("before", Column[Int32]([1, 2, 3, 4, 5, 6, 7, 8, 9])),
+            parent.slice(1, 9),
+            Series("after", Column[Int32]([9, 8, 7, 6, 5, 4, 3, 2, 1])),
+        ]
+    )
+    var unpack = ordered.lazy().unnest("s")
+    assert_true(supports_field(unpack))
+    var reference = unpack.collect(engine="cpu")
+    assert_true(execute_field(unpack)[0].equals(reference))
+    var routed_unpack = unpack.profile(accelerator=require_metal())
+    assert_true(routed_unpack[0].equals(reference))
+    var last_unpack = routed_unpack[1].height() - 1
+    assert_true(routed_unpack[1].item(last_unpack, "result_used").bool())
+    assert_true(
+        routed_unpack[1].item(last_unpack, "gpu_completed_launches").int64()
+        >= 2
+    )
+    var blank_unpack = blank.lazy().unnest("s")
+    assert_true(supports_field(blank_unpack))
+    assert_true(
+        execute_field(blank_unpack)[0].equals(
+            blank_unpack.collect(engine="cpu")
+        )
+    )
+    assert_true(not supports_field(ordered.lazy().unnest("before")))
+    assert_true(not supports_field(ordered.lazy().unnest("missing")))
+    var clash = DataFrame(
+        [parent.slice(1, 9), ordered.column("before").rename("x")]
+    )
+    assert_true(not supports_field(clash.lazy().unnest("s")))
