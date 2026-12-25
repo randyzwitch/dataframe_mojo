@@ -68,6 +68,7 @@ from .value_counts import (
 )
 from .business_days_plan import plan_business_day
 from .business_days import execute_business_day
+from .histogram import plan_histogram, execute_histogram
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -210,6 +211,7 @@ def supports(
             or Bool(plan_business_day(region))
             or Bool(plan_date_part(region))
             or Bool(plan_value_counts(region))
+            or Bool(plan_histogram(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -355,6 +357,16 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.per_day)
         )
         return key^
+    var histogram = plan_histogram(region)
+    if histogram:
+        return (
+            String("histogram:v1:int32:")
+            + String(histogram.value().bins)
+            + (":explicit" if histogram.value().edges else ":uniform")
+            + (
+                ":breakpoint" if histogram.value().include_breakpoint else ":count"
+            )
+        )
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -684,6 +696,7 @@ def _derive_layout_keys(
         plan_business_day(region)
         or plan_date_part(region)
         or plan_value_counts(region)
+        or plan_histogram(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -1184,6 +1197,8 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_business_day(region):
             return execute_business_day(region, zero_copy)
+        if plan_histogram(region):
+            return execute_histogram(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
