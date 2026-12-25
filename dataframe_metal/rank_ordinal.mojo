@@ -389,8 +389,10 @@ def execute_rank_ordinal(
         var times = HandoffTimings()
         var sorted_rows = List[UInt32]()
         var limit = min(rows, plan.sort.limit) if plan.sort.limit >= 0 else rows
-        var first = limit - 1 if plan.op == LAST and not plan.skip_nulls else 0
         if limit:
+            var ranks = List[Int]()
+            if plan.op == LAST and not plan.skip_nulls:
+                ranks.append(limit - 1)
             var scope = Scope(
                 budget=region._plan.device_memory_limit(),
                 service=shared_service(),
@@ -407,7 +409,7 @@ def execute_rank_ordinal(
                     limit,
                     zero_copy,
                     times,
-                    first_rank=first,
+                    ranks=ranks,
                 )
             else:
                 sorted_rows = _sorted_rows[DType.uint64](
@@ -417,7 +419,7 @@ def execute_rank_ordinal(
                     limit,
                     zero_copy,
                     times,
-                    first_rank=first,
+                    ranks=ranks,
                 )
             scope.mark_success()
         var finish = Int(perf_counter_ns())
