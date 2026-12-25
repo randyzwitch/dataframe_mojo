@@ -42,9 +42,17 @@ def _window_bytes(
             offsets, checked_add(checked_mul(max(1, bytes), 2), bytes)
         )
     if mode == TEXT_CHAR_LENGTH_WINDOW:
-        return checked_add(
+        var base = checked_add(
             checked_add(offsets, max(1, bytes)), checked_mul(rows, 16)
         )
+        if literal_bytes:
+            # Padding needs at most the source span and a full-width fill
+            # per row, plus the rebased offsets and validity bitmap.
+            var extra = checked_add(bytes, checked_mul(rows, literal_bytes))
+            return checked_add(
+                base, checked_add(extra, offsets + (rows + 7) // 8)
+            )
+        return base
     return checked_add(offsets + 1, checked_mul(rows, 16))
 
 
