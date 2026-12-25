@@ -1,4 +1,4 @@
-"""Compute literal predicates on UTF-8 storage for filters and Boolean features."""
+"""Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
 from std.time import perf_counter_ns
 from dataframe import (
     BoolColumn,
@@ -8,7 +8,11 @@ from dataframe import (
     Series,
     StringColumn,
 )
+from dataframe.text.binary_ops import _pattern
 from dataframe.expr import (
+    BIN_CONTAINS,
+    BIN_STARTS_WITH,
+    BIN_ENDS_WITH,
     COL,
     NOT,
     LIT_STRING,
@@ -44,7 +48,8 @@ from .text_windows import TextWindow, UTF8_FILTER_WINDOW, text_windows
 @fieldwise_init
 struct LiteralFilter(Copyable, Movable):
     var column: String
-    var literal: String
+    var literal: List[UInt8]
+    var binary: Bool
     var options: UInt32
     var project: Bool
     var sources: List[String]
@@ -82,6 +87,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var mode: Int
     var missing = False
     var literal = op.text.copy()
+    var binary = False
     if at == 2:
         if (
             op.right != 1
@@ -93,6 +99,13 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         missing = op.op == EQ_MISSING or op.op == NE_MISSING
         invert = invert != (op.op == NE or op.op == NE_MISSING)
         mode = (op.op if op.op in [LT, LE, GT, GE] else EQ) << 8
+    elif at == 1 and op.op in [BIN_STARTS_WITH, BIN_ENDS_WITH, BIN_CONTAINS]:
+        binary = True
+        mode = (
+            0 if op.op
+            == BIN_STARTS_WITH else 1 if op.op
+            == BIN_ENDS_WITH else 2
+        )
     elif at == 1 and op.op == STR_IS_IN:
         # The CPU stores membership literals as repeated byte lengths
         # and payloads. Bound the complete encoded set, including prefixes.
@@ -107,14 +120,16 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         )
     else:
         return None
-    if len(literal.as_bytes()) > 256:
+    # Binary nodes store two hex characters per byte. Bound before
+    # decoding and keep the needle as bytes, even for invalid UTF-8.
+    if len(literal.as_bytes()) > (512 if binary else 256):
         return None
     var frame = row_scan_frame(region, 0)
     ref name = expr[0].text
     if frame.height() >= Int(Int32.max) or name not in frame.columns():
         return None
     var source = frame.column(name)
-    if source.dtype() != DataType.STRING:
+    if source.dtype() != (DataType.BINARY if binary else DataType.STRING):
         return None
     for part in source.chunks():
         if not part._data.isa[StringColumn]():
@@ -150,9 +165,15 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         outputs = sources.copy()
     if not project and not gather_supported(frame, sources):
         return None
+    var needle = List[UInt8]()
+    if binary:
+        needle = _pattern(literal)
+    else:
+        needle.extend(literal.as_bytes())
     return LiteralFilter(
         name.copy(),
-        literal^,
+        needle^,
+        binary,
         UInt32(mode + 4 * Int(invert) + 128 * Int(missing)),
         project,
         sources^,
@@ -161,11 +182,20 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    if plan.binary:
+        return (
+            (
+                "binary_literal_bool:v1:" if plan.project else "binary_literal:v1:"
+            )
+            + String(plan.options)
+            + ":width="
+            + String(len(plan.literal))
+        )
     return (
         ("utf8_literal_bool:v1:" if plan.project else "utf8_literal:v1:")
         + String(plan.options)
         + ":width="
-        + String(len(plan.literal.as_bytes()))
+        + String(len(plan.literal))
     )
 
 
@@ -193,7 +223,7 @@ def _select(
         var count = last - first
         var bit = offset % 8
         var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
-        var literal = plan.literal.as_bytes()
+        var literal = Span(plan.literal)
         var total = checked_add(checked_mul(rows + 1, 8), checked_mul(rows, 4))
         total = checked_add(
             total,
@@ -280,7 +310,7 @@ def execute_utf8_filter(
     var windows = List[List[TextWindow]]()
     var memory = scope.info()
     var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
-    var literal_bytes = len(plan.literal.as_bytes())
+    var literal_bytes = len(plan.literal)
     # Preflight every source chunk before any launch so one impossible row
     # cannot fail after earlier chunks have already submitted work.
     for part in source.chunks():
