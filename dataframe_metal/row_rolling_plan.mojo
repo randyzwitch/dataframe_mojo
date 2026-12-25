@@ -1,6 +1,10 @@
 """Unweighted fixed-row windows on native integer columns."""
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
+from dataframe.planning.model import FILL_NULL_STRATEGY
+from dataframe.kernels.bitmap_input import _validity_window
 from dataframe.expr import (
+    FORWARD_FILL,
+    BACKWARD_FILL,
     COL,
     CUM_COUNT,
     CUM_SUM,
@@ -46,6 +50,7 @@ struct RowRolling(Copyable, Movable):
     var types: List[DataType]
     var outputs: List[RowWindow]
     var with_columns: Bool
+    var fill: Bool
 
 
 def row_rolling_frame(region: LazyFrame) raises -> DataFrame:
@@ -69,6 +74,71 @@ def _native_input[D: DType](source: Series) raises -> Bool:
     return True
 
 
+def _plan_directional_fill(
+    region: LazyFrame, frame: DataFrame
+) raises -> Optional[RowRolling]:
+    ref root = region._plan._nodes[1]
+    var expressions = root.exprs.copy()
+    if root.kind == FILL_NULL_STRATEGY:
+        if root.text not in [String("forward"), "backward"]:
+            return None
+        # Use the same direct expressions for schema-only probes and
+        # execution. A zero-row probe cannot tell which fields have nulls.
+        var keys = root.names.copy() if root.names else frame.columns()
+        for key in keys:
+            var source = col(key)
+            expressions.append(
+                source.forward_fill(root.fill_limit()) if root.text
+                == "forward" else source.backward_fill(root.fill_limit())
+            )
+    var fields = List[String]()
+    var types = List[DataType]()
+    var outputs = List[RowWindow]()
+    var names = List[String]()
+    for expression in expressions:
+        ref nodes = expression._nodes
+        if len(nodes) != 2 or nodes[0].op != COL or expression._name in names:
+            return None
+        ref name = nodes[0].text
+        ref op = nodes[1]
+        if (
+            name not in frame.columns()
+            or op.op not in [FORWARD_FILL, BACKWARD_FILL]
+            or op.left != 0
+            or op.right >= 0
+            or op.extra >= 0
+        ):
+            return None
+        var source = frame.column(name)
+        if source.dtype().is_nested():
+            return None
+        # A repeating bitmap cannot be borrowed as a flat span.
+        for chunk in source.chunks():
+            if len(chunk) and _validity_window(chunk._data)[0].repeats():
+                return None
+        names.append(expression._name.copy())
+        fields.append(name.copy())
+        types.append(source.dtype())
+        outputs.append(
+            RowWindow(
+                name.copy(),
+                expression._name.copy(),
+                len(fields) - 1,
+                Int(op.integer),
+                0,
+                False,
+                False,
+                False,
+                op.op == BACKWARD_FILL,
+                False,
+                0,
+            )
+        )
+    if not outputs:
+        return None
+    return RowRolling(fields^, types^, outputs^, root.kind != SELECT, True)
+
+
 def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
     if len(region._plan._nodes) != 2:
         return None
@@ -78,12 +148,18 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         scan.kind != SCAN_FRAME
         or scan.source_failure
         or root.left != 0
-        or root.kind not in [SELECT, WITH_COLUMNS]
+        or root.kind not in [SELECT, WITH_COLUMNS, FILL_NULL_STRATEGY]
     ):
         return None
     var frame = row_rolling_frame(region)
     if frame.height() > Int(Int32.max):
         return None
+    if root.kind == FILL_NULL_STRATEGY or (
+        root.exprs
+        and len(root.exprs[0]._nodes) == 2
+        and root.exprs[0]._nodes[1].op in [FORWARD_FILL, BACKWARD_FILL]
+    ):
+        return _plan_directional_fill(region, frame)
     var columns = frame.columns()
     var fields = List[String]()
     var types = List[DataType]()
@@ -170,7 +246,9 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         )
     if not fields:
         return None
-    return RowRolling(fields^, types^, outputs^, root.kind == WITH_COLUMNS)
+    return RowRolling(
+        fields^, types^, outputs^, root.kind == WITH_COLUMNS, False
+    )
 
 
 def row_rolling_key(plan: RowRolling) -> String:
@@ -181,6 +259,10 @@ def row_rolling_key(plan: RowRolling) -> String:
     for o in plan.outputs:
         if o.field < 0:
             key += ":pass"
+        elif plan.fill:
+            key += (
+                ":backward_fill=" if o.reverse else ":forward_fill="
+            ) + String(o.size)
         elif o.cumulative:
             key += (
                 ":f"
@@ -208,7 +290,7 @@ def row_rolling_key(plan: RowRolling) -> String:
 def row_rolling_layout_keys(
     region: LazyFrame, plan: RowRolling
 ) raises -> Tuple[String, String]:
-    if region._plan._nodes[0].source_failure:
+    if plan.fill or region._plan._nodes[0].source_failure:
         return (String(), String())
     var frame = row_rolling_frame(region)
     var key = row_rolling_key(plan)
