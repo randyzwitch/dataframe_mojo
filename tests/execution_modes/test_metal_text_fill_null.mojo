@@ -1,7 +1,7 @@
 """Bounded Metal UTF-8 fill_null copy with sliced validity."""
 # contract-group: execution.backends
 from std.testing import assert_false, assert_true, assert_raises
-from dataframe import DataFrame, Series, StringColumn, col
+from dataframe import Column, DataFrame, Series, StringColumn, col
 from dataframe_metal.text_fill_null import (
     execute_text_fill_null,
     plan_text_fill_null,
@@ -79,5 +79,47 @@ def test_metal_utf8_fill_null_declines_nonliteral_and_shift_falls_back() raises:
     assert_true(
         shifted.collect(accelerator=runtime).equals(
             shifted.collect(engine="cpu")
+        )
+    )
+
+
+# requires: metal
+def test_metal_utf8_fill_null_with_columns_subset_preserves_order_and_unselected_columns() raises:
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("id", Column[Int64]([1, 2, 3])),
+            Series(
+                "first",
+                StringColumn(["a", "", "c"], [True, False, True]),
+            ),
+            Series("keep", StringColumn(["x", "y", "z"])),
+            Series(
+                "last",
+                StringColumn(["", "b", ""], [False, True, False]),
+            ),
+        ]
+    )
+    var query = frame.lazy().fill_null("填充🙂", subset=["last"])
+    var accepted = plan_text_fill_null(query)
+    assert_true(Bool(accepted))
+    var actual = execute_text_fill_null(query, accepted.value())[0].copy()
+    var expected = query.collect(engine="cpu")
+    assert_true(actual.equals(expected))
+    var names: List[String] = ["id", "first", "keep", "last"]
+    assert_true(actual.columns() == names)
+    assert_true(query.collect(accelerator=runtime).equals(expected))
+    var routed = query.profile(accelerator=runtime)
+    ref report = routed[1]
+    var last_step = report.height() - 1
+    assert_true(report.item(last_step, "result_used").bool())
+    assert_true(report.item(last_step, "result_device").string() == "metal")
+
+    var all_strings = frame.lazy().fill_null("λ")
+    var all_plan = plan_text_fill_null(all_strings)
+    assert_true(Bool(all_plan))
+    assert_true(
+        execute_text_fill_null(all_strings, all_plan.value())[0].equals(
+            all_strings.collect(engine="cpu")
         )
     )

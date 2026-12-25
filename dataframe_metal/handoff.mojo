@@ -406,6 +406,13 @@ def region_key(region: LazyFrame) raises -> String:
         return String("utf8_text_like:v1")
     var text_fill = plan_text_fill_null(region)
     if text_fill:
+        if not text_fill.value().select_only:
+            return (
+                String("utf8_fill_frame:v1:columns=")
+                + String(len(text_fill.value().sources))
+                + ":bound="
+                + String(text_fill.value().output_bytes)
+            )
         return String("utf8_fill_null:v1:literal_bytes=") + String(
             text_fill.value().literal.byte_length()
         )
