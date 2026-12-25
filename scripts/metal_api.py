@@ -35,6 +35,7 @@ RULES = {
         "Host": "sink_csv sink_parquet",
     },
     "LazyGroupBy": {
+        "GroupEdges": "head tail",
         "Region": "agg",
         "Reduction": "len sum mean min max",
         "Ordered": "first last",
@@ -87,10 +88,10 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedExtrema": "min max arg_min arg_max"},
-    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedExtrema": "min max arg_min arg_max"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean"},
+    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean"},
     "StrNamespace": {
-        "Text": "len_chars len_bytes starts_with ends_with contains to_uppercase to_lowercase"
+        "Text": "len_chars len_bytes starts_with ends_with contains find count_matches to_uppercase to_lowercase"
     },
     "BinNamespace": {"Text": "size starts_with ends_with contains get"},
     "CatNamespace": {"Text": "starts_with ends_with len_chars len_bytes"},
@@ -158,8 +159,9 @@ ROUTES = {
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
     "Order": "Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties.",
     "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an as-of search over sorted non-null right keys with at most one shared non-null right Int32 grouping column. See the shape matrix.",
+    "GroupEdges": "Stable Metal ticket sort followed by host selection in group encounter order for direct group head and tail.",
     "Partition": "Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows.",
-    "Window": "Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
+    "Window": "Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts with an optional scalar literal, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
     "Epoch": "Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant.",
     "Duration": "One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero.",
@@ -170,10 +172,10 @@ ROUTES = {
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
     "NestedBool": "Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null.",
-    "NestedExtrema": "Direct min, max or zero-based first extremum position for Int32 child runs of at most 65,536 entries. Null or empty reductions return null.",
+    "NestedInt": "Direct min, max, zero-based first extremum position, Int64 sum or Float64 mean for Int32 child runs of at most 65,536 entries. Sum returns zero for valid empty or all-null runs. Other reductions return null.",
     "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
-    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
+    "Text": "Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
@@ -200,7 +202,7 @@ def signature_route(key, route, signature):
         return "Unmatched"
     if key == ("Expr", "over") and "partition_by:" not in signature:
         return "Unmatched"
-    if key == ("Expr", "shift") and "fill_value:" in signature:
+    if key == ("Expr", "shift") and "fill_value: String" in signature:
         return "Unmatched"
     if key == ("LazyFrame", "join") and "on:" not in signature:
         # The keyless overload requires how="cross".
