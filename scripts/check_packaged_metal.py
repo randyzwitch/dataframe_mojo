@@ -1,0 +1,123 @@
+"""Run automatic placement contracts against generated package identities on macOS.
+
+The source checkout deliberately disables calibration. Build the same modules
+as a release and require the running provider to report the package identity
+before entering any test with a development-build guard.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "build" / "placement-package"
+BINARY = OUTPUT / "placements"
+
+
+def contracts():
+    cases = {}
+    for path in sorted((ROOT / "tests/execution_modes").glob("test_*.mojo")):
+        name = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("def "):
+                name = line[4:].partition("(")[0]
+            if "if not runtime_build_id().startswith(" in line:
+                if not name or not re.fullmatch("test_[a-zA-Z0-9_]+", name):
+                    raise ValueError(f"Unrecognized calibration guard in {path}")
+                if name in cases:
+                    raise ValueError(f"Duplicate calibration contract {name}")
+                cases[name] = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+    if not cases:
+        raise ValueError("No guarded calibration contracts were found")
+    # Exercise budget handling and replay with the same packaged provider.
+    cases.update({
+        "test_metal_calibration_validates_all_identity_dimensions_and_layouts":
+            "tests.execution_modes.test_metal_handoff",
+        "test_metal_composed_fault_budget_declines_before_launch":
+            "tests.execution_modes.test_metal_composed_fault_budget",
+        "test_metal_adjudication_preserves_discarded_gpu_attempt":
+            "tests.execution_modes.test_metal_reporting",
+        "test_metal_join_validation_empty_and_late_fanout_budget":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_equijoin_output_windows_split_duplicate_ranges":
+            "tests.execution_modes.test_metal_equijoin_pairs",
+        "test_metal_filtered_topk_budget_replays_after_partial_ranking":
+            "tests.execution_modes.test_metal_topk",
+        "test_combined_memory_pressure_and_readback_recovery":
+            "tests.execution_modes.test_mojo_gpu_scratch_pool",
+    })
+    return cases
+
+
+def build_driver(cases):
+    lines = [
+        "from std.sys import argv",
+        "from dataframe_metal.accelerator.gpu.identity import runtime_build_id",
+    ]
+    lines.extend(f"from {module} import {name}" for name, module in cases.items())
+    lines.extend([
+        "",
+        "def main() raises:",
+        "    var args = argv()",
+        "    var actual = runtime_build_id()",
+        '    if not actual.startswith("dataframe-mojo-metal-v2;cpu=") or actual != String(args[1]):',
+        '        raise Error("Expected the built Metal package, found ", actual)',
+        "    var name = String(args[2])",
+    ])
+    for name in cases:
+        lines.extend([f'    if name == "{name}":', f"        {name}()", "        return"])
+    lines.append('    raise Error("Unknown contract ", name)')
+    driver = OUTPUT / "placements.mojo"
+    driver.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # Like metal_validation_receipt.py, isolate transitive test imports from
+    # the checkout. The driver and the tests must resolve the same packages.
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
+        harness = Path(directory)
+        shutil.copytree(ROOT / "tests", harness / "tests")
+        subprocess.run(
+            ["mojo", "build", "-O2", "-j", "1", "--target-accelerator=metal:1",
+             "-I", OUTPUT, "-I", harness, driver, "-o", BINARY],
+            cwd=harness, check=True,
+        )
+
+
+def verify(cases):
+    metadata = json.loads((OUTPUT / "provider.json").read_text(encoding="utf-8"))
+    identity = metadata["runtime_build_id"]
+    print(f"Metal package {identity}", flush=True)
+    env = dict(os.environ)
+    env.pop("DATAFRAME_ACCEL_MEMORY_LIMIT", None)
+    env["DATAFRAME_HANDOFF_CALIBRATION"] = ""
+    failed = []
+    for name in cases:
+        # Warmup history and context creation must never leak into the next case.
+        print(f"Running {name}", flush=True)
+        result = subprocess.run([BINARY, identity, name], env=env, cwd=ROOT)
+        if result.returncode:
+            failed.append(name)
+        else:
+            print(f"Passed {name}", flush=True)
+    if failed:
+        raise SystemExit(f"Failed packaged Metal contracts: {failed}")
+    print(f"Passed all {len(cases)} packaged Metal placement contracts")
+
+
+def main():
+    cases = contracts()
+    subprocess.run(
+        [sys.executable, ROOT / "scripts/build_package.py", "--output", OUTPUT,
+         "--provider", "metal"],
+        cwd=ROOT, check=True,
+    )
+    build_driver(cases)
+    verify(cases)
+
+
+if __name__ == "__main__":
+    main()
