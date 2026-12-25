@@ -21,7 +21,9 @@ RULES = {
         "Dispatch": "collect fetch profile",
         "Plan": "lazy explain collect_schema columns schema pipe __init__",
         "Region": "select select_exprs with_columns group_by",
-        "Filter": "filter drop_nulls",
+        "Filter": "filter drop_nulls drop_nans",
+        "Mask": "is_unique is_duplicated",
+        "Distinct": "unique",
         "Order": "sort top_k bottom_k",
         "Join": "join join_asof",
         "Reduction": "sum mean count min max",
@@ -50,27 +52,48 @@ RULES = {
             "__rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __neg__ "
             "abs cast sign ceil floor truncate round clip clip_min clip_max fill_nan fill_null"
         ),
-        "Projection": "sqrt exp log",
+        "Projection": "sqrt exp log sin cos tan arcsin arccos arctan tanh log1p log10 degrees radians",
         "Reduction": "sum count mean min max",
-        "Logical": "len any all null_count",
+        "Logical": "len any all null_count has_nulls",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
-        "Distinct": "n_unique",
+        "Distinct": "n_unique unique unique_counts mode",
         "Moments": "std var",
-        "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank",
+        "Partition": "over",
+        "Window": "rolling_mean rolling_sum rolling_var rolling_std rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
+        "LocalOrder": "rolling_median rolling_quantile rolling_rank peak_max peak_min",
+        "BitMask": (
+            "__lshift__ __rshift__ shift_left shift_right "
+            "__xor__ __rxor__ xor __rand__ __ror__"
+        ),
+        "BitReduction": "bitwise_and bitwise_or bitwise_xor",
         "BitCount": (
             "bitwise_count_ones bitwise_count_zeros bitwise_leading_zeros "
             "bitwise_trailing_zeros bitwise_leading_ones bitwise_trailing_ones"
         ),
-        "Order": "sort arg_sort",
+        "Order": "sort arg_sort sort_by top_k bottom_k top_k_by bottom_k_by min_by max_by",
         "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
-    "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
-    "StrNamespace": {
-        "Text": "len_chars len_bytes starts_with ends_with contains"
+    "DtNamespace": {
+        "Epoch": "epoch timestamp",
+        "Host": "convert_time_zone with_time_unit",
+        "Duration": (
+            "total total_days total_hours total_minutes total_seconds "
+            "total_milliseconds total_microseconds total_nanoseconds"
+        ),
+        "Calendar": (
+            "year month day quarter weekday hour minute second week iso_year "
+            "ordinal_day century millennium days_in_month is_leap_year date time "
+            "millisecond microsecond nanosecond month_start month_end"
+        ),
     },
-    "BinNamespace": {"Text": "size"},
-    "CatNamespace": {"Text": "starts_with ends_with"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedExtrema": "min max arg_min arg_max"},
+    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedExtrema": "min max arg_min arg_max"},
+    "StrNamespace": {
+        "Text": "len_chars len_bytes starts_with ends_with contains to_uppercase to_lowercase"
+    },
+    "BinNamespace": {"Text": "size starts_with ends_with contains get"},
+    "CatNamespace": {"Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -86,7 +109,11 @@ RULES = {
         ),
         "Reduction": "min max mean sum",
         "Quantile": "median",
-        "Horizontal": "sum_horizontal min_horizontal max_horizontal",
+        "Horizontal": "sum_horizontal mean_horizontal min_horizontal max_horizontal any_horizontal all_horizontal",
+        "Vector": (
+            "array_inner_product array_distance array_cosine_similarity "
+            "list_inner_product list_distance list_cosine_similarity"
+        ),
         "Paired": "corr cov",
         "Fused": "when coalesce",
         "Logical": "len",
@@ -120,23 +147,33 @@ ROUTES = {
     "Plan": "Builds or inspects a query, name or type. No device work implied.",
     "Dispatch": "Can request the provider. Actual execution is per region, including under forced execution.",
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
-    "Filter": "Native numeric predicates or supported Boolean forms. Row gathering can finish on the host.",
-    "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter.",
-    "Projection": "Float32 sqrt, exp or natural log in an eligible materialized projection. Exceptional inputs can require checked CPU evaluation.",
+    "Filter": "Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host.",
+    "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type.",
+    "Projection": "Float32 sqrt, exp, natural or decimal log, log1p, tanh, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
-    "Ordered": "First/last and positions, including supported drop-null compositions. Includes binary64 comparison.",
-    "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
+    "Ordered": "First/last and positions, including supported drop-null compositions and direct column ordering. Includes binary64 comparison.",
+    "Distinct": "Exact distinct counts or a stable sort of eligible key columns for frame deduplication, unique values, first-appearance frequencies and all modes.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required.",
-    "Order": "Eligible numeric, temporal or Boolean ticket sort, direct single-key Expr ordering, or bounded filtered Top-K. Preserve the original row on ties.",
-    "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix.",
-    "Window": "Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, or direct average, min, max, dense or ordinal ranks.",
-    "Mask": "One eligible sort key. Stable GPU tickets and CPU equality produce duplicate, unique and first or last distinct Boolean masks.",
-    "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
+    "Order": "Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties.",
+    "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an as-of search over sorted non-null right keys with at most one shared non-null right Int32 grouping column. See the shape matrix.",
+    "Partition": "Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows.",
+    "Window": "Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
+    "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
+    "Epoch": "Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant.",
+    "Duration": "One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero.",
+    "LocalOrder": "Direct Int32 peak comparisons or unweighted fixed windows of up to 16 Int32 rows for quantiles, medians and deterministic ranks. Float64 interpolation runs on the CPU.",
+    "Calendar": "One calendar field or month boundary on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp.",
+    "BitMask": "One integer projection. Shifts require a nonnegative literal on the right. Masks accept a matching-width literal or Int64 on either side when the common width is at most 64 bits.",
+    "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
-    "Horizontal": "Standalone two-column signed Int32 or Int64 row-wise sum/min/max projections. Inputs must match in type. Null and overflow behavior follows each operation.",
-    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
+    "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "NestedBool": "Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null.",
+    "NestedExtrema": "Direct min, max or zero-based first extremum position for Int32 child runs of at most 65,536 entries. Null or empty reductions return null.",
+    "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
+    "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
+    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
@@ -145,10 +182,23 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
-    if key == ("Expr", "log") and "base:" in signature:
+    if key[0] == "Expr" and route == "Predicate" and (
+        "other: String" in signature or "other: List[String]" in signature
+    ):
+        return "Text"
+    if key in {("Expr", "max_by"), ("Expr", "min_by")} and "by: List[" in signature:
         return "Unmatched"
-    if key == ("LazyFrame", "join_asof") and "by: String," in signature:
-        # A scalar by argument always supplies a grouping column.
+    if key in {("Expr", "fill_null"), ("LazyFrame", "fill_null")} and "strategy:" in signature:
+        return "Window"
+    if key in {
+        ("Expr", "fill_null"), ("LazyFrame", "fill_null"),
+        ("When", "then"), ("Then", "otherwise"),
+    } and "value: String" in signature:
+        # These overloads build string literals, not column references.
+        return "Unmatched"
+    if key == ("LazyFrame", "unique") and "order_by: String" in signature:
+        return "Unmatched"
+    if key == ("Expr", "over") and "partition_by:" not in signature:
         return "Unmatched"
     if key == ("Expr", "shift") and "fill_value:" in signature:
         return "Unmatched"
