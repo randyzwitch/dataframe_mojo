@@ -20,6 +20,8 @@ from dataframe.expr import (
     LIST_MAX,
     LIST_ARG_MIN,
     LIST_ARG_MAX,
+    LIST_SUM,
+    LIST_MEAN,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.storage.column import _copy_validity
@@ -35,7 +37,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.list_positions import (
     list_positions,
     list_bool_reduce,
-    list_int32_extrema,
+    list_int32_reduction,
 )
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
@@ -50,7 +52,7 @@ struct ListPositionPlan(Copyable, Movable):
     var index: Int64
     var truth: Bool
     var all: Bool
-    var extreme: Int
+    var reduction: Int
 
 
 def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
@@ -82,6 +84,8 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             LIST_MAX,
             LIST_ARG_MIN,
             LIST_ARG_MAX,
+            LIST_SUM,
+            LIST_MEAN,
         ]
         or op.left != len(nodes) - 2
         or op.right >= 0
@@ -114,13 +118,15 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
     elif not dtype.is_list():
         return None
     var truth = op.op == LIST_ANY or op.op == LIST_ALL
-    var extreme = (
+    var reduction = (
         op.op == LIST_MIN
         or op.op == LIST_MAX
         or op.op == LIST_ARG_MIN
         or op.op == LIST_ARG_MAX
+        or op.op == LIST_SUM
+        or op.op == LIST_MEAN
     )
-    if extreme and dtype.inner() != DataType.INT32:
+    if reduction and dtype.inner() != DataType.INT32:
         return None
     if truth and dtype.inner() != DataType.BOOL:
         return None
@@ -132,11 +138,11 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         ref lists = part._data[ListColumn]
         if lists._offsets.repeats() or lists._bits.repeats():
             return None
-        if truth or extreme:
+        if truth or reduction:
             var child = lists.child()
             if len(child) >= Int(UInt32.max):
                 return None
-            if extreme:
+            if reduction:
                 if child.dtype() != DataType.INT32:
                     return None
                 for row in range(len(lists)):
@@ -164,7 +170,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.integer,
         truth,
         op.op == LIST_ALL,
-        op.op if extreme else 0,
+        op.op if reduction else 0,
     )
 
 
@@ -243,7 +249,9 @@ comptime _EXTREMA_CHILD_LIMIT = 65_536
 comptime _EXTREMA_PARENT_LIMIT = 4096
 
 
-def _extrema_rows(lists: ListColumn, start: Int, budget: Int) raises -> Int:
+def _int32_reduction_rows(
+    lists: ListColumn, start: Int, budget: Int
+) raises -> Int:
     var first = lists._start(start)
     var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
     var rows = 0
@@ -256,16 +264,18 @@ def _extrema_rows(lists: ListColumn, start: Int, budget: Int) raises -> Int:
         # first bit for a single source bitmap. Inputs under a budget use
         # compact copies so that page-aligned mappings cannot exceed it.
         var child_bytes = 4 * count + 2 * ((count + 7) // 8)
-        var peak = 26 * candidate + 9 + child_bytes
+        var peak = 32 * candidate + 9 + child_bytes
         if count and budget >= 0 and peak > budget:
             break
         rows = candidate
     if rows == 0:
-        raise Error("Metal device memory budget cannot fit a list extrema row")
+        raise Error(
+            "Metal device memory budget cannot fit a list reduction row"
+        )
     return rows
 
 
-def _extrema_window(
+def _int32_reduction_window(
     scope: Scope,
     lists: ListColumn,
     plan: ListPositionPlan,
@@ -277,14 +287,24 @@ def _extrema_window(
     var child_count = lists._end(start + rows - 1) - first
     var values_i32 = List[Int32](length=rows, fill=0)
     var values_u32 = List[UInt32](length=rows, fill=0)
+    var values_i64 = List[Int64](length=rows, fill=0)
+    var values_f64 = List[Float64](length=rows, fill=0)
     var valid = List[Bool](length=rows, fill=False)
     if child_count == 0:
-        if plan.extreme == LIST_MIN or plan.extreme == LIST_MAX:
+        if plan.reduction == LIST_SUM:
+            for row in range(rows):
+                valid[row] = lists._valid(start + row)
+            return Series(plan.output.copy(), Column[Int64](values_i64^, valid))
+        if plan.reduction in [LIST_MIN, LIST_MAX]:
             return Series(plan.output.copy(), Column[Int32](values_i32^, valid))
-        return Series(plan.output.copy(), Column[UInt32](values_u32^, valid))
+        if plan.reduction in [LIST_ARG_MIN, LIST_ARG_MAX]:
+            return Series(
+                plan.output.copy(), Column[UInt32](values_u32^, valid)
+            )
+        return Series(plan.output.copy(), Column[Float64](values_f64^, valid))
     var started = Int(perf_counter_ns())
     var offset_bytes = checked_mul(rows + 1, 8)
-    var output_bytes = checked_mul(rows, 9)
+    var output_bytes = checked_mul(rows, 12)
     var owned = checked_add(checked_add(offset_bytes, output_bytes), 1)
     var staging = output_bytes
     var reservation = _NativeReservation(
@@ -298,12 +318,18 @@ def _extrema_window(
     var ctx = scope.context()
     var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
     var output = ctx.enqueue_create_buffer[DType.int64](rows)
-    var result_valid = ctx.enqueue_create_buffer[DType.uint8](rows)
+    var result_valid = ctx.enqueue_create_buffer[DType.uint32](rows)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
     var host = List[Int64](unsafe_uninit_length=rows)
-    var host_valid = List[UInt8](unsafe_uninit_length=rows)
+    var host_valid = List[UInt32](unsafe_uninit_length=rows)
     var child_bits = input.validity()
     var bits = child_bits.take() if child_bits else empty.copy()
+    var largest = plan.reduction == LIST_MAX or plan.reduction == LIST_ARG_MAX
+    var argument = (
+        plan.reduction == LIST_ARG_MIN or plan.reduction == LIST_ARG_MAX
+    )
+    var sum_mode = plan.reduction == LIST_SUM
+    var mean_mode = plan.reduction == LIST_MEAN
     try:
         scope.enqueue_upload(
             ctx,
@@ -315,11 +341,7 @@ def _extrema_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        var largest = plan.extreme == LIST_MAX or plan.extreme == LIST_ARG_MAX
-        var argument = (
-            plan.extreme == LIST_ARG_MIN or plan.extreme == LIST_ARG_MAX
-        )
-        ctx.enqueue_function[list_int32_extrema](
+        ctx.enqueue_function[list_int32_reduction](
             offsets,
             input.values(),
             bits,
@@ -331,6 +353,8 @@ def _extrema_window(
             UInt32(input.has_validity()),
             UInt32(largest),
             UInt32(argument),
+            UInt32(sum_mode),
+            UInt32(mean_mode),
             output,
             result_valid,
             grid_dim=(rows + 255) // 256,
@@ -355,25 +379,40 @@ def _extrema_window(
             host^,
             host_valid^,
             bits^,
+            child_bits^,
             reservation^,
         )
         raise error^
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     for row in range(rows):
-        if host_valid[row] > 1:
-            raise Error("Invalid Metal list extrema offsets")
-        valid[row] = host_valid[row] != 0 and lists._valid(start + row)
-        if valid[row]:
-            if plan.extreme == LIST_MIN or plan.extreme == LIST_MAX:
-                values_i32[row] = Int32(host[row])
-            else:
-                values_u32[row] = UInt32(host[row])
-    var result = Series(
-        plan.output.copy(), Column[Int32](values_i32^, valid)
-    ) if plan.extreme == LIST_MIN or plan.extreme == LIST_MAX else Series(
-        plan.output.copy(), Column[UInt32](values_u32^, valid)
-    )
+        if host_valid[row] == UInt32.max:
+            raise Error("Invalid Metal list reduction offsets")
+        if plan.reduction in [LIST_MIN, LIST_MAX, LIST_ARG_MIN, LIST_ARG_MAX]:
+            if host_valid[row] > 1:
+                raise Error("Invalid Metal list reduction offsets")
+            valid[row] = host_valid[row] == 1 and lists._valid(start + row)
+            if valid[row]:
+                if plan.reduction in [LIST_MIN, LIST_MAX]:
+                    values_i32[row] = Int32(host[row])
+                else:
+                    values_u32[row] = UInt32(host[row])
+        elif plan.reduction == LIST_SUM:
+            valid[row] = lists._valid(start + row)
+            values_i64[row] = host[row]
+        else:
+            valid[row] = host_valid[row] > 0 and lists._valid(start + row)
+            if valid[row]:
+                values_f64[row] = Float64(host[row]) / Float64(host_valid[row])
+    var result: Series
+    if plan.reduction in [LIST_MIN, LIST_MAX]:
+        result = Series(plan.output.copy(), Column[Int32](values_i32^, valid))
+    elif plan.reduction in [LIST_ARG_MIN, LIST_ARG_MAX]:
+        result = Series(plan.output.copy(), Column[UInt32](values_u32^, valid))
+    elif plan.reduction == LIST_SUM:
+        result = Series(plan.output.copy(), Column[Int64](values_i64^, valid))
+    else:
+        result = Series(plan.output.copy(), Column[Float64](values_f64^, valid))
     _ = (
         child^,
         input^,
@@ -384,6 +423,7 @@ def _extrema_window(
         host^,
         host_valid^,
         bits^,
+        child_bits^,
         reservation^,
     )
     times.finish_ns += Int(perf_counter_ns()) - started
@@ -505,9 +545,14 @@ def execute_list_position(
                 times^,
             )
         var dtype = (
-            DataType.INT64 if plan.lengths else DataType.INT32 if plan.extreme
-            in [LIST_MIN, LIST_MAX] else DataType.UINT32 if plan.extreme
-            in [LIST_ARG_MIN, LIST_ARG_MAX] else source.dtype().inner()
+            DataType.INT64 if plan.lengths else DataType.INT32 if plan.reduction
+            in [LIST_MIN, LIST_MAX] else DataType.UINT32 if plan.reduction
+            in [
+                LIST_ARG_MIN,
+                LIST_ARG_MAX,
+            ] else DataType.INT64 if plan.reduction
+            == LIST_SUM else DataType.FLOAT64 if plan.reduction
+            == LIST_MEAN else source.dtype().inner()
         )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
     var scope = Scope(
@@ -519,12 +564,14 @@ def execute_list_position(
     # row. Cap the temporary buffers even with an unlimited device budget.
     var rows = 65536
     var budget = region._plan.device_memory_limit()
-    if plan.extreme and budget >= 0:
+    if plan.reduction and budget >= 0:
         # Check every bounded child scan before submitting any work.
         for part in source.chunks():
             var cursor = 0
             while cursor < len(part):
-                cursor += _extrema_rows(part._data[ListColumn], cursor, budget)
+                cursor += _int32_reduction_rows(
+                    part._data[ListColumn], cursor, budget
+                )
     elif plan.truth and budget >= 0:
         # Reject even a late oversized list before submitting any work.
         for part in source.chunks():
@@ -542,10 +589,12 @@ def execute_list_position(
         var start = 0
         while start < len(part):
             var window = min(rows, len(part) - start)
-            if plan.extreme:
-                window = _extrema_rows(part._data[ListColumn], start, budget)
+            if plan.reduction:
+                window = _int32_reduction_rows(
+                    part._data[ListColumn], start, budget
+                )
                 parts.append(
-                    _extrema_window(
+                    _int32_reduction_window(
                         scope,
                         part._data[ListColumn],
                         plan,
