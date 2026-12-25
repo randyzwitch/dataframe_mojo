@@ -1,10 +1,21 @@
 """Profile representative public queries and distinguish fallback from a used GPU result."""
 from std.sys import argv
+from std.memory import bitcast
 from std.collections import Dict
 from dataframe.storage.nested import StructColumn
 from dataframe import concat_list
 from dataframe import (
     Expr,
+    max_horizontal,
+    any_horizontal,
+    all_horizontal,
+    coalesce,
+    list_distance,
+    list_inner_product,
+    list_cosine_similarity,
+    array_distance,
+    array_inner_product,
+    array_cosine_similarity,
     field,
     as_struct,
     format,
@@ -40,9 +51,6 @@ from dataframe import (
 from dataframe.row_expressions import len as row_len
 from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
-
-
-from std.memory import bitcast
 
 
 def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
@@ -102,7 +110,6 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         and abs(want) <= Float32.max_finite
                     )
         if label == "double_log":
-
             var want = expected.column("d").float64()
             var got = result[0].column("d").float64()
             same = expected.equals(automatic[0]) and len(want) == len(got)
@@ -719,6 +726,11 @@ def check_calendar_and_lists() raises -> Int:
             ).with_dtype(DataType.datetime("ms"))
         ]
     )
+    fails += check("part_day", times.lazy().select(dt.day()))
+    fails += check("part_month", times.lazy().select(dt.month()))
+    fails += check("part_minute", times.lazy().select(dt.minute()))
+    fails += check("part_second", times.lazy().select(dt.second()))
+    fails += check("part_weekday", times.lazy().select(dt.weekday()))
     fails += check("iso_year", times.lazy().select(dt.iso_year()))
     fails += check("week", times.lazy().select(dt.week()))
     fails += check("century", times.lazy().select(dt.century()))
@@ -885,6 +897,7 @@ def check_transforms() raises -> Int:
     fails += check(
         "duration_us", elapsed.lazy().select(dt.total_microseconds())
     )
+    fails += check("duration_unit", elapsed.lazy().select(dt.total("seconds")))
     fails += check("duration_ns", elapsed.lazy().select(dt.total_nanoseconds()))
     return fails
 
@@ -2568,6 +2581,145 @@ def check_partitions() raises -> Int:
     return fails
 
 
+def check_public_forms() raises -> Int:
+    """Exercise the public spelling as well as the operation it lowers to."""
+    var fails = 0
+    var nums = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [-4, 0, 2, 7, 5], [True, False, True, True, True]
+                ),
+            ),
+            Series(
+                "y",
+                Column[Int32](
+                    [-4, 1, 0, 6, 5], [True, True, False, True, True]
+                ),
+            ),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    var rows = nums.lazy()
+    fails += check("api_named_eq", rows.filter(x.eq(y)))
+    fails += check("api_named_ne", rows.filter(x.ne(y)))
+    fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))
+    fails += check("api_named_and", rows.filter((x > 0).and_(y < 6)))
+    fails += check("api_named_or", rows.filter((x < 0).or_(y > 4)))
+    fails += check("api_named_not", rows.filter((x < 0).not_()))
+    fails += check("api_non_null", rows.filter(x.is_not_null()))
+    fails += check("api_between_both", rows.filter(x.is_between(2, 5)))
+    fails += check("api_between_left", rows.filter(x.is_between(2, 5, "left")))
+    fails += check(
+        "api_between_right", rows.filter(x.is_between(2, 5, "right"))
+    )
+    fails += check("api_between_none", rows.filter(x.is_between(2, 5, "none")))
+    fails += check("api_pick_any", rows.select(x.any_value()))
+    fails += check(
+        "api_pick_valid", rows.select(x.any_value(ignore_nulls=True))
+    )
+    fails += check("api_clip_both", rows.select(x.clip(-1, 4).sum()))
+    fails += check("api_clip_lower", rows.select(x.clip(lower_bound=0).sum()))
+    fails += check("api_clip_upper", rows.select(x.clip(upper_bound=4).sum()))
+    fails += check("api_clip_min", rows.select(x.clip_min(0).sum()))
+    fails += check("api_clip_max", rows.select(x.clip_max(4).sum()))
+    fails += check("api_coalesce_args", rows.select(coalesce(x, y).sum()))
+    fails += check("api_coalesce_names", rows.select(coalesce("x", "y").sum()))
+    fails += check(
+        "api_coalesce_list", rows.select(coalesce([x.copy(), y.copy()]).sum())
+    )
+    fails += check(
+        "api_implicit_null", rows.select(when(x > 0).then(y).end().sum())
+    )
+    fails += check("api_bits_ones", rows.select(x.bitwise_count_ones()))
+    fails += check("api_bits_leading", rows.select(x.bitwise_leading_ones()))
+    fails += check("api_bits_trailing", rows.select(x.bitwise_trailing_ones()))
+    fails += check(
+        "api_bits_low_zeros", rows.select(x.bitwise_trailing_zeros())
+    )
+    fails += check("api_row_sum", rows.select(x.rolling_sum(3, 1)))
+    fails += check("api_row_mean", rows.select(x.rolling_mean(3, 1)))
+    fails += check("api_horizontal_max", rows.select(max_horizontal(x, y)))
+    var flags = DataFrame(
+        [
+            Series(
+                "p",
+                Column[Bool](
+                    [True, True, False, False], [True, False, True, False]
+                ),
+            ),
+            Series(
+                "q",
+                Column[Bool](
+                    [True, False, True, False], [True, True, False, False]
+                ),
+            ),
+        ]
+    )
+    fails += check(
+        "api_horizontal_any", flags.lazy().select(any_horizontal("p", "q"))
+    )
+    fails += check(
+        "api_horizontal_all",
+        flags.lazy().select(all_horizontal("p", "q", ignore_nulls=True)),
+    )
+    var floats = DataFrame(
+        [
+            Series(
+                "v",
+                Column[Float32](
+                    [bitcast[DType.float32](UInt32(0x7FC00000)), 1, -2, 3],
+                    [True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    fails += check(
+        "api_nan_expr", floats.lazy().select(col("v").fill_nan(2).sum())
+    )
+    fails += check("api_nan_scalar_frame", floats.lazy().fill_nan(2.0))
+    fails += check("api_nan_expr_frame", floats.lazy().fill_nan(lit(2)))
+    var a = Series(
+        "a",
+        ListColumn(
+            [0, 2, 4, 6], Series("item", Column[Float32]([1, 0, 0, 1, 1, 0]))
+        ),
+    )
+    var b = Series(
+        "b",
+        ListColumn(
+            [0, 2, 4, 6], Series("item", Column[Float32]([0, 1, 0, -1, 1, 0]))
+        ),
+    )
+    var lists = DataFrame([a.copy(), b.copy()])
+    var dtype = DataType.array(DataType.FLOAT32, 2)
+    var fixed = DataFrame([a.cast(dtype), b.cast(dtype)])
+    var left = col("a")
+    var right = col("b")
+    fails += check(
+        "api_list_dot", lists.lazy().select(list_inner_product(left, right))
+    )
+    fails += check(
+        "api_list_dist", lists.lazy().select(list_distance(left, right))
+    )
+    fails += check(
+        "api_list_cos", lists.lazy().select(list_cosine_similarity(left, right))
+    )
+    fails += check(
+        "api_array_dot", fixed.lazy().select(array_inner_product(left, right))
+    )
+    fails += check(
+        "api_array_dist", fixed.lazy().select(array_distance(left, right))
+    )
+    fails += check(
+        "api_array_cos",
+        fixed.lazy().select(array_cosine_similarity(left, right)),
+    )
+    return fails
+
+
 def run_audit() raises:
     var args = argv()
     if len(args) > 2 or (len(args) == 2 and String(args[1]) != "--strict"):
@@ -2584,6 +2736,7 @@ def run_audit() raises:
     failures += check_integer_and_date()
     failures += check_ticks_and_nested()
     failures += check_partitions()
+    failures += check_public_forms()
     failures += empty_queries()
     if failures:
         raise Error("Metal routing audit failures", failures)
