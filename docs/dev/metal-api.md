@@ -144,11 +144,18 @@ The tests linked below are representative contracts for each family.
 | Insertion points | Integer binary search [#2088](https://github.com/randyzwitch/dataframe_mojo/pull/2088). | Ascending or descending Int32 and Int64. The sorted source stays resident across lookup tiles. |
 | Working days | Calendar membership and signed counts [#2090](https://github.com/randyzwitch/dataframe_mojo/pull/2090). | Weekly masks on device and normalized holiday corrections on CPU. Timezone-aware inputs decline. |
 | Literal replacement | Replace one or more literal matches [#2092](https://github.com/randyzwitch/dataframe_mojo/pull/2092). | Nonempty patterns and replacement strings of at most 256 UTF-8 bytes each. Regex evaluation stays on CPU. |
+| Histogram | Count Int32 values in explicit or uniform bins [#2094](https://github.com/randyzwitch/dataframe_mojo/pull/2094). | Up to 256 bins. Automatic edges require a host range pass. |
+| Discretization | Int32 cut and interval labels or codes [#2095](https://github.com/randyzwitch/dataframe_mojo/pull/2095). | Up to 4,096 finite breaks. Host label construction and ordered enum casting. |
+| Nested reversal | Reverse each list or array [#2096](https://github.com/randyzwitch/dataframe_mojo/pull/2096). | Native contiguous Int32 children. Both offset buffers and the output must fit. |
+| Inequality joins | One ordered integer range comparison [#2097](https://github.com/randyzwitch/dataframe_mojo/pull/2097). | Int32 or Int64 on both sides. The point side must be ascending. Both output index arrays together are limited to 64 MiB. |
+| Resident codes | Categorical, enum, Decimal32 and Decimal64 payloads [#2098](https://github.com/randyzwitch/dataframe_mojo/pull/2098). | Dictionaries stay on the host. Rank and arithmetic cannot consume the underlying coefficients as plain integers. |
+| Code comparisons | Predicates over physical category codes [#2099](https://github.com/randyzwitch/dataframe_mojo/pull/2099). | Comparison with an Int64 literal. The declared code order can differ from lexical order. |
+| Duration windows | Rolling sum and mean by Date or naive Datetime [#2100](https://github.com/randyzwitch/dataframe_mojo/pull/2100). | Sorted, non-null clocks with fixed durations. At most 32 million input visits, 4,096 rows per window and 65,536 rows total. Int32 values, Float64 mean finishing on CPU. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 256 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 269 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -173,12 +180,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Twelve controls
-use the CPU on the combined branches through #2092. They cover Float64
+submitted and completed launches for each candidate. Thirteen controls
+use the CPU on the combined branches through #2100. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
-truncation, Base64 encoding, 129-row rolling covariance and regular expression search. Float32 log base 10 and
+truncation, Base64 encoding, 129-row rolling covariance, regular expression search and calendar-month rolling sums. Float32 log base 10 and
 supported shifts with literal fills use Metal. Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

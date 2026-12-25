@@ -29,6 +29,7 @@ RULES = {
         "Distinct": "unique",
         "Order": "sort top_k bottom_k",
         "Join": "join join_asof",
+        "Inequality": "join_where",
         "Reduction": "sum mean count min max",
         "Moments": "std var",
         "Logical": "null_count",
@@ -68,6 +69,9 @@ RULES = {
         "Runs": "rle rle_id",
         "Frequency": "value_counts",
         "Insertion": "search_sorted",
+        "Histogram": "hist",
+        "Intervals": "cut bin_intervals",
+        "TimeWindow": "rolling_sum_by rolling_mean_by",
         "Reverse": "reverse",
         "Window": "rolling_mean rolling_sum rolling_var rolling_std rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
@@ -99,8 +103,8 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
-    "ArrNamespace": {"Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
+    "ArrNamespace": {"Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
     "StrNamespace": {
         "Slices": "slice head tail",
         "Trim": "strip_prefix strip_suffix strip_chars strip_chars_start strip_chars_end",
@@ -110,7 +114,7 @@ RULES = {
         "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
     },
     "BinNamespace": {"Hex": "encode decode", "Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
-    "CatNamespace": {"Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
+    "CatNamespace": {"Codes": "physical", "Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -190,6 +194,12 @@ ROUTES = {
     "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "Inequality": "A single inequality on matching Int32 or Int64 keys. The optimizer must produce a range join with ascending valid points. The host gathers matching payloads after the device finds boundaries.",
+    "Histogram": "Direct Int32 histogram with one to 256 bins. Bounds and breakpoints are computed on the host. Counting uses integer thresholds and shared counters across windows.",
+    "Intervals": "Direct Int32 input with up to 4,096 finite, increasing breaks. Device bin indices and CPU labels, ordered enums or breakpoint structs.",
+    "TimeWindow": "Trailing Int32 sums and means over sorted, non-null Date or naive Datetime clocks. Fixed durations only. At most 65,536 rows and 4,096 rows in a window.",
+    "ChildReverse": "Reverse native contiguous Int32 list or array children, with rebased row boundaries and a device position search per output child.",
+    "Codes": "Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation.",
     "Frequency": "One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization.",
     "Insertion": "Sorted Int32 or Int64 input and a matching query column, null or representable integer literal. Binary search in lookup tiles. The source must fit.",
     "Business": "Weekday flags for Date or naive Datetime and signed business day counts for aligned Date columns. The CPU corrects for holidays.",

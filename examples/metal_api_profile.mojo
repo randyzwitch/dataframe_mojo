@@ -1125,6 +1125,76 @@ def check_partitions() raises -> Int:
             business_day_count(col("a"), col("b"), holidays=["2024-01-08"])
         ),
     )
+    fails += check(
+        "hist_edges",
+        times.lazy().select(
+            x.hist([1.0, 3.0, 4.5, 5.0], include_breakpoint=True)
+        ),
+    )
+    fails += check("hist_uniform", times.lazy().select(x.hist(bin_count=4)))
+    fails += check(
+        "interval_cut",
+        times.lazy().select(x.cut([1.0, 2.5], include_breaks=True)),
+    )
+    fails += check(
+        "interval_labels",
+        times.lazy().select(
+            x.bin_intervals([1.0, 2.5], labels=["cold", "warm", "hot"])
+        ),
+    )
+    fails += check(
+        "interval_indices",
+        times.lazy().select(x.bin_intervals([1.0, 2.5], labels=False)),
+    )
+    fails += check("list_reverse", seq.lazy().select(x.list().reverse()))
+    fails += check("array_reverse", array_seq.lazy().select(x.arr().reverse()))
+    var point_keys = List[Int64]()
+    var probe_keys = List[Int64]()
+    for i in range(96):
+        if i < 64:
+            point_keys.append(Int64(i // 3))
+        probe_keys.append(Int64((i * 7) % 53))
+    var points = DataFrame([Series("p", Column[Int64](point_keys^))])
+    var probes = DataFrame([Series("v", Column[Int64](probe_keys^))])
+    fails += check(
+        "range_points",
+        points.lazy().join_where(probes.lazy(), [col("p") < col("v")]),
+    )
+    fails += check(
+        "range_probes",
+        probes.lazy().join_where(points.lazy(), [col("v") >= col("p")]),
+    )
+    var size_codes = DataFrame(
+        [
+            Series("c", Column[UInt8]([2, 1, 0, 1])).with_dtype(
+                DataType.enum(["L", "M", "S"])
+            )
+        ]
+    )
+    fails += check(
+        "category_codes",
+        size_codes.lazy().select(col("c").cat().physical() < lit(Int64(2))),
+    )
+    var observations = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1, 1, 2, 4])).with_dtype(
+                DataType.DATE
+            ),
+            times.column("x"),
+        ]
+    )
+    fails += check(
+        "time_sum", observations.lazy().select(x.rolling_sum_by("t", "2d"))
+    )
+    fails += check(
+        "time_mean",
+        observations.lazy().select(x.rolling_mean_by(col("t"), "2d", "both")),
+    )
+    fails += check(
+        "monthly_cpu",
+        observations.lazy().select(x.rolling_sum_by("t", "1mo")),
+        False,
+    )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
