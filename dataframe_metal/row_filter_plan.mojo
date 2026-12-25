@@ -1,11 +1,32 @@
 """Recognize row-preserving projections after a standalone numeric filter."""
 from std.memory import bitcast
 from std.random.philox import Random
-from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
+from dataframe.storage.buffer import _Buffer
 from dataframe.storage.boolean import BoolColumn
-from dataframe.expr import COL, LIT_BOOL
+from dataframe.expr import (
+    COL,
+    LIT_BOOL,
+    CAST,
+    NOT,
+    STR_STARTS_WITH,
+    STR_ENDS_WITH,
+    STR_CONTAINS,
+)
+from .filter_plan import FilterSum
+from .membership_plan import integer_key, MAX_MEMBERS
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
 from .predicate_program import (
+    MAX_CLAUSES,
+    MEMBERSHIP_CLAUSE,
     PredicateClause,
     PredicateProgram,
     _emit,
@@ -25,6 +46,156 @@ struct RowFilterPlan(Copyable, Movable):
     var inputs: List[String]
     var sources: List[String]
     var outputs: List[String]
+    var code_views: List[Series]
+
+    def predicate_frame(self, frame: DataFrame) raises -> DataFrame:
+        # Only the filter sees the physical codes. Gather the original payload.
+        var inputs = frame.copy()
+        for codes in self.code_views:
+            inputs = inputs.with_column(codes.copy())
+        return inputs^
+
+
+def _label_membership(
+    expr: Expr,
+    frame: DataFrame,
+    mut clauses: List[PredicateClause],
+    mut code: List[Int],
+    mut views: List[Series],
+) raises -> Bool:
+    # Match complete string predicates or the cast emitted by cat().starts_with
+    # and cat().ends_with. Evaluate only the bounded dictionary on the host.
+    var at = len(expr._nodes) - 1
+    if at < 1:
+        return False
+    var inverted = expr._nodes[at].op == NOT
+    if inverted:
+        if expr._nodes[at].left != at - 1:
+            return False
+        at -= 1
+    if at not in [1, 2] or len(clauses) >= MAX_CLAUSES:
+        return False
+    ref root = expr._nodes[at]
+    ref col = expr._nodes[0]
+    if (
+        col.op != COL
+        or col.text not in frame.columns()
+        or root.left != at - 1
+        or root.op not in [STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS]
+        or (root.op == STR_CONTAINS and root.integer != 0)
+    ):
+        return False
+    var source = frame.column(col.text)
+    var dtype = source.dtype()
+    if at == 2:
+        ref cast_node = expr._nodes[1]
+        if (
+            cast_node.op != CAST
+            or cast_node.left != 0
+            or len(cast_node.dtypes) != 1
+            or not cast_node.dtypes[0]
+            or cast_node.dtypes[0].value() != DataType.STRING
+            or not dtype.is_categorical()
+            or dtype.code_type() != DataType.UINT32
+        ):
+            return False
+    elif dtype != DataType.STRING:
+        return False
+    var parts = List[Series]()
+    var owner = Optional[DataType]()
+    for part in source.chunks():
+        if not len(part):
+            continue
+        var domain: DataType
+        var data: _Buffer[Int32]
+        var bits: _Buffer[UInt8]
+        var offset: Int
+        if at == 2:
+            if not part._data.isa[Column[UInt32]]():
+                return False
+            ref codes = part._data[Column[UInt32]]
+            domain = part.dtype()
+            if codes._data.repeats() or codes._bits.repeats():
+                return False
+            data = _Buffer[Int32].borrowed(
+                Int(codes._data.unsafe_ptr()),
+                len(codes._data),
+                codes._data._shared_owner(),
+            )
+            bits = codes._bits.copy()
+            offset = codes._offset
+        else:
+            if not part._data.isa[StringColumn]():
+                return False
+            ref strings = part._data[StringColumn]
+            if not strings._codes or strings._bits.repeats():
+                return False
+            ref saved = strings._codes.value()[]
+            if (
+                saved.rows
+                or saved.codes.repeats()
+                or strings._offset + len(part) > len(saved.codes)
+            ):
+                return False
+            domain = saved.dtype
+            data = _Buffer[Int32].borrowed(
+                Int(saved.codes.unsafe_ptr()),
+                len(saved.codes),
+                saved.codes._shared_owner(),
+            )
+            bits = strings._bits.copy()
+            offset = strings._offset
+        if not domain.has_dictionary():
+            return False
+        if owner and Int(owner.value().dictionary().ptr()) != Int(
+            domain.dictionary().ptr()
+        ):
+            return False
+        owner = domain
+        parts.append(
+            Series(
+                col.text.copy(),
+                Column[Int32]._from_buffers(data, bits, offset, len(part)),
+            )
+        )
+    # Placement probes an empty schema before materializing input rows.
+    # Categorical dtype retains its dictionary even without a data chunk.
+    if not owner and at == 2 and not len(source):
+        owner = dtype
+        parts.append(Series.full_null(col.text, DataType.INT32, 0))
+    if not owner:
+        return False
+    var labels = owner.value().dictionary()
+    # Every admitted UInt32 code fits the signed Int32 membership kernel.
+    if (
+        labels[].grows
+        or len(labels[]) > MAX_MEMBERS
+        or len(labels[].bytes) > 1_048_576
+    ):
+        return False
+    var members = List[UInt64]()
+    for i in range(len(labels[])):
+        var label = String(labels[].get(i))
+        var keep = (
+            label.startswith(root.text) if root.op
+            == STR_STARTS_WITH else label.endswith(root.text) if root.op
+            == STR_ENDS_WITH else root.text
+            in label
+        )
+        if keep:
+            members.append(integer_key(Int64(i)))
+    code.append(len(clauses))
+    clauses.append(
+        PredicateClause(
+            FilterSum(col.text.copy(), col.text.copy(), dtype),
+            MEMBERSHIP_CLAUSE,
+            inverted,
+            comparison=root.op,
+            members=members^,
+        )
+    )
+    views.append(Series._from_chunks(parts))
+    return True
 
 
 def _physical_predicate_buffers(part: Series) -> Bool:
@@ -62,6 +233,7 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var names = frame.columns()
     var clauses = List[PredicateClause]()
     var code = List[Int]()
+    var views = List[Series]()
     var always_empty = False
     for i in range(1, end):
         ref node = plan._nodes[i]
@@ -77,6 +249,10 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         for input in expr._nodes:
             if input.op == COL and input.text not in names:
                 return None
+        if _label_membership(expr, frame, clauses, code, views):
+            if len(code) > 1:
+                code.append(-1)
+            continue
         var combine = len(code) != 0
         if not _emit(expr, at, frame, clauses, code):
             return None
@@ -94,7 +270,11 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         return None
     # Payload-only columns can retain compact storage through the gather.
     for name in inputs:
-        for part in frame.column(name).chunks():
+        var physical = frame.column(name)
+        for view in views:
+            if view.name() == name:
+                physical = view.copy()
+        for part in physical.chunks():
             if len(part) and not _physical_predicate_buffers(part):
                 return None
     var sources = List[String]()
@@ -114,11 +294,13 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
         outputs = sources.copy()
     if not gather_supported(frame, sources):
         return None
-    return RowFilterPlan(program^, inputs^, sources^, outputs^)
+    return RowFilterPlan(program^, inputs^, sources^, outputs^, views^)
 
 
 def row_filter_key(plan: RowFilterPlan) -> String:
     var key = String("row_filter:v1:outputs=") + String(len(plan.outputs))
+    if plan.code_views:
+        key += ":dictionary_labels_v1"
     ref p = plan.predicate
     for i in range(len(p.clauses)):
         ref c = p.clauses[i]
