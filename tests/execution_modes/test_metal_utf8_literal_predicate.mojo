@@ -476,7 +476,12 @@ def test_metal_literal_extraction() raises:
     )
     var s = col("s").str()
     for pattern in ["aa", "é", "absent"]:
-        for expr in [s.extract(pattern, 0), s.extract_all(pattern)]:
+        for expr in [
+            s.extract(pattern, 0),
+            s.extract_all(pattern),
+            s.extract_groups(String("(") + pattern + ")"),
+            s.extract_groups("x(a)a"),
+        ]:
             var query = frame.lazy().select(expr.alias("matches"))
             var plan = plan_utf8_filter(query)
             assert_true(Bool(plan))
@@ -494,6 +499,11 @@ def test_metal_literal_extraction() raises:
         s.extract("aa"),
         s.extract("(aa)"),
         s.extract_all(""),
+        s.extract_groups("a(a+)"),
+        s.extract_groups("(a)(a)"),
+        s.extract_groups("()"),
+        s.extract_groups("(aa"),
+        s.extract_groups("aa"),
         s.extract_all("a+"),
     ]:
         assert_true(not plan_utf8_filter(frame.lazy().select(unsupported)))
