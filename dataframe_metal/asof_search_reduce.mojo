@@ -22,6 +22,8 @@ def _matches[
     right_rows: Int,
     forward: Bool,
     exact: Bool,
+    has_tolerance: Bool,
+    tolerance: UInt64,
     zero_copy: Bool,
     mut times: HandoffTimings,
 ) raises -> List[Int]:
@@ -51,6 +53,8 @@ def _matches[
             UInt32(lhs.has_validity()),
             UInt32(forward),
             UInt32(forward != exact),
+            UInt32(has_tolerance),
+            tolerance,
             tickets,
             grid_dim=(rows + 255) // 256,
             block_dim=256,
@@ -129,6 +133,8 @@ def execute_asof_search(
                 plan.right_rows,
                 plan.strategy == "forward",
                 plan.exact,
+                plan.has_tolerance,
+                plan.tolerance,
                 zero_copy,
                 times,
             )
@@ -142,6 +148,8 @@ def execute_asof_search(
                 plan.right_rows,
                 plan.strategy == "forward",
                 plan.exact,
+                plan.has_tolerance,
+                plan.tolerance,
                 zero_copy,
                 times,
             )
