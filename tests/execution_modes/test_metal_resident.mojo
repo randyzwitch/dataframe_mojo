@@ -36,9 +36,10 @@ def test_metal_resident_reuses_owned_columns() raises:
         var subtotal = snapshot.select(
             col("x").sum().alias("total"), predicate=col("x") > i
         )
-        assert_equal(subtotal.column("total").int32().value(0), Int32(7))
+        # A sum of Int32 values is Int64.
+        assert_equal(subtotal.column("total").int64().value(0), Int64(7))
         var all_rows = snapshot.select(col("x").sum())
-        assert_equal(all_rows.column("x").int32().value(0), Int32(6))
+        assert_equal(all_rows.column("x").int64().value(0), Int64(6))
         var wide = snapshot.select(col("z").sum(), predicate=col("z") <= 2)
         assert_equal(wide.column("z").int64().value(0), Int64(3))
         var floating = snapshot.select(
@@ -111,7 +112,7 @@ def test_metal_resident_empty_pressure_and_overflow() raises:
         DataFrame([Series("x", Column[Int32](List[Int32]()))])
     )
     var total = empty.select(col("x").sum())
-    assert_equal(total.column("x").int32().value(0), Int32(0))
+    assert_equal(total.column("x").int64().value(0), Int64(0))
     assert_equal(empty.transfers()[2], 0)
     var f = DataFrame([Series("x", Column[Int32]([Int32.max, 1]))])
     with assert_raises():
@@ -120,12 +121,22 @@ def test_metal_resident_empty_pressure_and_overflow() raises:
     with assert_raises():
         _ = small.select(col("x").sum())
     assert_equal(small.memory_info().live_reserved, 8)
+    # Int32 values that add up past Int32 give an Int64 value. Int64 values
+    # that add up past Int64 raise, and the snapshot stays usable.
     var table = ResidentFrame(f)
-    with assert_raises():
-        _ = table.select(col("x").sum())
+    var past32 = table.select(col("x").sum())
+    assert_equal(past32.column("x").int64().value(0), Int64(Int32.max) + 1)
     assert_equal(table.memory_info().live_reserved, 8)
     var kept = table.select(col("x").sum(), predicate=col("x") < 10)
-    assert_equal(kept.column("x").int32().value(0), Int32(1))
+    assert_equal(kept.column("x").int64().value(0), Int64(1))
+    var wide = ResidentFrame(
+        DataFrame([Series("x", Column[Int64]([Int64.max, 1]))])
+    )
+    with assert_raises(contains="overflow"):
+        _ = wide.select(col("x").sum())
+    assert_equal(wide.memory_info().live_reserved, 16)
+    var fits = wide.select(col("x").sum(), predicate=col("x") < 10)
+    assert_equal(fits.column("x").int64().value(0), Int64(1))
 
 
 # requires: metal

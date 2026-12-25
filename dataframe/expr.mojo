@@ -2876,9 +2876,10 @@ struct Expr(Copyable):
         return Self(nodes^, self._name)
 
     def cum_sum(self, reverse: Bool = False) -> Self:
-        """Running sum of non-null values; null rows stay null. Int64 is
-        checked for overflow. A Bool gives a UInt32 running count of true
-        values."""
+        """Running sum of non-null values; null rows stay null. 8- and
+        16-bit integers give Int64; wider integers keep their type (32-bit
+        ones too, unlike `sum`: there is a total for every row) and raise
+        on overflow. A Bool gives a UInt32 running count of true values."""
         return self._window(CUM_SUM, reverse=reverse)
 
     def cum_prod(self, reverse: Bool = False) -> Self:
@@ -3015,9 +3016,10 @@ struct Expr(Copyable):
         even window before it).
 
         Nulls are skipped; fewer than min_samples valid values (default
-        window_size) give null. `weights` (window_size of them) multiply
-        the values by their position in the window, and the result is
-        Float64 (Float32 stays Float32).
+        window_size) give null. The result has the type of `sum`: Int64
+        for integers of up to 32 bits. `weights` (window_size of them)
+        multiply the values by their position in the window, and the
+        result is Float64 (Float32 stays Float32).
         """
         return self._rolling(
             ROLLING_SUM, window_size, min_samples, center, weights
@@ -4264,7 +4266,9 @@ struct Expr(Copyable):
 
     def sum(self, min_count: Int = 0) -> Self:
         """Skip nulls; zero when empty unless fewer than min_count are valid.
-        A Bool sum counts true values as UInt32."""
+        Integers of up to 32 bits, signed or unsigned, sum to Int64; Int64
+        and UInt64 keep their type and raise on overflow. A Bool sum counts
+        true values as UInt32."""
         var nodes = self._nodes.copy()
         nodes.append(_node(SUM, len(nodes) - 1, min_count=min_count))
         return Self(nodes^, self._name)

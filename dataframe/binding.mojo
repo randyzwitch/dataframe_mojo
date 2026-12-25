@@ -2753,7 +2753,10 @@ def _bind(
                         "cum_sum and rolling_sum require a numeric expression,"
                         " found " + input.name()
                     )
-                dtype = input.sum_type()
+                if node.op == CUM_SUM:
+                    dtype = input.cum_sum_type()
+                else:
+                    dtype = input.sum_type()
             elif (
                 node.op == ROLLING_MEAN
                 or node.op == ROLLING_STD

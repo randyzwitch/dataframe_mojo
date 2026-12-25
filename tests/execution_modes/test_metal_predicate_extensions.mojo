@@ -121,10 +121,10 @@ def test_metal_null_predicates_fused_with_aggregates_and_ieee_values() raises:
                 var answer = execute_timed(query, zero_copy=not copied)[
                     0
                 ].copy()
-                assert_equal(answer.item(0, "s").int32(), sums[mode])
+                assert_equal(answer.item(0, "s").int64(), Int64(sums[mode]))
                 assert_equal(answer.item(0, "n").int64(), counts[mode])
             var public = query.collect(accelerator=runtime)
-            assert_equal(public.item(0, "s").int32(), sums[mode])
+            assert_equal(public.item(0, "s").int64(), Int64(sums[mode]))
             assert_equal(public.item(0, "n").int64(), counts[mode])
 
 
@@ -239,10 +239,10 @@ def test_metal_negation_inequality_nan_zero_and_unknown_selection() raises:
         )
         for copied in [False, True]:
             var answer = execute_timed(query, zero_copy=not copied)[0].copy()
-            assert_equal(answer.item(0, "s").int32(), sums[mode])
+            assert_equal(answer.item(0, "s").int64(), Int64(sums[mode]))
             assert_equal(answer.item(0, "n").int64(), counts[mode])
         var public = query.collect(accelerator=runtime)
-        assert_equal(public.item(0, "s").int32(), sums[mode])
+        assert_equal(public.item(0, "s").int64(), Int64(sums[mode]))
         assert_equal(public.item(0, "n").int64(), counts[mode])
 
 
@@ -461,10 +461,10 @@ def test_metal_column_comparisons_boundaries_masks_chunks_and_ieee() raises:
                     var answer = execute_timed(query, zero_copy=not copied)[
                         0
                     ].copy()
-                    assert_equal(answer.item(0, "s").int32(), sum)
+                    assert_equal(answer.item(0, "s").int64(), Int64(sum))
                     assert_equal(answer.item(0, "n").int64(), count)
                 var public = query.collect(accelerator=runtime)
-                assert_equal(public.item(0, "s").int32(), sum)
+                assert_equal(public.item(0, "s").int64(), Int64(sum))
                 assert_equal(public.item(0, "n").int64(), count)
 
 
