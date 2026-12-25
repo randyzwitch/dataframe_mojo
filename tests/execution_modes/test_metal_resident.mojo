@@ -52,8 +52,8 @@ def test_metal_resident_reuses_owned_columns() raises:
     assert_equal(after[3] - before[3], 12)
     assert_true(after[1] > 0)
     assert_equal(snapshot.memory_info().live_reserved, live)
-    with assert_raises():
-        _ = snapshot.select(col("x").sum(), predicate=col("z") > 1)
+    var across = snapshot.select(col("z").sum(), predicate=col("x") > 1)
+    assert_equal(across.column("z").int64().value(0), Int64(7))
     assert_equal(
         snapshot.select(col("x").mean()).column("x").float64().value(0),
         Float64(2),
@@ -179,3 +179,42 @@ def test_metal_resident_summary() raises:
     assert_equal(missing.column("s").null_count(), 1)
     with assert_raises():
         _ = table.select([col("z").median()])
+
+
+# requires: metal
+def test_metal_resident_filter_chain() raises:
+    var base = _snapshot()
+    var before = base.transfers()
+    var subset = base.filter(col("z") >= 2).filter(col("y") < 4.0)
+    assert_equal(base.transfers()[0], before[0])
+    assert_equal(base.transfers()[2], before[2])
+    var stats = subset.select(
+        [
+            col("x").mean().alias("m"),
+            col("z").sum().alias("sum"),
+            col("x").null_count().alias("missing"),
+            col("z").var(ddof=0).alias("v"),
+        ]
+    )
+    assert_equal(stats.column("m").float64().value(0), Float64(3))
+    assert_equal(stats.column("sum").int64().value(0), Int64(5))
+    assert_equal(stats.column("missing").int64().value(0), Int64(1))
+    assert_equal(stats.column("v").float64().value(0), Float64(0.25))
+    assert_equal(base.transfers()[2] - before[2], 1)
+    var prior = subset.transfers()
+    assert_equal(subset.topk_indices("x", 4), List[Int]([1, 2]))
+    assert_equal(subset.transfers()[3] - prior[3], 1)
+    assert_equal(subset.transfers()[1] - prior[1], 16)
+    assert_equal(
+        subset.topk_indices("x", 4, nulls_last=True), List[Int]([2, 1])
+    )
+    assert_equal(subset.filter(col("x") > 4).topk_indices("z", 2), List[Int]())
+    assert_equal(base.topk_indices("z", 2), List[Int]([3, 2]))
+    assert_equal(base.memory_info().live_reserved, 65)
+    var kept = _snapshot().filter(col("x").is_null())
+    assert_equal(
+        kept.select(col("z").sum()).column("z").int64().value(0), Int64(2)
+    )
+    with assert_raises():
+        _ = kept.filter(col("bad") > 2).topk_indices("z", 1)
+    assert_equal(kept.memory_info().live_reserved, 65)
