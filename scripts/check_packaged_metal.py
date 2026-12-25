@@ -49,6 +49,14 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin_pairs",
         "test_metal_filtered_topk_budget_replays_after_partial_ranking":
             "tests.execution_modes.test_metal_topk",
+        "test_metal_binary64_projection_values_and_chunk_alignment":
+            "tests.execution_modes.test_metal_double_projection",
+        "test_metal_binary64_close_tolerance_neighbors":
+            "tests.execution_modes.test_metal_double_projection",
+        "test_metal_binary64_comparison_placement_and_budget":
+            "tests.execution_modes.test_metal_double_projection",
+        "test_metal_binary64_fused_program_placement_and_replay":
+            "tests.execution_modes.test_metal_double_projection",
         "test_combined_memory_pressure_and_readback_recovery":
             "tests.execution_modes.test_mojo_gpu_scratch_pool",
     })
@@ -88,7 +96,9 @@ def build_driver(cases):
         shutil.copytree(ROOT / "tests", harness / "tests")
         # The public example imports the same isolated release modules.
         # Do not put the checkout on the compiler search path.
-        shutil.copyfile(ROOT / "examples/metal_api_profile.mojo", harness / "metal_api_profile.mojo")
+        shutil.copyfile(
+            ROOT / "examples/metal_api_profile.mojo", harness / "metal_api_profile.mojo"
+        )
         subprocess.run(
             ["mojo", "build", "-O2", "-j", "1", "--target-accelerator=metal:1",
              "-I", OUTPUT, "-I", harness, driver, "-o", BINARY],

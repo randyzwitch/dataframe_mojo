@@ -293,7 +293,9 @@ Before each calibration case the driver compares the running provider
 identity with `provider.json`. Each case starts in a fresh process so
 that a previous case cannot warm the next query. The tests use controlled
 cost profiles to check routing, invalidation, replay and memory limits.
-They do not install a profile or measure performance.
+They do not install a profile or measure performance. The driver also
+checks Float64 arithmetic and comparisons on misaligned chunks, with
+constrained device memory and after falling back to CPU.
 
 The same binary then runs the [public example](../../examples/metal_api_profile.mojo)
 in a separate process with calibration discovery disabled. Its strict
