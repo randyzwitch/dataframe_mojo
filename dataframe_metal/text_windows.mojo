@@ -13,6 +13,11 @@ comptime TEXT_INTEGER_WINDOW = 6
 comptime TEXT_FILL_NULL_WINDOW = 7
 comptime BASE64_WINDOW = 8
 comptime UNICODE_UPPER_WINDOW = 9
+comptime TEXT_SUMMARY_WINDOW = 10
+
+
+def summary_blocks(rows: Int) -> Int:
+    return min(1024, (rows + 1023) // 1024)
 
 
 def text_output_bytes(rows: Int, bytes: Int, mode: Int) raises -> Int:
@@ -46,11 +51,22 @@ def _window_bytes(
     literal_bytes: Int,
 ) raises -> Int:
     var offsets = checked_mul(checked_add(rows, 1), 8)
-    if mode == UTF8_FILTER_WINDOW:
+    if mode == UTF8_FILTER_WINDOW or mode == TEXT_SUMMARY_WINDOW:
         var bitmap = (
             checked_add(checked_add(bit_offset, rows), 7)
             // 8 if has_bitmap else 1
         )
+        if mode == TEXT_SUMMARY_WINDOW:
+            # Keep flags for the window while uploading one numeric field
+            # at a time. Allow eight value bytes and two validity bytes per
+            # row including bitmap repacking. Each block returns up to 160
+            # bytes including exact Float32 bins. Charge both sides of the
+            # transfer and a six-word segment descriptor.
+            var input_bytes = checked_add(offsets, checked_mul(rows, 14))
+            input_bytes = checked_add(input_bytes, max(1, bytes))
+            input_bytes = checked_add(input_bytes, max(1, bitmap))
+            input_bytes = checked_add(input_bytes, max(1, literal_bytes))
+            return checked_add(input_bytes, 96 + 320 * summary_blocks(rows))
         # One flag and at most one ticket per row, plus one count per block.
         var base = checked_add(offsets, checked_mul(rows, 8))
         base = checked_add(base, max(1, bytes))
@@ -131,7 +147,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > UNICODE_UPPER_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > TEXT_SUMMARY_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()
@@ -144,7 +160,13 @@ def text_windows(
     ):
         raise Error("Invalid string offsets")
     var bitmap = (
-        mode in [UTF8_FILTER_WINDOW, TEXT_INTEGER_WINDOW, TEXT_FILL_NULL_WINDOW]
+        mode
+        in [
+            UTF8_FILTER_WINDOW,
+            TEXT_SUMMARY_WINDOW,
+            TEXT_INTEGER_WINDOW,
+            TEXT_FILL_NULL_WINDOW,
+        ]
         and len(column._bits) > 0
     )
     if (

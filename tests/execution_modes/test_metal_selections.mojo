@@ -386,8 +386,11 @@ def test_metal_selected_cpu_string_filter_and_join_use_native_reducers() raises:
     var keys = List[Int64]()
     var values = List[Int64]()
     var valid = List[Bool]()
+    # Exercise the retained CPU producer with a literal outside Metal's
+    # 256-byte limit. Short text filters now run with their summaries.
+    var keep = String("keep") * 65
     for row in range(70_019):
-        labels.append("keep" if row % 7 < 3 else "drop")
+        labels.append(keep.copy() if row % 7 < 3 else String("drop"))
         keys.append(Int64(row % 13))
         values.append(Int64(row % 101 - 50))
         valid.append(row % 17 != 3)
@@ -405,7 +408,7 @@ def test_metal_selected_cpu_string_filter_and_join_use_native_reducers() raises:
         ]
     )
     for joined in [False, True]:
-        var producer = source.lazy().filter(col("label") == "keep")
+        var producer = source.lazy().filter(col("label") == keep)
         var expressions: List[Expr] = [
             col("v").sum().alias("sum"),
             col("v").count().alias("count"),

@@ -2573,6 +2573,22 @@ def check_partitions() raises -> Int:
         text.lazy().select(s.contains("[éa]+")),
         False,
     )
+    fails += check(
+        "regex_filter_summary",
+        text.lazy()
+        .filter(s.contains("^[a-z]+$"))
+        .select_exprs(
+            [
+                x.sum().alias("total"),
+                x.count().alias("n"),
+                x.mean().alias("avg"),
+            ]
+        ),
+    )
+    fails += check(
+        "literal_filter_max",
+        text.lazy().filter(s.ends_with("ab")).select(x.max()),
+    )
     fails += check("regex_repeat", text.lazy().select(s.find("a+")))
     fails += check(
         "regex_count_runs", text.lazy().select(s.count_matches("a+"))

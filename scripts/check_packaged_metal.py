@@ -37,6 +37,10 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "test_metal_text_summary_reuses_device_flags_for_all_fields":
+            "tests.execution_modes.test_metal_text_summary",
+        "test_metal_text_summary_preflight_and_fallback":
+            "tests.execution_modes.test_metal_text_summary",
         "test_metal_ascii_class_regex_groups_anchors_and_suffixes":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_sort_runs_fragmented_boolean_and_float_keys":

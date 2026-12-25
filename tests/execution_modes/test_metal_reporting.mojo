@@ -110,36 +110,40 @@ def test_metal_empty_copied_logical_inputs_report_no_launches() raises:
 def test_metal_reports_unsupported_cpu_and_selected_cpu_producers() raises:
     var runtime = require_metal()
     var unsupported = (
-        DataFrame([Series("v", Column[Float64]([1, 2, 3]))])
+        DataFrame([Series("v", Column[Float64]([1]))])
         .lazy()
-        .select(col("v").sum())
+        .select(col("v").log(10.0))
     )
     var cpu = unsupported.profile(accelerator=runtime)
     var row = _device_row(cpu[1], "cpu_fallback")
-    assert_equal(cpu[0].item().float64(), Float64(6))
+    assert_equal(cpu[0].item().float64(), Float64(0))
     assert_equal(
         cpu[1].item(row, "fallback_reason").string(),
         "unsupported_operator_or_dtype",
     )
     assert_equal(cpu[1].item(row, "gpu_launches").int64(), Int64(0))
     assert_equal(cpu[1].item(row, "phase_timing_kind").string(), "unavailable")
+    # Preserve the CPU selection reporting control with oversized literals.
+    var label = String("keep") * 65
     var frame = DataFrame(
         [
-            Series("label", Column[String](["keep", "drop", "keep"])),
+            Series(
+                "label", Column[String]([label.copy(), "drop", label.copy()])
+            ),
             Series("v", Column[Int64]([1, 2, 3])),
         ]
     )
-    for keep in ["keep", "missing"]:
+    for keep in [label.copy(), String("z") * 257]:
         var query = (
             frame.lazy().filter(col("label") == keep).select(col("v").sum())
         )
         var observed = query.profile(accelerator=runtime, optimize=False)
         assert_equal(
-            observed[0].item().int64(), Int64(4 if keep == "keep" else 0)
+            observed[0].item().int64(), Int64(4 if keep == label else 0)
         )
         ref report = observed[1]
         var selected = _device_row(
-            report, "completed" if keep == "keep" else "no_device_work"
+            report, "completed" if keep == label else "no_device_work"
         )
         assert_equal(
             report.item(selected, "algorithm").string(), "handoff selections"
