@@ -45,6 +45,8 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "log10",
             "decimal_base",
             "tangent",
+            "cotangent",
+            "cube_root",
             "arcsin",
             "arccos",
             "arctan",
@@ -1195,6 +1197,41 @@ def check_partitions() raises -> Int:
         observations.lazy().select(x.rolling_sum_by("t", "1mo")),
         False,
     )
+    fails += check("row_index", times.lazy().with_row_index("id", offset=7))
+    var gapped = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 0, 0, 7, 0], [True, False, False, True, False]
+                ),
+            )
+        ]
+    )
+    fails += check(
+        "nearest_points", gapped.lazy().select(x.interpolate("nearest"))
+    )
+    fails += check(
+        "linear_points", gapped.lazy().select(x.interpolate("linear"))
+    )
+    fails += check("cube_root", f.lazy().select(x.cbrt()))
+    var arcs = DataFrame([Series("x", Column[Float32]([-1, -0.5, 0.5, 1]))])
+    fails += check("cotangent", arcs.lazy().select(x.cot()))
+    fails += check("cast_column", times.lazy().select(x.cast(DataType.FLOAT32)))
+    var cast_types = Dict[String, DataType]()
+    cast_types["x"] = DataType.INT64
+    fails += check("cast_frame", times.lazy().cast(cast_types))
+    fails += check(
+        "time_min", observations.lazy().select(x.rolling_min_by("t", "2d"))
+    )
+    fails += check(
+        "time_max",
+        observations.lazy().select(x.rolling_max_by(col("t"), "2d", "both")),
+    )
+    fails += check("pad_start", text.lazy().select(s.pad_start(5, "🙂")))
+    fails += check("pad_end", text.lazy().select(s.pad_end(4, "é")))
+    fails += check("pad_zero", text.lazy().select(s.zfill(4)))
+    fails += check("gather_column", times.lazy().select(x.gather(col("t"))))
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
