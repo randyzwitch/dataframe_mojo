@@ -725,3 +725,69 @@ def test_metal_resident_collect_preserves_payload_width_and_temporal_metadata() 
         assert_true(snapshot.collect().equals(frame))
     var empty = ResidentFrame(frame.clear())
     assert_true(empty.collect().equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_resident_collect_dictionary_and_decimal_payloads() raises:
+    from dataframe.dtype import CategoricalDictionary
+
+    var dictionary = CategoricalDictionary()
+    dictionary.append("snow")
+    dictionary.append("雪")
+    var labels = Series(
+        "cat",
+        Column[UInt32](
+            [0, 1, UInt32.max, 0, 1], [True, True, False, True, True]
+        ),
+    ).with_dtype(DataType.categorical(dictionary^))
+    var levels: List[String] = ["B", "A"]
+    for i in range(260):
+        levels.append(String(i))
+    var frame = DataFrame(
+        [
+            Series("key", Column[Int32]([4, 0, 2, 1])),
+            Series._from_chunks([labels.slice(1, 1), labels.slice(2, 3)]),
+            Series("small", Column[UInt8]([0, 1, 0, 1])).with_dtype(
+                DataType.enum(["B", "A"])
+            ),
+            Series("wide", Column[UInt16]([0, 1, 260, 257])).with_dtype(
+                DataType.enum(levels)
+            ),
+            Series(
+                "cost",
+                Column[Int32]([42, -1234, 0, 999], [True, True, False, True]),
+            ).with_dtype(DataType.decimal(8, 2, 32)),
+            Series(
+                "price", Column[Int64]([999999999999999999, -1, 12, 0])
+            ).with_dtype(DataType.decimal(18, 4, 64)),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        var copy = snapshot.collect()
+        assert_true(copy.equals(frame))
+        for name in frame.columns():
+            assert_true(copy.column(name).dtype() == frame.column(name).dtype())
+        var rows: List[Int] = [0, 2]
+        var page = snapshot.filter(col("key") >= 2).collect()
+        assert_true(page.equals(frame.take(rows)))
+        assert_true(
+            snapshot.collect(columns=["cat", "wide"], offset=1, limit=2).equals(
+                DataFrame(
+                    [
+                        frame.column("cat").slice(1, 2),
+                        frame.column("wide").slice(1, 2),
+                    ]
+                )
+            )
+        )
+        for name in ["cat", "small", "cost", "price"]:
+            with assert_raises():
+                _ = snapshot.topk_indices(name, 2)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var too_wide = DataFrame(
+        [Series("x", Column[Int128]([1])).with_dtype(DataType.decimal(30, 5))]
+    )
+    with assert_raises(contains="Unsupported"):
+        _ = ResidentFrame(too_wide)
