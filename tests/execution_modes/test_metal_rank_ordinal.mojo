@@ -4,6 +4,7 @@ from std.memory import ArcPointer
 from dataframe.execution_observation import DeviceObservation
 from std.testing import assert_false, assert_true, assert_equal
 from dataframe import Column, DataFrame, Series, col
+from dataframe.expr import EXPR_TOP_K
 from dataframe_metal.rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 
 
@@ -310,3 +311,105 @@ def test_metal_frame_duplicate_masks_multiple_keys_and_nulls() raises:
         col("x").len().over("x", order_by="y") == lit(Int64(1))
     )
     assert_false(Bool(plan_rank_ordinal(ordered)))
+
+
+# requires: metal
+def test_metal_ordered_payloads_ties_limits_and_missing() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [4, 1, 4, 2, 1, 4], [True, True, True, False, True, True]
+                ),
+            ),
+            Series("s", Column[Int16]([2, 1, 0, 0, 0, 1])),
+            Series(
+                "p",
+                Column[Int64](
+                    [10, 11, 12, 13, 14, 15],
+                    [True, True, True, False, True, False],
+                ),
+            ),
+            Series(
+                "missing",
+                Column[Int32](
+                    [0, 0, 0, 0, 0, 0],
+                    [False, False, False, False, False, False],
+                ),
+            ),
+        ]
+    )
+    var p = col("p")
+    var expressions = [
+        p.sort_by("k"),
+        p.sort_by(col("k"), True, True),
+        p.sort_by(["k", "s"]),
+        p.top_k_by("k", 2),
+        p.bottom_k_by("k", 9),
+        p.top_k_by(["k", "s"], 3),
+        p.bottom_k_by(["k", "s"], 2),
+        p.min_by("k"),
+        p.max_by("k"),
+        p.min_by("missing"),
+        p.max_by("missing"),
+        p.first("k"),
+        p.last("k"),
+        p.first("k", ignore_nulls=True),
+        p.last("k", ignore_nulls=True),
+        p.last(["k", "s"]),
+        p.top_k(3),
+        p.bottom_k(0),
+    ]
+    var picks = List[List[Int]]()
+    picks.append([3, 1, 4, 0, 2, 5])
+    picks.append([0, 2, 5, 1, 4, 3])
+    picks.append([3, 4, 1, 2, 5, 0])
+    picks.append([0, 2])
+    picks.append([1, 4, 0, 2, 5, 3])
+    picks.append([0, 5, 2])
+    picks.append([4, 1])
+    picks.append([1])
+    picks.append([0])
+    picks.append([-1])
+    picks.append([-1])
+    picks.append([3])
+    picks.append([5])
+    picks.append([1])
+    picks.append([2])
+    picks.append([0])
+    picks.append([4, 2, 1])
+    picks.append(List[Int]())
+    for i in range(len(expressions)):
+        var query = frame.lazy().select(expressions[i].alias("out"))
+        var expected = DataFrame(
+            [frame.column("p").take_or_null(picks[i]).rename("out")]
+        )
+        assert_true(Bool(plan_rank_ordinal(query)), String(i))
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        for mapped in [True, False]:
+            var actual = execute_rank_ordinal(query, mapped)
+            assert_true(actual[0].equals(expected), String(i))
+        assert_equal(obs[].completed_launches.load() > 0, len(picks[i]) > 0)
+        assert_true(query.collect(engine="cpu").equals(expected), String(i))
+    for bad in [
+        p.top_k(-1),
+        p.top_k_by("k", -2),
+        p.sort_by(col("k") + 1),
+        p.min_by(["k", "s"]),
+        (p + 1).max_by("k"),
+    ]:
+        assert_false(Bool(plan_rank_ordinal(frame.lazy().select(bad))))
+    for expr in [p.last("k"), p.min_by("k"), p.top_k(2)]:
+        var empty = frame.clear()
+        var query = empty.lazy().select(expr)
+        var answer = execute_rank_ordinal(query)
+        assert_true(query.collect(engine="cpu").equals(answer[0]))
+        assert_equal(
+            answer[0].height(),
+            0 if expr._nodes[len(expr._nodes) - 1].op == EXPR_TOP_K else 1,
+        )
