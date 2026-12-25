@@ -339,8 +339,8 @@ def plan_row_filter(
         var offset = Int(slice_node.integer)
         var length = slice_node.min_count
         var rows = frame.height()
-        if length < -1:
-            page = FilterPage(False, 0, 0, 1)
+        if length < -1 or (slice_node.text != "" and length < 0):
+            return None
         elif offset >= 0:
             if length >= 0 and offset > Int.max - length:
                 return None
