@@ -1,6 +1,12 @@
-"""Admission for direct sorted Int32 rolling duration sums and means."""
+"""Admission for direct sorted Int32 rolling duration sums, means and extrema."""
 from dataframe import DataType, LazyFrame, Series
-from dataframe.expr import COL, ROLLING_SUM_BY, ROLLING_MEAN_BY
+from dataframe.expr import (
+    COL,
+    ROLLING_SUM_BY,
+    ROLLING_MEAN_BY,
+    ROLLING_MIN_BY,
+    ROLLING_MAX_BY,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.kernels.temporal import Offset
 from dataframe.time.windows import positive_period, closed_sides, negate_period
@@ -49,7 +55,8 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     if (
         value.op != COL
         or by.op != COL
-        or op.op not in [ROLLING_SUM_BY, ROLLING_MEAN_BY]
+        or op.op
+        not in [ROLLING_SUM_BY, ROLLING_MEAN_BY, ROLLING_MIN_BY, ROLLING_MAX_BY]
         or op.left != 0
         or op.right != 1
         or op.floating < 0

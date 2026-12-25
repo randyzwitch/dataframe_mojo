@@ -1,7 +1,12 @@
 """Bounded direct execution for sorted Int32 temporal rolling windows."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import ROLLING_MEAN_BY
+from dataframe.expr import (
+    ROLLING_SUM_BY,
+    ROLLING_MEAN_BY,
+    ROLLING_MIN_BY,
+    ROLLING_MAX_BY,
+)
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
@@ -28,7 +33,12 @@ def execute_rolling_by(
         var index = frame.column(plan.index).with_dtype(DataType.INT64)
         var rows = plan.rows
         var mean_mode = plan.op == ROLLING_MEAN_BY
-        var output_dtype = DataType.FLOAT64 if mean_mode else DataType.INT64
+        var min_mode = plan.op == ROLLING_MIN_BY
+        var max_mode = plan.op == ROLLING_MAX_BY
+        var extrema_mode = min_mode or max_mode
+        var output_dtype = (
+            DataType.INT32 if extrema_mode else DataType.FLOAT64 if mean_mode else DataType.INT64
+        )
         var times = HandoffTimings()
         if not rows:
             return (
@@ -75,6 +85,8 @@ def execute_rolling_by(
                 UInt64(input.validity_bit_offset),
                 UInt32(input.has_validity()),
                 UInt32(rows),
+                UInt32(extrema_mode),
+                UInt32(max_mode),
                 sums,
                 counts,
                 grid_dim=(rows + 255) // 256,
@@ -105,7 +117,8 @@ def execute_rolling_by(
         var valid = List[Bool](capacity=rows)
         for count in sizes:
             valid.append(
-                Int(count) >= plan.min_samples and (count != 0 or not mean_mode)
+                Int(count) >= plan.min_samples
+                and (count != 0 or plan.op == ROLLING_SUM_BY)
             )
         var result: Series
         if mean_mode:
@@ -115,6 +128,11 @@ def execute_rolling_by(
                 if valid[row]:
                     means[row] = Float64(totals[row]) / Float64(sizes[row])
             result = Series(plan.output, Column[Float64](means^, valid))
+        elif extrema_mode:
+            var extreme_values = List[Int32](capacity=rows)
+            for value in totals:
+                extreme_values.append(Int32(value))
+            result = Series(plan.output, Column[Int32](extreme_values^, valid))
         else:
             result = Series(plan.output, Column[Int64](totals^, valid))
         _ = (input^, ticks^, sums^, counts^, bitmap^, sizes^, reservation^)
