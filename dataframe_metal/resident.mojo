@@ -1,5 +1,24 @@
 """Opt-in snapshots for repeated queries over the same numeric columns."""
-from dataframe import DataFrame, DataType, Expr, Series
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Expr,
+    Series,
+    LazyFrame,
+    col,
+    lit,
+)
+from max.gpu.host import DeviceBuffer
+from .accelerator.gpu.erased_input import resident_view, NumericView
+from .row_filter_plan import plan_row_filter, RowFilterPlan
+from .row_filter_reduce import enqueue_filter_mask, FilterMask
+from dataframe.expr import COUNT, NULL_COUNT
+from .composition_reduce import _scan, finish_composition, ComposedScan
+from .composition_plan import needs_general_values
+from .moment_plan import plan_moments
+from .moment_reduce import moment_masks, finish_global_moments_math
+from .predicate_plan import plan_predicates, PredicateComposition
 from .accelerator.gpu.query_scope import Scope, ScopeMemory
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _partials
 from .accelerator.gpu.typed_storage import (
@@ -12,6 +31,7 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
 
@@ -34,6 +54,7 @@ struct ResidentFrame(Movable):
     var _scope: Scope
     var _schema: DataFrame
     var _columns: Dict[String, NativeColumnAny]
+    var _filters: List[Expr]
 
     def __init__(
         out self, frame: DataFrame, *, memory_limit_bytes: Int = -1
@@ -66,6 +87,24 @@ struct ResidentFrame(Movable):
         self._schema = DataFrame(schema^)
         self._columns = owners^
         self._scope = scope^
+        self._filters = List[Expr]()
+
+    def __init__(out self, *, _source: Self, _predicate: Expr):
+        self._scope = _source._scope.copy()
+        self._schema = _source._schema.copy()
+        self._columns = _source._columns.copy()
+        self._filters = _source._filters.copy()
+        self._filters.append(_predicate.copy())
+
+    def filter(self, predicate: Expr) -> Self:
+        """Defer selection until a summary or ranking uses this view."""
+        return Self(_source=self, _predicate=predicate)
+
+    def _region(self) -> LazyFrame:
+        var region = resident_region(self._schema)
+        for predicate in self._filters:
+            region = region.filter(predicate)
+        return region^
 
     def memory_info(self) -> ScopeMemory:
         return self._scope.memory_info()
@@ -74,20 +113,143 @@ struct ResidentFrame(Movable):
         """Cumulative upload and download bytes, launches and waits."""
         return self._scope.transfers()
 
+    def _summary_scan[
+        moments: Bool
+    ](
+        self,
+        binding: PredicateComposition,
+        mask: UInt32 = 0,
+        proof: UInt32 = UInt32.max,
+    ) raises -> ComposedScan:
+        ref bundle = binding.bundle
+        if needs_general_values(bundle):
+            raise Error(
+                "Resident summaries do not support conditional expressions"
+            )
+        var floats = 0
+        var int32s = 0
+        for field in bundle.fields:
+            floats += Int(field.dtype == DataType.FLOAT32)
+            int32s += Int(field.dtype == DataType.INT32)
+        # The field grid handles mixed types with one workgroup per field
+        # and partition. Use wide bins from the start for exact Float32 sums.
+        var timings = HandoffTimings()
+        return _scan[
+            True,
+            True,
+            1,
+            0,
+            False,
+            mixed=True,
+            compound=True,
+            trees=True,
+            moments=moments,
+        ](
+            bundle,
+            self._schema,
+            self._scope,
+            False,
+            timings,
+            Optional(binding.program.copy()),
+            mask,
+            proof,
+            floats,
+            int32s,
+            resident=self._columns,
+        )
+
     def select(
-        mut self, expression: Expr, *, predicate: Optional[Expr] = None
+        self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
-        """Run a sum with an optional same-column range predicate."""
+        """Compute one row of numeric summaries sharing up to four value fields."""
+        var requested = expressions.copy()
+        var nulls = List[String]()
+        for idx in range(len(requested)):
+            ref expr = requested[idx]
+            if not expr._nodes:
+                raise Error("Empty resident expression")
+            ref root = expr._nodes[len(expr._nodes) - 1]
+            if root.op == NULL_COUNT:
+                root.op = COUNT
+                nulls.append(expr._name.copy())
+        var selected = String("__resident_selected")
+        var filtered = Bool(self._filters) or Bool(predicate)
+        if nulls and filtered:
+            # A non-null field counts every matching row. Keep the auxiliary
+            # output private even when users choose the same alias.
+            var outputs = List[String]()
+            for expr in requested:
+                outputs.append(expr._name.copy())
+            while selected in outputs:
+                selected += "_"
+            if not self._columns:
+                raise Error("Expected a resident column")
+            var name = self._schema.columns()[0].copy()
+            var zero = lit(Int64(0))
+            if self._columns[name].logical == DataType.FLOAT32:
+                zero = lit(Float32(0))
+            elif self._columns[name].logical == DataType.INT32:
+                zero = lit(Int32(0))
+            requested.append(col(name).fill_null(zero).count().alias(selected))
+        var region = self._region()
+        if predicate:
+            region = region.filter(predicate.value())
+        region = region.select_exprs(requested)
+        var moments = plan_moments(region)
+        var result: DataFrame
+        if moments:
+            ref plan = moments.value()
+            var masks = moment_masks(plan)
+            var scan = self._summary_scan[True](
+                plan.selected, masks[0], masks[1]
+            )
+            result = finish_global_moments_math(plan, scan, cpu_compatible=True)
+        else:
+            var matched = plan_predicates(region, allow_simple=True)
+            if not matched:
+                raise Error("Unsupported resident summary")
+            ref plan = matched.value()
+            var scan = self._summary_scan[False](plan)
+            result = finish_composition(
+                plan.bundle,
+                (
+                    scan.integers.copy(),
+                    scan.floating.copy(),
+                    scan.counts.copy(),
+                ),
+                scan.extrema,
+            )
+        if not nulls:
+            return result^
+        var rows = self._columns[self._schema.columns()[0]].length
+        if filtered:
+            rows = Int(result.column(selected).int64().value(0))
+        var columns = List[Series]()
+        for name in result.columns():
+            if filtered and name == selected:
+                continue
+            var column = result.column(name)
+            if name in nulls:
+                column = Series(
+                    name, Column[Int64]([Int64(rows) - column.int64().value(0)])
+                )
+            columns.append(column^)
+        return DataFrame(columns^)
+
+    def select(
+        self, expression: Expr, *, predicate: Optional[Expr] = None
+    ) raises -> DataFrame:
+        """Run a summary, keeping the specialized single-sum path."""
         var accepted = plan_sum(expression, self._schema)
-        if not accepted:
-            raise Error("Expected a sum over one resident column")
+        if self._filters or not accepted:
+            return self.select([expression.copy()], predicate=predicate)
         var plan = accepted.take()
         if predicate:
             ref condition = predicate.value()
             if not len(condition._nodes) or not _predicate(
                 plan, condition, len(condition._nodes) - 1
             ):
-                raise Error("Expected a same-column range filter")
+                return self.select([expression.copy()], predicate=predicate)
         ref owner = self._columns[plan.column]
         if not owner.length:
             return _sum_frame(plan, 0, 0, 0)
@@ -134,7 +296,7 @@ struct ResidentFrame(Movable):
         return _sum_frame(plan, total, floating, count)
 
     def topk_indices(
-        mut self,
+        self,
         name: String,
         k: Int,
         *,
@@ -172,6 +334,11 @@ struct ResidentFrame(Movable):
         descending: Bool,
         nulls_last: Bool,
     ) raises -> List[Int]:
+        var plan = Optional[RowFilterPlan]()
+        if self._filters:
+            plan = plan_row_filter(self._region())
+            if not plan:
+                raise Error("Unsupported resident filter")
         var k = min(limit, column.length)
         var result = List[Int](capacity=k)
         if not k:
@@ -187,7 +354,22 @@ struct ResidentFrame(Movable):
             DType.uint8
         ](1)
         var ids = List[UInt32](length=k, fill=NO_TICKET)
+        var mask = Optional[FilterMask]()
+        var selected = Optional[DeviceBuffer[DType.uint32]]()
+        var inputs = List[NumericView]()
         try:
+            if plan:
+                for name in plan.value().inputs:
+                    inputs.append(resident_view(self._columns[name], bits))
+                mask = enqueue_filter_mask(
+                    ctx,
+                    self._scope,
+                    plan.value(),
+                    [inputs.copy()],
+                    bits,
+                    column.length,
+                )
+                selected = mask.value().flags.copy()
             rank.enqueue[D](
                 column.values(),
                 bits,
@@ -195,6 +377,7 @@ struct ResidentFrame(Movable):
                 bit_offset=column.validity_bit_offset,
                 nullable=column.has_validity(),
                 nulls_last=nulls_last,
+                selected=selected,
             )
             self._scope.enqueue_download(
                 ctx,
@@ -204,10 +387,12 @@ struct ResidentFrame(Movable):
             self._scope.synchronize()
         except error:
             self._scope.synchronize()
-            _ = (bits^, rank^, staging^, ids^)
+            _ = (inputs^, mask^, bits^, rank^, staging^, ids^)
             raise error^
-        _ = (bits^, rank^, staging^)
+        _ = (inputs^, mask^, bits^, rank^, staging^)
         for ticket in ids:
+            if ticket == NO_TICKET:
+                continue
             var row = Int(ticket & ~CLASS_BIT)
             if row >= column.length:
                 raise Error("Invalid Metal Top-K row")
