@@ -74,6 +74,7 @@ from .category_codes import (
     execute_category_code_compare,
 )
 from .row_index import plan_row_index, execute_row_index
+from .gather_values import plan_gather_values, execute_gather_values
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -226,6 +227,7 @@ def supports(
             or Bool(plan_histogram(region))
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
+            or Bool(plan_gather_values(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -396,6 +398,16 @@ def region_key(region: LazyFrame) raises -> String:
         )
     if plan_row_index(region):
         return String("row_index:v1:int64")
+    var gather = plan_gather_values(region)
+    if gather:
+        return (
+            String("gather_values:v1:")
+            + gather.value().value_dtype.name()
+            + ":"
+            + gather.value().index_dtype.name()
+            + ":"
+            + String(gather.value().rows)
+        )
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -768,6 +780,7 @@ def _derive_layout_keys(
         or plan_histogram(region)
         or plan_category_code_compare(region)
         or plan_row_index(region)
+        or plan_gather_values(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -1280,6 +1293,8 @@ def _impl_execute_timed(
             return execute_category_code_compare(region, zero_copy)
         if plan_row_index(region):
             return execute_row_index(region)
+        if plan_gather_values(region):
+            return execute_gather_values(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
