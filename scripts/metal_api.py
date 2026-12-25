@@ -33,6 +33,8 @@ RULES = {
         "RowIndex": "with_row_index",
         "FrameCast": "cast",
         "FrameGather": "gather",
+        "FilteredFields": "drop rename",
+        "MergeRuns": "merge_sorted",
         "Product": "product",
         "Reduction": "sum mean count min max",
         "Moments": "std var",
@@ -76,6 +78,8 @@ RULES = {
         "Moments": "std var",
         "Partition": "over",
         "Replace": "replace replace_strict",
+        "Sample": "sample shuffle",
+        "NanExtrema": "nan_min nan_max",
         "Runs": "rle rle_id",
         "Frequency": "value_counts",
         "Insertion": "search_sorted",
@@ -117,8 +121,8 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"ListCompact": "drop_nulls", "ListShift": "shift", "ListSlice": "slice head tail gather_every", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
-    "ArrNamespace": {"Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
+    "ListNamespace": {"NestedDistinct": "n_unique", "NestedOrder": "sort", "ListCompact": "drop_nulls", "ListShift": "shift", "ListSlice": "slice head tail gather_every", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
+    "ArrNamespace": {"NestedDistinct": "n_unique", "NestedOrder": "sort", "Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
     "StrNamespace": {
         "Slices": "slice head tail",
         "Trim": "strip_prefix strip_suffix strip_chars strip_chars_start strip_chars_end",
@@ -129,6 +133,7 @@ RULES = {
         "ParseInt": "to_integer",
         "ParseDate": "to_date strptime",
         "ParseTime": "to_time",
+        "ParseDatetime": "to_datetime",
         "Like": "like",
         "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
     },
@@ -223,11 +228,20 @@ ROUTES = {
     "ListShift": "Direct List(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded.",
     "Like": "UTF-8 SQL LIKE on native offsets and bytes with patterns up to 128 bytes. Excludes views and dictionary storage.",
     "ParseTime": "Empty format only, including strptime targeting Time. Hours and minutes, optional seconds and up to nine fractional digits. CPU strict diagnostic.",
+    "FilteredFields": "After an admitted filter, retain selected columns or project aliases. Name resolution stays on the host. A standalone drop or rename needs no kernel.",
+    "MergeRuns": "Two nonempty sorted frames, one matching native integer key, stable nulls-first ordering, forced placement. Host order check and payload gathering with Metal merge tickets.",
+    "Sample": "Seeded direct sampling and shuffling. The CPU sampler chooses indices and Metal gathers admitted native values. Up to 65,536 output rows.",
+    "NanExtrema": "Direct Float32 NaN-propagating extrema. A signed zero tie can require CPU adjudication.",
+    "NestedDistinct": "Direct Int32 list or array distinct counts including child nulls, up to 64 children per row.",
+    "NestedOrder": "Direct Int32 list or array sort. Up to 64 children per row. Ascending or descending with independent null placement.",
+    "ParseDatetime": "ISO Datetime, empty format, no target time zone, ms, us or ns precision. Explicit UTC offsets are applied. CPU strict diagnostic.",
+    "TextFill": "Direct UTF-8 literal null fill. Up to 1 MiB per literal and 64 MiB worst-case added bytes. Native storage and bounded copy windows.",
+    "TextMapping": "Direct UTF-8 string-to-string replacement, including strict defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly.",
     "FrameGather": "Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit.",
     "TimeQuantile": "Fixed-duration median and quantile using sorted Date or naive Datetime keys, Int32 values and at most 32 rows per window. Host Float64 interpolation.",
     "Power": "Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics.",
     "ListSlice": "Contiguous List(Int32) children. The host computes output offsets, Metal selects child positions, values and validity. Positive steps must fit UInt32.",
-    "ParseDate": "ISO Date with empty format. For strptime targeting Time see ParseTime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row.",
+    "ParseDate": "ISO Date with empty format. For strptime targeting Time or Datetime see ParseTime or ParseDatetime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row.",
     "ParseInt": "Signed Int64 strings with ASCII digits in base 2 through 36. Byte-bounded windows over raw UTF-8 offsets and payloads. Invalid strings raise in strict mode or yield null.",
     "RowIndex": "Direct frame scan with a fresh name and representable Int64 offset and final index. Payloads are reused on the host.",
     "FrameCast": "Direct non-identity casts between Int32, Int64 and Float32 in independent feature projections. Strict conversion faults trigger CPU error handling.",
@@ -253,7 +267,7 @@ ROUTES = {
     "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Base64 stays on CPU.",
     "Preview": "One head, limit, slice, tail or gather_every after supported row filters. Device selection is windowed. Host ranks select the requested positions before payload gathering.",
     "Reverse": "Direct frame or column reversal with chunked native integers through 64 bits or Float16 and Float32. The device reverses values and validity in bounded windows.",
-    "Replace": "An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
+    "Replace": "For UTF-8 literals see TextMapping. An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
     "NestedMoments": "Int32 list or array std and var with nonnegative ddof. Metal accumulates exact sums and squared totals, with a host Float64 finish.",
     "RollingPair": "Two direct Int32 columns and at most 128 trailing rows per output. Metal computes exact sums and products. The CPU finishes normalization in Float64.",
     "NestedSearch": "Lookup or count an integer literal or typed null against bounded Int32 children, with at most 65,536 items per row.",
@@ -276,7 +290,11 @@ def signature_route(key, route, signature):
     if route == "Insertion" and "element: String" in signature:
         return "Unmatched"
     if route == "Replace" and "String" in signature:
-        return "Unmatched"
+        if "Dict[Int, String]" in signature or "Dict[String, Int]" in signature:
+            return "Unmatched"
+        return "TextMapping"
+    if key == ("Expr", "fill_null") and "value: String" in signature:
+        return "TextFill"
     if route == "NestedSearch" and any(
         "value: " + dtype in signature for dtype in ("Bool", "Float64", "String")
     ):
