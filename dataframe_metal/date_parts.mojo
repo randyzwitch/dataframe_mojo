@@ -11,8 +11,21 @@ from dataframe.expr import (
     DT_HOUR,
     DT_MINUTE,
     DT_SECOND,
+    DT_ISO_YEAR,
+    DT_WEEK,
+    DT_CENTURY,
+    DT_MILLENNIUM,
+    DT_DAYS_IN_MONTH,
+    DT_IS_LEAP_YEAR,
+    DT_ORDINAL_DAY,
+    DT_MILLISECOND,
+    DT_MICROSECOND,
+    DT_NANOSECOND,
+    DT_DATE,
+    DT_TIME,
 )
 from dataframe.storage.column import _copy_validity
+from dataframe.storage.boolean import BoolColumn
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .row_filter_plan import _physical_predicate_buffers
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -56,8 +69,24 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         DT_DAY,
         DT_QUARTER,
         DT_WEEKDAY,
+        DT_ISO_YEAR,
+        DT_WEEK,
+        DT_CENTURY,
+        DT_MILLENNIUM,
+        DT_DAYS_IN_MONTH,
+        DT_IS_LEAP_YEAR,
+        DT_ORDINAL_DAY,
     ]
-    if not calendar and root.op not in [DT_HOUR, DT_MINUTE, DT_SECOND]:
+    if not calendar and root.op not in [
+        DT_HOUR,
+        DT_MINUTE,
+        DT_SECOND,
+        DT_MILLISECOND,
+        DT_MICROSECOND,
+        DT_NANOSECOND,
+        DT_DATE,
+        DT_TIME,
+    ]:
         return None
     var frame = row_scan_frame(region, 0)
     if input.text not in frame.columns() or frame.height() > Int(Int32.max):
@@ -66,6 +95,9 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     var dtype = source.dtype()
     if dtype.is_date():
         if not calendar:
+            return None
+    elif dtype.is_time():
+        if calendar or root.op in [DT_DATE, DT_TIME]:
             return None
     elif not dtype.is_datetime() or dtype.time_zone().byte_length():
         return None
@@ -87,9 +119,16 @@ def execute_date_part(
             raise Error("Metal date part did not accept this region")
         var plan = matched.take()
         var source = row_scan_frame(region, 0).column(plan.source)
+        var dtype = DataType.INT64
+        if plan.part == DT_DATE:
+            dtype = DataType.DATE
+        elif plan.part == DT_TIME:
+            dtype = DataType.TIME
+        elif plan.part == DT_IS_LEAP_YEAR:
+            dtype = DataType.BOOL
         if not len(source):
             return (
-                DataFrame([Series.full_null(plan.output, DataType.INT64, 0)]),
+                DataFrame([Series.full_null(plan.output, dtype, 0)]),
                 HandoffTimings(),
             )
         var rate = (
@@ -146,9 +185,20 @@ def execute_date_part(
         # the source bitmap, including the bit offset of a slice.
         ref c = ticks._data[Column[Int64]]
         var bits = _copy_validity(c._bits[], c._offset, rows)
-        var result = DataFrame(
-            [Series(plan.output, Column[Int64](values=values^, bits=bits^))]
-        )
+        var field: Series
+        if plan.part == DT_IS_LEAP_YEAR:
+            var packed = List[UInt8](length=(rows + 7) // 8, fill=0)
+            for row in range(rows):
+                if values[row] != 0:
+                    packed[row // 8] |= UInt8(1) << UInt8(row % 8)
+            field = Series(
+                plan.output, BoolColumn(values=packed^, bits=bits^, length=rows)
+            )
+        else:
+            field = Series(
+                plan.output, Column[Int64](values=values^, bits=bits^)
+            ).with_dtype(dtype)
+        var result = DataFrame([field^])
         _ = (input^, output^, reservation^)
         times.finish_ns = Int(perf_counter_ns()) - started
         scope.mark_success()
