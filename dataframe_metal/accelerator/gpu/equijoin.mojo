@@ -350,14 +350,16 @@ def emit_join_pairs[
     ends: ReadRows,
     sorted_build: ReadRows,
     probes: UInt32,
-    total: UInt32,
+    first_output: UInt32,
+    output_count: UInt32,
     probe_tickets: WriteRows,
     build_tickets: WriteRows,
 ):
     # Consecutive output ranks can share their probe interval and prefix
     # lookups. Each thread emits a bounded number, even for a single hot key.
-    var first = global_idx.x * rows_per_thread
-    if first >= Int(total):
+    var first = Int(first_output) + global_idx.x * rows_per_thread
+    var end = Int(first_output) + Int(output_count)
+    if first >= end:
         return
     var probe = _find_probe(ends, 0, Int(probes), first)
     var stop = Int(ends[unsafe_offset=probe])
@@ -366,7 +368,7 @@ def emit_join_pairs[
         Int(ends[unsafe_offset=probe - 1]) if probe
         and start != UInt32.max else 0
     )
-    for output in range(first, min(first + rows_per_thread, Int(total))):
+    for output in range(first, min(first + rows_per_thread, end)):
         if output == stop:
             probe += 1
             stop = Int(ends[unsafe_offset=probe])
@@ -379,5 +381,5 @@ def emit_join_pairs[
         var ticket = UInt32.max
         if start != UInt32.max:
             ticket = sorted_build[unsafe_offset=Int(start) + output - before]
-        probe_tickets[unsafe_offset=output] = UInt32(probe)
-        build_tickets[unsafe_offset=output] = ticket
+        probe_tickets[unsafe_offset=output - Int(first_output)] = UInt32(probe)
+        build_tickets[unsafe_offset=output - Int(first_output)] = ticket

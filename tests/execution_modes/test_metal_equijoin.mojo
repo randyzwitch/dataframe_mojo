@@ -448,11 +448,17 @@ def test_metal_join_validation_empty_and_late_fanout_budget() raises:
     var obs = ArcPointer(DeviceObservation())
     fanout._plan._device_observation = obs
     fanout._plan._device_memory_limit = 65536
+    # The two complete output arrays alone need 131,072 device bytes.
+    var limited = execute_equijoin(fanout, False)[0].copy()
+    assert_equal(limited.height(), 16384)
+    assert_true(obs[].completed_launches.load() > 0)
+    assert_true(obs[].peak_reserved_bytes.load() <= 65536)
+    assert_true(limited.equals(fanout.collect(engine="cpu")))
+    fanout._plan._device_memory_limit = 1
     with assert_raises(contains="memory budget"):
         _ = execute_equijoin(fanout, False)
-    assert_true(obs[].completed_launches.load() > 0)
     fanout._plan._device_memory_limit = -1
-    assert_equal(execute_equijoin(fanout, False)[0].height(), 16384)
+    assert_true(limited.equals(execute_equijoin(fanout, False)[0]))
 
 
 # requires: metal
