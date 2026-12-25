@@ -2,6 +2,7 @@
 from std.time import perf_counter_ns
 from std.math import sqrt
 from std.memory import bitcast
+from std.sys import size_of
 from dataframe import (
     BoolColumn,
     Column,
@@ -31,6 +32,7 @@ from dataframe.expr import (
     LIST_VAR,
     LIST_HAS,
     LIST_COUNT_MATCHES,
+    LIT_BOOL,
     LIT_INT,
     LIT_NULL,
 )
@@ -50,6 +52,7 @@ from .accelerator.gpu.list_positions import (
     list_bool_reduce,
     UNIQUE_WIDTH,
     list_int32_n_unique,
+    list_bool_membership,
     list_int32_reduction,
     list_int32_median,
     list_int32_membership,
@@ -72,6 +75,7 @@ struct ListPositionPlan(Copyable, Movable):
     var all: Bool
     var reduction: Int
     var membership: Int
+    var bool_membership: Bool
     var target: Int64
     var target_null: Bool
     var ddof: Int
@@ -129,6 +133,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
     ):
         return None
     var membership = op.op == LIST_HAS or op.op == LIST_COUNT_MATCHES
+    var bool_membership = membership and dtype.inner() == DataType.BOOL
     if membership:
         if (
             len(nodes) != list_index + 3
@@ -136,7 +141,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             or op.right != len(nodes) - 2
             or op.right <= list_index
             or op.extra >= 0
-            or dtype.inner() != DataType.INT32
+            or (not bool_membership and dtype.inner() != DataType.INT32)
         ):
             return None
     elif (
@@ -176,10 +181,14 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             var target_dtype = item.dtypes[0].value()
             if (
                 target_dtype != DataType.NULL
-                and target_dtype != DataType.INT32
-                and target_dtype != DataType.INT64
+                and target_dtype != dtype.inner()
+                and (bool_membership or target_dtype != DataType.INT64)
             ):
                 return None
+        elif bool_membership:
+            if item.op != LIT_BOOL:
+                return None
+            target = item.integer
         elif item.op == LIT_INT:
             if (
                 item.text
@@ -235,11 +244,12 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             if len(child) >= Int(UInt32.max):
                 return None
             if reduction or membership:
-                if child.dtype() != DataType.INT32:
-                    return None
                 for row in range(len(lists)):
                     if lists._end(row) - lists._start(row) > width_limit:
                         return None
+            if reduction or (membership and not bool_membership):
+                if child.dtype() != DataType.INT32:
+                    return None
                 for child_part in child.chunks():
                     if not child_part._data.isa[Column[Int32]]():
                         return None
@@ -265,6 +275,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.op == LIST_ALL,
         op.op if reduction else 0,
         op.op if membership else 0,
+        bool_membership,
         target,
         target_null,
         op.min_count if op.op == LIST_STD or op.op == LIST_VAR else 0,
@@ -723,20 +734,26 @@ def _int32_membership_window(
     return result^
 
 
-def _truth_rows(lists: ListColumn, start: Int, budget: Int) raises -> Int:
+def _bool_rows(
+    lists: ListColumn, start: Int, budget: Int, membership: Bool
+) raises -> Int:
     var limit = min(65536, len(lists) - start)
-    if budget < 0:
+    if budget < 0 and not membership:
         return limit
     # The packed upload temporarily holds two copies of each bitmap. Only
     # the device copies remain when offsets and output buffers are allocated.
+    var row_bytes = 16 if membership else 10
     var lo = 0
     var hi = limit
     while lo < hi:
         var rows = (lo + hi + 1) // 2
         var count = lists._end(start + rows - 1) - lists._start(start)
         var packed = (count + 7) // 8
-        var peak = max(4 * packed, 2 * packed + 8 + 10 * rows)
-        if count == 0 or peak <= budget:
+        var peak = max(4 * packed, 2 * packed + 8 + row_bytes * rows)
+        # Keep membership scans bounded even without a device budget.
+        if (not membership or count <= 65536) and (
+            count == 0 or budget < 0 or peak <= budget
+        ):
             lo = rows
         else:
             hi = rows - 1
@@ -745,7 +762,9 @@ def _truth_rows(lists: ListColumn, start: Int, budget: Int) raises -> Int:
     return lo
 
 
-def _truth_window(
+def _bool_window[
+    D: DType
+](
     scope: Scope,
     lists: ListColumn,
     plan: ListPositionPlan,
@@ -755,12 +774,17 @@ def _truth_window(
 ) raises -> Series:
     var first = lists._start(start)
     var count = lists._end(start + rows - 1) - first
-    var values = List[Bool](length=rows, fill=plan.all)
     var valid = List[Bool](capacity=rows)
     for row in range(rows):
         valid.append(lists._valid(start + row))
     if not count:
-        return Series(plan.output.copy(), Column[Bool](values^, valid))
+        if plan.membership == LIST_COUNT_MATCHES:
+            return Series(
+                plan.output.copy(),
+                Column[UInt32](List[UInt32](length=rows, fill=0), valid),
+            )
+        var initial = List[Bool](length=rows, fill=plan.all)
+        return Series(plan.output.copy(), Column[Bool](initial^, valid))
     var started = Int(perf_counter_ns())
     var child = lists.child().slice(first, count)
     var owners = List[NativeColumnAny]()
@@ -768,14 +792,15 @@ def _truth_window(
     if len(child_views) != 1:
         raise Error("Metal Boolean list child did not coalesce")
     ref child_view = child_views[0]
-    var owned = (rows + 1) * 8 + rows
+    var result_bytes = rows * size_of[Scalar[D]]()
+    var owned = (rows + 1) * 8 + result_bytes
     var reservation = _NativeReservation(
-        scope, owned + rows, owned=owned, staging=rows
+        scope, owned + result_bytes, owned=owned, staging=result_bytes
     )
     var ctx = scope.context()
     var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
-    var output = ctx.enqueue_create_buffer[DType.uint8](rows)
-    var host = List[UInt8](length=rows, fill=0)
+    var output = ctx.enqueue_create_buffer[D](rows)
+    var host = List[Scalar[D]](length=rows, fill=0)
     try:
         scope.enqueue_upload(
             ctx,
@@ -787,17 +812,32 @@ def _truth_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_bool_reduce](
-            offsets,
-            child_view.values,
-            child_view.bits,
-            UInt32(rows),
-            UInt32(count),
-            UInt32(plan.all),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        comptime if D == DType.uint32:
+            ctx.enqueue_function[list_bool_membership](
+                offsets,
+                child_view.values,
+                child_view.bits,
+                UInt32(rows),
+                UInt32(count),
+                UInt32(plan.target),
+                UInt32(plan.target_null),
+                UInt32(plan.membership == LIST_COUNT_MATCHES),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[list_bool_reduce](
+                offsets,
+                child_view.values,
+                child_view.bits,
+                UInt32(rows),
+                UInt32(count),
+                UInt32(plan.all),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, host.unsafe_ptr())
         scope.synchronize()
@@ -810,6 +850,19 @@ def _truth_window(
         raise error^
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    comptime if D == DType.uint32:
+        for row in range(rows):
+            if host[row] == Scalar[D].max:
+                raise Error("Invalid Metal Boolean list offsets")
+        if plan.membership == LIST_COUNT_MATCHES:
+            var counts = Series(
+                plan.output.copy(),
+                Column[Scalar[D]](host^, valid),
+            )
+            _ = (owners^, offsets^, output^, reservation^)
+            times.finish_ns += Int(perf_counter_ns()) - started
+            return counts^
+    var values = List[Bool](length=rows, fill=False)
     for row in range(rows):
         if host[row] > 1:
             raise Error("Invalid Metal Boolean list offsets")
@@ -860,7 +913,15 @@ def execute_list_position(
     var rows = 65536
     var budget = region._plan.device_memory_limit()
     var moments = plan.reduction in [LIST_STD, LIST_VAR]
-    if (plan.reduction or plan.membership) and budget >= 0:
+    if (plan.truth or plan.bool_membership) and budget >= 0:
+        # Reject even a late oversized list before submitting any work.
+        for part in source.chunks():
+            var cursor = 0
+            while cursor < len(part):
+                cursor += _bool_rows(
+                    part._data[ListColumn], cursor, budget, plan.bool_membership
+                )
+    elif (plan.reduction or plan.membership) and budget >= 0:
         # Check every bounded child scan before submitting any work.
         for part in source.chunks():
             var cursor = 0
@@ -868,12 +929,6 @@ def execute_list_position(
                 cursor += _int32_reduction_rows(
                     part._data[ListColumn], cursor, budget, moments
                 )
-    elif plan.truth and budget >= 0:
-        # Reject even a late oversized list before submitting any work.
-        for part in source.chunks():
-            var cursor = 0
-            while cursor < len(part):
-                cursor += _truth_rows(part._data[ListColumn], cursor, budget)
     elif budget >= 0:
         _ = scope.check(32)
         rows = min(rows, (budget - 8) // 24)
@@ -885,7 +940,24 @@ def execute_list_position(
         var start = 0
         while start < len(part):
             var window = min(rows, len(part) - start)
-            if plan.membership:
+            if plan.truth or plan.bool_membership:
+                window = _bool_rows(
+                    part._data[ListColumn], start, budget, plan.bool_membership
+                )
+                ref lists = part._data[ListColumn]
+                if plan.bool_membership:
+                    parts.append(
+                        _bool_window[DType.uint32](
+                            scope, lists, plan, start, window, times
+                        )
+                    )
+                else:
+                    parts.append(
+                        _bool_window[DType.uint8](
+                            scope, lists, plan, start, window, times
+                        )
+                    )
+            elif plan.membership:
                 window = _int32_reduction_rows(
                     part._data[ListColumn], start, budget, moments
                 )
@@ -905,18 +977,6 @@ def execute_list_position(
                 )
                 parts.append(
                     _int32_reduction_window(
-                        scope,
-                        part._data[ListColumn],
-                        plan,
-                        start,
-                        window,
-                        times,
-                    )
-                )
-            elif plan.truth:
-                window = _truth_rows(part._data[ListColumn], start, budget)
-                parts.append(
-                    _truth_window(
                         scope,
                         part._data[ListColumn],
                         plan,
