@@ -3,6 +3,12 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from std.time import perf_counter_ns
 from dataframe.expr import (
     COL,
+    CAST,
+    LIT_INT,
+    STRUCT_PACK,
+    DT_REPLACE,
+    struct_pack_children,
+    struct_pack_names,
     DT_EPOCH,
     DT_DAY,
     DT_MONTH,
@@ -48,6 +54,7 @@ struct DatePartPlan(Copyable, Movable):
     var output: String
     var part: Int
     var unit: String
+    var replacement: Int64
 
 
 def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
@@ -64,6 +71,54 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     ):
         return None
     ref expr = select.exprs[0]
+    ref tree = expr._nodes
+    if len(tree) == 5 and tree[4].op == DT_REPLACE:
+        if (
+            tree[4].left != 3
+            or tree[4].text != "raise"
+            or tree[3].op != STRUCT_PACK
+        ):
+            return None
+        var children = struct_pack_children(tree[3])
+        var names = struct_pack_names(tree[3])
+        if len(children) != 2 or children[0] != 0 or children[1] != 2:
+            return None
+        if (
+            len(names) != 2
+            or names[0] != "base"
+            or names[1] not in ["year", "month", "day"]
+        ):
+            return None
+        if (
+            tree[0].op != COL
+            or tree[1].op != LIT_INT
+            or tree[2].op != CAST
+            or tree[2].left != 1
+        ):
+            return None
+        var literal = tree[1].integer
+        var limit = 9999 if names[1] == "year" else (
+            12 if names[1] == "month" else 31
+        )
+        if literal < 1 or literal > Int64(limit):
+            return None
+        var base = row_scan_frame(region, 0)
+        if tree[0].text not in base.columns() or base.height() > Int(Int32.max):
+            return None
+        var dates = base.column(tree[0].text)
+        if not dates.dtype().is_date():
+            return None
+        if len(dates) and (
+            dates.n_chunks() != 1 or not _physical_predicate_buffers(dates)
+        ):
+            return None
+        return DatePartPlan(
+            tree[0].text.copy(),
+            expr._name.copy(),
+            DT_REPLACE,
+            names[1].copy(),
+            literal,
+        )
     if len(expr._nodes) != 2:
         return None
     ref root = expr._nodes[1]
@@ -138,7 +193,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         source.n_chunks() != 1 or not _physical_predicate_buffers(source)
     ):
         return None
-    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit)
+    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit, 0)
 
 
 def execute_date_part(
@@ -155,7 +210,7 @@ def execute_date_part(
         var dtype = DataType.INT64
         if plan.part in [DT_MONTH_START, DT_MONTH_END]:
             dtype = source.dtype()
-        elif plan.part == DT_DATE:
+        elif plan.part in [DT_DATE, DT_REPLACE]:
             dtype = DataType.DATE
         elif plan.part == DT_TIME:
             dtype = DataType.TIME
@@ -238,6 +293,12 @@ def execute_date_part(
                     block_dim=256,
                 )
             else:
+                if plan.part == DT_REPLACE:
+                    rate = plan.replacement
+                    if plan.unit == "month":
+                        rate += 10000
+                    elif plan.unit == "day":
+                        rate += 20000
                 ctx.enqueue_function[date_part](
                     input.values().create_sub_buffer[DType.int64](
                         input.value_offset, rows
@@ -277,6 +338,10 @@ def execute_date_part(
                     plan.part == DT_MONTH_END and values[i] < before
                 ):
                     raise data_fault("temporal value overflows Int64")
+        if plan.part == DT_REPLACE:
+            for i in range(rows):
+                if c._valid(i) and values[i] == Int64.min:
+                    raise data_fault("day out of range")
         var bits = _copy_validity(c._bits[], c._offset, rows)
         var field: Series
         if plan.part == DT_IS_LEAP_YEAR:

@@ -696,6 +696,13 @@ def region_key(region: LazyFrame) raises -> String:
         return String("date_offset:v1")
     var date_part = plan_date_part(region)
     if date_part:
+        if date_part.value().replacement != 0:
+            return (
+                String("calendar_replace:v1:")
+                + date_part.value().unit
+                + ":"
+                + String(date_part.value().replacement)
+            )
         return String("calendar_field:v1:") + String(date_part.value().part)
     var counts = plan_value_counts(region)
     if counts:
