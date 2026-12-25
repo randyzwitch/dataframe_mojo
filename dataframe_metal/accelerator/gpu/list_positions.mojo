@@ -1,6 +1,6 @@
 """Compute per-parent lengths or nullable child positions from Arrow offsets."""
 from max.gpu import global_idx
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
 
 
 def list_positions(
@@ -67,6 +67,7 @@ def list_int32_reduction(
     argument: UInt32,
     sum_mode: UInt32,
     mean_mode: UInt32,
+    moments_mode: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
     valid_output: Pointer[UInt32, MutUntrackedOrigin],
 ):
@@ -83,6 +84,8 @@ def list_int32_reduction(
     var best = Int32(0)
     var best_index = UInt32(0)
     var total = Int64(0)
+    var square_low = UInt64(0)
+    var square_high = UInt64(0)
     var count = UInt32(0)
     for element in range(Int(start), Int(end)):
         var bit = bit_offset + UInt64(element)
@@ -91,8 +94,15 @@ def list_int32_reduction(
         ):
             continue
         var value = values[unsafe_offset=Int(child_offset) + element]
-        if sum_mode != 0 or mean_mode != 0:
-            total += value.cast[DType.int64]()
+        if sum_mode != 0 or mean_mode != 0 or moments_mode != 0:
+            var wide = value.cast[DType.int64]()
+            total += wide
+            if moments_mode != 0:
+                var square = UInt64(wide * wide)
+                var next_low = square_low + square
+                if next_low < square_low:
+                    square_high += 1
+                square_low = next_low
             count += 1
         elif not found:
             best = value
@@ -109,8 +119,14 @@ def list_int32_reduction(
         output[unsafe_offset=row] = total
         # Sum is valid for an empty, valid list.
         valid_output[unsafe_offset=row] = 1
-    elif mean_mode != 0:
+    elif mean_mode != 0 or moments_mode != 0:
         output[unsafe_offset=row] = total
+        if moments_mode:
+            # Extra planes exist only for variance and standard deviation.
+            output[unsafe_offset=Int(rows) + row] = bitcast[DType.int64](
+                square_low
+            )
+            output[unsafe_offset=2 * Int(rows) + row] = Int64(square_high)
         valid_output[unsafe_offset=row] = count
     else:
         output[unsafe_offset=row] = Int64(
