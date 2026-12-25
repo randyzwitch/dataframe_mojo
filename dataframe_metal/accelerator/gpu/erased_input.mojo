@@ -50,9 +50,14 @@ def resident_view(
     owner: NativeColumnAny, empty: DeviceBuffer[DType.uint8]
 ) raises -> NumericView:
     """Borrow the snapshot's native values and validity without placement."""
+    # Exact logical literal matching is performed by the row filter.
+    # Compare temporal ticks using their Int64 storage tag.
+    var dtype = (
+        owner.logical.physical() if owner.logical.is_temporal() else owner.logical
+    )
     comptime for tag in range(3):
         comptime D = KEY_TYPES[tag]
-        if owner.logical == DataType.of(D):
+        if dtype == DataType.of(D):
             return _native_view[D](owner._storage[NativeColumn[D]], empty, tag)
     raise Error("Unsupported resident column type")
 
