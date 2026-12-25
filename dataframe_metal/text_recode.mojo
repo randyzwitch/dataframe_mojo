@@ -1,6 +1,7 @@
-"""Bounded literal string-to-string replace and replace_strict on Metal."""
+"""Bounded literal UTF8 replace and replace_strict on Metal."""
 from std.time import perf_counter_ns
 from dataframe import (
+    Column,
     DataFrame,
     DataType,
     LazyFrame,
@@ -9,6 +10,7 @@ from dataframe import (
 )
 from dataframe.expr import (
     COL,
+    LIT_INT,
     LIT_NULL,
     LIT_STRING,
     REPLACE,
@@ -46,6 +48,17 @@ struct TextRecodePlan(Copyable, Movable):
     var has_default: Bool
     var default: String
     var default_valid: Bool
+    # For strict integer output the same Metal lookup produces the index
+    # into this fixed-width codebook instead of the string list.
+    var codes: List[Int64]
+    var default_code: Int64
+
+
+def _code_literal(node: Node) -> Bool:
+    return (node.op == LIT_INT or node.op == LIT_NULL) and (
+        not node.dtypes
+        or (Bool(node.dtypes[0]) and node.dtypes[0].value() == DataType.INT64)
+    )
 
 
 def _string_literal(node: Node) -> Bool:
@@ -78,9 +91,6 @@ def plan_text_recode(region: LazyFrame) raises -> Optional[TextRecodePlan]:
         )
     ):
         return None
-    if len(root.dtypes) > 0:
-        if not root.dtypes[0] or root.dtypes[0].value() != DataType.STRING:
-            return None
     var frame = row_scan_frame(region, 0)
     ref source_name = tree[0].text
     if source_name not in frame.columns() or frame.height() >= Int(Int32.max):
@@ -104,19 +114,35 @@ def plan_text_recode(region: LazyFrame) raises -> Optional[TextRecodePlan]:
     for item in old:
         if not _string_literal(item):
             return None
+    var integer = False
     for item in new:
-        if not _string_literal(item):
+        integer = integer or item.op == LIT_INT
+    if integer and root.op != REPLACE_STRICT:
+        return None
+    var dtype = DataType.INT64 if integer else DataType.STRING
+    if root.dtypes and (not root.dtypes[0] or root.dtypes[0].value() != dtype):
+        return None
+    for item in new:
+        if not (_code_literal(item) if integer else _string_literal(item)):
             return None
+    var codes = List[Int64]()
+    var default_code = Int64(0)
     var has_default = root.right >= 0
     var default = String()
     var default_valid = False
     if has_default:
         ref default_node = tree[root.right]
-        if not _string_literal(default_node):
-            return None
-        default_valid = default_node.op == LIT_STRING
-        if default_valid:
-            default = default_node.text.copy()
+        if integer:
+            if not _code_literal(default_node):
+                return None
+            default_valid = default_node.op == LIT_INT
+            default_code = default_node.integer
+        else:
+            if not _string_literal(default_node):
+                return None
+            default_valid = default_node.op == LIT_STRING
+            if default_valid:
+                default = default_node.text.copy()
     var keys = List[String](capacity=len(old))
     var key_valid = List[Bool](length=len(old), fill=False)
     var values = List[String](capacity=len(old))
@@ -139,6 +165,10 @@ def plan_text_recode(region: LazyFrame) raises -> Optional[TextRecodePlan]:
         keys.append(key^)
         key_valid[i] = old_valid
         var new_index = min(i, len(new) - 1)
+        if integer:
+            codes.append(new[new_index].integer)
+            value_valid.append(new[new_index].op == LIT_INT)
+            continue
         var new_valid = new[new_index].op == LIT_STRING
         var value = new[new_index].text.copy() if new_valid else String()
         if new_valid:
@@ -176,6 +206,8 @@ def plan_text_recode(region: LazyFrame) raises -> Optional[TextRecodePlan]:
         has_default,
         default^,
         default_valid,
+        codes^,
+        default_code,
     )
 
 
@@ -305,31 +337,49 @@ def _map_window(
         raise error^
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
-    var builder = StringBuilder(rows, output_bound)
     var misses = 0
     var first_miss = String()
-    for row in range(rows):
-        var at = Int(ids[row])
-        if at >= 0:
-            if plan.value_valid[at]:
-                builder.append(plan.values[at])
-            else:
+    var answer: Series
+    if plan.codes:
+        var values = List[Int64](length=rows, fill=0)
+        var valid = List[Bool](length=rows, fill=False)
+        for row in range(rows):
+            var at = Int(ids[row])
+            if at >= 0:
+                values[row] = plan.codes[at]
+                valid[row] = plan.value_valid[at]
+            elif plan.has_default:
+                values[row] = plan.default_code
+                valid[row] = plan.default_valid
+            elif at != -2:
+                if not misses:
+                    first_miss = String(column._get(window.start + row))
+                misses += 1
+        answer = Series(plan.output, Column[Int64](values^, valid))
+    else:
+        var builder = StringBuilder(rows, output_bound)
+        for row in range(rows):
+            var at = Int(ids[row])
+            if at >= 0:
+                if plan.value_valid[at]:
+                    builder.append(plan.values[at])
+                else:
+                    builder.append_null()
+            elif plan.strict and plan.has_default:
+                if plan.default_valid:
+                    builder.append(plan.default)
+                else:
+                    builder.append_null()
+            elif ids[row] == -2:
                 builder.append_null()
-        elif plan.strict and plan.has_default:
-            if plan.default_valid:
-                builder.append(plan.default)
+            elif plan.strict:
+                misses += 1
+                if misses == 1:
+                    first_miss = String(column._get(window.start + row))
+                builder.append(column._get(window.start + row))
             else:
-                builder.append_null()
-        elif ids[row] == -2:
-            builder.append_null()
-        elif plan.strict:
-            misses += 1
-            if misses == 1:
-                first_miss = String(column._get(window.start + row))
-            builder.append(column._get(window.start + row))
-        else:
-            builder.append(column._get(window.start + row))
-    var answer = Series(plan.output, builder^.finish())
+                builder.append(column._get(window.start + row))
+        answer = Series(plan.output, builder^.finish())
     times.finish_ns += Int(perf_counter_ns()) - started
     _ = (
         starts^,
@@ -358,7 +408,15 @@ def execute_text_recode(
         var source = frame.column(plan.source)
         if not len(source):
             return (
-                DataFrame([Series(plan.output, StringColumn(List[String]()))]),
+                DataFrame(
+                    [
+                        Series.full_null(
+                            plan.output,
+                            DataType.INT64 if plan.codes else DataType.STRING,
+                            0,
+                        )
+                    ]
+                ),
                 HandoffTimings(),
             )
         if region._plan._device_observation:
@@ -383,7 +441,7 @@ def execute_text_recode(
         var available = max(0, info[2] - info[0]) if info[2] >= 0 else -1
         if available >= 0:
             available = max(0, available - 2 * mapping_bytes - 1)
-        var max_output = plan.default.byte_length()
+        var max_output = 10 if plan.codes else plan.default.byte_length()
         for i in range(len(plan.values)):
             if plan.value_valid[i]:
                 max_output = max(max_output, plan.values[i].byte_length())
