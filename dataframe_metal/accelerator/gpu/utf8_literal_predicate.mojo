@@ -2,7 +2,16 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 from .filter_sum import _valid
-from dataframe.expr import STR_IS_IN, EQ, LT, LE, GT, GE
+from dataframe.expr import (
+    STR_IS_IN,
+    STR_FIND,
+    STR_COUNT_MATCHES,
+    EQ,
+    LT,
+    LE,
+    GT,
+    GE,
+)
 
 comptime Bytes = Pointer[UInt8, UntrackedOrigin[mut=False]]
 
@@ -76,6 +85,33 @@ def utf8_literal_flags(
     var mode = options & 3
     var matched = width == 0
     var comparison = Int(options >> 8)
+    if comparison == STR_FIND or comparison == STR_COUNT_MATCHES:
+        if width == 0:
+            # UTF-8 continuation bytes never start a code point. Include
+            # the boundary following the final scalar, even for empty rows.
+            var boundaries = UInt32(0)
+            if comparison == STR_COUNT_MATCHES:
+                boundaries = 1
+                for i in range(start, end):
+                    if (data[unsafe_offset=i] & 0xC0) != 0x80:
+                        boundaries += 1
+            output[unsafe_offset=row] = boundaries
+            return
+        var count = UInt32(0)
+        var pos = start
+        while pos <= end - width:
+            if _compare(data, pos, width, literal, 0, width) == 0:
+                if comparison == STR_FIND:
+                    output[unsafe_offset=row] = UInt32(pos - start)
+                    return
+                count += 1
+                pos += width
+            else:
+                pos += 1
+        output[unsafe_offset=row] = (
+            UInt32.max if comparison == STR_FIND else count
+        )
+        return
     if comparison == STR_IS_IN:
         matched = _member(data, start, end - start, literal, width)
     elif comparison != 0:
