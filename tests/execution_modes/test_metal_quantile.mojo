@@ -162,3 +162,55 @@ def test_metal_quantile_all_sort_widths_and_multiple_columns() raises:
             frame.lazy().select_exprs([exprs[0].copy(), exprs[0].copy()])
         )
     )
+
+
+# requires: metal
+def test_metal_quantile_shares_sorts_for_sparse_interleaved_ranks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Int32]()
+    for i in range(4097):
+        values.append(Int32(4096 - i))
+    var x = Series("x", Column[Int32](values^))
+    var frame = DataFrame([x.copy(), x.rename("y")])
+    var query = frame.lazy().select_exprs(
+        [
+            col("x").quantile(1.0).alias("high"),
+            col("y").quantile(0.0).alias("other"),
+            col("x").quantile(0.0).alias("low"),
+            col("x").median().alias("median"),
+            col("x").quantile(0.5, "higher").alias("again"),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series("high", Column[Float64]([4096])),
+            Series("other", Column[Float64]([0])),
+            Series("low", Column[Float64]([0])),
+            Series("median", Column[Float64]([2048])),
+            Series("again", Column[Float64]([2048])),
+        ]
+    )
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var actual = execute_quantile(query, plan_quantile(query).value(), True)[
+        0
+    ].copy()
+    assert_true(actual.equals(expected))
+    assert_true(actual.equals(query.collect(engine="cpu")))
+    assert_equal(obs[].download_bytes.load(), Int64(16))
+    var tail = frame.lazy().select_exprs(
+        [
+            col("x").quantile(0.999, "linear").alias("a"),
+            col("x").quantile(0.999, "higher").alias("b"),
+        ]
+    )
+    var tail_obs = ArcPointer(DeviceObservation())
+    tail._plan._device_observation = tail_obs
+    var selected = execute_quantile(tail, plan_quantile(tail).value(), False)[
+        0
+    ].copy()
+    assert_equal(selected.item(0, "b").float64(), Float64(4092))
+    assert_true(selected.equals(tail.collect(engine="cpu")))
+    assert_equal(tail_obs[].download_bytes.load(), Int64(8))
