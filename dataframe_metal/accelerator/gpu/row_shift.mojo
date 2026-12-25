@@ -18,6 +18,7 @@ def shift_native[
     value_offset: Int64,
     bit_offset: Int64,
     nullable: UInt32,
+    difference: UInt32,
 ):
     var output = global_idx.x
     if output < Int(rows):
@@ -29,7 +30,29 @@ def shift_native[
                 input_validity[unsafe_offset=bit // 8]
                 & (UInt8(1) << UInt8(bit % 8))
             ) != 0
-        output_validity[unsafe_offset=output] = UInt8(valid)
-        output_values[unsafe_offset=output] = values[
-            unsafe_offset=Int(value_offset + source)
-        ] if valid else Scalar[dtype](0)
+        if difference != 0 and nullable != 0 and valid:
+            var current_bit = Int(bit_offset + Int64(output))
+            valid = (
+                input_validity[unsafe_offset=current_bit // 8]
+                & (UInt8(1) << UInt8(current_bit % 8))
+            ) != 0
+        var result = Scalar[dtype](0)
+        var state = UInt8(valid)
+        if valid:
+            var previous = values[unsafe_offset=Int(value_offset + source)]
+            result = previous
+            comptime if dtype == DType.int32 or dtype == DType.int64:
+                if difference != 0:
+                    var current = values[
+                        unsafe_offset=Int(value_offset + Int64(output))
+                    ]
+                    if (
+                        previous > 0 and current < Scalar[dtype].min + previous
+                    ) or (
+                        previous < 0 and current > Scalar[dtype].max + previous
+                    ):
+                        state = 2
+                    else:
+                        result = current - previous
+        output_validity[unsafe_offset=output] = state
+        output_values[unsafe_offset=output] = result
