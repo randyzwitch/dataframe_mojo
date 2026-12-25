@@ -278,9 +278,12 @@ struct ResidentFrame(Movable):
             previous = row
         return result^
 
-    def _page_fits(self, plan: RowFilterPlan, rows: Int, limit: Int) -> Bool:
-        # Keep the small-window path for heavily constrained snapshots.
-        if rows < TICKET_BLOCK or WARP_SIZE != 32:
+    def _page_fits(
+        self, plan: RowFilterPlan, rows: Int, limit: Int, variable: Bool
+    ) -> Bool:
+        # A single unselected text row can be larger than the rest of the
+        # page. Retain tickets even for short tails when collecting text.
+        if (rows < TICKET_BLOCK and not variable) or WARP_SIZE != 32:
             return False
         var live, _, budget = self._scope.info()
         if budget < 0:
@@ -438,6 +441,11 @@ struct ResidentFrame(Movable):
         if offset >= self._rows or limit == 0:
             return schema^
         var window = self._selection_window(plan, 65536)
+        var variable = False
+        for field in schema._columns:
+            if field.name() in self._text:
+                variable = True
+                break
         var pieces = List[List[Series]]()
         for _ in range(schema.width()):
             pieces.append(List[Series]())
@@ -450,7 +458,9 @@ struct ResidentFrame(Movable):
         for start in range(first, end, window):
             var count = min(window, end - start)
             var remaining = limit - height if limit >= 0 else count
-            if plan and self._page_fits(plan.value(), count, remaining):
+            if plan and self._page_fits(
+                plan.value(), count, remaining, variable
+            ):
                 var matches = self._filtered_page(
                     plan.value(), start, count, skip, remaining, schema, pieces
                 )
@@ -493,12 +503,35 @@ struct ResidentFrame(Movable):
             for i in range(schema.width()):
                 ref field = schema._columns[i]
                 if field.name() in self._text:
-                    var text_part = self._text[field.name()][].read(
-                        self._scope, field, start + left, span, span
-                    )
+                    ref text = self._text[field.name()][]
                     if selected:
-                        text_part = text_part.take(selected)
-                    pieces[i].append(text_part^)
+                        # Ticket readback was necessary. Copy contiguous
+                        # runs without bringing skipped byte ranges home.
+                        var begin = 0
+                        while begin < taken:
+                            var stop = begin + 1
+                            while (
+                                stop < taken
+                                and selected[stop] == selected[stop - 1] + 1
+                            ):
+                                stop += 1
+                            var size = stop - begin
+                            pieces[i].append(
+                                text.read(
+                                    self._scope,
+                                    field,
+                                    start + left + selected[begin],
+                                    size,
+                                    size,
+                                )
+                            )
+                            begin = stop
+                    else:
+                        pieces[i].append(
+                            text.read(
+                                self._scope, field, start + left, span, span
+                            )
+                        )
                     continue
                 var view = self._columns[field.name()].view(start + left, span)
                 if sparse and not view.is_packed_bool():

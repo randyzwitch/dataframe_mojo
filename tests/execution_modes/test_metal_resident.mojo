@@ -1190,3 +1190,107 @@ def test_metal_resident_byte_windows_split_one_value() raises:
     )
     assert_true(page.topk("k", 2, columns=["s"]).equals(result))
     assert_equal(resident.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_short_text_pages_skip_unselected_bytes() raises:
+    from dataframe import StringColumn
+
+    var bytes = List[UInt8](length=1048577, fill=106)
+    var big = String(unsafe_from_utf8=Span(bytes))
+    for n in [5, 31, 32, 33, 255, 65541]:
+        var keys = List[Int32](length=n, fill=0)
+        var strings = List[String](length=n, fill="")
+        keys[n - 5] = 1
+        keys[n - 2] = 2
+        keys[n - 1] = 3
+        strings[n - 5] = "é"
+        strings[n - 4] = big.copy()
+        strings[n - 2] = "blue"
+        strings[n - 1] = "🙂"
+        var frame = DataFrame(
+            [
+                Series("k", Column[Int32](keys^)),
+                Series("s", StringColumn(strings^)),
+            ]
+        )
+        var page = ResidentFrame(frame).filter(col("k") > 0)
+        var before = page.transfers()
+        var result = page.collect(columns=["s"], limit=2)
+        assert_true(
+            result.column("s").equals(Series("s", StringColumn(["é", "blue"])))
+        )
+        # Eight status bytes per window and three offsets plus six bytes.
+        assert_equal(
+            page.transfers()[1] - before[1], (16 if n > 65536 else 8) + 12 + 6
+        )
+        assert_true(page.collect(offset=1).equals(frame.slice(n - 2, 2)))
+
+
+# requires: metal
+def test_metal_resident_text_rejects_bad_device_ranges() raises:
+    from dataframe import StringColumn
+
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 1, 0])),
+            Series("s", StringColumn(["a", "b", "c"])),
+        ]
+    )
+    var page = ResidentFrame(frame).filter(col("k") > 0)
+    var ctx = page._scope.context()
+    var directory = page._text["s"][].directory.copy()
+    var live = page.memory_info().live_reserved
+    # Fault injection into a private snapshot. No payload copy may be
+    # attempted for reversed, out-of-bounds or nonempty null spans.
+    for first in [UInt32(3), UInt32(1), UInt32(0x80000001)]:
+        var bad: List[UInt32] = [0, first, UInt32(4 if first == 1 else 2), 3]
+        page._scope.enqueue_upload(ctx, directory, bad.unsafe_ptr())
+        page._scope.synchronize()
+        _ = bad^
+        with assert_raises(contains="Invalid resident text ticket or length"):
+            _ = page.collect(columns=["s"])
+        assert_equal(page.memory_info().live_reserved, live)
+    var good: List[UInt32] = [0, 1, 2, 3]
+    page._scope.enqueue_upload(ctx, directory, good.unsafe_ptr())
+    page._scope.synchronize()
+    _ = good^
+    assert_equal(page.collect(columns=["s"]).column("s").string().value(0), "b")
+
+
+# requires: metal
+def test_metal_resident_text_host_tickets_skip_large_gaps() raises:
+    from dataframe import StringColumn
+
+    var keys = List[Int32](length=4096, fill=0)
+    var strings = List[String](length=4096, fill="")
+    var bytes = List[UInt8](length=3000, fill=65)
+    keys[1] = 1
+    keys[2] = 1
+    keys[4095] = 1
+    strings[1] = "a"
+    strings[2] = "b"
+    strings[12] = String(unsafe_from_utf8=Span(bytes))
+    strings[4095] = "z"
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^)),
+            Series("s", StringColumn(strings^)),
+        ]
+    )
+    # 52,000 spare bytes allow the full flag window, but the conservative
+    # device gather estimate exceeds it without a page limit.
+    var budget = 4096 * 8 + 4 + 3003 + 52000
+    var view = ResidentFrame(frame, memory_limit_bytes=budget).filter(
+        col("k") > 0
+    )
+    var live = view.memory_info().live_reserved
+    var before = view.transfers()
+    var got = view.collect(columns=["s"])
+    assert_true(
+        got.column("s").equals(Series("s", StringColumn(["a", "b", "z"])))
+    )
+    assert_true(view.transfers()[1] - before[1] < 256)
+    assert_true(view.transfers()[3] - before[3] > 3)
+    assert_true(view.memory_info().peak_reserved <= budget)
+    assert_equal(view.memory_info().live_reserved, live)

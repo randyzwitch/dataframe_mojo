@@ -15,6 +15,7 @@ def text_selection_offsets(
     start: UInt32,
     rows: UInt32,
     count: UInt32,
+    payload_size: UInt32,
     selected: WriteWords,
 ):
     # One group processes a bounded page (at most 65,536 distinct tickets).
@@ -33,7 +34,16 @@ def text_selection_offsets(
         row += Int(start)
         var first = directory[unsafe_offset=row]
         var last = directory[unsafe_offset=row + 1] & BYTE_POSITION
-        var length = last - (first & BYTE_POSITION)
+        var pos = first & BYTE_POSITION
+        if (
+            last < pos
+            or last > payload_size
+            or (first & MISSING_BYTE_RANGE and last != pos)
+        ):
+            selected[unsafe_offset=i] = 0
+            total += UInt64(1) << 32
+            continue
+        var length = last - pos
         selected[unsafe_offset=i] = length | (first & MISSING_BYTE_RANGE)
         total += UInt64(length)
     var stop = block.prefix_sum[block_size=TICKET_BLOCK, exclusive=False](total)
