@@ -1,7 +1,17 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
 from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe.storage.boolean import BoolColumn
 from dataframe.kernels.partition import _same_value
-from dataframe.expr import COL, RANK, EXPR_SORT, EXPR_ARG_SORT
+from dataframe.expr import (
+    COL,
+    RANK,
+    EXPR_SORT,
+    EXPR_ARG_SORT,
+    IS_DUPLICATED,
+    IS_UNIQUE,
+    IS_FIRST_DISTINCT,
+    IS_LAST_DISTINCT,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
@@ -40,10 +50,25 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     ref source = expression._nodes[0]
     ref rank = expression._nodes[1]
-    var nulls_last = rank.op == RANK or rank.integer != 0
+    var distinct = rank.op in [
+        IS_DUPLICATED,
+        IS_UNIQUE,
+        IS_FIRST_DISTINCT,
+        IS_LAST_DISTINCT,
+    ]
+    var nulls_last = rank.op == RANK or rank.integer != 0 or distinct
     if (
         source.op != COL
-        or rank.op not in [RANK, EXPR_SORT, EXPR_ARG_SORT]
+        or rank.op
+        not in [
+            RANK,
+            EXPR_SORT,
+            EXPR_ARG_SORT,
+            IS_DUPLICATED,
+            IS_UNIQUE,
+            IS_FIRST_DISTINCT,
+            IS_LAST_DISTINCT,
+        ]
         or (
             rank.op == RANK
             and rank.text not in ["ordinal", "min", "max", "average", "dense"]
@@ -123,6 +148,19 @@ def execute_rank_ordinal(
             result = DataFrame(
                 [Series(plan.output.copy(), Column[Int64](indices^))]
             )
+        elif plan.op in [
+            IS_DUPLICATED,
+            IS_UNIQUE,
+            IS_FIRST_DISTINCT,
+            IS_LAST_DISTINCT,
+        ]:
+            result = DataFrame(
+                [
+                    _scatter_distinct(
+                        frame.column(plan.column), sorted_rows, plan
+                    )
+                ]
+            )
         else:
             result = DataFrame(
                 [_scatter_ranks(frame.column(plan.column), sorted_rows, plan)]
@@ -173,3 +211,38 @@ def _scatter_ranks(
     if average:
         return Series(plan.output.copy(), Column[Float64](means^, valid))
     return Series(plan.output.copy(), Column[Int64](values^, valid))
+
+
+def _scatter_distinct(
+    source: Series, tickets: List[UInt32], plan: OrdinalRankPlan
+) raises -> Series:
+    # CPU distinct windows treat nulls as one value, all NaNs as one value,
+    # and signed zeros as equal. The ticket sort keeps each such group
+    # adjacent; _same_value applies the same equality on the host.
+    var rows = len(source)
+    var key = source.rechunk() if source.is_chunked() else source.copy()
+    var packed = List[UInt8](length=(rows + 7) // 8, fill=0)
+    var start = 0
+    while start < rows:
+        var end = start + 1
+        while end < rows and _same_value(
+            key, Int(tickets[start]), Int(tickets[end])
+        ):
+            end += 1
+        if plan.op == IS_DUPLICATED or plan.op == IS_UNIQUE:
+            var flag = (end - start > 1) if plan.op == IS_DUPLICATED else (
+                end - start == 1
+            )
+            for i in range(start, end):
+                if flag:
+                    var row = Int(tickets[i])
+                    packed[row // 8] |= UInt8(1) << UInt8(row % 8)
+        else:
+            var i = start if plan.op == IS_FIRST_DISTINCT else end - 1
+            var row = Int(tickets[i])
+            packed[row // 8] |= UInt8(1) << UInt8(row % 8)
+        start = end
+    return Series(
+        plan.output.copy(),
+        BoolColumn(values=packed^, bits=List[UInt8](), length=rows),
+    )
