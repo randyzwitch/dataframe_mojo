@@ -137,6 +137,13 @@ The tests linked below are representative contracts for each family.
 | String stripping | Strip a prefix, suffix or set of characters [#2081](https://github.com/randyzwitch/dataframe_mojo/pull/2081). | Literal up to 256 UTF-8 bytes. Empty character sets use the CPU default of six ASCII whitespace characters. |
 | Run lengths | Run labels and run-length encoding [#2082](https://github.com/randyzwitch/dataframe_mojo/pull/2082). | One Int32 or Int64 field. Null runs can cross input chunk and device window boundaries. |
 | Array dot product | Same-width Array dot products [#2083](https://github.com/randyzwitch/dataframe_mojo/pull/2083). | Widths up to 4096. Contiguous child storage with one common Int32 or Float32 dtype. Null pairs contribute nothing. |
+| UTF-8 reversal | Reverse each string [#2084](https://github.com/randyzwitch/dataframe_mojo/pull/2084). | Reverses Unicode scalars. Combining marks move independently. |
+| Resident previews | Read selected columns and a page of matching rows [#2085](https://github.com/randyzwitch/dataframe_mojo/pull/2085). | Offset and limit apply after filtering. The underlying snapshot remains resident. |
+| Value counts | Integer counts and shares [#2086](https://github.com/randyzwitch/dataframe_mojo/pull/2086). | One integer input, including a null group. Shares are computed in Float64 on CPU. |
+| Resident payloads | Preserve integer widths, floating-point storage and temporal metadata [#2087](https://github.com/randyzwitch/dataframe_mojo/pull/2087). | Collection preserves Float64 bits. Individual computations have their own dtype constraints. |
+| Insertion points | Integer binary search [#2088](https://github.com/randyzwitch/dataframe_mojo/pull/2088). | Ascending or descending Int32 and Int64. The sorted source stays resident across lookup tiles. |
+| Working days | Calendar membership and signed counts [#2090](https://github.com/randyzwitch/dataframe_mojo/pull/2090). | Weekly masks on device and normalized holiday corrections on CPU. Timezone-aware inputs decline. |
+| Literal replacement | Replace one or more literal matches [#2092](https://github.com/randyzwitch/dataframe_mojo/pull/2092). | Nonempty patterns and replacement strings of at most 256 UTF-8 bytes each. Regex evaluation stays on CPU. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## How to verify a change
