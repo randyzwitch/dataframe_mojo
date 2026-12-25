@@ -137,3 +137,23 @@ def duration_total(
         # Preserve the low 64 bits even for finer units at the Int64 limits.
         var product = bitcast[DType.uint64](value) * UInt64(multiply)
         output[unsafe_offset=row] = bitcast[DType.int64](product)
+
+
+def epoch_ticks(
+    values: Pointer[Int64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    divisor: Int64,
+    multiply: Int64,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var value = values[unsafe_offset=row]
+    if multiply > 0:
+        # The host checks for signed overflow on valid source ticks.
+        var product = bitcast[DType.uint64](value) * UInt64(multiply)
+        output[unsafe_offset=row] = bitcast[DType.int64](product)
+    else:
+        # Epoch conversion floors negative ticks. Duration totals truncate.
+        output[unsafe_offset=row] = value // divisor
