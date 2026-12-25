@@ -178,3 +178,86 @@ def test_metal_utf8_literal_boolean_output_preserves_null_positions() raises:
             frame.lazy().select(col("s").str().contains("ab.*"))
         )
     )
+
+
+# requires: metal
+def test_metal_utf8_compare_membership_and_missing_values() raises:
+    from dataframe import Expr
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = Series(
+        "s",
+        StringColumn(
+            ["skip", "", "a", "a:", "a:b", "é", "x", "雪", "a:"],
+            [True, True, True, True, True, True, False, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            values.slice(1, 8),
+            Series("index", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+        ]
+    )
+    var labels: List[String] = ["", "a:b", "雪", "é", "雪"]
+    var cases: List[Expr] = [
+        col("s") == "a:",
+        col("s") != "a:",
+        col("s") < "a:",
+        col("s") <= "a:",
+        col("s") > "a:",
+        col("s") >= "a:",
+        col("s").eq_missing("a:"),
+        col("s").ne_missing("a:"),
+        col("s").is_in(labels),
+        ~col("s").is_in(labels),
+        ~col("s").ne_missing("a:"),
+        col("s") == "",
+    ]
+    var matches: List[List[Int]] = [
+        [2, 7],
+        [0, 1, 3, 4, 6],
+        [0, 1],
+        [0, 1, 2, 7],
+        [3, 4, 6],
+        [2, 3, 4, 6, 7],
+        [2, 7],
+        [0, 1, 3, 4, 5, 6],
+        [0, 3, 4, 6],
+        [1, 2, 7],
+        [2, 7],
+        [0],
+    ]
+    for idx in range(len(cases)):
+        var q = frame.lazy().filter(cases[idx])
+        var p = plan_utf8_filter(q)
+        assert_true(Bool(p))
+        var kept = execute_utf8_filter(q, p.value())[0].copy()
+        assert_true(kept.equals(frame.take(matches[idx])))
+        assert_true(kept.equals(q.collect(engine="cpu")))
+        var projection = frame.lazy().select(cases[idx].alias("flag"))
+        var pp = plan_utf8_filter(projection)
+        assert_true(Bool(pp))
+        var actual = execute_utf8_filter(projection, pp.value())[0].copy()
+        assert_true(actual.equals(projection.collect(engine="cpu")))
+        for i in range(frame.height()):
+            if i == 5 and idx not in [6, 7, 10]:
+                assert_true(actual.item(i, "flag").is_null())
+            else:
+                assert_equal(actual.item(i, "flag").bool(), i in matches[idx])
+        if idx in [0, 7, 8]:
+            var evidence = projection.profile(accelerator=runtime)
+            ref report = evidence[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var too_long = String()
+    for _ in range(257):
+        too_long += "a"
+    assert_true(not plan_utf8_filter(frame.lazy().filter(col("s") == too_long)))
+    assert_true(
+        not plan_utf8_filter(
+            frame.lazy().select(col("s").is_in(List[String]([too_long.copy()])))
+        )
+    )
