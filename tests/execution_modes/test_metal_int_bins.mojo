@@ -40,6 +40,17 @@ def test_metal_cut_and_bin_intervals_fractional_breaks_nullable_chunks() raises:
     var directly = frame.lazy().select(
         x.bin_intervals(edges, labels=False).alias("bin")
     )
+    var quantiles = frame.lazy().select(x.qcut([0.3]))
+    var public = quantiles.profile(accelerator=runtime)
+    assert_true(public[0].equals(quantiles.collect(engine="cpu")))
+    assert_true(public[1].item(public[1].height() - 1, "result_used").bool())
+    assert_true(
+        public[1].item(public[1].height() - 1, "result_device").string()
+        == "metal"
+    )
+    var duplicate = frame.lazy().select(x.qcut([0.5, 0.5]))
+    with assert_raises(contains="unique"):
+        _ = execute_int_bins(duplicate, plan_int_bins(duplicate).value())
     var profile = directly.profile(accelerator=runtime)
     ref report = profile[1]
     var last = report.height() - 1
@@ -48,6 +59,14 @@ def test_metal_cut_and_bin_intervals_fractional_breaks_nullable_chunks() raises:
     assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     for left in [True, False]:
         for expr in [
+            x.qcut([0.25, 0.5], left_closed=left),
+            x.qcut(
+                [0.25, 0.25, 0.6],
+                labels=["a", "skip", "b", "c"],
+                left_closed=left,
+                include_breaks=True,
+                allow_duplicates=True,
+            ),
             x.cut(edges, left_closed=left),
             x.cut(edges, labels=names, left_closed=left),
             x.cut(edges, left_closed=left, include_breaks=True),
@@ -123,7 +142,7 @@ def test_metal_int_bins_endpoints_adjacent_integers_and_fallback() raises:
         x.cut([1.0, 1.0]),
         x.cut([0.0], labels=["one"]),
         x.bin_intervals([1.0], labels=True),
-        x.qcut([0.5]),
+        x.qcut([1.5]),
         (x + 1).cut([1.0]),
     ]:
         assert_false(Bool(plan_int_bins(frame.lazy().select(unsupported))))
