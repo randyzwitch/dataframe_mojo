@@ -4,7 +4,7 @@ from std.sys import bit_width_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, EXPR_GATHER, EXPR_GET, split_names
 from .accelerator.faults import data_fault
-from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.lazy import SCAN_FRAME, SELECT, GATHER
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.gather_values import gather_values
@@ -112,6 +112,8 @@ def _gather_window[
     name: String,
     mut times: HandoffTimings,
     zero_copy: Bool,
+    frame_gather: Bool,
+    null_on_oob: Bool,
 ) raises -> Series:
     var rows = len(indices)
     var ctx = scope.context()
@@ -190,6 +192,19 @@ def _gather_window[
     var any_null = False
     for i in range(rows):
         if host_validity[i] == 2:
+            if null_on_oob:
+                any_null = True
+                continue
+            if frame_gather:
+                var value = (
+                    indices.slice(i, 1).cast(DataType.INT64).get(0).int64()
+                )
+                raise data_fault(
+                    "gather index "
+                    + String(value)
+                    + " is out of bounds for height "
+                    + String(input_values.length)
+                )
             raise data_fault("Expression index out of bounds")
         valid[i] = host_validity[i] != 0
         any_null = any_null or not valid[i]
@@ -235,7 +250,6 @@ def execute_gather_values(
         var started = Int(perf_counter_ns())
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
-        var parts = List[Series]()
         if plan.rows == 0:
             var empty = Series(
                 plan.output, Column[Int32](List[Int32]())
@@ -258,41 +272,148 @@ def execute_gather_values(
             indices = Series("index", Column[Int64](picks^))
         else:
             indices = frame.column(plan.indices)
-        comptime value_types: Array[DType, 2] = [DType.int32, DType.int64]
-        comptime index_types: Array[DType, 3] = [
-            DType.int32,
-            DType.int64,
-            DType.uint32,
-        ]
-        comptime for v in range(2):
-            comptime V = value_types[v]
-            if plan.value_dtype == DataType.of(V):
-                started = Int(perf_counter_ns())
-                var source = _place[V](scope, values, zero_copy)
-                times.upload_ns += Int(perf_counter_ns()) - started
-                var info = scope.info()
-                var window = 65536
-                if info[2] >= 0:
-                    window = min(window, max(1, (info[2] - info[0] - 4) // 32))
-                for start in range(0, plan.rows, window):
-                    var part = indices.slice(
-                        start, min(window, plan.rows - start)
-                    )
-                    comptime for i in range(3):
-                        comptime I = index_types[i]
-                        if plan.index_dtype == DataType.of(I):
-                            parts.append(
-                                _gather_window[V, I](
-                                    scope,
-                                    source,
-                                    part,
-                                    plan.output,
-                                    times,
-                                    zero_copy,
-                                )
-                            )
-        started = Int(perf_counter_ns())
-        var result = Series._from_chunks(parts)
+        var result = _gather_series(
+            scope, values, indices, plan.output, times, zero_copy, False, False
+        )
         scope.mark_success()
-        times.finish_ns += Int(perf_counter_ns()) - started
         return (DataFrame([result^]), times^)
+
+
+def _gather_series(
+    scope: Scope,
+    values: Series,
+    indices: Series,
+    name: String,
+    mut times: HandoffTimings,
+    zero_copy: Bool,
+    frame_gather: Bool,
+    null_on_oob: Bool,
+) raises -> Series:
+    var started: Int
+    var parts = List[Series]()
+    comptime value_types: Array[DType, 3] = [
+        DType.int32,
+        DType.int64,
+        DType.float32,
+    ]
+    comptime index_types: Array[DType, 3] = [
+        DType.int32,
+        DType.int64,
+        DType.uint32,
+    ]
+    comptime for v in range(len(value_types)):
+        comptime V = value_types[v]
+        if values.dtype() == DataType.of(V):
+            started = Int(perf_counter_ns())
+            var source = _place[V](scope, values, zero_copy)
+            times.upload_ns += Int(perf_counter_ns()) - started
+            var info = scope.info()
+            var window = 65536
+            if info[2] >= 0:
+                window = min(window, max(1, (info[2] - info[0] - 4) // 32))
+            for start in range(0, len(indices), window):
+                var part = indices.slice(
+                    start, min(window, len(indices) - start)
+                )
+                comptime for i in range(3):
+                    comptime I = index_types[i]
+                    if indices.dtype() == DataType.of(I):
+                        parts.append(
+                            _gather_window[V, I](
+                                scope,
+                                source,
+                                part,
+                                name,
+                                times,
+                                zero_copy,
+                                frame_gather,
+                                null_on_oob,
+                            )
+                        )
+    started = Int(perf_counter_ns())
+    var result = Series._from_chunks(parts)
+    result._field_metadata = values._field_metadata.copy()
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
+
+
+def accepts_frame_gather(region: LazyFrame) raises -> Bool:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) != 3
+        or nodes[2].kind != GATHER
+        or nodes[2].left != 0
+        or nodes[2].right != 1
+    ):
+        return False
+    for i in range(2):
+        if nodes[i].kind != SCAN_FRAME or nodes[i].source_failure:
+            return False
+    var frame = row_scan_frame(region, 0)
+    var indices = row_scan_frame(region, 1)
+    if (
+        indices.width() != 1
+        or not frame.width()
+        or frame.height() >= Int(Int32.max)
+        or indices.height() >= Int(Int32.max)
+    ):
+        return False
+    if not frame.height() and indices.height():
+        return False
+    ref picks = indices._columns[0]
+    if picks.dtype() not in [DataType.INT32, DataType.INT64]:
+        return False
+    for part in picks.chunks():
+        if len(part) and not _physical_predicate_buffers(part):
+            return False
+    for field in frame._columns:
+        if field.dtype() not in [
+            DataType.INT32,
+            DataType.INT64,
+            DataType.FLOAT32,
+        ]:
+            return False
+        for part in field.chunks():
+            if len(part) and not _physical_predicate_buffers(part):
+                return False
+    return True
+
+
+def execute_frame_gather(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Frame gathers require an Apple compilation target")
+    else:
+        if not accepts_frame_gather(region):
+            raise Error("Unsupported Metal frame gather")
+        var frame = row_scan_frame(region, 0)
+        var indices = row_scan_frame(region, 1)
+        var times = HandoffTimings()
+        if not indices.height():
+            return (frame.slice(0, 0), times^)
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        var started = Int(perf_counter_ns())
+        _ = scope.context()
+        times.context_ns = Int(perf_counter_ns()) - started
+        var fields = List[Series]()
+        # Release the previous source before placing the next column.
+        for field in frame._columns:
+            fields.append(
+                _gather_series(
+                    scope,
+                    field,
+                    indices._columns[0],
+                    field.name(),
+                    times,
+                    zero_copy,
+                    True,
+                    region._plan._nodes[2].gather_null_on_oob(),
+                )
+            )
+        scope.mark_success()
+        return (DataFrame(fields^), times^)
