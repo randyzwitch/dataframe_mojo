@@ -367,13 +367,9 @@ def test_metal_skip_null_shift() raises:
     var large = DataFrame(
         [Series("x", Column[Int32](List[Int32](length=4097, fill=1)))]
     )
-    assert_false(
-        Bool(
-            plan_row_shift(
-                large.lazy().select(col("x").shift(1, ignore_nulls=True))
-            )
-        )
-    )
+    var dense = large.lazy().select(col("x").shift(1, ignore_nulls=True))
+    assert_true(Bool(plan_row_shift(dense)))
+    assert_true(execute_row_shift(dense)[0].equals(dense.collect(engine="cpu")))
 
 
 # requires: metal
@@ -402,3 +398,70 @@ def test_metal_skip_null_shift_full_block_and_long_gaps() raises:
     )
     var query = missing.lazy().select(col("x").shift(-2, ignore_nulls=True))
     assert_true(execute_row_shift(query)[0].equals(query.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_skip_null_shift_across_blocks() raises:
+    _ = require_metal()
+    var values = List[Int32]()
+    var wide = List[Int64]()
+    var floats = List[Float32]()
+    var valid = List[Bool]()
+    var positions = List[Int]()
+    var n = 66051
+    for i in range(n + 5):
+        values.append(Int32(i - 45))
+        wide.append((Int64(1) << 48) + Int64(i))
+        floats.append(Float32(i) * -0.25)
+        valid.append(i % 3 != 1 and (i < 333 or i >= 65528))
+        if i >= 5 and valid[i]:
+            positions.append(i)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int32](values.copy(), valid)).slice(5, n),
+            Series("y", Column[Int64](wide.copy(), valid)).slice(5, n),
+            Series("z", Column[Float32](floats.copy(), valid)).slice(5, n),
+        ]
+    )
+    for name in ["x", "y", "z"]:
+        for period in [1, -1, 207, -207, Int.max, Int.min]:
+            var query = frame.lazy().select(
+                col(name).shift(period, ignore_nulls=True).alias("moved")
+            )
+            var actual = execute_row_shift(query, period > 0)[0].copy()
+            assert_true(actual.equals(query.collect(engine="cpu")))
+            var before = 0
+            for row in range(n):
+                var rank = before - max(-n, min(n, period))
+                if valid[row + 5]:
+                    before += 1
+                elif period < 0:
+                    rank -= 1
+                if rank < 0 or rank >= len(positions):
+                    assert_true(actual.item(row, "moved").is_null())
+                else:
+                    var i = positions[rank]
+                    if name == "x":
+                        assert_equal(
+                            actual.item(row, "moved").int32(), values[i]
+                        )
+                    elif name == "y":
+                        assert_equal(actual.item(row, "moved").int64(), wide[i])
+                    else:
+                        assert_equal(
+                            actual.item(row, "moved").float32(), floats[i]
+                        )
+
+    var query = frame.lazy().select(col("x").shift(-1, ignore_nulls=True))
+    var observed = ArcPointer(DeviceObservation())
+    query._plan._device_observation = observed
+    var shifted = execute_row_shift(query, False)
+    assert_equal(observed[].completed_launches.load(), Int64(4))
+    assert_equal(observed[].download_bytes.load(), Int64(n * 5))
+    var peak = Int(observed[].peak_reserved_bytes.load())
+    assert_true(peak >= n * 14)
+    query._plan._device_memory_limit = peak - 1
+    with assert_raises(contains="memory budget"):
+        _ = execute_row_shift(query, False)
+    query._plan._device_memory_limit = peak
+    assert_true(execute_row_shift(query, False)[0].equals(shifted[0]))

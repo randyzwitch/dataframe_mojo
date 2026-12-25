@@ -17,7 +17,15 @@ from .accelerator.gpu.query_scope import (
     shared_service,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
-from .accelerator.gpu.row_shift import shift_native, shift_valid_int32
+from max.gpu.host import DeviceBuffer
+from .accelerator.gpu.row_selection import TICKET_BLOCK, scan_ticket_counts
+from .accelerator.gpu.row_shift import (
+    MAX_SKIP_ROWS,
+    shift_native,
+    shift_valid_int32,
+    index_valid_rows,
+    shift_indexed,
+)
 from .accelerator.gpu.row_shift_utf8 import shift_utf8
 from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
@@ -57,8 +65,19 @@ def _shift_column[
     var input = _place[dtype](scope, source, zero_copy)
     var rows = input.length
     var bytes = checked_mul(rows, size_of[Scalar[result_type]]() + 1)
+    var indexed = (
+        plan.skip_nulls
+        and input.has_validity()
+        and (rows > MAX_SKIP_ROWS or dtype != DType.int32)
+    )
+    var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+    var extra = checked_mul(rows + blocks + 2, 4) if indexed else 0
+    var scratch = List[DeviceBuffer[DType.uint32]]()
     var reservation = _NativeReservation(
-        scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
+        scope,
+        checked_add(checked_mul(bytes, 2) + 1, extra),
+        owned=bytes + 1 + extra,
+        staging=bytes,
     )
     var output_values = ctx.enqueue_create_buffer[result_type](rows)
     var output_validity = ctx.enqueue_create_buffer[DType.uint8](rows)
@@ -73,7 +92,63 @@ def _shift_column[
     var values = List[Scalar[result_type]](length=rows, fill=0)
     var valid_bytes = List[UInt8](length=rows, fill=0)
     try:
-        if plan.skip_nulls:
+        if indexed:
+            comptime if dtype == result_type and (
+                dtype == DType.int32
+                or dtype == DType.int64
+                or dtype == DType.float32
+            ):
+                scratch.append(
+                    ctx.enqueue_create_buffer[DType.uint32](blocks + 2)
+                )
+                scratch.append(ctx.enqueue_create_buffer[DType.uint32](rows))
+                ctx.enqueue_function[index_valid_rows[False]](
+                    bits,
+                    scratch[0],
+                    scratch[1],
+                    UInt32(rows),
+                    Int64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    grid_dim=blocks,
+                    block_dim=TICKET_BLOCK,
+                )
+                scope.record_launches(1)
+                ctx.enqueue_function[scan_ticket_counts](
+                    scratch[0],
+                    UInt32(rows),
+                    grid_dim=1,
+                    block_dim=TICKET_BLOCK,
+                )
+                scope.record_launches(1)
+                ctx.enqueue_function[index_valid_rows[True]](
+                    bits,
+                    scratch[0],
+                    scratch[1],
+                    UInt32(rows),
+                    Int64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    grid_dim=blocks,
+                    block_dim=TICKET_BLOCK,
+                )
+                scope.record_launches(1)
+                ctx.enqueue_function[shift_indexed[dtype]](
+                    input.values(),
+                    bits,
+                    output_values,
+                    output_validity,
+                    scratch[0],
+                    scratch[1],
+                    UInt32(rows),
+                    plan.period,
+                    Int64(input.value_offset),
+                    Int64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    grid_dim=blocks,
+                    block_dim=TICKET_BLOCK,
+                )
+            else:
+                raise Error("Unsupported Metal shift dtype")
+        elif plan.skip_nulls and input.has_validity():
             comptime if dtype == DType.int32 and result_type == DType.int32:
                 ctx.enqueue_function[shift_valid_int32](
                     input.values(),
@@ -119,6 +194,7 @@ def _shift_column[
         except:
             pass
         _ = (
+            scratch^,
             input^,
             output_values^,
             output_validity^,
@@ -151,6 +227,7 @@ def _shift_column[
             source.name(), Column[Scalar[result_type]](values^, valid)
         )
     _ = (
+        scratch^,
         input^,
         output_values^,
         output_validity^,
