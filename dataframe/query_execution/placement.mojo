@@ -31,6 +31,7 @@ from dataframe.planning.graph import (
 )
 from dataframe.planning.model import (
     AGG,
+    GROUPING_SETS,
     DROP,
     ASOF,
     RANGE_JOIN,
@@ -106,6 +107,7 @@ def _handoff_kind(kind: Int) -> Bool:
     return kind in [
         SELECT,
         AGG,
+        GROUPING_SETS,
         FILTER,
         DROP,
         WITH_COLUMNS,

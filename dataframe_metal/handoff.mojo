@@ -122,6 +122,7 @@ from .general_sort_reduce import execute_general_sort
 from .merge_ordered_plan import plan_merge_ordered, merge_ordered_key
 from .merge_ordered_reduce import execute_merge_ordered
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
+from .grouping_levels import grouping_levels, execute_levels
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .unpivot import plan_unpivot, execute_unpivot
@@ -315,6 +316,7 @@ def supports(
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
+            or Bool(len(grouping_levels(region)))
             or Bool(plan_group_edges(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
@@ -702,6 +704,18 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + general_sort_key(region, ordinal.value().sort)
         )
+    var levels = grouping_levels(region)
+    if len(levels):
+        var identity = String("grouping_sets:v1")
+        for level in levels:
+            var matched = plan_grouped(level)
+            if matched:
+                identity += "|" + grouped_key(matched.value())
+            else:
+                identity += "|total:" + String(
+                    level._plan._nodes[1].exprs[0]._nodes[1].op
+                )
+        return identity^
     var edges = plan_group_edges(region)
     if edges:
         return (
@@ -1153,6 +1167,7 @@ def _derive_layout_keys(
         return shape_keys(region, quantile_key(quantile.value()))
     if (
         plan_rank_ordinal(region)
+        or len(grouping_levels(region)) > 0
         or plan_group_edges(region)
         or plan_search_sorted(region)
     ):
@@ -1742,6 +1757,9 @@ def _impl_execute_timed(
             return execute_quantile(region, quantile.value(), zero_copy)
         if plan_rank_ordinal(region):
             return execute_rank_ordinal(region, zero_copy)
+        var levels = grouping_levels(region)
+        if len(levels):
+            return execute_levels(region, levels, zero_copy)
         var edges = plan_group_edges(region)
         if edges:
             return execute_group_edges(region, edges.value(), zero_copy)
