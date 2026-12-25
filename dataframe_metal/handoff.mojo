@@ -95,6 +95,8 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .rolling_by_plan import plan_rolling_by
+from .rolling_by import execute_rolling_by
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
 from .public_pairs import plan_pair_select, execute_pair_select
@@ -203,6 +205,7 @@ def supports(
             or Bool(plan_row_shift(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
+            or Bool(plan_rolling_by(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
             or supports_features(region)
@@ -356,6 +359,20 @@ def region_key(region: LazyFrame) raises -> String:
         return peak_key(peak.value())
     if plan_row_pair(region):
         return String("rolling_int32_pair_exact:v1")
+    var rolling_by = plan_rolling_by(region)
+    if rolling_by:
+        ref plan = rolling_by.value()
+        return (
+            String("rolling_by:v1:op=")
+            + String(plan.op)
+            + ":offset="
+            + String(plan.offset)
+            + ":min="
+            + String(plan.min_samples)
+            + ":closed="
+            + String(Int(plan.closed_left))
+            + String(Int(plan.closed_right))
+        )
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -637,6 +654,8 @@ def _derive_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
     if plan_row_shift(region) or plan_peak(region) or plan_row_pair(region):
+        return (String(), String())
+    if plan_rolling_by(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1169,6 +1188,8 @@ def _impl_execute_timed(
             return execute_peak(region, zero_copy)
         if plan_row_pair(region):
             return execute_row_pair(region, zero_copy)
+        if plan_rolling_by(region):
+            return execute_rolling_by(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):
