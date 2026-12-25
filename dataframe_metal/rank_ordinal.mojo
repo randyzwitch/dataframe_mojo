@@ -1,9 +1,14 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
-from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe import Column, DataFrame, LazyFrame, Series, col, lit
+from dataframe.planning.properties import _same_expr
 from dataframe.storage.boolean import BoolColumn
 from dataframe.kernels.partition import _same_value
 from dataframe.expr import (
     COL,
+    GT,
+    EQ,
+    OVER,
+    split_names,
     RANK,
     EXPR_SORT,
     EXPR_ARG_SORT,
@@ -46,6 +51,32 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     ):
         return None
     ref expression = root.exprs[0]
+    if len(expression._nodes) == 5 and expression._nodes[2].op == OVER:
+        # LazyFrame._key_occurs uses a windowed row count. Match all
+        # properties, including comparison, ordering, mapping and literal.
+        var op = expression._nodes[4].op
+        if op not in [GT, EQ]:
+            return None
+        var keys = split_names(expression._nodes[2].text2)
+        if not keys:
+            return None
+        var count = col(keys[0]).len().over(keys)
+        var flag = count > lit(Int64(1)) if op == GT else count == lit(Int64(1))
+        if not _same_expr(expression, flag.alias(expression._name)):
+            return None
+        var input = region.copy()
+        _ = input._plan._nodes.pop()
+        var sorted_keys = input.sort(keys, nulls_last=True, maintain_order=True)
+        var accepted = plan_general_sort(sorted_keys)
+        if not accepted:
+            return None
+        return OrdinalRankPlan(
+            keys[0].copy(),
+            expression._name.copy(),
+            IS_DUPLICATED if op == GT else IS_UNIQUE,
+            String(),
+            accepted.take(),
+        )
     if len(expression._nodes) != 2:
         return None
     ref source = expression._nodes[0]
@@ -154,13 +185,7 @@ def execute_rank_ordinal(
             IS_FIRST_DISTINCT,
             IS_LAST_DISTINCT,
         ]:
-            result = DataFrame(
-                [
-                    _scatter_distinct(
-                        frame.column(plan.column), sorted_rows, plan
-                    )
-                ]
-            )
+            result = DataFrame([_scatter_distinct(frame, sorted_rows, plan)])
         else:
             result = DataFrame(
                 [_scatter_ranks(frame.column(plan.column), sorted_rows, plan)]
@@ -213,20 +238,30 @@ def _scatter_ranks(
     return Series(plan.output.copy(), Column[Int64](values^, valid))
 
 
+def _same_key(keys: List[Series], a: Int, b: Int) -> Bool:
+    for key in keys:
+        if not _same_value(key, a, b):
+            return False
+    return True
+
+
 def _scatter_distinct(
-    source: Series, tickets: List[UInt32], plan: OrdinalRankPlan
+    frame: DataFrame, tickets: List[UInt32], plan: OrdinalRankPlan
 ) raises -> Series:
     # CPU distinct windows treat nulls as one value, all NaNs as one value,
     # and signed zeros as equal. The ticket sort keeps each such group
     # adjacent; _same_value applies the same equality on the host.
-    var rows = len(source)
-    var key = source.rechunk() if source.is_chunked() else source.copy()
+    var rows = frame.height()
+    var keys = List[Series]()
+    for field in plan.sort.fields:
+        var key = frame.column(field.name)
+        keys.append(key.rechunk() if key.is_chunked() else key^)
     var packed = List[UInt8](length=(rows + 7) // 8, fill=0)
     var start = 0
     while start < rows:
         var end = start + 1
-        while end < rows and _same_value(
-            key, Int(tickets[start]), Int(tickets[end])
+        while end < rows and _same_key(
+            keys, Int(tickets[start]), Int(tickets[end])
         ):
             end += 1
         if plan.op == IS_DUPLICATED or plan.op == IS_UNIQUE:
