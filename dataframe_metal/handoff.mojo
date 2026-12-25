@@ -49,6 +49,7 @@ from .text_fill_null import (
     execute_text_fill_null,
 )
 from .text_replace import plan_text_replace, execute_text_replace
+from .text_recode import plan_text_recode, execute_text_recode
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -240,6 +241,7 @@ def supports(
             or Bool(plan_text_like(region))
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
+            or Bool(plan_text_recode(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -385,6 +387,14 @@ def region_key(region: LazyFrame) raises -> String:
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
+    var string_mapping = plan_text_recode(region)
+    if string_mapping:
+        return (
+            String("text_recode:v1:")
+            + String(len(string_mapping.value().keys))
+            + (":strict" if string_mapping.value().strict else ":replace")
+            + (":default" if string_mapping.value().has_default else "")
+        )
     var replace = plan_text_replace(region)
     if replace:
         return (
@@ -851,6 +861,7 @@ def _derive_layout_keys(
         or plan_text_integer(region)
         or plan_text_like(region)
         or plan_text_fill_null(region)
+        or plan_text_recode(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1381,6 +1392,9 @@ def _impl_execute_timed(
         var text_fill = plan_text_fill_null(region)
         if text_fill:
             return execute_text_fill_null(region, text_fill.value())
+        var string_mapping = plan_text_recode(region)
+        if string_mapping:
+            return execute_text_recode(region, string_mapping.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
