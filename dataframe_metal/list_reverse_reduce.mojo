@@ -93,6 +93,7 @@ def _gather_child(
             UInt32(plan.step),
             UInt32(plan.shifted),
             Int64(plan.offset),
+            Int32(plan.sort_flags),
             output_values,
             output_validity,
             grid_dim=(child_rows + 255) // 256,
