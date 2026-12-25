@@ -720,3 +720,72 @@ def test_retained_cost_bounds_keep_any_competitive_layout() raises:
     assert_true(not retained_may_improve(2, 0, 4))
     _ = other_env^
     _ = env^
+
+
+# requires: metal
+def test_retained_calibration_separates_filter_density() raises:
+    from dataframe_metal.accelerator.gpu.identity import runtime_build_id
+    from dataframe_metal.retained_placement import retained_key
+    from tests.execution_modes.test_metal_handoff import _calibrate
+    from tests.support.group_strategy_reference import ScopedEnvironment
+
+    _ = require_metal()
+    if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
+        return
+    # Keep the layout, string lengths, predicates, aliases and row count
+    # identical. Only the proportion of selected rows changes.
+    var source = Series("v", Column[Int64]([9, -5, 2, 8]))
+    var dense = DataFrame(
+        [
+            Series("tag", Column[String](["keep", "drop", "keep", "keep"])),
+            source.copy(),
+        ]
+    )
+    var sparse = DataFrame(
+        [
+            Series("tag", Column[String](["drop", "keep", "drop", "drop"])),
+            source.copy(),
+        ]
+    )
+    var outputs: List[Expr] = [
+        col("v").max().alias("maximum"),
+        col("v").count().alias("n"),
+    ]
+    var a = dense.lazy().filter(col("tag") == "keep").select_exprs(outputs)
+    var b = sparse.lazy().filter(col("tag") == "keep").select_exprs(outputs)
+    var a_key = retained_key(a._optimized())
+    var b_key = retained_key(b._optimized())
+    assert_true(":density=6" in a_key)
+    assert_true(":density=2" in b_key)
+    assert_equal(a_key.replace(":density=6", ":density=2"), b_key)
+    # Price one plan at a time. The other must stay on CPU, including
+    # immediately after a successful device result on the same context.
+    for price_dense in [True, False]:
+        var path = (
+            "build/test-retained-density-" + String(Int(price_dense)) + ".json"
+        )
+        var priced = a.copy() if price_dense else b.copy()
+        _calibrate(path, 2e7, 1.0, priced, min_rows=4, max_rows=4)
+        var env = ScopedEnvironment("DATAFRAME_HANDOFF_CALIBRATION", path)
+        for matches_price in [True, False, True]:
+            var use_dense = price_dense == matches_price
+            var query = a.copy() if use_dense else b.copy()
+            var expected = query.collect(engine="cpu")
+            assert_equal(
+                expected.item(0, "n").int64(), Int64(3 if use_dense else 1)
+            )
+            assert_equal(
+                "; on metal:0" in query.explain(engine="auto"), matches_price
+            )
+            var result = query.profile(engine="auto")
+            assert_true(result[0].equals(expected))
+            var launches = Int64(0)
+            var completed = Int64(0)
+            for row in range(result[1].height()):
+                launches += result[1].item(row, "gpu_launches").int64()
+                completed += (
+                    result[1].item(row, "gpu_completed_launches").int64()
+                )
+            assert_equal(launches, completed)
+            assert_equal(completed > 0, matches_price)
+        _ = env^
