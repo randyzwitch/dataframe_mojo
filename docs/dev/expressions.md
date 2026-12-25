@@ -1275,6 +1275,10 @@ numeric elements, computed as Float64 unless a side is Float32; the two lists
 of a row must be equally long, and empty lists give 0 (null for the cosine).
 Either argument of these six may be one row, such as `col(q).first()`: that
 vector is compared with every row of the other argument.
+Their sums run in lanes (eight Float32 or four Float64 partial sums side by
+side) once a row has that many elements, so a result can differ in its last
+bits from adding the row's terms one at a time; the order depends on the
+row's length and type only, so it is the same on every machine.
 
 `col(s).field(name)` reads one field of a struct column; rows where the
 struct itself is null are null. `DataFrame.pack_struct(name, columns)` builds

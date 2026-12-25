@@ -2,9 +2,15 @@
 with a one-row query operand give the bits the same fold gives when the
 query is repeated into a column of its own: either side, lists and arrays,
 null and empty rows, sliced and chunked inputs, casts, and values that send
-cosine similarity down its rescaled path."""
+cosine similarity down its rescaled path.
+
+The folds' lane order against the reference order (one element at a time):
+within the rounding bound of a reordered sum at every width, the same bits
+for rows shorter than one vector and where no addition rounds, over sliced
+children, null rows, zero vectors, NaN, infinities, sums outside the float
+range, cancelling terms and Float16 elements."""
 # contract-group: types.array
-from std.math import inf, nan
+from std.math import inf, isnan, nan
 from std.memory import bitcast
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, ListColumn, Series
@@ -425,3 +431,378 @@ def test_query_row_errors() raises:
     )
     assert_equal(out.null_count(), 1)
     assert_equal(out.get(0).numeric[DType.float64](), 6.0)
+
+
+# The lane order against the reference order
+# ===----------------------------------------------------------------------=== #
+
+
+def _mixed[D: DType](rows: Int, width: Int, salt: Int) raises -> Series:
+    """Values of mixed sign and size, different in every row and for
+    every `salt`."""
+    var values = List[Scalar[D]]()
+    for i in range(rows * width):
+        var x = Scalar[D](((i * 37 + salt * 59 + 11) % 101) - 50) / Scalar[D](7)
+        values.append(x)
+    if width == 0:
+        # Empty rows: the offsets say how many.
+        return Series(
+            "v",
+            ListColumn(
+                List[Int64](length=rows + 1, fill=0),
+                Series("item", Column[Scalar[D]](values^)),
+            ),
+        )
+    return _vectors[D](values, width)
+
+
+def _floats[D: DType](series: Series) raises -> List[Float64]:
+    """A float column's values as Float64 (0 for a null)."""
+    ref column = series._data[Column[Scalar[D]]]
+    var values = List[Float64]()
+    for i in range(len(series)):
+        values.append(Float64(column._get(i)) if column._valid(i) else 0.0)
+    return values^
+
+
+def _within_bound[
+    D: DType
+](left: Series, right: Series, kind: Int, what: String) raises:
+    """The lane-order fold of two columns against the reference fold.
+
+    Both add the same products, in different orders. A sum of n terms
+    computed in any order is within (n - 1) * eps * sum(|term|) of the
+    exact sum, so two orders differ by at most twice that; the bounds
+    below follow from it (for cosine similarity through Cauchy-Schwarz,
+    sum(|x y|) <= |x| |y|), with room for the square root and the
+    division."""
+    var dtype = DataType.FLOAT32 if D == DType.float32 else DataType.FLOAT64
+    var eps = 1.1920929e-07 if D == DType.float32 else 2.220446049250313e-16
+    var got = vector_fold(left, right, kind, False, dtype)
+    var reference = vector_fold(left, right, kind, False, dtype, reference=True)
+    assert_equal(len(got), len(reference), what)
+    var x = _floats[D](got)
+    var y = _floats[D](reference)
+    var a = left.list_column()
+    var b = right.list_column()
+    var xs = _floats[D](a.child().cast(dtype))
+    var ys = _floats[D](b.child().cast(dtype))
+    for i in range(len(got)):
+        var at = what + String(" kind ", kind, " row ", i)
+        assert_equal(got.get(i).is_null(), reference.get(i).is_null(), at)
+        if got.get(i).is_null():
+            continue
+        var n = a._physical_count(i)
+        var products = Float64(0)
+        for k in range(n):
+            products += abs(xs[a._start(i) + k] * ys[b._start(i) + k])
+        var bound = Float64(0)
+        if kind == VECTOR_INNER_PRODUCT:
+            bound = 2 * Float64(n) * eps * products
+        elif kind == VECTOR_DISTANCE:
+            bound = 2 * Float64(n) * eps * abs(y[i])
+        else:
+            bound = 6 * Float64(n) * eps
+        var gap = abs(x[i] - y[i])
+        assert_true(
+            gap <= bound,
+            at + String(": ", x[i], " against ", y[i], " bound ", bound),
+        )
+
+
+def _exact[D: DType](left: Series, right: Series, what: String) raises:
+    """Folds whose two orders must give the same bits."""
+    var dtype = DataType.FLOAT32 if D == DType.float32 else DataType.FLOAT64
+    for kind in _kinds():
+        _same_bits[D](
+            vector_fold(left, right, kind, False, dtype),
+            vector_fold(left, right, kind, False, dtype, reference=True),
+            what + String(" kind ", kind),
+        )
+
+
+def test_lane_order_stays_within_the_rounding_bound() raises:
+    for width in [0, 3, 127, 128, 384, 768]:
+        var what = String("width ", width)
+        var a32 = _mixed[DType.float32](5, width, 1)
+        var b32 = _mixed[DType.float32](5, width, 2)
+        var a64 = _mixed[DType.float64](5, width, 1)
+        var b64 = _mixed[DType.float64](5, width, 2)
+        for kind in _kinds():
+            _within_bound[DType.float32](a32, b32, kind, what)
+            _within_bound[DType.float64](a64, b64, kind, what)
+            # One query row against the column, from either side.
+            _within_bound[DType.float32](a32, a32, kind, what + " self")
+        if width > 0:
+            _check_query[DType.float32](
+                a32, b32.slice(3, 1), DataType.FLOAT32, what
+            )
+            _check_query[DType.float64](
+                a64, b64.slice(3, 1), DataType.FLOAT64, what
+            )
+
+
+def test_rows_shorter_than_one_vector_keep_the_reference_bits() raises:
+    # Below eight Float32 or four Float64 elements there is no full vector
+    # of lanes: every element is added one at a time, as the reference
+    # adds it.
+    for width in [0, 1, 3, 7]:
+        _exact[DType.float32](
+            _mixed[DType.float32](6, width, 3),
+            _mixed[DType.float32](6, width, 4),
+            String("f32 width ", width),
+        )
+    for width in [0, 1, 3]:
+        _exact[DType.float64](
+            _mixed[DType.float64](6, width, 3),
+            _mixed[DType.float64](6, width, 4),
+            String("f64 width ", width),
+        )
+
+
+def test_lane_order_is_exact_where_sums_are() raises:
+    # Small integers: every product and partial sum is an integer a float
+    # holds exactly, so no order rounds and both give the same bits.
+    for width in [8, 127, 128, 384, 768]:
+        var left = List[Float32]()
+        var right = List[Float32]()
+        for i in range(3 * width):
+            left.append(Float32((i * 7) % 13 - 6))
+            right.append(Float32((i * 5) % 11 - 5))
+        var a = _vectors[DType.float32](left, width)
+        var b = _vectors[DType.float32](right, width)
+        # Cosine similarity too: its three sums are exact, and the rest is
+        # the same arithmetic on the same numbers.
+        _exact[DType.float32](a, b, String("width ", width))
+
+
+def test_lane_order_over_sliced_children() raises:
+    # The lists' offsets do not start at 0 and the child is a window of a
+    # longer column: the loads start where the row starts.
+    var width = 40
+    var whole = _mixed[DType.float64](9, width, 5)
+    var other = _mixed[DType.float64](9, width, 6)
+    var sliced = whole.slice(2, 5)
+    var others = other.slice(3, 5)
+    for kind in _kinds():
+        _within_bound[DType.float64](sliced, others, kind, "sliced lists")
+    var child = other.list_column().child().slice(3 * width, 5 * width)
+    var offsets = List[Int64]()
+    for i in range(6):
+        offsets.append(Int64(i * width))
+    var windowed = Series("w", ListColumn(offsets^, child^))
+    for kind in _kinds():
+        _same_bits[DType.float64](
+            vector_fold(sliced, windowed, kind, False, DataType.FLOAT64),
+            vector_fold(sliced, others, kind, False, DataType.FLOAT64),
+            "windowed child",
+        )
+
+
+def test_lane_order_with_nulls() raises:
+    var width = 20
+    var a = _mixed[DType.float32](4, width, 7)
+    var b = _mixed[DType.float32](4, width, 8)
+    # Row 2 is null; its stored elements hold a null of their own, which
+    # is not read. The other rows give what they give without any nulls.
+    var holes = List[Bool](length=4 * width, fill=True)
+    holes[2 * width + 5] = False
+    var offsets = List[Int64]()
+    for i in range(5):
+        offsets.append(Int64(i * width))
+    var values = b.list_column().child()._data[Column[Float32]].to_list()
+    var holed = Series(
+        "h",
+        ListColumn(
+            offsets.copy(),
+            Series("item", Column[Float32](values.copy(), holes)),
+            [UInt8(0b1011)],
+        ),
+    )
+    for kind in _kinds():
+        var got = vector_fold(a, holed, kind, False, DataType.FLOAT32)
+        var plain = vector_fold(a, b, kind, False, DataType.FLOAT32)
+        assert_true(got.get(2).is_null())
+        for i in [0, 1, 3]:
+            assert_true(got.get(i) == plain.get(i), String("row ", i))
+        _within_bound[DType.float32](a, holed, kind, "null row")
+        _within_bound[DType.float32](holed, a, kind, "null row")
+    # The same null in a valid row raises, in either order of summing.
+    var exposed = Series(
+        "h",
+        ListColumn(
+            offsets.copy(),
+            Series("item", Column[Float32](values.copy(), holes)),
+        ),
+    )
+    for reference in [False, True]:
+        with assert_raises(
+            contains="list_distance: right argument can not contain nulls"
+        ):
+            _ = vector_fold(
+                a,
+                exposed,
+                VECTOR_DISTANCE,
+                False,
+                DataType.FLOAT32,
+                reference=reference,
+            )
+        with assert_raises(
+            contains="list_distance: left argument can not contain nulls"
+        ):
+            _ = vector_fold(
+                exposed,
+                a,
+                VECTOR_DISTANCE,
+                False,
+                DataType.FLOAT32,
+                reference=reference,
+            )
+
+
+def _wide[D: DType](rows: List[List[Scalar[D]]]) raises -> Series:
+    var values = List[Scalar[D]]()
+    for row in rows:
+        values.extend(row.copy())
+    return _vectors[D](values, len(rows[0]))
+
+
+def _spread[D: DType](first: List[Scalar[D]], width: Int) -> List[Scalar[D]]:
+    """`first` repeated to `width` elements."""
+    var row = List[Scalar[D]]()
+    for k in range(width):
+        row.append(first[k % len(first)])
+    return row^
+
+
+def test_lane_order_special_values() raises:
+    var width = 70
+    var zero = _spread[DType.float32]([Float32(0)], width)
+    var ones = _spread[DType.float32]([Float32(1), -2, 3], width)
+    var huge = _spread[DType.float32]([Float32(1e30), 2e30], width)
+    var tiny = _spread[DType.float32]([Float32(1e-30), -3e-30], width)
+    var with_nan = ones.copy()
+    with_nan[33] = nan[DType.float32]()
+    var with_inf = ones.copy()
+    with_inf[41] = inf[DType.float32]()
+    var both_inf = with_inf.copy()
+    both_inf[2] = -inf[DType.float32]()
+    var a = _wide[DType.float32](
+        [
+            zero.copy(),
+            ones.copy(),
+            huge.copy(),
+            tiny.copy(),
+            with_nan.copy(),
+            with_inf.copy(),
+            both_inf.copy(),
+            ones.copy(),
+        ]
+    )
+    var b = _wide[DType.float32](
+        [
+            ones.copy(),
+            zero.copy(),
+            huge.copy(),
+            tiny.copy(),
+            ones.copy(),
+            ones.copy(),
+            ones.copy(),
+            huge.copy(),
+        ]
+    )
+    var f32 = DataType.FLOAT32
+    var cos = vector_fold(a, b, VECTOR_COSINE_SIMILARITY, False, f32)
+    var cos_ref = vector_fold(
+        a, b, VECTOR_COSINE_SIMILARITY, False, f32, reference=True
+    )
+    var dot = vector_fold(a, b, VECTOR_INNER_PRODUCT, False, f32)
+    var dist = vector_fold(a, b, VECTOR_DISTANCE, False, f32)
+    var c = _floats[DType.float32](cos)
+    var c_ref = _floats[DType.float32](cos_ref)
+    var d = _floats[DType.float32](dot)
+    var e = _floats[DType.float32](dist)
+    # A zero vector on either side: no direction; product 0.
+    assert_true(isnan(c[0]) and isnan(c[1]))
+    assert_equal(d[0], 0.0)
+    assert_equal(d[1], 0.0)
+    # Squares past the float range: the sums are infinite in any order,
+    # so both orders take the rescaled path, which adds one element at a
+    # time: the same bits, and the angle is kept.
+    assert_true(d[2] > 1e300)
+    assert_equal(e[2], 0.0)
+    assert_equal(c[2], c_ref[2])
+    assert_true(abs(c[2] - 1.0) <= 1e-6)
+    # Squares below it: the same path from the other end.
+    assert_equal(c[3], c_ref[3])
+    assert_true(abs(c[3] - 1.0) <= 1e-6)
+    assert_equal(c[7], c_ref[7])
+    # NaN and infinities spread to the result.
+    assert_true(isnan(c[4]) and isnan(d[4]) and isnan(e[4]))
+    assert_true(isnan(c[5]) and d[5] > 1e300 and e[5] > 1e300)
+    assert_true(isnan(c[6]) and isnan(d[6]) and e[6] > 1e300)
+    for i in [4, 5, 6]:
+        assert_true(isnan(c_ref[i]))
+
+
+def test_lane_order_under_cancellation() raises:
+    # Large terms that cancel to a small sum: the two orders round
+    # differently, and may differ by much more than the result's own
+    # size, but never by more than the bound on a sum of these terms.
+    for width in [64, 127, 384]:
+        var left = List[Float64]()
+        var right = List[Float64]()
+        for row in range(3):
+            for k in range(width):
+                var sign = Float64(1) if (k + row) % 2 == 0 else Float64(-1)
+                left.append(sign * (1e8 + Float64(k) * 0.37 + Float64(row)))
+                right.append(1e8 - Float64(k % 5) * 0.11)
+        var a = _vectors[DType.float64](left, width)
+        var b = _vectors[DType.float64](right, width)
+        _within_bound[DType.float64](
+            a, b, VECTOR_INNER_PRODUCT, String("width ", width)
+        )
+        var narrow_left = List[Float32]()
+        var narrow_right = List[Float32]()
+        for i in range(len(left)):
+            narrow_left.append(Float32(left[i] / 1e4))
+            narrow_right.append(Float32(right[i] / 1e4))
+        _within_bound[DType.float32](
+            _vectors[DType.float32](narrow_left, width),
+            _vectors[DType.float32](narrow_right, width),
+            VECTOR_INNER_PRODUCT,
+            String("f32 width ", width),
+        )
+
+
+def test_float16_lists_widen_before_the_lanes() raises:
+    # Float16 elements are summed as Float32, in either order.
+    var width = 24
+    var values = List[Float16]()
+    var wide = List[Float32]()
+    for i in range(3 * width):
+        var x = Float16((i * 5) % 17 - 8) / Float16(4)
+        values.append(x)
+        wide.append(Float32(x))
+    var offsets = List[Int64]()
+    for i in range(4):
+        offsets.append(Int64(i * width))
+    var halves = Series(
+        "h", ListColumn(offsets^, Series("item", Column[Float16](values^)))
+    )
+    var singles = _vectors[DType.float32](wide, width)
+    for kind in _kinds():
+        _same_bits[DType.float32](
+            vector_fold(halves, halves, kind, False, DataType.FLOAT32),
+            vector_fold(singles, singles, kind, False, DataType.FLOAT32),
+            "float16",
+        )
+        _same_bits[DType.float32](
+            vector_fold(
+                halves, singles, kind, False, DataType.FLOAT32, reference=True
+            ),
+            vector_fold(
+                singles, singles, kind, False, DataType.FLOAT32, reference=True
+            ),
+            "float16 reference",
+        )

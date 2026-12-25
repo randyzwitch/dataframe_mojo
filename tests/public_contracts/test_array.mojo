@@ -839,6 +839,113 @@ def test_vector_functions_take_a_one_row_query() raises:
             )
 
 
+def test_vector_functions_on_rows_longer_than_a_register() raises:
+    # A hundred elements a row: the sums run in lanes. The expected values
+    # add the same elements in Float64 one at a time; the elements are
+    # positive, so the sums are well conditioned and the answers agree
+    # within the float tolerance of each type (1e-5 relative for Float32,
+    # 1e-9 for Float64).
+    var width = 100
+    var rows = 4
+    var xs = List[Float64]()
+    var ys = List[Float64]()
+    var offsets = List[Int64]()
+    for i in range(rows * width):
+        xs.append(Float64((i * 37 + 11) % 101 + 1) / 8)
+        ys.append(Float64((i * 53 + 7) % 89 + 1) / 16)
+    for i in range(rows + 1):
+        offsets.append(Int64(i * width))
+    var columns = List[Series]()
+    for dtype in [DataType.FLOAT32, DataType.FLOAT64]:
+        var tag = "32" if dtype == DataType.FLOAT32 else "64"
+        columns.append(
+            Series(
+                "a" + tag,
+                ListColumn(
+                    offsets.copy(), Series("item", Column[Float64](xs.copy()))
+                ),
+            ).cast(DataType.array(dtype, width))
+        )
+        columns.append(
+            Series(
+                "b" + tag,
+                ListColumn(
+                    offsets.copy(), Series("item", Column[Float64](ys.copy()))
+                ),
+            ).cast(DataType.array(dtype, width))
+        )
+    var frame = DataFrame(columns^)
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                array_inner_product(col("a32"), col("b32")).alias("dot32"),
+                array_cosine_similarity(col("a32"), col("b32")).alias("cos32"),
+                array_distance(col("a32"), col("b32")).alias("dist32"),
+                list_inner_product(col("a64"), col("b64")).alias("dot64"),
+                list_cosine_similarity(col("a64"), col("b64")).alias("cos64"),
+                list_distance(col("a64"), col("b64")).alias("dist64"),
+                array_cosine_similarity(col("a32"), col("b32").first()).alias(
+                    "q32"
+                ),
+            ],
+            lazy,
+        )
+        for name in ["dot32", "cos32", "dist32", "q32"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT32, name)
+        for name in ["dot64", "cos64", "dist64"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+        for row in range(rows):
+            var dot = Float64(0)
+            var xx = Float64(0)
+            var yy = Float64(0)
+            var gap = Float64(0)
+            var query = Float64(0)
+            var qq = Float64(0)
+            for k in range(width):
+                var x = xs[row * width + k]
+                var y = ys[row * width + k]
+                dot += x * y
+                xx += x * x
+                yy += y * y
+                gap += (x - y) * (x - y)
+                query += x * ys[k]
+                qq += ys[k] * ys[k]
+            var cos = dot / (xx * yy) ** 0.5
+            var dist = gap**0.5
+            _close(
+                Float64(out.item(row, "dot32").numeric[DType.float32]()),
+                dot,
+                1e-5 * dot,
+            )
+            _close(
+                Float64(out.item(row, "cos32").numeric[DType.float32]()),
+                cos,
+                1e-5,
+            )
+            _close(
+                Float64(out.item(row, "dist32").numeric[DType.float32]()),
+                dist,
+                1e-5 * dist,
+            )
+            _close(
+                Float64(out.item(row, "q32").numeric[DType.float32]()),
+                query / (xx * qq) ** 0.5,
+                1e-5,
+            )
+            _close(
+                out.item(row, "dot64").numeric[DType.float64](),
+                dot,
+                1e-9 * dot,
+            )
+            _close(out.item(row, "cos64").numeric[DType.float64](), cos, 1e-9)
+            _close(
+                out.item(row, "dist64").numeric[DType.float64](),
+                dist,
+                1e-9 * dist,
+            )
+
+
 def test_array_vector_function_errors() raises:
     var frame = _frame()
     var floats = frame.with_columns(
