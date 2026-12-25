@@ -159,11 +159,17 @@ def _label_membership(
             )
         )
     # Placement probes an empty schema before materializing input rows.
-    # Categorical dtype retains its dictionary even without a data chunk.
-    if not owner and at == 2 and not len(source):
-        owner = dtype
+    # A categorical keeps its domain on the dtype. A decoded string
+    # may instead carry dictionary codes on the underlying string slice.
+    if not owner and not len(source):
+        if at == 2:
+            owner = dtype
+        elif source._data.isa[StringColumn]():
+            ref text = source._data[StringColumn]
+            if text._codes and not text._codes.value()[].rows:
+                owner = text._codes.value()[].dtype
         parts.append(Series.full_null(col.text, DataType.INT32, 0))
-    if not owner:
+    if not owner or not owner.value().has_dictionary():
         return False
     var labels = owner.value().dictionary()
     # Every admitted UInt32 code fits the signed Int32 membership kernel.
