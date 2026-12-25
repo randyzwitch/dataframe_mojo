@@ -110,6 +110,7 @@ def _handoff_kind(kind: Int) -> Bool:
         ASOF,
         RANGE_JOIN,
         UNIQUE,
+        ROW_INDEX,
         FILL_NULL_STRATEGY,
     ]
 

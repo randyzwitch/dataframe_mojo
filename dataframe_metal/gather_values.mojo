@@ -1,0 +1,260 @@
+"""Direct integer Expr.gather using bounded Metal output windows."""
+from std.time import perf_counter_ns
+from std.sys import bit_width_of
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.expr import COL, EXPR_GATHER
+from .accelerator.faults import data_fault
+from dataframe.lazy import SCAN_FRAME, SELECT
+from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
+from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
+from .accelerator.gpu.gather_values import gather_values
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumn
+from .row_filter_plan import _physical_predicate_buffers
+from .row_selection_layout import row_scan_frame
+
+
+@fieldwise_init
+struct GatherValuesPlan(Copyable, Movable):
+    var values: String
+    var indices: String
+    var output: String
+    var value_dtype: DataType
+    var index_dtype: DataType
+    var rows: Int
+
+
+def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) != 2
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+    ):
+        return None
+    ref select = nodes[1]
+    if select.kind != SELECT or select.left != 0 or len(select.exprs) != 1:
+        return None
+    ref expr = select.exprs[0]
+    if len(expr._nodes) != 3:
+        return None
+    ref value = expr._nodes[0]
+    ref indices = expr._nodes[1]
+    ref gather = expr._nodes[2]
+    if (
+        value.op != COL
+        or indices.op != COL
+        or gather.op != EXPR_GATHER
+        or gather.left != 0
+        or gather.right != 1
+    ):
+        return None
+    var frame = row_scan_frame(region, 0)
+    if value.text not in frame.columns() or indices.text not in frame.columns():
+        return None
+    var values = frame.column(value.text)
+    var picks = frame.column(indices.text)
+    if values.dtype() not in [DataType.INT32, DataType.INT64]:
+        return None
+    if picks.dtype() not in [DataType.INT32, DataType.INT64, DataType.UINT32]:
+        return None
+    if len(values) != len(picks) or len(values) >= Int(Int32.max):
+        return None
+    for part in values.chunks():
+        if len(part) and not _physical_predicate_buffers(part):
+            return None
+    for part in picks.chunks():
+        if part._data.isa[Column[UInt32]]():
+            ref c = part._data[Column[UInt32]]
+            if c._data.repeats() or c._bits.repeats():
+                return None
+        elif len(part) and not _physical_predicate_buffers(part):
+            return None
+    return GatherValuesPlan(
+        value.text.copy(),
+        indices.text.copy(),
+        expr._name.copy(),
+        values.dtype(),
+        picks.dtype(),
+        len(values),
+    )
+
+
+def _gather_window[
+    V: DType, I: DType
+](
+    scope: Scope,
+    input_values: NativeColumn[V],
+    indices: Series,
+    name: String,
+    mut times: HandoffTimings,
+    zero_copy: Bool,
+) raises -> Series:
+    var rows = len(indices)
+    var ctx = scope.context()
+    var output_bytes = checked_mul(rows, bit_width_of[V]() // 8)
+    var owned = output_bytes + rows + 2
+    var staging = output_bytes + 2 * rows + (rows + 7) // 8
+    var reservation = _NativeReservation(
+        scope,
+        owned + staging,
+        owned=owned,
+        staging=staging,
+    )
+    var started = Int(perf_counter_ns())
+    var input_indices = _place[I](scope, indices, zero_copy)
+    var values_validity = input_values.validity()
+    var indices_validity = input_indices.validity()
+    var values_bits = values_validity.take() if values_validity else ctx.enqueue_create_buffer[
+        DType.uint8
+    ](
+        1
+    )
+    var indices_bits = indices_validity.take() if indices_validity else ctx.enqueue_create_buffer[
+        DType.uint8
+    ](
+        1
+    )
+    var output = ctx.enqueue_create_buffer[V](rows)
+    var output_bits = ctx.enqueue_create_buffer[DType.uint8](rows)
+    var host_values = List[Scalar[V]](length=rows, fill=Scalar[V](0))
+    var host_validity = List[UInt8](length=rows, fill=0)
+    times.upload_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    try:
+        ctx.enqueue_function[gather_values[V, I]](
+            input_values.values(),
+            UInt32(input_values.value_offset),
+            values_bits,
+            UInt32(input_values.validity_bit_offset),
+            UInt32(input_values.has_validity()),
+            UInt32(input_values.length),
+            input_indices.values(),
+            UInt32(input_indices.value_offset),
+            indices_bits,
+            UInt32(input_indices.validity_bit_offset),
+            UInt32(input_indices.has_validity()),
+            UInt32(rows),
+            output,
+            output_bits,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(host_values.unsafe_ptr(), output)
+        ctx.enqueue_copy(host_validity.unsafe_ptr(), output_bits)
+        scope.synchronize()
+        scope.record_download(output_bytes + rows)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            input_indices^,
+            values_bits^,
+            indices_bits^,
+            output^,
+            output_bits^,
+            host_values^,
+            host_validity^,
+            reservation^,
+        )
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var valid = List[Bool](length=rows, fill=False)
+    var any_null = False
+    for i in range(rows):
+        if host_validity[i] == 2:
+            raise data_fault("Expression index out of bounds")
+        valid[i] = host_validity[i] != 0
+        any_null = any_null or not valid[i]
+    var result = Series(
+        name,
+        Column[Scalar[V]](host_values^, valid) if any_null else Column[
+            Scalar[V]
+        ](host_values^),
+    )
+    _ = (
+        input_indices^,
+        values_bits^,
+        indices_bits^,
+        output^,
+        output_bits^,
+        host_validity^,
+        reservation^,
+    )
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
+
+
+def execute_gather_values(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal integer gathers require an Apple compilation target")
+    else:
+        var offered = plan_gather_values(region)
+        if not offered:
+            raise Error("Metal integer gather did not accept this region")
+        var plan = offered.take()
+        var frame = row_scan_frame(region, 0)
+        var values = frame.column(plan.values)
+        var indices = frame.column(plan.indices)
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        var times = HandoffTimings()
+        var started = Int(perf_counter_ns())
+        _ = scope.context()
+        times.context_ns = Int(perf_counter_ns()) - started
+        var parts = List[Series]()
+        if plan.rows == 0:
+            var empty = Series(
+                plan.output, Column[Int32](List[Int32]())
+            ) if plan.value_dtype == DataType.INT32 else Series(
+                plan.output, Column[Int64](List[Int64]())
+            )
+            scope.mark_success()
+            return (DataFrame([empty^], height=0), times^)
+        comptime value_types: Array[DType, 2] = [DType.int32, DType.int64]
+        comptime index_types: Array[DType, 3] = [
+            DType.int32,
+            DType.int64,
+            DType.uint32,
+        ]
+        comptime for v in range(2):
+            comptime V = value_types[v]
+            if plan.value_dtype == DataType.of(V):
+                started = Int(perf_counter_ns())
+                var source = _place[V](scope, values, zero_copy)
+                times.upload_ns += Int(perf_counter_ns()) - started
+                var info = scope.info()
+                var window = 65536
+                if info[2] >= 0:
+                    window = min(window, max(1, (info[2] - info[0] - 4) // 32))
+                for start in range(0, plan.rows, window):
+                    var part = indices.slice(
+                        start, min(window, plan.rows - start)
+                    )
+                    comptime for i in range(3):
+                        comptime I = index_types[i]
+                        if plan.index_dtype == DataType.of(I):
+                            parts.append(
+                                _gather_window[V, I](
+                                    scope,
+                                    source,
+                                    part,
+                                    plan.output,
+                                    times,
+                                    zero_copy,
+                                )
+                            )
+        started = Int(perf_counter_ns())
+        var result = Series._from_chunks(parts)
+        scope.mark_success()
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return (DataFrame([result^]), times^)

@@ -4,6 +4,7 @@ from dataframe.expr import COL
 from dataframe.planning.model import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .row_selection_layout import row_scan_frame
+from .cast_columns import plan_cast_column, execute_cast_column
 from .date_parts import plan_date_part, execute_date_part
 from .materialize_projection import plan_projection, execute_projection
 from .text_lengths import plan_text_length, execute_text_length
@@ -37,7 +38,7 @@ def supports_features(region: LazyFrame) raises -> Bool:
     ):
         return False
     if root.kind == SELECT and len(root.exprs) == 1:
-        return False
+        return Bool(plan_cast_column(region))
     var columns = row_scan_frame(region, 0).columns()
     var names = List[String]()
     var device = False
@@ -56,6 +57,7 @@ def supports_features(region: LazyFrame) raises -> Bool:
             or plan_utf8_filter(one)
             or plan_date_part(one)
             or plan_list_position(one)
+            or plan_cast_column(one)
             or plan_projection(one)
         ):
             return False
@@ -75,6 +77,9 @@ def _evaluate_feature(
         return execute_date_part(one, zero_copy)
     if plan_list_position(one):
         return execute_list_position(one)
+    var cast = plan_cast_column(one)
+    if cast:
+        return execute_cast_column(one, cast.value(), zero_copy)
     var projection = plan_projection(one)
     if projection:
         return execute_projection(one, projection.value(), zero_copy)

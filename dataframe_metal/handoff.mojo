@@ -73,6 +73,8 @@ from .category_codes import (
     plan_category_code_compare,
     execute_category_code_compare,
 )
+from .row_index import plan_row_index, execute_row_index
+from .gather_values import plan_gather_values, execute_gather_values
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -123,6 +125,7 @@ from .row_rolling_plan import (
 from .row_rolling_reduce import execute_row_rolling
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .interpolation import plan_interpolation, execute_interpolation
 from .row_pair_plan import plan_row_pair
 from .row_pair_reduce import execute_row_pair
 from .run_projection_plan import plan_run_projection
@@ -223,6 +226,8 @@ def supports(
             or Bool(plan_value_counts(region))
             or Bool(plan_histogram(region))
             or Bool(plan_category_code_compare(region))
+            or Bool(plan_row_index(region))
+            or Bool(plan_gather_values(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -245,6 +250,7 @@ def supports(
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
             or supports_features(region)
@@ -390,6 +396,18 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(category_codes.value().operation)
         )
+    if plan_row_index(region):
+        return String("row_index:v1:int64")
+    var gather = plan_gather_values(region)
+    if gather:
+        return (
+            String("gather_values:v1:")
+            + gather.value().value_dtype.name()
+            + ":"
+            + gather.value().index_dtype.name()
+            + ":"
+            + String(gather.value().rows)
+        )
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -474,6 +492,11 @@ def region_key(region: LazyFrame) raises -> String:
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
+        )
+    var interpolated = plan_interpolation(region)
+    if interpolated:
+        return String(
+            "interpolate_int32_nearest:v1" if interpolated.value().nearest else "interpolate_int32_linear:v1"
         )
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -756,6 +779,8 @@ def _derive_layout_keys(
         or plan_value_counts(region)
         or plan_histogram(region)
         or plan_category_code_compare(region)
+        or plan_row_index(region)
+        or plan_gather_values(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -793,6 +818,8 @@ def _derive_layout_keys(
     ):
         return (String(), String())
     if plan_rolling_by(region):
+        return (String(), String())
+    if plan_interpolation(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1264,6 +1291,10 @@ def _impl_execute_timed(
             return execute_histogram(region, zero_copy)
         if plan_category_code_compare(region):
             return execute_category_code_compare(region, zero_copy)
+        if plan_row_index(region):
+            return execute_row_index(region)
+        if plan_gather_values(region):
+            return execute_gather_values(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
@@ -1356,6 +1387,9 @@ def _impl_execute_timed(
             return execute_run_projection(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var interpolated = plan_interpolation(region)
+        if interpolated:
+            return execute_interpolation(region, interpolated.value())
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):

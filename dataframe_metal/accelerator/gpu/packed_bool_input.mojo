@@ -122,6 +122,32 @@ def _mapped_bool(
     )
 
 
+def _append_uniform(mut bits: List[UInt8], rows: Int, count: Int, fill: UInt8):
+    if count == 0:
+        return
+    bits.resize((rows + count + 7) // 8, fill)
+    if rows % 8:
+        var mask = (UInt8(1) << UInt8(rows % 8)) - 1
+        bits[rows // 8] = (bits[rows // 8] & mask) | (fill & ~mask)
+
+
+def upload_resident_bitmap(
+    scope: Scope, series: Series
+) raises -> NativeColumnAny:
+    """Keep the allocation in bytes and the logical view in bits."""
+    var owners = List[NativeColumnAny]()
+    if len(series):
+        _ = _uploaded_bool(series, scope, owners)
+    else:
+        owners.append(
+            NativeColumnAny(NativeColumn[DType.uint8](scope, DataType.UINT8, 0))
+        )
+    var owner = owners.pop()
+    owner.logical = DataType.BOOL
+    owner.length = len(series)
+    return owner^
+
+
 def _uploaded_bool(
     series: Series, scope: Scope, mut owners: List[NativeColumnAny]
 ) raises -> NumericView:
@@ -131,15 +157,22 @@ def _uploaded_bool(
         scope, count * 2, staging=count * 2
     )
     var reservation = _NativeReservation(scope, count * 2, owned=count * 2)
-    var values = List[UInt8]()
-    var validity = List[UInt8]()
+    var values = List[UInt8](capacity=count)
+    var validity = List[UInt8](capacity=count)
     var rows = 0
     for part in series.chunks():
         ref column = part._data[BoolColumn]
-        _append_native_bits(
-            values, rows, column._data[].span(), column._offset, len(column)
-        )
-        if len(column._bits[]):
+        if column._data.repeats():
+            _append_uniform(values, rows, len(column), column._data.repeated())
+        else:
+            _append_native_bits(
+                values, rows, column._data[].span(), column._offset, len(column)
+            )
+        if column._bits.repeats():
+            _append_uniform(
+                validity, rows, len(column), column._bits.repeated()
+            )
+        elif len(column._bits[]):
             _append_native_bits(
                 validity,
                 rows,
@@ -148,8 +181,7 @@ def _uploaded_bool(
                 len(column),
             )
         else:
-            var valid = List[UInt8](length=(len(column) + 7) // 8, fill=255)
-            _append_native_bits(validity, rows, Span(valid), 0, len(column))
+            _append_uniform(validity, rows, len(column), 255)
         rows = checked_add(rows, len(column))
     var ctx = scope.context()
     var data = ctx.enqueue_create_buffer[DType.uint8](count)

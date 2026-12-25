@@ -2,6 +2,7 @@
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, DataFrame, DataType, Series, col
+from dataframe.storage.boolean import BoolColumn
 from dataframe_metal.resident import ResidentFrame
 
 
@@ -791,3 +792,64 @@ def test_metal_resident_collect_dictionary_and_decimal_payloads() raises:
     )
     with assert_raises(contains="Unsupported"):
         _ = ResidentFrame(too_wide)
+
+
+# requires: metal
+def test_metal_resident_bool_bitmap_roundtrip_slices_and_chunks() raises:
+    var first = Series(
+        "flag",
+        BoolColumn([True, False, True, True], [True, False, True, True]),
+    ).slice(1, 3)
+    var second = Series(
+        "flag", BoolColumn([False, True, True], [True, True, False])
+    ).slice(1, 2)
+    var flags = Series._from_chunks([first^, second^])
+    var frame = DataFrame(
+        [flags.copy(), Series("id", Column[Int32]([10, 11, 12, 13, 14]))]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        assert_equal(snapshot.transfers()[2], 0)
+        var roundtrip = snapshot.collect(columns=["flag"])
+        assert_true(roundtrip.column("flag").equals(flags))
+        assert_equal(snapshot.transfers()[2], 0)
+        assert_equal(snapshot.transfers()[1], 2)
+        var chosen = snapshot.filter(col("flag")).collect(columns=["id"])
+        assert_true(chosen.column("id").equals(frame.column("id").slice(1, 3)))
+        var filtered = snapshot.filter(col("id") > 10).collect(columns=["flag"])
+        assert_true(filtered.column("flag").equals(flags.slice(1, 4)))
+
+
+# requires: metal
+def test_metal_resident_bool_empty_and_budget_rejection() raises:
+    var empty = ResidentFrame(
+        DataFrame([Series("flag", BoolColumn(List[Bool]()))])
+    )
+    assert_equal(empty.collect().column("flag").dtype(), DataType.BOOL)
+    assert_equal(empty.transfers()[2], 0)
+    var frame = DataFrame([Series("flag", BoolColumn([True, False, True]))])
+    with assert_raises(contains="budget"):
+        _ = ResidentFrame(frame, memory_limit_bytes=1)
+
+
+# requires: metal
+def test_metal_resident_bool_window_crosses_bytes_and_constant_chunks() raises:
+    var part = Series("x", BoolColumn([True, False, True, True, False]))
+    var flags = Series._from_chunks(
+        [
+            part.copy(),
+            Series("x", BoolColumn._repeated(False, 9, True)),
+            Series("x", BoolColumn._repeated(True, 4, False)),
+            part.copy(),
+        ]
+    )
+    var snapshot = ResidentFrame(DataFrame([flags.copy()]))
+    assert_equal(snapshot.transfers()[0], 6)
+    for start in range(16):
+        var page = snapshot.collect(offset=start, limit=8)
+        assert_true(page.column("x").equals(flags.slice(start, 8)))
+
+    var small = ResidentFrame(DataFrame([flags.copy()]), memory_limit_bytes=175)
+    var hits = small.filter(col("x")).selected_indices()
+    assert_equal(hits, [0, 2, 3, 18, 20, 21])
+    assert_true(small.transfers()[2] > 1)
