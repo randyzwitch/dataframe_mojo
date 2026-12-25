@@ -382,6 +382,16 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var central = plan_central(region)
     if central:
+        if central.value().width:
+            return (
+                String("central_rolling:v1:int32:")
+                + ("skew:" if central.value().skew else "kurtosis:")
+                + String(central.value().width)
+                + ":"
+                + String(central.value().before)
+                + ":"
+                + String(central.value().needed)
+            )
         return String("central:v1:int32:") + (
             "skew" if central.value().skew else "kurtosis"
         )
