@@ -5,6 +5,7 @@ from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.window_quantile import _positions
 from dataframe.expr import (
+    rolling_options,
     ROLLING_SUM_BY,
     ROLLING_MEAN_BY,
     ROLLING_MIN_BY,
@@ -23,6 +24,8 @@ from .accelerator.gpu.rolling_by import (
     rolling_int32_quantile_by,
     rolling_int32_rank_by,
 )
+from .rolling_extrema_plan import RollingExtremaPlan
+from .window_index import indexed_window
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -73,6 +76,40 @@ def execute_rolling_by(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
+        if plan.indexed_width:
+            var options = rolling_options(
+                region._plan._nodes[1].exprs[0]._nodes[2]
+            )
+            var order = RollingExtremaPlan(
+                plan.source.copy(),
+                plan.output.copy(),
+                plan.indexed_width,
+                plan.min_samples,
+                False,
+                False,
+                plan.quantile,
+                options.method.copy() if quantile_mode else String(),
+                options.rank_method.copy() if rank_mode else String(),
+            )
+            var before = Int(perf_counter_ns())
+            _ = scope.context()
+            times.context_ns = Int(perf_counter_ns()) - before
+            before = Int(perf_counter_ns())
+            var clock = _place[DType.int64](scope, index, zero_copy)
+            times.upload_ns = Int(perf_counter_ns()) - before
+            var field = indexed_window(
+                scope,
+                source,
+                order,
+                zero_copy,
+                times,
+                clock=clock^,
+                shift=plan.offset,
+                closed_left=plan.closed_left,
+                closed_right=plan.closed_right,
+            )
+            scope.mark_success()
+            return (DataFrame([field^]), times^)
         var words = rows * (3 if moments_mode else 1)
         var bytes = checked_mul(rows, 28 if moments_mode else 12)
         var device = bytes + 1

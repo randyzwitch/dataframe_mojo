@@ -1342,6 +1342,37 @@ def check_partitions() raises -> Int:
             x.rolling_quantile_by("t", "2d", 0.75, "linear")
         ),
     )
+    var clock_ticks = List[Int64]()
+    var clock_samples = List[Int32]()
+    for i in range(317):
+        clock_ticks.append(Int64(i // 11))
+        clock_samples.append(Int32((i * i) % 17))
+    var crowded = DataFrame(
+        [
+            Series("t", Column[Int64](clock_ticks^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](clock_samples^)),
+        ]
+    )
+    fails += check(
+        "indexed_time_median",
+        crowded.lazy().select(x.rolling_median_by("t", "5d")),
+    )
+    fails += check(
+        "indexed_time_quantile",
+        crowded.lazy().select(
+            x.rolling_quantile_by("t", "5d", 0.375, "linear", "none")
+        ),
+    )
+    fails += check(
+        "indexed_time_dense",
+        crowded.lazy().select(x.rolling_rank_by("t", "5d", "dense")),
+    )
+    fails += check(
+        "indexed_time_average",
+        crowded.lazy().select(
+            x.rolling_rank_by("t", "5d", "average", closed="both")
+        ),
+    )
     var day_text = DataFrame(
         [
             Series(

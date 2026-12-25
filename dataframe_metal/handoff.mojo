@@ -929,7 +929,11 @@ def region_key(region: LazyFrame) raises -> String:
     if rolling_by:
         ref plan = rolling_by.value()
         return (
-            String("rolling_by:v1:op=")
+            (
+                String("rolling_by_index:v1:width=")
+                + String(plan.indexed_width)
+                + ":op=" if plan.indexed_width else String("rolling_by:v1:op=")
+            )
             + String(plan.op)
             + ":offset="
             + String(plan.offset)

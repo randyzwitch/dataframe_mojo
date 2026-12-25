@@ -3,11 +3,35 @@ from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.primitives import block, warp
 from std.bit import pop_count
 from std.memory import Pointer, bitcast
+from .asof_search import _bound
 from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 
 comptime INDEX_LEVELS = 33
 comptime INDEX_DENSE = UInt32(4)
 comptime SIGN = UInt32(0x80000000)
+
+
+def clock_bounds(
+    ticks: Pointer[Int64, UntrackedOrigin[mut=False]],
+    offset: UInt64,
+    shift: Int64,
+    closed_left: UInt32,
+    closed_right: UInt32,
+    length: UInt32,
+    bounds: WriteWords,
+):
+    var row = global_idx.x
+    if row >= Int(length):
+        return
+    var tick = ticks[unsafe_offset=Int(offset) + row]
+    var lo = _bound[DType.int64](
+        ticks, Int(offset), 0, Int(length), tick + shift, closed_left == 0
+    )
+    var hi = _bound[DType.int64](
+        ticks, Int(offset), lo, Int(length), tick, closed_right != 0
+    )
+    bounds[unsafe_offset=2 * row] = UInt32(lo)
+    bounds[unsafe_offset=2 * row + 1] = UInt32(hi)
 
 
 def dense_codes(
@@ -42,11 +66,14 @@ def dense_events(
     order: ReadWords,
     length: UInt32,
     width: UInt32,
+    bounds: ReadWords,
 ):
     # Stable sort makes the neighbors of each row the previous and next
     # occurrence of its value, provided their keys (and validity) match.
     # For a fixed width, occurrences at most width apart have touching or
-    # overlapping lifetimes. Keep only the first entry and last exit.
+    # overlapping lifetimes. With clock bounds, merge only when the earlier
+    # row is still present at the later timestamp. Between them the left
+    # edge never moves backwards. Tied timestamps share both endpoints.
     var i = global_idx.x
     var n = Int(length)
     if i >= n:
@@ -63,7 +90,11 @@ def dense_events(
         if (
             codes[unsafe_offset=prev] == 0
             and codes[unsafe_offset=n + prev] == key
-            and row - prev <= Int(width)
+            and (
+                row - prev
+                <= Int(width) if width else prev
+                >= Int(bounds[unsafe_offset=2 * row])
+            )
         ):
             flags -= 1
     if i + 1 < n:
@@ -71,7 +102,11 @@ def dense_events(
         if (
             codes[unsafe_offset=following] == 0
             and codes[unsafe_offset=n + following] == key
-            and following - row <= Int(width)
+            and (
+                following - row
+                <= Int(width) if width else row
+                >= Int(bounds[unsafe_offset=2 * following])
+            )
         ):
             flags -= 2
     codes[unsafe_offset=at] = flags
@@ -225,6 +260,7 @@ def read_window_order(
     value_offset: UInt64,
     directory: ReadWords,
     positions: ReadWords,
+    bounds: ReadWords,
     length: UInt32,
     width: UInt32,
     needed: UInt32,
@@ -241,6 +277,9 @@ def read_window_order(
     var after = 1 if centered == 0 else (Int(width) + 1) // 2
     var lo = max(0, row - (Int(width) - after))
     var hi = row + min(source_rows - row, after)
+    if width == 0:
+        lo = Int(bounds[unsafe_offset=2 * row])
+        hi = Int(bounds[unsafe_offset=2 * row + 1])
     var start = lo
     var stop = hi
     lo -= _ones(directory, 0, lo, rows)

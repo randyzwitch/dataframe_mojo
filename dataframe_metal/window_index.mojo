@@ -14,12 +14,13 @@ from .accelerator.gpu.row_selection import TICKET_BLOCK, scan_ticket_counts
 from .accelerator.gpu.window_index import (
     INDEX_LEVELS,
     INDEX_DENSE,
+    clock_bounds,
     dense_codes,
     dense_events,
     partition_window_keys,
     read_window_order,
 )
-from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumn
 from .ticket_sort import sort_tickets
 from .rolling_extrema_plan import RollingExtremaPlan
 
@@ -30,6 +31,11 @@ def indexed_window(
     plan: RollingExtremaPlan,
     zero_copy: Bool,
     mut timings: HandoffTimings,
+    *,
+    clock: Optional[NativeColumn[DType.int64]] = None,
+    shift: Int64 = 0,
+    closed_left: Bool = False,
+    closed_right: Bool = True,
 ) raises -> Series:
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
@@ -41,8 +47,12 @@ def indexed_window(
     var words = (indexed + 31) // 32
     var directory_size = checked_mul(INDEX_LEVELS, 2 * words + 1)
     var lookup = min(rows, plan.width) + 1 if plan.method else 1
+    # Width zero in the device kernels selects explicit clock bounds.
+    # Fixed windows can reuse the rank table as an unused buffer argument.
+    var width = UInt32(0 if clock else plan.width)
+    var extra = 2 * rows if clock else 0
     var device = 1 + checked_mul(
-        4, 3 * rows + 2 * indexed + blocks + 2 + directory_size + lookup
+        4, 3 * rows + 2 * indexed + blocks + 2 + directory_size + lookup + extra
     )
     var staging = checked_mul(4, 3 * rows + lookup)
     var hold = _NativeReservation(
@@ -58,6 +68,9 @@ def indexed_window(
         for count in range(1, lookup):
             picks[count] = UInt32(_positions(count, plan.quantile, method)[0])
     var positions = ctx.enqueue_create_buffer[DType.uint32](lookup)
+    var bounds = ctx.enqueue_create_buffer[DType.uint32](
+        extra
+    ) if clock else positions.copy()
     var directory = ctx.enqueue_create_buffer[DType.uint32](directory_size)
     var current = ctx.enqueue_create_buffer[DType.uint32](indexed)
     var next_keys = ctx.enqueue_create_buffer[DType.uint32](indexed)
@@ -73,6 +86,20 @@ def indexed_window(
         scope.enqueue_upload(ctx, positions, picks.unsafe_ptr())
         timings.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
+        if clock:
+            ref ticks = clock.value()
+            ctx.enqueue_function[clock_bounds](
+                ticks.values(),
+                UInt64(ticks.value_offset),
+                shift,
+                UInt32(closed_left),
+                UInt32(closed_right),
+                UInt32(rows),
+                bounds,
+                grid_dim=output_blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            scope.record_launches()
         if rank == INDEX_DENSE:
             # Use the two partition buffers as sort scratch, then recycle
             # the three output words per row after the event masks are read.
@@ -95,7 +122,8 @@ def indexed_window(
                 result,
                 order,
                 UInt32(rows),
-                UInt32(plan.width),
+                width,
+                bounds,
                 grid_dim=output_blocks,
                 block_dim=TICKET_BLOCK,
             )
@@ -151,8 +179,9 @@ def indexed_window(
             UInt64(input.value_offset),
             directory,
             positions,
+            bounds,
             UInt32(rows),
-            UInt32(plan.width),
+            width,
             UInt32(plan.needed),
             UInt32(plan.center),
             rank,
@@ -173,6 +202,7 @@ def indexed_window(
             bits^,
             input^,
             positions^,
+            bounds^,
             picks^,
             current^,
             next_keys^,
@@ -188,6 +218,7 @@ def indexed_window(
         bits^,
         input^,
         positions^,
+        bounds^,
         picks^,
         current^,
         next_keys^,
