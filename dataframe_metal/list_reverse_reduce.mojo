@@ -89,7 +89,7 @@ def _gather_child(
             UInt32(input.has_validity()),
             UInt32(len(offsets) - 1),
             UInt32(child_rows),
-            UInt32(plan.sliced),
+            UInt32(plan.step),
             Int64(plan.offset),
             output_values,
             output_validity,
@@ -172,6 +172,13 @@ def execute_list_reverse(
                     # than its requested length, even if the row is long.
                     var bounds = _slice_bounds(plan.offset, plan.length, count)
                     count = bounds[1] - bounds[0]
+                elif plan.step:
+                    # Count i = offset + j * step with i strictly below count.
+                    # Subtract first so a large step never overflows a sum.
+                    if plan.offset >= count:
+                        count = 0
+                    else:
+                        count = 1 + (count - 1 - plan.offset) // plan.step
                 child_rows = checked_add(child_rows, count)
             offsets.append(Int64(child_rows))
         var timings = HandoffTimings()
