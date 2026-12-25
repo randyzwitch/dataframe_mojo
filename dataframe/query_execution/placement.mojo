@@ -227,9 +227,18 @@ def plan_handoff_region(
         var source = self._execute(0, False, streaming, batch_size)
         var algorithm = String("handoff ordered unique")
         if kind == SELECT:
-            algorithm = "handoff window selection" if index == 5 else "handoff row cardinality"
+            algorithm = (
+                "handoff window selection" if index
+                == 5 else "handoff row cardinality"
+            )
         return _execute_handoff(
-            self, index, region^, source.height(), algorithm, streaming, batch_size
+            self,
+            index,
+            region^,
+            source.height(),
+            algorithm,
+            streaming,
+            batch_size,
         )
     if not _handoff_kind(kind):
         return None
