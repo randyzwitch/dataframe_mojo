@@ -2,11 +2,12 @@
 
 
 def lower_scalar(cp: Int) -> Int:
+    # Negative values pack multiple UTF-8 bytes, least significant first.
     if cp < 0x13F0:
-        if cp < 0x1DE:
-            if cp < 0x197:
-                if cp < 0x186:
-                    if cp < 0x139:
+        if cp < 0x1CB:
+            if cp < 0x196:
+                if cp < 0x182:
+                    if cp < 0x132:
                         if 0x41 <= cp <= 0x5A:
                             return cp + 32
                         if 0xC0 <= cp <= 0xD6:
@@ -15,9 +16,11 @@ def lower_scalar(cp: Int) -> Int:
                             return cp + 32
                         if 0x100 <= cp <= 0x12E and (cp & 1) == 0:
                             return cp + 1
-                        if 0x132 <= cp <= 0x136 and (cp & 1) == 0:
-                            return cp + 1
+                        if cp == 0x130:
+                            return -0x87CC69
                         return cp
+                    if 0x132 <= cp <= 0x136 and (cp & 1) == 0:
+                        return cp + 1
                     if 0x139 <= cp <= 0x147 and (cp & 1) == 1:
                         return cp + 1
                     if 0x14A <= cp <= 0x176 and (cp & 1) == 0:
@@ -28,10 +31,10 @@ def lower_scalar(cp: Int) -> Int:
                         return cp + 1
                     if cp == 0x181:
                         return 0x253
+                    return cp
+                if cp < 0x18E:
                     if 0x182 <= cp <= 0x184 and (cp & 1) == 0:
                         return cp + 1
-                    return cp
-                if cp < 0x18F:
                     if cp == 0x186:
                         return 0x254
                     if cp == 0x187:
@@ -40,9 +43,9 @@ def lower_scalar(cp: Int) -> Int:
                         return cp + 205
                     if cp == 0x18B:
                         return 0x18C
-                    if cp == 0x18E:
-                        return 0x1DD
                     return cp
+                if cp == 0x18E:
+                    return 0x1DD
                 if cp == 0x18F:
                     return 0x259
                 if cp == 0x190:
@@ -53,11 +56,11 @@ def lower_scalar(cp: Int) -> Int:
                     return 0x260
                 if cp == 0x194:
                     return 0x263
-                if cp == 0x196:
-                    return 0x269
                 return cp
-            if cp < 0x1AF:
-                if cp < 0x1A0:
+            if cp < 0x1AE:
+                if cp < 0x19F:
+                    if cp == 0x196:
+                        return 0x269
                     if cp == 0x197:
                         return 0x268
                     if cp == 0x198:
@@ -66,9 +69,9 @@ def lower_scalar(cp: Int) -> Int:
                         return 0x26F
                     if cp == 0x19D:
                         return 0x272
-                    if cp == 0x19F:
-                        return 0x275
                     return cp
+                if cp == 0x19F:
+                    return 0x275
                 if 0x1A0 <= cp <= 0x1A4 and (cp & 1) == 0:
                     return cp + 1
                 if cp == 0x1A6:
@@ -79,10 +82,10 @@ def lower_scalar(cp: Int) -> Int:
                     return 0x283
                 if cp == 0x1AC:
                     return 0x1AD
+                return cp
+            if cp < 0x1BC:
                 if cp == 0x1AE:
                     return 0x288
-                return cp
-            if cp < 0x1C4:
                 if cp == 0x1AF:
                     return 0x1B0
                 if 0x1B1 <= cp <= 0x1B2:
@@ -93,9 +96,9 @@ def lower_scalar(cp: Int) -> Int:
                     return 0x292
                 if cp == 0x1B8:
                     return 0x1B9
-                if cp == 0x1BC:
-                    return 0x1BD
                 return cp
+            if cp == 0x1BC:
+                return 0x1BD
             if cp == 0x1C4:
                 return 0x1C6
             if cp == 0x1C5:
@@ -106,12 +109,12 @@ def lower_scalar(cp: Int) -> Int:
                 return 0x1C9
             if cp == 0x1CA:
                 return 0x1CC
-            if 0x1CB <= cp <= 0x1DB and (cp & 1) == 1:
-                return cp + 1
             return cp
         if cp < 0x38C:
-            if cp < 0x23E:
-                if cp < 0x1F8:
+            if cp < 0x23D:
+                if cp < 0x1F7:
+                    if 0x1CB <= cp <= 0x1DB and (cp & 1) == 1:
+                        return cp + 1
                     if 0x1DE <= cp <= 0x1EE and (cp & 1) == 0:
                         return cp + 1
                     if cp == 0x1F1:
@@ -120,9 +123,9 @@ def lower_scalar(cp: Int) -> Int:
                         return cp + 1
                     if cp == 0x1F6:
                         return 0x195
-                    if cp == 0x1F7:
-                        return 0x1BF
                     return cp
+                if cp == 0x1F7:
+                    return 0x1BF
                 if 0x1F8 <= cp <= 0x21E and (cp & 1) == 0:
                     return cp + 1
                 if cp == 0x220:
@@ -133,10 +136,10 @@ def lower_scalar(cp: Int) -> Int:
                     return 0x2C65
                 if cp == 0x23B:
                     return 0x23C
-                if cp == 0x23D:
-                    return 0x19A
                 return cp
             if cp < 0x246:
+                if cp == 0x23D:
+                    return 0x19A
                 if cp == 0x23E:
                     return 0x2C66
                 if cp == 0x241:

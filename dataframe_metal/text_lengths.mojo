@@ -36,7 +36,7 @@ from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
 from .accelerator.gpu.base64_encode import base64_rows
-from .accelerator.gpu.text_case import lower_utf8
+from .accelerator.gpu.text_case import case_utf8
 from .accelerator.gpu.text_escape import (
     escape_bytes,
     latin_decompose,
@@ -70,6 +70,7 @@ from .row_selection_layout import row_scan_frame
 from .text_windows import (
     TEXT_BYTE_LENGTH_WINDOW,
     TEXT_CASE_WINDOW,
+    UNICODE_UPPER_WINDOW,
     BASE64_WINDOW,
     HEX_ENCODE_WINDOW,
     HEX_DECODE_WINDOW,
@@ -90,7 +91,7 @@ struct TextLengthPlan(Copyable, Movable):
     var null_on_oob: Bool
     var length: Int
     var fill: String
-    var paired_lower: Bool
+    var expanded_case: Bool
 
     def composes(self) -> Bool:
         return self.op == STR_NORMALIZE and self.fill == "NFC"
@@ -251,10 +252,9 @@ def _composable_letter(base: UInt8, tail: UInt8) -> Bool:
 
 def _text_scalars_supported(
     part: Series,
-    allow_latin_cjk: Bool,
+    op: Int,
     compose: Bool,
-    lower: Bool,
-    mut paired: Bool,
+    mut expanded: Bool,
 ) -> Bool:
     if not len(part):
         return True
@@ -278,7 +278,7 @@ def _text_scalars_supported(
                 if lead < 128:
                     at += 1
                     continue
-                if not allow_latin_cjk:
+                if op == STR_TITLECASE:
                     return False
                 # String storage guarantees valid UTF-8. Latin-1 has only
                 # same-width lowercase mappings. Unified ideographs in
@@ -286,6 +286,10 @@ def _text_scalars_supported(
                 var width = unsafe_codepoint_width(lead)
                 if at + width > len(raw):
                     return False
+                if op == STR_UPPER:
+                    expanded = True
+                    at += width
+                    continue
                 if (
                     compose
                     and lead == 0xCC
@@ -300,9 +304,11 @@ def _text_scalars_supported(
                     or (lead == 0xE4 and raw[at + 1] >= 0xB8)
                     or (lead >= 0xE5 and lead <= 0xE9)
                 ):
-                    if not lower and not (lead == 0xC4 and raw[at + 1] == 0xB0):
+                    if op == STR_NORMALIZE and not (
+                        lead == 0xC4 and raw[at + 1] == 0xB0
+                    ):
                         return False
-                    paired = True
+                    expanded = True
                 at += width
     return True
 
@@ -435,14 +441,13 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if case_op or root.op == STR_NORMALIZE:
         if dtype != DataType.STRING:
             return None
-        var paired = False
+        var expanded = False
         for part in frame.column(source.text).chunks():
             if not _text_scalars_supported(
                 part,
-                root.op in [STR_LOWER, STR_NORMALIZE],
+                root.op,
                 root.op == STR_NORMALIZE and root.text == "NFC",
-                root.op == STR_LOWER,
-                paired,
+                expanded,
             ):
                 return None
         return TextLengthPlan(
@@ -454,7 +459,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             False,
             0,
             root.text.copy() if root.op == STR_NORMALIZE else String(),
-            paired and root.op == STR_LOWER,
+            expanded and case_op,
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -572,7 +577,10 @@ def _byte_projection(
             raise Error("Invalid Base64 output size")
     elif mode != HEX_DECODE_WINDOW:
         result_offsets.reserve(rows + 1)
-        var scale = Int64(2 if mode == HEX_ENCODE_WINDOW else 1)
+        var scale = Int64(
+            3 if mode
+            == UNICODE_UPPER_WINDOW else (2 if mode == HEX_ENCODE_WINDOW else 1)
+        )
         for row in range(rows + 1):
             result_offsets.append(
                 (source_offsets[unsafe_offset=row] - Int64(first)) * scale
@@ -622,8 +630,16 @@ def _byte_projection(
                 grid_dim=max(1, (count + 255) // 256),
                 block_dim=256,
             )
-        elif plan.paired_lower:
-            ctx.enqueue_function[lower_utf8](
+        elif mode == UNICODE_UPPER_WINDOW:
+            ctx.enqueue_function[case_utf8[True]](
+                data,
+                Int64(count),
+                output,
+                grid_dim=max(1, (count + 255) // 256),
+                block_dim=256,
+            )
+        elif plan.expanded_case:
+            ctx.enqueue_function[case_utf8[False]](
                 data,
                 Int64(count),
                 output,
@@ -700,7 +716,7 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
-    if plan.composes() or plan.paired_lower:
+    if plan.composes() or plan.expanded_case:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -1034,9 +1050,11 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
-    if plan.paired_lower:
-        # Two slots per input byte cover even width-changing mappings.
-        mode = HEX_ENCODE_WINDOW
+    if plan.expanded_case:
+        # Uppercase U+0390 needs six output bytes for two input bytes.
+        mode = (
+            UNICODE_UPPER_WINDOW if plan.op == STR_UPPER else HEX_ENCODE_WINDOW
+        )
     elif plan.composes() or plan.op in [
         STR_UPPER,
         STR_LOWER,
@@ -1057,6 +1075,7 @@ def execute_text_length(
         for window in windows[chunk]:
             if mode in [
                 TEXT_CASE_WINDOW,
+                UNICODE_UPPER_WINDOW,
                 HEX_ENCODE_WINDOW,
                 HEX_DECODE_WINDOW,
                 BASE64_WINDOW,
