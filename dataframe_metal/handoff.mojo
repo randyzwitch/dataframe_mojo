@@ -46,6 +46,7 @@ from .row_filter_plan import (
 )
 from .row_filter_reduce import execute_row_filter
 from .text_split import plan_text_split, execute_text_split
+from .join_text import plan_join_text, execute_join_text
 from .text_lengths import plan_text_length, execute_text_length
 from .text_like import plan_text_like, execute_text_like
 from .text_fill_null import (
@@ -291,6 +292,7 @@ def supports(
         if (
             Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_split(region))
+            or plan_join_text(region)
             or Bool(plan_text_length(region))
             or Bool(plan_text_like(region))
             or Bool(plan_text_fill_null(region))
@@ -481,6 +483,8 @@ def region_key(region: LazyFrame) raises -> String:
         )
     if plan_text_split(region):
         return String("text_split:v1")
+    if plan_join_text(region):
+        return String("join_text:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -1160,7 +1164,8 @@ def _derive_layout_keys(
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
     if (
-        plan_text_length(region)
+        plan_join_text(region)
+        or plan_text_length(region)
         or plan_text_replace(region)
         or plan_text_integer(region)
         or plan_text_like(region)
@@ -1730,6 +1735,8 @@ def _impl_execute_timed(
             return execute_text_like(region, zero_copy)
         if plan_text_split(region):
             return execute_text_split(region)
+        if plan_join_text(region):
+            return execute_join_text(region)
         if plan_text_length(region):
             return execute_text_length(region)
         var text_fill = plan_text_fill_null(region)
