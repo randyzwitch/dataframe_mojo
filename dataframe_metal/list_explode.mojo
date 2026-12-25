@@ -1,9 +1,19 @@
 """Direct bounded Metal explode of one List or Array column."""
 from std.time import perf_counter_ns
 from std.sys import size_of
-from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    ListColumn,
+    Series,
+    col,
+    lit,
+)
 from dataframe.expr import COL, EXPR_EXPLODE
-from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.lazy import SCAN_FRAME, SELECT, FILTER, EXPLODE
+from dataframe.planning.properties import _same_expr
 from .accelerator.gpu.equijoin import JOIN_SCAN_BLOCK
 from .accelerator.gpu.gather_values import gather_values
 from .accelerator.gpu.list_explode import explode_spans, explode_tickets
@@ -13,7 +23,8 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .equijoin import _scan_join_output
 from .row_filter_plan import _physical_predicate_buffers
-from .row_selection_layout import row_scan_frame
+from .row_selection import gather_row_tickets
+from .row_selection_layout import row_scan_frame, gather_supported
 
 
 # The output is bounded by the physical child span plus one placeholder
@@ -30,33 +41,72 @@ struct ListExplodePlan(Copyable, Movable):
     var rows: Int
     var first: Int
     var children: Int
+    var payload: List[String]
+    var position: Int
+
+
+def _frame_flags(
+    region: LazyFrame, name: String, dtype: DataType
+) raises -> Int:
+    # LazyFrame.explode lowers nondefault options into a filter directly
+    # below EXPLODE. Fuse only those exact predicates into the span counts.
+    if len(region._plan._nodes) == 2:
+        return 3
+    ref predicate_node = region._plan._nodes[1]
+    if (
+        predicate_node.kind != FILTER
+        or predicate_node.left != 0
+        or len(predicate_node.exprs) != 1
+    ):
+        return -1
+    var source = col(name)
+    if _same_expr(predicate_node.exprs[0], source.is_not_null()):
+        return 1
+    var count = source.arr().len() if dtype.is_array() else source.list().len()
+    var nonempty = count > lit(0)
+    if _same_expr(predicate_node.exprs[0], nonempty):
+        return 0
+    if _same_expr(predicate_node.exprs[0], source.is_null() | nonempty):
+        return 2
+    return -1
 
 
 def plan_list_explode(region: LazyFrame) raises -> Optional[ListExplodePlan]:
     ref nodes = region._plan._nodes
     if (
-        len(nodes) != 2
+        len(nodes) not in [2, 3]
         or nodes[0].kind != SCAN_FRAME
         or nodes[0].source_failure
     ):
         return None
-    ref select = nodes[1]
-    if select.kind != SELECT or select.left != 0 or len(select.exprs) != 1:
+    ref root = nodes[len(nodes) - 1]
+    if root.left != len(nodes) - 2 or root.right >= 0:
         return None
-    ref expr = select.exprs[0]
-    # The list and array namespaces both lower directly to EXPR_EXPLODE.
-    if (
-        len(expr._nodes) != 2
-        or expr._nodes[0].op != COL
-        or expr._nodes[1].op != EXPR_EXPLODE
-        or expr._nodes[1].left != 0
-        or expr._nodes[1].right >= 0
-        or expr._nodes[1].integer < 0
-        or expr._nodes[1].integer > 3
-    ):
+    var name = String()
+    var output = String()
+    var flags = 3
+    if root.kind == EXPLODE and len(root.names) == 1:
+        name = root.names[0].copy()
+        output = name.copy()
+    elif len(nodes) == 2 and root.kind == SELECT and len(root.exprs) == 1:
+        ref expr = root.exprs[0]
+        # The list and array namespaces both lower directly to EXPR_EXPLODE.
+        if (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._nodes[1].op != EXPR_EXPLODE
+            or expr._nodes[1].left != 0
+            or expr._nodes[1].right >= 0
+            or expr._nodes[1].integer < 0
+            or expr._nodes[1].integer > 3
+        ):
+            return None
+        name = expr._nodes[0].text.copy()
+        output = expr._name.copy()
+        flags = Int(expr._nodes[1].integer)
+    else:
         return None
     var frame = row_scan_frame(region, 0)
-    ref name = expr._nodes[0].text
     if name not in frame.columns():
         return None
     var source = frame.column(name)
@@ -67,6 +117,18 @@ def plan_list_explode(region: LazyFrame) raises -> Optional[ListExplodePlan]:
         or not source._data.isa[ListColumn]()
     ):
         return None
+    var payload = List[String]()
+    var position = -1
+    if root.kind == EXPLODE:
+        flags = _frame_flags(region, name, source.dtype())
+        if flags < 0:
+            return None
+        position = frame._index(name)
+        for other in frame.columns():
+            if other != name:
+                payload.append(other.copy())
+        if not gather_supported(frame, payload):
+            return None
     ref lists = source._data[ListColumn]
     if lists._offsets.repeats() or lists._bits.repeats():
         return None
@@ -86,13 +148,15 @@ def plan_list_explode(region: LazyFrame) raises -> Optional[ListExplodePlan]:
             if len(part) and not _physical_predicate_buffers(part):
                 return None
     return ListExplodePlan(
-        name.copy(),
-        expr._name.copy(),
+        name^,
+        output^,
         dtype,
-        UInt32(expr._nodes[1].integer),
+        UInt32(flags),
         len(source),
         first,
         count,
+        payload^,
+        position,
     )
 
 
@@ -104,6 +168,7 @@ def _explode[
     plan: ListExplodePlan,
     zero_copy: Bool,
     mut times: HandoffTimings,
+    mut parents: List[UInt32],
 ) raises -> Series:
     var started = Int(perf_counter_ns())
     var rows = plan.rows
@@ -188,11 +253,19 @@ def _explode[
     var packed = (total + 7) // 8
     var device = 4 * total + packed + bytes + Int(not input.has_validity())
     var staging = bytes + total + packed
+    if plan.payload:
+        device += 4 * total
+        staging += 4 * total
     var output_reservation = _NativeReservation(
         scope, device + staging, owned=device, staging=staging
     )
     var tickets = ctx.enqueue_create_buffer[DType.uint32](total)
     var ticket_bits = ctx.enqueue_create_buffer[DType.uint8](packed)
+    # Without payloads the completed scan fault word is an unused binding.
+    var parent_rows = fault.copy()
+    if plan.payload:
+        parent_rows = ctx.enqueue_create_buffer[DType.uint32](total)
+        parents = List[UInt32](length=total, fill=0)
     var output = ctx.enqueue_create_buffer[V](total)
     var output_bits = ctx.enqueue_create_buffer[DType.uint8](total)
     var validity = input.validity()
@@ -210,6 +283,8 @@ def _explode[
             UInt32(total),
             tickets,
             ticket_bits,
+            parent_rows,
+            UInt32(Bool(plan.payload)),
             grid_dim=(packed + 255) // 256,
             block_dim=256,
         )
@@ -233,6 +308,8 @@ def _explode[
             block_dim=256,
         )
         scope.record_launches(1)
+        if plan.payload:
+            scope.enqueue_download(ctx, parent_rows, parents.unsafe_ptr())
         scope.enqueue_download(ctx, output, values.unsafe_ptr())
         scope.enqueue_download(ctx, output_bits, valid.unsafe_ptr())
         scope.synchronize()
@@ -248,6 +325,7 @@ def _explode[
             ends^,
             tickets^,
             ticket_bits^,
+            parent_rows^,
             child_bits^,
             output^,
             output_bits^,
@@ -277,6 +355,7 @@ def _explode[
         fault^,
         tickets^,
         ticket_bits^,
+        parent_rows^,
         child_bits^,
         output^,
         output_bits^,
@@ -323,12 +402,26 @@ def execute_list_explode(
             comptime V = types[i]
             if plan.dtype == DataType.of(V):
                 var result: Series
+                var parents = List[UInt32]()
                 if not plan.rows:
                     result = Series(
                         plan.output.copy(), Column[Scalar[V]](List[Scalar[V]]())
                     )
                 else:
-                    result = _explode[V](scope, lists, plan, zero_copy, times)
+                    result = _explode[V](
+                        scope, lists, plan, zero_copy, times, parents
+                    )
+                if plan.payload:
+                    started = Int(perf_counter_ns())
+                    # Repeated parents are valid gather tickets, but not a
+                    # strictly increasing filter selection.
+                    var repeated = gather_row_tickets(
+                        frame.select(plan.payload), parents, False
+                    )
+                    var expanded = repeated.insert_column(plan.position, result)
+                    times.finish_ns += Int(perf_counter_ns()) - started
+                    scope.mark_success()
+                    return (expanded^, times^)
                 scope.mark_success()
                 return (DataFrame([result^]), times^)
         raise Error("Metal unsupported list child dtype")

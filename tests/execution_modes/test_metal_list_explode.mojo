@@ -159,3 +159,88 @@ def test_metal_explode_rejects_small_budget_and_unsupported_shapes() raises:
     assert_false(
         Bool(plan_list_explode(fragmented.lazy().select(xs.explode())))
     )
+
+
+# requires: metal
+def test_metal_frame_explode_repeats_payload_in_parent_order() raises:
+    from dataframe import StringColumn
+
+    var runtime = require_metal()
+    var ids = Series("id", Column[Int64]([9, 4, 3, 8, 1]))
+    var frame = DataFrame(
+        [
+            ids.slice(0, 2).append(ids.slice(2, 3)),
+            _sliced_lists().column("x"),
+            Series(
+                "label",
+                StringColumn(
+                    ["a", "empty", "null", "d", "e"],
+                    [True, True, True, False, True],
+                ),
+            ),
+        ]
+    )
+    for empty in [False, True]:
+        for keep in [False, True]:
+            var query = frame.lazy().explode(
+                "x", empty_as_null=empty, keep_nulls=keep
+            )
+            assert_true(Bool(plan_list_explode(query)))
+            var expected = query.collect(engine="cpu")
+            var actual = execute_list_explode(query, False)[0].copy()
+            assert_equal(actual.columns(), frame.columns())
+            assert_true(actual.equals(expected))
+            assert_equal(actual.height(), 10 + Int(empty) + Int(keep))
+            assert_equal(actual.item(2, "id").int64(), Int64(9))
+            if empty:
+                assert_equal(actual.item(3, "label").string(), "empty")
+            if keep:
+                assert_equal(
+                    actual.item(3 + Int(empty), "label").string(), "null"
+                )
+            assert_true(
+                actual.item(actual.height() - 1, "label").string() == "e"
+            )
+            var profile = query.profile(accelerator=runtime)
+            assert_true(profile[0].equals(expected))
+            ref report = profile[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(
+                report.item(last, "gpu_completed_launches").int64() >= 4
+            )
+            # Scan status + total, Int32 child, child validity and one
+            # UInt32 parent per output, independent of the payload width.
+            assert_equal(
+                report.item(last, "download_bytes").int64(),
+                Int64(12 + 9 * actual.height()),
+            )
+
+
+# requires: metal
+def test_metal_frame_explode_zero_output_budget_and_declines() raises:
+    _ = require_metal()
+    var child = Series("item", Column[Int32]([]))
+    var frame = DataFrame(
+        [
+            Series("x", ListColumn([0, 0, 0], child^, [UInt8(1)])),
+            Series("id", Column[Int32]([1, 2])),
+        ]
+    )
+    for source in [frame.copy(), frame.clear()]:
+        var empty = source.lazy().explode(
+            "x", empty_as_null=False, keep_nulls=False
+        )
+        assert_true(Bool(plan_list_explode(empty)))
+        assert_true(
+            execute_list_explode(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+    var limited = frame.lazy().explode("x")
+    limited._plan._device_memory_limit = 1
+    with assert_raises(contains="budget"):
+        _ = execute_list_explode(limited)
+    assert_false(Bool(plan_list_explode(frame.lazy().explode(["x", "id"]))))
+    assert_false(Bool(plan_list_explode(frame.lazy().explode("id"))))
+    var unrelated = frame.lazy().filter(col("id") > 1).explode("x")
+    assert_false(Bool(plan_list_explode(unrelated)))
