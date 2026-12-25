@@ -74,3 +74,67 @@ def rolling_int32_by(
             square_low
         )
         sum_output[unsafe_offset=2 * Int(rows) + row] = Int64(square_high)
+
+
+# Quantiles use a separate kernel so sum, mean, extrema and moments retain
+# their compact output allocation. Each row owns a 32-element sort scratch.
+
+
+def rolling_int32_quantile_by(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    ticks: Pointer[Int64, UntrackedOrigin[mut=False]],
+    tick_offset: Int64,
+    shift: Int64,
+    closed_left: UInt32,
+    closed_right: UInt32,
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    has_validity: UInt32,
+    rows: UInt32,
+    positions: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    sorted_values: Pointer[Int32, MutUntrackedOrigin],
+    output: Pointer[Int32, MutUntrackedOrigin],
+    counts: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var base = row * 32
+    var count = 0
+    var tick = ticks[unsafe_offset=Int(tick_offset) + row]
+    var begin = _bound[DType.int64](
+        ticks, Int(tick_offset), 0, Int(rows), tick + shift, closed_left == 0
+    )
+    var end = _bound[DType.int64](
+        ticks, Int(tick_offset), begin, Int(rows), tick, closed_right != 0
+    )
+    for item in range(Int(begin), Int(end)):
+        if has_validity != 0:
+            var bit = bit_offset + UInt64(item)
+            if (
+                (validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1
+            ) == 0:
+                continue
+        var value = values[unsafe_offset=Int(value_offset) + item]
+        var at = count
+        while at > 0 and sorted_values[unsafe_offset=base + at - 1] > value:
+            sorted_values[unsafe_offset=base + at] = sorted_values[
+                unsafe_offset=base + at - 1
+            ]
+            at -= 1
+        sorted_values[unsafe_offset=base + at] = value
+        count += 1
+    counts[unsafe_offset=row] = UInt32(count)
+    if count == 0:
+        output[unsafe_offset=2 * row] = 0
+        output[unsafe_offset=2 * row + 1] = 0
+        return
+    # One pair of ranks per possible non-null count. No floating-point
+    # operations or rounding of the requested quantile on the device.
+    var lower = Int(positions[unsafe_offset=2 * (count - 1)])
+    var upper = Int(positions[unsafe_offset=2 * (count - 1) + 1])
+    output[unsafe_offset=2 * row] = sorted_values[unsafe_offset=base + lower]
+    output[unsafe_offset=2 * row + 1] = sorted_values[
+        unsafe_offset=base + upper
+    ]
