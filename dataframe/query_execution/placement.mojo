@@ -52,6 +52,7 @@ from dataframe.planning.model import (
     GATHER_EVERY,
     GATHER,
     SHIFT,
+    UNPIVOT,
     SORT,
     WITH_COLUMNS,
 )
@@ -113,6 +114,7 @@ def _handoff_kind(kind: Int) -> Bool:
         GATHER_EVERY,
         GATHER,
         SHIFT,
+        UNPIVOT,
         ASOF,
         RANGE_JOIN,
         UNIQUE,
