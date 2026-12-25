@@ -473,3 +473,57 @@ def test_metal_epoch_reports_checked_scale_overflow() raises:
     var query = DataFrame([values^]).lazy().select(col("t").dt().epoch("ns"))
     with assert_raises(contains="overflow"):
         _ = execute_date_part(query)
+
+
+# requires: metal
+def test_metal_fixed_offset_localization() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    for unit in ["ms", "us", "ns"]:
+        var stamps = (
+            Series("t", Column[Int64]([9, -1, 0, 1], [True, True, False, True]))
+            .with_dtype(DataType.datetime(unit))
+            .slice(1, 3)
+        )
+        var frame = DataFrame([stamps.copy()])
+        for zone in ["+05:30", "-03:45"]:
+            var expr = col("t").dt().replace_time_zone(zone).alias("local")
+            var query = frame.lazy().select(expr)
+            assert_true(Bool(plan_date_part(query)))
+            var cpu = query.collect(engine="cpu")
+            assert_true(execute_date_part(query)[0].equals(cpu))
+            var routed = query.profile(accelerator=require_metal())
+            assert_true(routed[0].equals(cpu))
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+            var empty = DataFrame([stamps.slice(0, 0)]).lazy().select(expr)
+            assert_true(
+                execute_date_part(empty)[0].equals(empty.collect(engine="cpu"))
+            )
+            var aware = DataFrame(
+                [stamps.with_dtype(DataType.datetime(unit, zone))]
+            )
+            assert_true(not Bool(plan_date_part(aware.lazy().select(expr))))
+            var edge = Int64.min if zone == "+05:30" else Int64.max
+            var extreme = DataFrame(
+                [
+                    Series("t", Column[Int64]([edge])).with_dtype(
+                        DataType.datetime(unit)
+                    )
+                ]
+            )
+            assert_true(not Bool(plan_date_part(extreme.lazy().select(expr))))
+        for name in ["America/New_York", "UTC", "", "+25:00"]:
+            assert_true(
+                not Bool(
+                    plan_date_part(
+                        frame.lazy().select(
+                            col("t").dt().replace_time_zone(name)
+                        )
+                    )
+                )
+            )
