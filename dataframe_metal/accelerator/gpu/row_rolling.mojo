@@ -197,7 +197,10 @@ def rolling_pair_int32(
     var hy = UInt32(0)
     var hxy = Int32(0)
     var count = UInt32(0)
-    for i in range(lo, row + 1):
+    var delta = window > 1024
+    var steps = 1 + Int(row >= Int(window)) if delta else row - lo + 1
+    for step in range(steps):
+        var i = row - step * Int(window) if delta else lo + step
         var xbit = x_bit_offset + UInt64(i)
         var ybit = y_bit_offset + UInt64(i)
         var xvalid = x_nullable == 0 or (
@@ -209,6 +212,16 @@ def rolling_pair_int32(
         if xvalid and yvalid:
             var xv = x[unsafe_offset=Int(x_offset) + i].cast[DType.int64]()
             var yv = y[unsafe_offset=Int(y_offset) + i].cast[DType.int64]()
+            if delta and step == 1:
+                # Product extrema are 2^62 and -2^62 + 2^31, so
+                # even the largest signed difference fits Int64.
+                sx -= xv
+                sy -= yv
+                sxx -= UInt64(xv * xv)
+                syy -= UInt64(yv * yv)
+                sxy -= bitcast[DType.uint64](xv * yv)
+                count -= 1
+                continue
             sx += xv
             sy += yv
             var square_x = UInt64(xv * xv)
