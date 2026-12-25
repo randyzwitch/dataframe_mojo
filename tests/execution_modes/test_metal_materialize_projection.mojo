@@ -115,6 +115,9 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
             col("x").exp().alias("out"),
             col("x").log().alias("out"),
             col("x").log(2.0).alias("out"),
+            col("x").log(3.0).alias("out"),
+            col("x").log(0.5).alias("out"),
+            col("x").log(3.141592653589793).alias("out"),
             col("x").sin().alias("out"),
             col("x").cos().alias("out"),
             col("x").tan().alias("out"),
@@ -165,7 +168,7 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     assert_true(not plan_projection(frame.lazy().select(col("x").tan().abs())))
 
     assert_true(Bool(plan_projection(frame.lazy().select(col("x").log10()))))
-    for base in [0.0, -2.0, 1.0, 1.000000001, 3.0]:
+    for base in [0.0, -2.0, 1.0, 1.000000001, 0.999999999, 1e100, 1e-60]:
         assert_true(
             not plan_projection(frame.lazy().select(col("x").log(base)))
         )
@@ -178,6 +181,19 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     assert_true(report.item(last, "result_used").bool())
     assert_true(report.item(last, "result_device").string() == "metal")
     assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var ternary = powers.lazy().select(col("x").log(3.0))
+    var profiled = ternary.profile(accelerator=require_metal())
+    var cpu = ternary.collect(engine="cpu")
+    for row in range(powers.height()):
+        var got = profiled[0].column("x").float32().value(row)
+        var want = cpu.column("x").float32().value(row)
+        assert_true(
+            abs(got - want) <= Float32(3e-6) * max(Float32(1), abs(want))
+        )
+    ref stats = profiled[1]
+    assert_true(
+        stats.item(stats.height() - 1, "result_device").string() == "metal"
+    )
     var ten = DataFrame([Series("x", Column[Float32]([10]))])
     var decimal = ten.lazy().select(col("x").log10())
     assert_true(
