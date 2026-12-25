@@ -429,6 +429,10 @@ def region_key(region: LazyFrame) raises -> String:
             return String("iso_date:v1") + (
                 ":strict" if integer_text.value().strict else ":lenient"
             )
+        if integer_text.value().time:
+            return String("iso_time:v1") + (
+                ":strict" if integer_text.value().strict else ":lenient"
+            )
         return (
             String("text_integer:v1:")
             + String(integer_text.value().base)
