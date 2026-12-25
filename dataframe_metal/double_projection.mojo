@@ -30,7 +30,7 @@ from dataframe.expr import (
     CEIL,
     TRUNCATE,
 )
-from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
 from .accelerator.gpu.double_projection import (
     project_binary64,
     evaluate_binary64,
@@ -40,7 +40,11 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
 from .row_rolling_plan import _native_input
-from .row_selection_layout import row_scan_frame
+from .row_selection_layout import (
+    gather_layout,
+    gather_supported,
+    row_scan_frame,
+)
 
 
 @fieldwise_init
@@ -57,7 +61,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
         len(nodes) != 2
         or nodes[0].kind != SCAN_FRAME
         or nodes[0].source_failure
-        or nodes[1].kind != SELECT
+        or nodes[1].kind not in [FILTER, SELECT]
         or nodes[1].left != 0
         or len(nodes[1].exprs) != 1
     ):
@@ -72,6 +76,10 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     if comparison and len(tree) <= 3 and root != IS_CLOSE:
         return None
     var frame = row_scan_frame(region, 0)
+    if nodes[1].kind == FILTER and (
+        not comparison or not gather_supported(frame, frame.columns())
+    ):
+        return None
     var names = List[String]()
     for node in tree:
         if node.op == COL:
@@ -196,6 +204,13 @@ def double_projection_key(region: LazyFrame) raises -> String:
     var plan = _projection(region)
     if not plan:
         raise Error("Unsupported Metal binary64 projection")
+    if region._plan._nodes[1].kind == FILTER:
+        var frame = row_scan_frame(region, 0)
+        return (
+            String("binary64_filter:v1:")
+            + plan.value().key
+            + gather_layout(frame, frame.columns())[0]
+        )
     return plan.value().key.copy()
 
 
@@ -323,7 +338,10 @@ def execute_double_projection(
         ref tree = expr._nodes
         var source = row_scan_frame(region, 0)
         var times = HandoffTimings()
+        var filtering = region._plan._nodes[1].kind == FILTER
         if not source.height():
+            if filtering:
+                return (source^, times^)
             var empty = Series(
                 expr._name, BoolColumn(List[Bool]())
             ) if plan.comparison else Series(expr._name, Column[Float64]([]))
@@ -361,6 +379,10 @@ def execute_double_projection(
                 ),
             )
         var parts = List[Series]()
+        var columns = List[List[Series]]()
+        if filtering:
+            for _ in range(source.width()):
+                columns.append(List[Series]())
         while done < source.height():
             while i < len(a) and left == len(a[i]):
                 i += 1
@@ -375,19 +397,28 @@ def execute_double_projection(
             var y = b[j].slice(right, n)
             var mapped = zero_copy and (shared or limit < 0)
             if plan.comparison:
-                parts.append(
-                    _tile[True](
-                        scope,
-                        x,
-                        y,
-                        shared,
-                        op,
-                        plan.program,
-                        mapped,
-                        expr._name,
-                        times,
-                    )
+                var flags = _tile[True](
+                    scope,
+                    x,
+                    y,
+                    shared,
+                    op,
+                    plan.program,
+                    mapped,
+                    expr._name,
+                    times,
                 )
+                if filtering:
+                    # Apply this tile's mask before reading the next one.
+                    # No full-frame position vector or mask is retained.
+                    started = Int(perf_counter_ns())
+                    var piece = source.slice(done, n).filter(flags.bool())
+                    if piece.height():
+                        for k in range(source.width()):
+                            columns[k].append(piece._columns[k].copy())
+                    times.finish_ns += Int(perf_counter_ns()) - started
+                else:
+                    parts.append(flags^)
             else:
                 parts.append(
                     _tile[False](
@@ -405,6 +436,17 @@ def execute_double_projection(
             done += n
             left += n
             right += n
-        var result = DataFrame([Series._from_chunks(parts)])
+        var result: DataFrame
+        if filtering:
+            started = Int(perf_counter_ns())
+            if not columns[0]:
+                result = source.slice(0, 0)
+            else:
+                for pieces in columns:
+                    parts.append(Series._from_chunks(pieces))
+                result = DataFrame(parts^)
+            times.finish_ns += Int(perf_counter_ns()) - started
+        else:
+            result = DataFrame([Series._from_chunks(parts)])
         scope.mark_success()
         return (result^, times^)

@@ -420,7 +420,7 @@ The device returns a byte per row for comparisons, or eight bytes for a
 numeric result. Nulls propagate from both columns. Signed zeros compare
 equal and all NaNs tie above positive infinity. All nodes except an
 optional final comparison must bind to Float64. The limits are two
-distinct columns, 31 nodes and eight live values. A direct unary or column pair needs no program upload. General
+distinct columns, 31 expression nodes and eight live values. The is_close operation adds two tolerance literals to the device program. A direct unary or column pair needs no program upload. General
 Float64 logarithms, reductions and larger expressions can stay on CPU.
 
 For approximate equality, use `col("x").is_close(col("y"), rel_tol=1e-9)`.
@@ -429,3 +429,14 @@ relative bound in binary64. It compares the distance with the larger of
 the two tolerances. Equal infinities match. NaNs match each other only
 with `nans_equal=True`. Nulls propagate. The final comparison can also
 take a supported arithmetic expression on either side.
+
+### Float64 filters
+
+A standalone filter such as
+`frame.lazy().filter((col("x") - col("y")).abs() <= 0.125)`
+uses the same comparison program. Metal evaluates the predicate and
+returns one flag per row. The CPU intersects validities and gathers the
+original payload in source order, discarding null predicates. Each
+mask is consumed before the next tile. No full-length ticket vector
+is needed. The result still occupies host memory. This route accepts
+flat payloads and does not retain the filtered frame on the GPU.

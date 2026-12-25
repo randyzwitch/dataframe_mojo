@@ -31,8 +31,8 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Plan | 134 | Builds or inspects a query, name or type. No device work implied. |
 | Dispatch | 6 | Can request the provider. Actual execution is per region, including under forced execution. |
 | Region | 16 | Groups expressions. Eligibility depends on the entire region and its input layout. |
-| Filter | 4 | Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host. |
-| Predicate | 24 | Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type. |
+| Filter | 4 | Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Standalone comparisons of bounded Float64 expressions, including is_close, can filter flat payloads one tile at a time. Row gathering can finish on the host. |
+| Predicate | 24 | Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type. A computed Float64 projection or standalone filter can end with one total-order comparison. |
 | Projection | 22 | Float32 sqrt, cbrt, guarded cotangent, exp, natural, binary or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. Explicit log bases must be positive normal Float32 values distinct from one after conversion to Float32. Exceptional inputs can require checked CPU evaluation. |
 | Fused | 43 | A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. Direct Float64 column addition, subtraction, multiplication, division, negation, abs, sign, floor, ceil, truncate and zero-place round use integer bit operations on Metal. One Float64 expression can combine up to two columns with scalar literals within the 31-node and eight-value limits. Direct numeric casts between Int32, Int64 and Float32 have a separate projection route. |
 | Reduction | 23 | Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic. |
@@ -65,7 +65,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | ListShift | 2 | Direct List(Int32) or Array(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded. |
 | Like | 1 | UTF-8 SQL LIKE on native offsets and bytes with patterns up to 128 bytes. Excludes views and dictionary storage. |
 | ParseTime | 1 | Empty format only, including strptime targeting Time. Hours and minutes, optional seconds and up to nine fractional digits. CPU strict diagnostic. |
-| Close | 1 | Two direct unchunked Int32 or Float32 columns of the same dtype. Host Float64 comparison handles exceptional inputs and ambiguous tolerance boundaries. |
+| Close | 1 | Two direct unchunked Int32 or Float32 columns of the same dtype. Host Float64 comparison handles exceptional inputs and ambiguous tolerance boundaries for these dtypes. Native Float64 columns and supported expressions can instead use binary64 comparisons on Metal, including sliced and chunked inputs. |
 | FrameExpand | 3 | One list or array column. GPU expands child and parent positions, then the host gathers supported sibling columns in source order. |
 | BuildDuration | 1 | Direct Int32 fields and integer defaults with checked overflow. Host validates the full sum and device constructs ms, us or ns ticks in bounded batches. |
 | Branches | 2 | Literal UTF-8 arms selected by a single Boolean column or an Int32 comparison to a literal. |
