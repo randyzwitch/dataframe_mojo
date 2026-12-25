@@ -3972,15 +3972,15 @@ Yield zero-copy frame slices lazily; retain buffers after iteration.
 Plan a SQL query over named frames. Nothing runs until `collect`.
 
 ```mojo
-def sql(query: String) -> LazyFrame
+def sql(query: String, frames: Dict[String, DataFrame], params: List[AnyValue] = List()) -> LazyFrame
 ```
 
 ```mojo
-def sql(query: String, frames: Dict[String, DataFrame]) -> LazyFrame
+def sql(query: String, frames: Dict[String, LazyFrame], params: List[AnyValue] = List()) -> LazyFrame
 ```
 
 ```mojo
-def sql(query: String, frames: Dict[String, LazyFrame]) -> LazyFrame
+def sql(query: String, params: List[AnyValue] = List()) -> LazyFrame
 ```
 
 ## `StringBuilder`

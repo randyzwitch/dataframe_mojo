@@ -10,6 +10,7 @@ BY are then bound over those results: a subexpression equal to a key or an
 aggregate reads its column.
 """
 from std.collections import Dict
+from std.memory import bitcast
 
 from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
@@ -49,6 +50,7 @@ from dataframe.sql.ast import (
     COLUMN,
     DATE_LITERAL,
     EXISTS,
+    FLOAT_LITERAL,
     INTERVAL_LITERAL,
     IN_LIST,
     IN_QUERY,
@@ -67,6 +69,7 @@ from dataframe.sql.ast import (
     STRING_LITERAL,
     SUBSCRIPT,
     SqlExpr,
+    SqlParameter,
     SqlQuery,
     SqlTable,
     SqlTree,
@@ -110,6 +113,8 @@ from dataframe.sql.windows import (
     window_sum,
 )
 from dataframe.storage.column import Column
+from dataframe.time.temporal import format as format_temporal
+from dataframe.value import AnyValue
 
 # What a bound expression is. Literals take the type of what they meet, so
 # they stay recognizable until then.
@@ -132,7 +137,11 @@ comptime _ROW = "__sql_row"
 """The column of the one row a query without FROM selects from."""
 
 
-def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
+def sql(
+    query: String,
+    frames: Dict[String, LazyFrame],
+    params: List[AnyValue] = List[AnyValue](),
+) raises -> LazyFrame:
     """Plan a SQL query over named frames. Nothing runs until `collect`.
 
     The query is a SELECT, a VALUES list, or several joined by UNION,
@@ -149,26 +158,137 @@ def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
     error; cast an input to a wider type to avoid it, as in
     `sum(x::HUGEINT)`.
 
+    `params` holds the values of the query's parameters, so a value never
+    has to be pasted into the text. The query writes them as `?`, which
+    takes the values in order, or as `$1`, `$2`, which name a value by its
+    position and may repeat:
+
+        sql(
+            "SELECT * FROM sales WHERE region = ? AND amount > ?",
+            frames,
+            [AnyValue(String("east")), AnyValue(Int64(100))],
+        )
+
+    A parameter stands where a literal can, and the query is planned as if
+    the value were written there: a number, text, a boolean, a date, a
+    timestamp or null. Every parameter needs a value and every value a
+    parameter.
+
     Errors in the query name their line and column. Forms the library does
     not run yet, such as a RANGE frame with an offset, raise an error
     naming the form; docs/dev/sql.md lists them.
     """
-    var binder = _Binder(parse_query(query), frames)
+    var binder = _Binder(parse_query(query, _parameters(params)), frames)
     return binder.query(binder.tree.root)
 
 
-def sql(query: String, frames: Dict[String, DataFrame]) raises -> LazyFrame:
+def sql(
+    query: String,
+    frames: Dict[String, DataFrame],
+    params: List[AnyValue] = List[AnyValue](),
+) raises -> LazyFrame:
     """Plan a SQL query over named DataFrames; see the LazyFrame overload."""
     var lazy = Dict[String, LazyFrame]()
     for entry in frames.items():
         lazy[entry.key] = entry.value.lazy()
-    return sql(query, lazy)
+    return sql(query, lazy, params)
 
 
-def sql(query: String) raises -> LazyFrame:
+def sql(
+    query: String, params: List[AnyValue] = List[AnyValue]()
+) raises -> LazyFrame:
     """Plan a SQL query that reads only files or literals, such as
-    `SELECT count(*) FROM 'events.parquet'`."""
-    return sql(query, Dict[String, LazyFrame]())
+    `SELECT count(*) FROM 'events.parquet'`. `params` holds the values of
+    its parameters; see the LazyFrame overload."""
+    return sql(query, Dict[String, LazyFrame](), params)
+
+
+def _parameters(values: List[AnyValue]) raises -> List[SqlParameter]:
+    """Each value as the literal that writes it. The parser puts that
+    literal where the parameter is, so every rule for a written literal
+    holds for a parameter without being stated twice: a whole number takes
+    the type of the column it meets, text compared with a date is read as a
+    date, and a constant filter is pushed into the scan."""
+    var out = List[SqlParameter]()
+    for i in range(len(values)):
+        ref value = values[i]
+        var dtype = value.dtype()
+        if value.is_null():
+            out.append(SqlParameter(NULL_LITERAL, "", False, False))
+        elif dtype == DataType.BOOL:
+            var truth = value.bool()
+            out.append(
+                SqlParameter(
+                    BOOL_LITERAL, "true" if truth else "false", truth, False
+                )
+            )
+        elif dtype == DataType.STRING:
+            out.append(
+                SqlParameter(STRING_LITERAL, value.string(), False, False)
+            )
+        elif dtype.is_integer() or dtype.is_decimal():
+            # A decimal's text has a point when its scale is above zero,
+            # which is how a written number says it is a decimal.
+            var written = String(value)
+            var negative = written.startswith("-")
+            var digits = String(written[byte = Int(negative) :])
+            out.append(SqlParameter(NUMBER_LITERAL, digits^, False, negative))
+        elif dtype.is_float():
+            var number = Float64(0)
+            if dtype == DataType.FLOAT64:
+                number = value.float64()
+            elif dtype == DataType.FLOAT32:
+                number = Float64(value.float32())
+            else:
+                number = Float64(value.float16())
+            out.append(
+                SqlParameter(
+                    FLOAT_LITERAL,
+                    String(bitcast[DType.int64](number)),
+                    False,
+                    False,
+                )
+            )
+        elif dtype.is_date():
+            out.append(SqlParameter(DATE_LITERAL, String(value), False, False))
+        elif dtype.is_datetime():
+            # A TIMESTAMP holds microseconds. Finer ticks are kept only when
+            # they lose nothing; dropping digits would change which rows an
+            # equality matches.
+            var ticks = value.to_physical()
+            var per_second = dtype.per_second()
+            if per_second > 1000000:
+                var finer = per_second // 1000000
+                if ticks % finer != 0:
+                    raise Error(
+                        "sql(): parameter "
+                        + String(i + 1)
+                        + " is a timestamp with a fraction finer than a"
+                        + " microsecond, which a SQL TIMESTAMP cannot hold"
+                    )
+                ticks = ticks // finer
+            else:
+                ticks = ticks * (1000000 // per_second)
+            # The stored value counts from 1970 in UTC, so a value with a
+            # time zone is written as its UTC time and marked WITH TIME ZONE.
+            out.append(
+                SqlParameter(
+                    TIMESTAMP_LITERAL,
+                    format_temporal(ticks, DataType.datetime("us", "")),
+                    dtype.time_zone().byte_length() > 0,
+                    False,
+                )
+            )
+        else:
+            raise Error(
+                "sql(): parameter "
+                + String(i + 1)
+                + " is a "
+                + String(dtype)
+                + " value; a parameter is a number, text, a boolean, a date,"
+                + " a timestamp or null"
+            )
+    return out^
 
 
 @fieldwise_init
@@ -2596,6 +2716,16 @@ struct _Binder(Movable):
         """The SELECT item a whole number refers to, as in ORDER BY 2; -1 for
         any other expression."""
         ref node = self.tree.exprs[expr]
+        if node.parameter > 0:
+            # A whole number here names a SELECT column, and a value passed
+            # beside the query is not a name. As a constant it would group
+            # or order nothing, so neither reading is useful.
+            raise self.error(
+                node.start,
+                clause
+                + " cannot take a parameter as a key; write the column or"
+                + " its position in the query",
+            )
         if node.kind != NUMBER_LITERAL:
             return -1
         var at = -1
@@ -3319,6 +3449,8 @@ struct _Binder(Movable):
             return self.number(node.text)
         if kind == STRING_LITERAL:
             return _Bound(lit(node.text), _TEXT, node.text)
+        if kind == FLOAT_LITERAL:
+            return _Bound(lit(bitcast[DType.float64](Int64(Int(node.text)))))
         if kind == BOOL_LITERAL:
             return _Bound(lit(node.flag))
         if kind == NULL_LITERAL:

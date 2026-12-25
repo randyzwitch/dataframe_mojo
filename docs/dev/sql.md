@@ -34,6 +34,9 @@ def main() raises:
 | `sql(query, frames)` with a `Dict[String, DataFrame]` | the same; each frame is read lazily |
 | `sql(query)` | files and literals only |
 
+Each form also takes `params`, the values of the query's
+[parameters](#parameters).
+
 - The result is a `LazyFrame`. Nothing is read or computed until `collect()`;
   `explain()` shows the plan.
 - Only queries run: `SELECT`, `WITH`, `VALUES` and set operations. There are
@@ -47,6 +50,35 @@ def main() raises:
 - A form the library does not run yet raises an error that names the form
   and ends in `not supported yet`. It never returns a different answer
   instead. [The list](#forms-that-are-not-supported-yet) is below.
+
+## Parameters
+
+A value that comes from outside the program is passed beside the query, not
+pasted into its text, so it cannot be read as SQL whatever it contains.
+
+```mojo
+var east = sql(
+    "SELECT region, sum(amount) FROM sales WHERE order_date >= ? AND region = ?",
+    frames,
+    [AnyValue.temporal(DataType.DATE, 19723), AnyValue(String("east"))],
+)
+```
+
+- `?` takes the values in order. `$1`, `$2` name a value by its position, and
+  the same one may be used several times. A query uses one style or the
+  other.
+- The values are `AnyValue`s: integers, floats, decimals, text, booleans,
+  dates, timestamps and nulls. A timestamp is held in microseconds, as a
+  SQL `TIMESTAMP` is.
+- A parameter stands where a literal can, `LIMIT` and `OFFSET` included, and
+  the query is planned as if the value were written there. A whole number
+  takes the type of the column it meets, text compared with a date is read
+  as a date, and a filter on a parameter reaches the scan like any other.
+- Every parameter needs a value and every value a parameter. A missing or
+  unused value, or a value of the wrong type for its place, is an error at
+  the parameter's line and column.
+- A parameter cannot be a `GROUP BY` or `ORDER BY` key, where a whole number
+  is a column position, nor a table, column or type name.
 
 ## What runs
 
@@ -210,6 +242,8 @@ and `--tpcds SCALE`). Values agree; these are the known differences:
 - **Empty frames.** A frame that ends before it starts
   (`ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING`) is an empty frame in DuckDB
   and an error here.
+- **Parameters.** DuckDB lets one query mix `?` and `$1`, and also takes
+  `$name`; here a query uses `?` or numbers.
 - **Reader options.** `read_csv('file.csv', delim = '|')` and the other
   reader options are not read from SQL; pass a scanned frame instead.
 - **Statements.** Anything that is not a query (`CREATE`, `INSERT`, `SET`,
@@ -229,8 +263,7 @@ Each of these raises an error naming the form, with its line and column.
 - Schema-qualified table names (`main.sales`).
 - Options in `read_csv` and the other readers.
 - Set operations `BY NAME`, and `ORDER BY ALL`.
-- Query parameters (`?`, `$1`); see
-  [#1900](https://github.com/randyzwitch/dataframe_mojo/issues/1900).
+- Named parameters (`$name`), and a parameter as an `INTERVAL`'s count.
 
 ### Expressions
 
