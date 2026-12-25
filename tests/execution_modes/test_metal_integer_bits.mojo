@@ -191,3 +191,59 @@ def test_metal_bitwise_literals_preserve_unsigned_extremes() raises:
     var empty_q = empty.lazy().select((x | lit(UInt64(3))).alias("b"))
     var zero = execute_bit_counts(empty_q, plan_bit_counts(empty_q).value())
     assert_true(zero[0].equals(empty_q.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_bitwise_reductions_combine_nullable_chunks_and_empty() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 70001
+    var values = List[Int16]()
+    var valid = List[Bool]()
+    var both = Int16(-1)
+    var either = Int16(0)
+    var parity = Int16(0)
+    for i in range(n):
+        var value = Int16(i % 4093 - 101)
+        var present = i % 9 != 1 and (i < 9 or i > 99)
+        values.append(value)
+        valid.append(present)
+        if present and i >= 7:
+            both &= value
+            either |= value
+            parity ^= value
+    var x = col("x")
+    var series = Series("x", Column[Int16](values^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    series.slice(7, 2),
+                    series.slice(9, 91),
+                    series.slice(100, n - 100),
+                ]
+            )
+        ]
+    )
+    var exprs = [x.bitwise_and(), x.bitwise_or(), x.bitwise_xor()]
+    var answers = [both, either, parity]
+    for j in range(3):
+        var expr = exprs[j].alias("r")
+        var query = frame.lazy().select(expr)
+        var plan = plan_bit_counts(query)
+        assert_true(Bool(plan))
+        var expected = DataFrame([Series("r", Column[Int16]([answers[j]]))])
+        for mapped in [True, False]:
+            var result = execute_bit_counts(query, plan.value(), mapped)
+            assert_true(result[0].equals(expected))
+        assert_true(expected.equals(query.collect(engine="cpu")))
+        for size in [0, 91]:
+            var none = frame.slice(2, size)
+            var missing = none.lazy().select(expr)
+            var result = execute_bit_counts(
+                missing, plan_bit_counts(missing).value()
+            )
+            var want = DataFrame([Series("r", Column[Int16]([0], [False]))])
+            assert_true(result[0].equals(want))
+            assert_true(result[0].equals(missing.collect(engine="cpu")))

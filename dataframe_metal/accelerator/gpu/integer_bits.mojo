@@ -9,6 +9,9 @@ from dataframe.expr import (
     OR,
     XOR,
     NOT,
+    BITWISE_AND,
+    BITWISE_OR,
+    BITWISE_XOR,
     BIT_COUNT_ONES,
     BIT_COUNT_ZEROS,
     BIT_LEADING_ONES,
@@ -71,3 +74,46 @@ def transform_bits[
     elif op == Int32(NOT):
         value = ~value
     output[unsafe_offset=i] = value
+
+
+@always_inline
+def merge_bits[D: DType](a: Scalar[D], b: Scalar[D], op: Int32) -> Scalar[D]:
+    if op == Int32(BITWISE_AND):
+        return a & b
+    if op == Int32(BITWISE_OR):
+        return a | b
+    return a ^ b
+
+
+def reduce_bits[
+    D: DType
+](
+    source: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
+    validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    offset: UInt64,
+    nullable: UInt32,
+    rows: UInt32,
+    op: Int32,
+    stride: UInt32,
+    values: Pointer[Scalar[D], MutUntrackedOrigin],
+    occupied: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var lane = Int(global_idx.x)
+    if lane >= Int(stride):
+        return
+    var total = Scalar[D](0)
+    var found = False
+    var row = lane
+    while row < Int(rows):
+        var bit = offset + UInt64(row)
+        if (
+            nullable == 0
+            or ((validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1)
+            != 0
+        ):
+            var value = source[unsafe_offset=row]
+            total = merge_bits[D](total, value, op) if found else value
+            found = True
+        row += Int(stride)
+    values[unsafe_offset=lane] = total
+    occupied[unsafe_offset=lane] = UInt8(found)
