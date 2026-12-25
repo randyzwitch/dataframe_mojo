@@ -72,7 +72,9 @@ def test_metal_utf8_fill_null_declines_nonliteral_and_shift_falls_back() raises:
         )
     )
 
-    var shifted = frame.lazy().select(col("s").shift(2, "pad").alias("shifted"))
+    var shifted = frame.lazy().select(
+        col("s").shift(2, "pad", ignore_nulls=True).alias("shifted")
+    )
     assert_false(Bool(plan_row_shift(shifted)))
     assert_true(
         shifted.collect(accelerator=runtime).equals(
