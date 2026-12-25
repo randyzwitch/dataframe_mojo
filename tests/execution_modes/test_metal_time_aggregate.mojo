@@ -109,3 +109,35 @@ def test_metal_time_aggregate_limits_and_declines() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_rolling_expr_single_projection_alias_and_declines() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = _clock_frame()
+    var x = col("v")
+    var reductions: List[Expr] = [x.sum(), x.mean(), x.min(), x.max()]
+    for agg in reductions:
+        var expr = agg.rolling("t", "2ms").alias("value")
+        var query = frame.lazy().select(expr)
+        assert_true(Bool(plan_time_aggregate(query)))
+        var value = execute_time_aggregate(query)[0].copy()
+        assert_equal(value.width(), 1)
+        assert_equal(value.height(), frame.height())
+        assert_true(value.columns()[0] == "value")
+        var expected = query.collect(engine="cpu")
+        assert_true(value.equals(expected))
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var other = frame.lazy().select(
+        x.sum().rolling(col("t"), "2ms", offset="0ms")
+    )
+    assert_false(Bool(plan_time_aggregate(other)))
+    var computed = frame.lazy().select((x + 1).sum().rolling(col("t"), "2ms"))
+    assert_false(Bool(plan_time_aggregate(computed)))
