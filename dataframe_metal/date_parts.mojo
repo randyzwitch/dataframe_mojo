@@ -32,8 +32,10 @@ from dataframe.expr import (
     DT_NANOSECOND,
     DT_DATE,
     DT_TIME,
+    DT_REPLACE_TZ,
     DT_TOTAL,
 )
+from dataframe.time.timezone import _fixed_offset
 from dataframe.storage.column import _copy_validity
 from dataframe.kernels.temporal import TotalUnits
 from dataframe.storage.boolean import BoolColumn
@@ -151,6 +153,7 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
         DT_DATE,
         DT_TIME,
         DT_TOTAL,
+        DT_REPLACE_TZ,
         DT_EPOCH,
     ]:
         return None
@@ -158,9 +161,45 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     if input.text not in frame.columns() or frame.height() > Int(Int32.max):
         return None
     var source = frame.column(input.text)
+    if len(source) and (
+        source.n_chunks() != 1 or not _physical_predicate_buffers(source)
+    ):
+        return None
     var dtype = source.dtype()
-    var unit = root.text.copy() if root.op in [DT_TOTAL, DT_EPOCH] else String()
-    if root.op == DT_EPOCH:
+    var unit = (
+        root.text.copy() if root.op
+        in [DT_TOTAL, DT_EPOCH, DT_REPLACE_TZ] else String()
+    )
+    if root.op == DT_REPLACE_TZ:
+        if not dtype.is_datetime() or dtype.time_zone().byte_length():
+            return None
+        var offset = _fixed_offset(unit)
+        if not offset or offset.value() == 0:
+            return None
+        if root.text2 not in [
+            "raise,raise",
+            "raise,null",
+            "null,raise",
+            "null,null",
+            "earliest,raise",
+            "earliest,null",
+            "latest,raise",
+            "latest,null",
+        ]:
+            return None
+        ref column = source._data[Column[Int64]]
+        var shift = offset.value() * dtype.per_second()
+        for row in range(len(source)):
+            if column._valid(row):
+                var wall = column._get(row)
+                # CPU localization also splits wall ticks into whole seconds.
+                if (
+                    wall < Int64.min + dtype.per_second()
+                    or (shift > 0 and wall < Int64.min + shift)
+                    or (shift < 0 and wall > Int64.max + shift)
+                ):
+                    return None
+    elif root.op == DT_EPOCH:
         if not (dtype.is_date() or dtype.is_datetime()):
             return None
         if root.text2 == "timestamp":
@@ -189,10 +228,6 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             return None
     elif not dtype.is_datetime() or dtype.time_zone().byte_length():
         return None
-    if len(source) and (
-        source.n_chunks() != 1 or not _physical_predicate_buffers(source)
-    ):
-        return None
     return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit, 0)
 
 
@@ -208,7 +243,9 @@ def execute_date_part(
         var plan = matched.take()
         var source = row_scan_frame(region, 0).column(plan.source)
         var dtype = DataType.INT64
-        if plan.part in [DT_MONTH_START, DT_MONTH_END]:
+        if plan.part == DT_REPLACE_TZ:
+            dtype = source.dtype().with_time_zone(plan.unit)
+        elif plan.part in [DT_MONTH_START, DT_MONTH_END]:
             dtype = source.dtype()
         elif plan.part in [DT_DATE, DT_REPLACE]:
             dtype = DataType.DATE
@@ -226,6 +263,8 @@ def execute_date_part(
             .is_date() else source.dtype()
             .per_second()
         )
+        if plan.part == DT_REPLACE_TZ:
+            rate *= _fixed_offset(plan.unit).value()
         var ticks = source.with_dtype(DataType.INT64)
         var rows = len(ticks)
         var divisor = Int64(1)
