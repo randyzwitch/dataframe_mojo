@@ -26,6 +26,7 @@ from dataframe.lazy import LazyFrame
 from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
+from .row_selection_layout import row_scan_frame
 from .horizontal_fields import supports_horizontal, execute_horizontal_fields
 from .region_plan import normalize_region
 from .row_filter_plan import (
@@ -293,6 +294,14 @@ def region_key(region: LazyFrame) raises -> String:
             key += ":segmented_mixed:v1"
         return key^
     if supports_horizontal(region):
+        for expression in region._plan._nodes[1].exprs:
+            if (
+                row_scan_frame(region, 0)
+                .column(expression._nodes[0].text)
+                .dtype()
+                == DataType.BOOL
+            ):
+                return String("boolean_horizontal:v1")
         return String("integer_horizontal:v1")
     var selected_dictionary = plan_dictionary_selection(region)
     if selected_dictionary:
