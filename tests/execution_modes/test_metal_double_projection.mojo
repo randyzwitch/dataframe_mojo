@@ -517,3 +517,106 @@ def test_metal_binary64_filter_order_chunks_nulls_and_empty_results() raises:
     assert_equal(rows.item(1, "row").string(), "b")
     assert_equal(rows.item(2, "row").string(), "d")
     assert_true(not plan_double_projection(frame.lazy().filter(x - y)))
+
+
+# requires: metal
+def test_metal_binary64_classification_after_arithmetic() raises:
+    var runtime = require_metal()
+    var raw: List[UInt64] = [
+        0,
+        1,
+        0x000FFFFFFFFFFFFF,
+        0x0010000000000000,
+        0x3FF0000000000000,
+        0x7FEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0x7FF0000000000001,
+        0x7FF800000000005A,
+    ]
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    var rows = List[Int64]()
+    for sign in [False, True]:
+        for word in raw:
+            rows.append(Int64(len(rows)))
+            values.append(bitcast[DType.float64](word | (UInt64(sign) << 63)))
+            valid.append(True)
+    rows.append(Int64(len(rows)))
+    values.append(0)
+    valid.append(False)
+    var source = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [source.slice(0, 7), source.slice(7, len(source) - 7)]
+            ),
+            Series("id", Column[Int64](rows^)),
+        ]
+    )
+    var x = col("x")
+    for value in [x.copy(), x / x, x * 2.0]:
+        for flag in [
+            value.is_nan(),
+            value.is_not_nan(),
+            value.is_finite(),
+            value.is_infinite(),
+        ]:
+            var q = frame.lazy().select(flag.alias("hit"))
+            assert_true(plan_double_projection(q))
+            var cpu = q.collect(engine="cpu")
+            assert_true(not cpu.column("hit").bool().is_valid(18))
+            var result = q.profile(accelerator=runtime)
+            assert_true(result[0].equals(cpu))
+            var last = result[1].height() - 1
+            assert_equal(
+                result[1].item(last, "result_device").string(), "metal"
+            )
+            assert_true(
+                result[1].item(last, "gpu_completed_launches").int64() > 0
+            )
+            var filtered = frame.lazy().filter(flag)
+            var selected = execute_double_projection(filtered, False)
+            assert_true(
+                selected[0]
+                .column("id")
+                .equals(filtered.collect(engine="cpu").column("id"))
+            )
+            q._plan._device_memory_limit = 32
+            with assert_raises(contains="budget"):
+                _ = execute_double_projection(q)
+            assert_true(q.collect(accelerator=runtime).equals(cpu))
+    var predicates = [
+        x.is_nan(),
+        x.is_not_nan(),
+        x.is_finite(),
+        x.is_infinite(),
+    ]
+    var counts = [4, 14, 12, 2]
+    for i in range(len(predicates)):
+        var q = frame.lazy().filter(predicates[i])
+        assert_equal(execute_double_projection(q)[0].height(), counts[i])
+
+
+# requires: metal
+def test_metal_binary64_single_input_budget_uses_copied_windows() raises:
+    _ = require_metal()
+    var n = 65539
+    var values = List[Float64](length=n + 3, fill=2.0)
+    var valid = List[Bool](length=n + 3, fill=True)
+    for i in range(0, n + 3, 13):
+        valid[i] = False
+    var source = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame([source.slice(3, n)])
+    var x = col("x")
+    for op in [x.is_finite(), (x / x).is_nan(), x + x]:
+        var q = frame.lazy().select(op.alias("value"))
+        var expected = q.collect(engine="cpu")
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        q._plan._device_memory_limit = 145600
+        assert_true(execute_double_projection(q)[0].equals(expected))
+        assert_true(observed[].completed_launches.load() > 1)
+        assert_true(observed[].peak_reserved_bytes.load() <= 145600)
+    var q = frame.slice(0, 7).lazy().filter(x.is_finite())
+    q._plan._device_memory_limit = 256
+    assert_true(execute_double_projection(q)[0].equals(q.collect(engine="cpu")))

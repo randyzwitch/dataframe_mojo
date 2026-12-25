@@ -303,6 +303,18 @@ def check_features() raises -> Int:
         "double_filter_close",
         doubles.lazy().filter(da.abs().is_close(db.abs())),
     )
+    fails += check("double_nan", doubles.lazy().select((da / da).is_nan()))
+    fails += check("double_not_nan", doubles.lazy().select(db.is_not_nan()))
+    fails += check(
+        "double_finite", doubles.lazy().select((db / da).is_finite())
+    )
+    fails += check(
+        "double_infinite", doubles.lazy().select((da / (da + db)).is_infinite())
+    )
+    fails += check(
+        "double_keep_finite", doubles.lazy().filter((db / da).is_finite())
+    )
+    fails += check("double_keep_nan", doubles.lazy().filter((da / da).is_nan()))
     fails += check("double_multiply", doubles.lazy().select(da * db))
     fails += check("double_divide", doubles.lazy().select(da / db))
     fails += check("double_neg", doubles.lazy().select(-da))
