@@ -248,6 +248,8 @@ def region_key(region: LazyFrame) raises -> String:
             String("position_sort:v1:")
             + String(ordinal.value().op)
             + ":"
+            + ordinal.value().method
+            + ":"
             + general_sort_key(region, ordinal.value().sort)
         )
     var semijoin = plan_semijoin(region)

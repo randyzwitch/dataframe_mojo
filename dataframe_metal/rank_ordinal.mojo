@@ -1,5 +1,6 @@
-"""Stable Metal tickets for direct sorted values, positions and ordinal ranks."""
+"""Stable Metal tickets for direct sorted values, positions and ranks."""
 from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe.kernels.partition import _same_value
 from dataframe.expr import COL, RANK, EXPR_SORT, EXPR_ARG_SORT
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
@@ -17,6 +18,7 @@ struct OrdinalRankPlan(Copyable, Movable):
     var column: String
     var output: String
     var op: Int
+    var method: String
     var sort: GeneralSort
 
 
@@ -42,7 +44,10 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if (
         source.op != COL
         or rank.op not in [RANK, EXPR_SORT, EXPR_ARG_SORT]
-        or (rank.op == RANK and rank.text != "ordinal")
+        or (
+            rank.op == RANK
+            and rank.text not in ["ordinal", "min", "max", "average", "dense"]
+        )
         or rank.left != 0
         or rank.right >= 0
         or rank.extra >= 0
@@ -64,7 +69,11 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if not offered:
         return None
     return OrdinalRankPlan(
-        source.text.copy(), expression._name.copy(), rank.op, offered.take()
+        source.text.copy(),
+        expression._name.copy(),
+        rank.op,
+        rank.text.copy(),
+        offered.take(),
     )
 
 
@@ -72,13 +81,11 @@ def execute_rank_ordinal(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
-        raise Error("Metal ordinal rank requires an Apple compilation target")
+        raise Error("Metal ranking requires an Apple compilation target")
     else:
         var accepted = plan_rank_ordinal(region)
         if not accepted:
-            raise Error(
-                "Metal unsupported [rank]: ordinal rank was not accepted"
-            )
+            raise Error("Metal unsupported [rank]: ranking was not accepted")
         var plan = accepted.take()
         var frame = row_scan_frame(region, 0)
         var rows = frame.height()
@@ -117,16 +124,52 @@ def execute_rank_ordinal(
                 [Series(plan.output.copy(), Column[Int64](indices^))]
             )
         else:
-            var values = List[Int64](length=rows, fill=0)
-            var valid = List[Bool](length=rows, fill=False)
-            # NULLS LAST leaves exactly the non-null prefix to scatter.
-            var count = rows - frame.column(plan.column).null_count()
-            for i in range(count):
-                var at = Int(sorted_rows[i])
-                values[at] = Int64(i + 1)
-                valid[at] = True
             result = DataFrame(
-                [Series(plan.output.copy(), Column[Int64](values^, valid))]
+                [_scatter_ranks(frame.column(plan.column), sorted_rows, plan)]
             )
         times.finish_ns += Int(perf_counter_ns()) - finish
         return (result^, times^)
+
+
+def _scatter_ranks(
+    source: Series, tickets: List[UInt32], plan: OrdinalRankPlan
+) raises -> Series:
+    # NULLS LAST leaves exactly the non-null prefix to scatter. Use the same
+    # tie comparison as CPU windows (including signed zeros and NaN payloads).
+    var rows = len(source)
+    var count = rows - source.null_count()
+    var average = plan.method == "average"
+    var ordinal = plan.method == "ordinal"
+    var values = List[Int64](length=0 if average else rows, fill=0)
+    var means = List[Float64](length=rows if average else 0, fill=0)
+    var valid = List[Bool](length=rows, fill=False)
+    var key = (
+        source.rechunk() if not ordinal
+        and source.is_chunked() else source.copy()
+    )
+    var start = 0
+    var dense = 0
+    while start < count:
+        dense += 1
+        var end = start + 1
+        if not ordinal:
+            while end < count and _same_value(
+                key, Int(tickets[start]), Int(tickets[end])
+            ):
+                end += 1
+        var rank = (
+            dense if plan.method
+            == "dense" else end if plan.method
+            == "max" else start + 1
+        )
+        for i in range(start, end):
+            var at = Int(tickets[i])
+            valid[at] = True
+            if average:
+                means[at] = Float64(start + 1 + end) * 0.5
+            else:
+                values[at] = Int64(rank)
+        start = end
+    if average:
+        return Series(plan.output.copy(), Column[Float64](means^, valid))
+    return Series(plan.output.copy(), Column[Int64](values^, valid))
