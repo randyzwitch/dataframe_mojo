@@ -1,8 +1,8 @@
-"""Direct integer Expr.gather using bounded Metal output windows."""
+"""Direct integer Expr.gather and Expr.get using bounded Metal output windows."""
 from std.time import perf_counter_ns
 from std.sys import bit_width_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, EXPR_GATHER
+from dataframe.expr import COL, EXPR_GATHER, EXPR_GET, split_names
 from .accelerator.faults import data_fault
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
@@ -22,6 +22,7 @@ struct GatherValuesPlan(Copyable, Movable):
     var value_dtype: DataType
     var index_dtype: DataType
     var rows: Int
+    var literal: Bool
 
 
 def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
@@ -36,33 +37,54 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
     if select.kind != SELECT or select.left != 0 or len(select.exprs) != 1:
         return None
     ref expr = select.exprs[0]
-    if len(expr._nodes) != 3:
+    if len(expr._nodes) not in [2, 3]:
         return None
     ref value = expr._nodes[0]
-    ref indices = expr._nodes[1]
-    ref gather = expr._nodes[2]
-    if (
-        value.op != COL
-        or indices.op != COL
-        or gather.op != EXPR_GATHER
-        or gather.left != 0
-        or gather.right != 1
-    ):
+    ref gather = expr._nodes[len(expr._nodes) - 1]
+    if value.op != COL or gather.left != 0:
         return None
     var frame = row_scan_frame(region, 0)
-    if value.text not in frame.columns() or indices.text not in frame.columns():
+    if value.text not in frame.columns():
         return None
     var values = frame.column(value.text)
-    var picks = frame.column(indices.text)
-    if values.dtype() not in [DataType.INT32, DataType.INT64]:
-        return None
-    if picks.dtype() not in [DataType.INT32, DataType.INT64, DataType.UINT32]:
-        return None
-    if len(values) != len(picks) or len(values) >= Int(Int32.max):
+    if values.dtype() not in [DataType.INT32, DataType.INT64] or len(
+        values
+    ) >= Int(Int32.max):
         return None
     for part in values.chunks():
         if len(part) and not _physical_predicate_buffers(part):
             return None
+    if len(expr._nodes) == 2:
+        if gather.right >= 0 or gather.op not in [EXPR_GET, EXPR_GATHER]:
+            return None
+        var rows = 1 if gather.op == EXPR_GET else gather.min_count
+        # Literal lists are encoded in the plan. Bound host decoding separately
+        # from the device budget. Placement first offers an empty schema,
+        # so source bounds can only be checked after materialization.
+        if rows < 0 or rows > 4096:
+            return None
+        return GatherValuesPlan(
+            value.text.copy(),
+            String(),
+            expr._name.copy(),
+            values.dtype(),
+            DataType.INT64,
+            rows,
+            True,
+        )
+    ref indices = expr._nodes[1]
+    if (
+        indices.op != COL
+        or gather.op != EXPR_GATHER
+        or gather.right != 1
+        or indices.text not in frame.columns()
+    ):
+        return None
+    var picks = frame.column(indices.text)
+    if picks.dtype() not in [DataType.INT32, DataType.INT64, DataType.UINT32]:
+        return None
+    if len(values) != len(picks):
+        return None
     for part in picks.chunks():
         if part._data.isa[Column[UInt32]]():
             ref c = part._data[Column[UInt32]]
@@ -77,6 +99,7 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
         values.dtype(),
         picks.dtype(),
         len(values),
+        False,
     )
 
 
@@ -201,7 +224,8 @@ def execute_gather_values(
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
         var values = frame.column(plan.values)
-        var indices = frame.column(plan.indices)
+        if plan.literal and plan.rows and not len(values):
+            raise data_fault("Expression index out of bounds")
         var scope = Scope(
             budget=region._plan.device_memory_limit(),
             service=shared_service(),
@@ -220,6 +244,20 @@ def execute_gather_values(
             )
             scope.mark_success()
             return (DataFrame([empty^], height=0), times^)
+        var indices: Series
+        if plan.literal:
+            ref node = region._plan._nodes[1].exprs[0]._nodes[1]
+            var picks = List[Int64](capacity=plan.rows)
+            if node.op == EXPR_GET:
+                picks.append(node.integer)
+            else:
+                for index in split_names(node.text):
+                    picks.append(Int64(Int(index)))
+            if len(picks) != plan.rows:
+                raise Error("Invalid literal gather indices")
+            indices = Series("index", Column[Int64](picks^))
+        else:
+            indices = frame.column(plan.indices)
         comptime value_types: Array[DType, 2] = [DType.int32, DType.int64]
         comptime index_types: Array[DType, 3] = [
             DType.int32,
