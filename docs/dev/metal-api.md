@@ -417,6 +417,64 @@ causes CPU replay. This includes many decimal fractions. The profile
 shows the discarded Metal launches and the used CPU result with
 `data_fault_adjudication`. A count by itself does not need this check.
 
+### Float64 reduction timing on Apple M1
+
+The CPU finished first against requested Metal at every tested size.
+Automatic placement stayed on CPU without calibration. These results
+give no evidence for a GPU crossover up to 8,388,608 rows. The provider
+leaves the route unpriced. The versioned operator key is
+`binary64_reduce:v1`. The cost includes planning, submission, transfers,
+synchronization, host combination and result construction.
+
+The [benchmark](../../benchmarks/metal/bench_double_reductions.mojo)
+ran on a Mac mini with an Apple M1, Mojo 1.3.0 (421b1046), four CPU
+workers and the isolated Metal package from `4574e16` (provider build
+`296d2a51b72a`). Each time is the median of nine warm `collect` calls
+in milliseconds. Execution order rotated across three modes. Each row
+size used one contiguous column. The first case sums dense values. The
+second computes sum, mean and count together, with every eleventh value
+null. Both cases use exact eighths with independent integer totals. The
+first requested sum in the process took 58.859 ms including startup.
+
+| Query | Rows | CPU ms | Auto ms | Requested Metal ms | Completed launches |
+|---|---:|---:|---:|---:|---:|
+| Dense sum | 1,024 | 0.047 | 0.045 | 0.670 | 1 |
+| Dense sum | 65,536 | 0.083 | 0.088 | 0.734 | 1 |
+| Dense sum | 262,144 | 0.122 | 0.120 | 0.840 | 1 |
+| Dense sum | 1,048,576 | 0.377 | 0.350 | 3.335 | 4 |
+| Dense sum | 4,194,304 | 1.301 | 1.284 | 13.283 | 16 |
+| Dense sum | 8,388,608 | 2.480 | 2.456 | 26.335 | 32 |
+| Nullable bundle | 1,024 | 0.073 | 0.072 | 0.890 | 1 |
+| Nullable bundle | 65,536 | 0.118 | 0.118 | 0.739 | 1 |
+| Nullable bundle | 262,144 | 0.272 | 0.243 | 0.883 | 1 |
+| Nullable bundle | 1,048,576 | 0.828 | 0.796 | 3.488 | 4 |
+| Nullable bundle | 4,194,304 | 3.026 | 3.009 | 13.866 | 16 |
+| Nullable bundle | 8,388,608 | 5.894 | 5.887 | 27.482 | 32 |
+
+All 324 timed results matched CPU and the independent totals. Additional
+checks compared CPU and requested execution with hand-computed results
+for subnormals, signed zero, cancellation in both orders, infinities
+and NaN. The two cancellation cases and four non-finite cases required
+CPU adjudication. Input construction, profile checks and validation ran
+outside the timed calls. Each request completed before the next began.
+
+Run from the checkout with the locked Mojo environment active. The driver
+prints `PROFILE` with the case number (0 for dense, 1 for nullable), row
+count, completed launches and first requested time in nanoseconds. Its
+`SAMPLE` rows give the case, row count, repetition, engine (0 for CPU,
+1 for auto, 2 for requested Metal) and elapsed nanoseconds.
+
+```sh
+python scripts/build_package.py --output build/double-package --provider metal
+mkdir -p build/double-bench
+cp benchmarks/metal/bench_double_reductions.mojo build/double-bench/
+(
+  cd build/double-bench
+  mojo build -O2 -j 1 --target-accelerator=metal:1 -I "$PWD/../double-package" bench_double_reductions.mojo -o run
+  DATAFRAME_THREADS=4 DATAFRAME_HANDOFF_CALIBRATION="" ./run
+)
+```
+
 ### Float64 projection boundaries
 
 Use `frame.lazy().select((col("end") - col("start")).alias("change"))`
