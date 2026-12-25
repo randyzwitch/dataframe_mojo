@@ -113,9 +113,14 @@ Calling this method without predicates returns all positions on the host.
 
 ## Correlation and covariance
 
-For two resident Int32 columns, request Pearson correlation and covariance
-together to share one scan. Only rows passing the filters with two valid
-values contribute. Each expression must use the same ordered pair.
+For resident Int32 columns, request Pearson correlation and covariance
+together for each ordered pair. Each compatible pair group shares one scan.
+A single select list may mix different pairs with ordinary numeric summaries.
+The result columns stay in the requested alias order. The ordinary summaries
+use the existing resident summary path, and every path reuses resident buffers
+and the same deferred filters. Only rows passing the filters with both pair
+values valid contribute. Repeated expressions over the same ordered pair are
+grouped together. Reversing a pair creates a separate group.
 
 ```mojo
 from dataframe import col, corr, cov
@@ -125,11 +130,21 @@ from dataframe_metal.resident import ResidentFrame
 def association(data: ResidentFrame) raises:
     var x = col("visits")
     var y = col("orders")
+    var a = col("discounts")
+    var b = col("returns")
     print(data.filter(x > 0).select([
-        corr(x, y).alias("pearson"),
-        cov(x, y, ddof=0).alias("population_covariance"),
+        col("revenue").sum().alias("revenue_sum"),
+        corr(x, y).alias("visit_order_r"),
+        cov(x, y, ddof=0).alias("visit_order_cov"),
+        corr(a, b).alias("discount_return_r"),
+        col("revenue").count().alias("revenue_count"),
     ]))
 ```
+
+All output aliases must be distinct, including names shared between paired
+statistics and ordinary summaries. Duplicate names raise before any pair work
+is submitted. A pair group still requires Pearson correlation or covariance
+with nonnegative ddof over the same ordered pair of resident Int32 columns.
 
 Centering uses exact integer arithmetic before Float64 finishing.
 Correlation is NaN for fewer than two pairs or a constant column.
