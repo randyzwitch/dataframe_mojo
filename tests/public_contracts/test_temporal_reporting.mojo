@@ -721,3 +721,40 @@ def test_datetime_constructor_int32_columns_matches_units_and_nulls() raises:
                 )
             ).equals(expected),
         )
+
+
+def test_duration_constructor_int32_components_and_negative_truncation() raises:
+    var frame = DataFrame(
+        [
+            Series("d", Column[Int32]([1, 0, 0])),
+            Series("us", Column[Int32]([-1501, 1501, 0], [True, True, False])),
+            Series("ns", Column[Int32]([-999999, 999999, 1])),
+        ]
+    )
+    var units: List[String] = ["ms", "us", "ns"]
+    var expected_values: List[List[Int64]] = [
+        [86399999, 1, 0],
+        [86399997500, 2500, 0],
+        [86399997499001, 2500999, 0],
+    ]
+    for i in range(3):
+        var expected = DataFrame(
+            [
+                Series(
+                    "duration",
+                    Column[Int64](
+                        expected_values[i].copy(), [True, True, False]
+                    ),
+                ).with_dtype(DataType.duration(units[i]))
+            ]
+        )
+        assert_true(
+            frame.select(
+                duration(
+                    days=col("d"),
+                    microseconds=col("us"),
+                    nanoseconds=col("ns"),
+                    time_unit=units[i],
+                )
+            ).equals(expected),
+        )
