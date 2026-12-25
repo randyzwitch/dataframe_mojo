@@ -59,6 +59,7 @@ from .general_sort_plan import (
 from .date_parts import plan_date_part, execute_date_part
 from .general_sort_reduce import execute_general_sort
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
+from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .equijoin import (
     plan_equijoin,
@@ -185,6 +186,7 @@ def supports(
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
+            or Bool(plan_group_edges(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
             or Bool(plan_equijoin(region))
@@ -312,6 +314,14 @@ def region_key(region: LazyFrame) raises -> String:
             + ordinal.value().method
             + ":"
             + general_sort_key(region, ordinal.value().sort)
+        )
+    var edges = plan_group_edges(region)
+    if edges:
+        return (
+            String("group_edges:v1:")
+            + general_sort_key(region, edges.value().sort)
+            + (":tail:" if edges.value().tail else ":head:")
+            + String(edges.value().count)
         )
     var semijoin = plan_semijoin(region)
     if semijoin:
@@ -577,7 +587,7 @@ def _derive_layout_keys(
     var quantile = plan_quantile(region)
     if quantile:
         return shape_keys(region, quantile_key(quantile.value()))
-    if plan_rank_ordinal(region):
+    if plan_rank_ordinal(region) or plan_group_edges(region):
         return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
@@ -1061,6 +1071,9 @@ def _impl_execute_timed(
             return execute_quantile(region, quantile.value(), zero_copy)
         if plan_rank_ordinal(region):
             return execute_rank_ordinal(region, zero_copy)
+        var edges = plan_group_edges(region)
+        if edges:
+            return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
         var projection = plan_projection(region)
