@@ -18,6 +18,7 @@ from dataframe.expr import (
     HORIZONTAL,
     HORIZONTAL_ARGS,
     H_SUM,
+    H_MEAN,
     H_MIN,
     H_MAX,
     H_ANY,
@@ -74,7 +75,8 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
             or args[2].right != 1
             or args[0].op != COL
             or args[1].op != COL
-            or Int(args[3].integer) not in [H_MIN, H_MAX, H_SUM, H_ANY, H_ALL]
+            or Int(args[3].integer)
+            not in [H_MIN, H_MAX, H_SUM, H_MEAN, H_ANY, H_ALL]
             or expr._name in names
         ):
             return False
@@ -91,11 +93,14 @@ def supports_horizontal(region: LazyFrame) raises -> Bool:
             var s = frame.column(name)
             var kind = Int(expr._nodes[last].integer)
             var boolean_kind = kind == H_ANY or kind == H_ALL
+            var mean_kind = kind == H_MEAN
             if (
                 s.dtype() != frame.column(expr._nodes[0].text).dtype()
                 or (boolean_kind and s.dtype() != DataType.BOOL)
+                or (mean_kind and s.dtype() != DataType.INT32)
                 or (
                     not boolean_kind
+                    and not mean_kind
                     and s.dtype() not in [DataType.INT32, DataType.INT64]
                 )
             ):
@@ -180,6 +185,20 @@ def _output[
     _ = (reservation^, left^, right^, lb^, rb^, out^, status^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if kind == Int32(H_MEAN):
+        var means = List[Float64](capacity=rows)
+        var valid = List[Bool](capacity=rows)
+        for row in range(rows):
+            var flag = flags[row]
+            var present = flag == 1 or flag == 3
+            var mean = Float64(values[row])
+            if flag == 3:
+                mean += Float64(0.5)
+            means.append(mean)
+            valid.append(present)
+        var result = Series(name, Column[Float64](means^, valid))
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return result^
     var valid = List[Bool](capacity=rows)
     for flag in flags:
         if flag == 2:
@@ -290,9 +309,15 @@ def execute_horizontal_fields(
         if not frame.height():
             var empty = List[Series]()
             for expr in region._plan._nodes[1].exprs:
-                empty.append(
-                    frame.column(expr._nodes[0].text).rename(expr._name)
-                )
+                var last = len(expr._nodes) - 1
+                if Int(expr._nodes[last].integer) == H_MEAN:
+                    empty.append(
+                        Series(expr._name, Column[Float64](List[Float64]()))
+                    )
+                else:
+                    empty.append(
+                        frame.column(expr._nodes[0].text).rename(expr._name)
+                    )
             return (DataFrame(empty^), HandoffTimings())
         var times = HandoffTimings()
         var started = Int(perf_counter_ns())
@@ -309,7 +334,20 @@ def execute_horizontal_fields(
             var last = len(expr._nodes) - 1
             var right = frame.column(expr._nodes[4 if last == 9 else 1].text)
             ref root = expr._nodes[last]
-            if left.dtype() == DataType.BOOL:
+            if Int(root.integer) == H_MEAN:
+                columns.append(
+                    _output[DType.int32](
+                        scope,
+                        left,
+                        right,
+                        expr._name,
+                        Int32(root.integer),
+                        Bool(root.min_count),
+                        zero_copy,
+                        times,
+                    )
+                )
+            elif left.dtype() == DataType.BOOL:
                 columns.append(
                     _boolean_output(
                         scope,
