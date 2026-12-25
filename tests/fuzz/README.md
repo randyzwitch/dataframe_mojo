@@ -115,8 +115,7 @@ the oracle is adjusted, or the error is allowed:
   reduces only integer columns with them.
 - `merge_sorted` keeps the left input's rows first among equal keys, and
   `update` keeps `other`'s order among one row's matches; the oracle passes
-  Polars `maintain_order=True` and `maintain_order="left_right"`. The
-  `update` step writes no list, array or struct column (#1780). `extend` is
+  Polars `maintain_order=True` and `maintain_order="left_right"`. `extend` is
   checked against a vertical concat.
 - `hash_rows(seed)` must give as many distinct hashes as there are distinct
   rows. Polars counts the rows themselves, not their hashes; columns of every
