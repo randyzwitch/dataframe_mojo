@@ -77,6 +77,7 @@ from .date_parts import plan_date_part, execute_date_part
 from .date_format import plan_date_format, execute_date_format
 from .date_build import plan_date_build, execute_date_build
 from .duration_build import plan_duration_build, execute_duration_build
+from .interpolate_by import plan_interpolate_by, execute_interpolate_by
 from .value_counts import (
     plan_value_counts,
     execute_value_counts,
@@ -268,6 +269,7 @@ def supports(
             or Bool(plan_date_format(region))
             or Bool(plan_date_build(region))
             or Bool(plan_duration_build(region))
+            or Bool(plan_interpolate_by(region))
             or Bool(plan_value_counts(region))
             or Bool(plan_central(region))
             or Bool(plan_histogram(region))
@@ -591,6 +593,11 @@ def region_key(region: LazyFrame) raises -> String:
     if duration:
         return (
             String("duration_build:v1:int32:") + duration.value().dtype.name()
+    var interpolate_by = plan_interpolate_by(region)
+    if interpolate_by:
+        return (
+            String("interpolate_by:v1:")
+            + interpolate_by.value().axis_dtype.name()
         )
     var date_part = plan_date_part(region)
     if date_part:
@@ -1018,6 +1025,7 @@ def _derive_layout_keys(
         return topk_layout_keys(region, topk.value())
     if (
         plan_business_day(region)
+        or plan_interpolate_by(region)
         or plan_date_part(region)
         or plan_date_format(region)
         or plan_date_build(region)
@@ -1587,6 +1595,9 @@ def _impl_execute_timed(
             return execute_text_integer(region, zero_copy)
         if plan_date_format(region):
             return execute_date_format(region, zero_copy)
+        var interpolate_by = plan_interpolate_by(region)
+        if interpolate_by:
+            return execute_interpolate_by(region, interpolate_by.value())
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         if plan_date_build(region):
