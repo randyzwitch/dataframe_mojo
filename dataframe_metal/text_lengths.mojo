@@ -53,11 +53,12 @@ from .accelerator.gpu.text_reverse import reverse_utf8
 from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
-    ascii_case,
+    text_case,
     hex_rows,
     text_slice_bounds,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
+from unicode_mojo.utf8 import unsafe_codepoint_width
 from std.time import perf_counter_ns
 from dataframe.storage.column import _copy_validity
 from .row_selection_layout import row_scan_frame
@@ -221,7 +222,7 @@ def _category_lengths[
         return result^
 
 
-def _ascii_case_supported(part: Series) -> Bool:
+def _case_supported(part: Series, lower: Bool) -> Bool:
     if not len(part):
         return True
     if not part._data.isa[StringColumn]():
@@ -237,9 +238,28 @@ def _ascii_case_supported(part: Series) -> Bool:
         return False
     for row in range(len(text)):
         if text._valid(row):
-            for byte in text._row_bytes(row):
-                if byte >= 128:
+            var raw = text._row_bytes(row)
+            var at = 0
+            while at < len(raw):
+                var lead = raw[at]
+                if lead < 128:
+                    at += 1
+                    continue
+                if not lower:
                     return False
+                # String storage guarantees valid UTF-8. Latin-1 has only
+                # same-width lowercase mappings. U+4E00..U+9FFF is uncased.
+                var width = unsafe_codepoint_width(lead)
+                if at + width > len(raw):
+                    return False
+                if not (
+                    lead == 0xC2
+                    or lead == 0xC3
+                    or (lead == 0xE4 and raw[at + 1] >= 0xB8)
+                    or (lead >= 0xE5 and lead <= 0xE9)
+                ):
+                    return False
+                at += width
     return True
 
 
@@ -371,7 +391,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if dtype != DataType.STRING:
             return None
         for part in frame.column(source.text).chunks():
-            if not _ascii_case_supported(part):
+            if not _case_supported(part, root.op == STR_LOWER):
                 return None
         return TextLengthPlan(
             source.text.copy(),
@@ -563,7 +583,7 @@ def _byte_projection(
                 block_dim=256,
             )
         elif mode == TEXT_CASE_WINDOW:
-            ctx.enqueue_function[ascii_case](
+            ctx.enqueue_function[text_case](
                 starts,
                 data,
                 UInt32(rows),
