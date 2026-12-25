@@ -1,4 +1,4 @@
-"""Gather reversed, sliced or strided Int32 children, one thread per result."""
+"""Gather shifted, reversed, sliced or strided Int32 children on Metal."""
 from max.gpu import global_idx
 from std.memory import Pointer
 
@@ -14,6 +14,7 @@ def list_gather_int32(
     rows: UInt32,
     child_count: UInt32,
     step: UInt32,
+    shifted: UInt32,
     offset: Int64,
     output_values: Pointer[Int32, MutUntrackedOrigin],
     output_bits: Pointer[UInt8, MutUntrackedOrigin],
@@ -37,7 +38,18 @@ def list_gather_int32(
     var source_end = source_offsets[unsafe_offset=low + 1]
     var local = Int64(output_row) - output_start
     var source_row = source_end - 1 - local
-    if step != 0:
+    if shifted != 0:
+        # A shift reads local - offset only when it belongs to this parent.
+        # Compare before subtracting: even Int.min is safe and no vacated
+        # slot ever reads another row's value or validity.
+        var start = source_offsets[unsafe_offset=low]
+        var count = source_end - start
+        if offset > local or offset <= local - count:
+            output_bits[unsafe_offset=output_row] = 0
+            output_values[unsafe_offset=output_row] = 0
+            return
+        source_row = start + (local - offset)
+    elif step != 0:
         # Output offsets already bound the run. Only its first source
         # position is needed; null and empty parents own no output slots.
         var first = source_offsets[unsafe_offset=low]
