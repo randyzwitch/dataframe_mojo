@@ -19,7 +19,8 @@ def test_metal_struct_field() raises:
         ),
     )
     var bits: List[UInt8] = [0xF7, 0x01]
-    var parent = Series("s", StructColumn([child^], bits^))
+    var other = Series("y", Column[Int32]([9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))
+    var parent = Series("s", StructColumn([child^, other^], bits^))
     var frame = DataFrame([parent.slice(1, 9)])
     var expr = col("s").struct().field("x").alias("out")
     var query = frame.lazy().select(expr)
@@ -37,6 +38,22 @@ def test_metal_struct_field() raises:
     var empty = blank.lazy().select(expr)
     assert_true(supports_field(empty))
     assert_true(execute_field(empty)[0].equals(empty.collect(engine="cpu")))
+    var names: List[String] = ["y", "x"]
+    for projection in [
+        col("s").struct().field(names),
+        col("s").struct().unnest(),
+    ]:
+        var multi = frame.lazy().select(projection)
+        assert_true(supports_field(multi))
+        var cpu = multi.collect(engine="cpu")
+        assert_true(execute_field(multi)[0].equals(cpu))
+        var profile = multi.profile(accelerator=require_metal())
+        assert_true(profile[0].equals(cpu))
+        var end = profile[1].height() - 1
+        assert_true(profile[1].item(end, "result_used").bool())
+        assert_true(profile[1].item(end, "gpu_completed_launches").int64() >= 2)
+    var missing = frame.lazy().select(col("s").struct().field("missing"))
+    assert_true(not supports_field(missing))
     query._plan._device_memory_limit = 1
     with assert_raises(contains="budget"):
         _ = execute_field(query)
