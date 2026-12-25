@@ -311,6 +311,157 @@ def test_many_rows_in_shuffled_order() raises:
     assert_equal(to_csv_string(kept), "n,low\n14,299986\n")
 
 
+def test_least_and_greatest_of_frames_bounded_on_both_sides() raises:
+    """Frames near a partition's first or last row hold fewer rows, and a
+    frame with only nulls, or outside the partition, gives null."""
+    var around = " OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)"
+    _gives(
+        "SELECT id, min(v)"
+        + around
+        + " AS a, max(f)"
+        + around
+        + " AS b, max(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1"
+        " PRECEDING) AS c, min(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING"
+        " AND 3 FOLLOWING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,10,1.5,,20 / 2,10,2.5,10,5 / 3,20,4.0,20,5"
+        " / 4,5,4.0,20,5 / 5,5,4.0,20,7 / 6,5,3.0,5,",
+    )
+    # Inside partitions, of text, wider than the table, and of one row.
+    _gives(
+        "SELECT id, max(v) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND CURRENT ROW) AS a, min(g)"
+        + around
+        + " AS b, max(v) OVER (ORDER BY id ROWS BETWEEN 10 PRECEDING AND 10"
+        " FOLLOWING) AS c, min(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW"
+        " AND CURRENT ROW) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,10,x,20,10 / 2,20,x,20,20 / 3,20,x,20,20 / 4,,x,20,"
+        " / 5,5,y,20,5 / 6,7,y,20,7",
+    )
+    _gives(
+        "SELECT id, bool_or(v > 10)"
+        + around
+        + " AS a, bool_and(v > 5)"
+        + around
+        + " AS b FROM t ORDER BY id",
+        "id,a,b / 1,true,true / 2,true,true / 3,true,true / 4,true,false"
+        " / 5,false,false / 6,false,false",
+    )
+
+
+def test_frames_without_rows() raises:
+    """Offsets that leave nothing between them give every row an empty
+    frame: its count is zero and everything else is null."""
+    var before = " OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING)"
+    _gives(
+        "SELECT id, count(*)"
+        + before
+        + " AS n, count(v) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 2"
+        " FOLLOWING) AS m, sum(v)"
+        + before
+        + " AS s, avg(v)"
+        + before
+        + " AS a, max(v)"
+        + before
+        + " AS x, first_value(v)"
+        + before
+        + " AS f, nth_value(v, 1)"
+        + before
+        + " AS h FROM t ORDER BY id",
+        "id,n,m,s,a,x,f,h / 1,0,0,,,,, / 2,0,0,,,,, / 3,0,0,,,,, / 4,0,0,,,,,"
+        " / 5,0,0,,,,, / 6,0,0,,,,,",
+    )
+    # A frame written to run backward is an error, whatever its offsets.
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1"
+        " PRECEDING) FROM t",
+        20,
+        "a frame that starts at a FOLLOWING row cannot end",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND"
+        " CURRENT ROW) FROM t",
+        20,
+        "a frame that starts at a FOLLOWING row cannot end",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1"
+        " PRECEDING) FROM t",
+        20,
+        "a frame that starts at the current row cannot end",
+    )
+
+
+def test_ignore_nulls() raises:
+    _gives(
+        "SELECT id, lag(f IGNORE NULLS) OVER (ORDER BY id) AS a, lead(v, 1,"
+        " -1 IGNORE NULLS) OVER (ORDER BY id) AS b, lag(v, 2 IGNORE NULLS)"
+        " OVER (PARTITION BY g ORDER BY id) AS c, lag(v RESPECT NULLS) OVER"
+        " (ORDER BY id) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,,20,, / 2,1.5,20,,10 / 3,1.5,5,10,20 / 4,2.5,5,,20"
+        " / 5,4.0,7,, / 6,0.5,-1,,5",
+    )
+    _gives(
+        "SELECT id, first_value(v IGNORE NULLS) OVER (ORDER BY id DESC) AS a,"
+        " last_value(f IGNORE NULLS) OVER (ORDER BY id) AS b, first_value(f"
+        " IGNORE NULLS) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
+        " FOLLOWING) AS c, last_value(v IGNORE NULLS) OVER (ORDER BY id ROWS"
+        " BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,7,1.5,1.5,20 / 2,7,1.5,1.5,20 / 3,7,2.5,2.5,20"
+        " / 4,7,4.0,2.5,5 / 5,7,0.5,4.0,7 / 6,7,3.0,0.5,7",
+    )
+    # Frames that start or end away from the current row, and by peers.
+    _gives(
+        "SELECT id, last_value(v IGNORE NULLS) OVER (ORDER BY id ROWS BETWEEN"
+        " 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS a, first_value(v IGNORE"
+        " NULLS) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 3"
+        " PRECEDING) AS b, first_value(v IGNORE NULLS) OVER (PARTITION BY g"
+        " ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS c,"
+        " last_value(v IGNORE NULLS) OVER (ORDER BY f RANGE BETWEEN UNBOUNDED"
+        " PRECEDING AND CURRENT ROW) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,7,,10,10 / 2,7,,20,20 / 3,7,,20,20 / 4,7,10,5,7"
+        " / 5,,10,5,5 / 6,,10,7,7",
+    )
+    _gives(
+        "SELECT id, last_value(f IGNORE NULLS) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND CURRENT ROW) AS b FROM t ORDER BY id",
+        "id,b / 1,1.5 / 2,2.5 / 3,2.5 / 4,4.0 / 5,0.5 / 6,3.0",
+    )
+    _fails(
+        "SELECT sum(v IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and LAST_VALUE, not"
+        " to SUM",
+    )
+    _fails(
+        "SELECT rank(IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "not to RANK",
+    )
+    _fails(
+        "SELECT abs(v IGNORE NULLS) FROM t",
+        14,
+        "IGNORE NULLS and RESPECT NULLS need a window function",
+    )
+
+
+def test_nth_value_of_frames_that_start_at_a_row() raises:
+    _gives(
+        "SELECT id, nth_value(v, 2) OVER (ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND CURRENT ROW) AS a, nth_value(v, 2) OVER (ORDER BY id"
+        " ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS b, nth_value(v, 3) OVER"
+        " (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS c,"
+        " nth_value(v, 1) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND 1 PRECEDING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,,20,, / 2,20,20,5,10 / 3,20,20,7,20 / 4,,20,,"
+        " / 5,5,,, / 6,7,5,,",
+    )
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW EXCLUDE NO OTHERS) AS s FROM t ORDER BY id",
+        "id,s / 1,10 / 2,30 / 3,40 / 4,20 / 5,5 / 6,12",
+    )
+
+
 def test_window_errors_name_the_place() raises:
     _fails(
         "SELECT id FROM t WHERE row_number() OVER (ORDER BY id) = 1",
@@ -380,14 +531,32 @@ def test_window_forms_not_supported_yet_are_named() raises:
         "COUNT(DISTINCT ...) over a frame that is part of the partition",
     )
     _fails(
-        "SELECT min(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
-        " FOLLOWING) FROM t",
+        "SELECT median(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3"
+        " PRECEDING) FROM t",
         8,
-        "a bound on both sides are not supported yet",
+        "MEDIAN over a frame that is part of the partition is not supported",
     )
     _fails(
-        "SELECT nth_value(v, 2) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING"
-        " AND CURRENT ROW) FROM t",
+        "SELECT nth_value(v, 2) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW"
+        " AND UNBOUNDED FOLLOWING) FROM t",
         8,
-        "NTH_VALUE over a frame that starts after its partition does",
+        "NTH_VALUE over a RANGE frame that starts at the current row is not"
+        " supported yet",
+    )
+    _fails(
+        "SELECT nth_value(v, 2 IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "NTH_VALUE with IGNORE NULLS is not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW EXCLUDE CURRENT ROW) FROM t",
+        74,
+        "EXCLUDE in a window is not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN id PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        46,
+        "a frame's offset must be a whole number",
     )

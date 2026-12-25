@@ -107,7 +107,8 @@ joins. Two tables are paired row by row only when no equality connects them.
 - Ranking: `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`,
   `ntile(n)`.
 - Offsets and values: `lag`, `lead` (with offset and default), `first_value`,
-  `last_value`, `nth_value`.
+  `last_value`, `nth_value`. `lag`, `lead`, `first_value` and `last_value`
+  take `IGNORE NULLS`, written after the arguments: `lag(x, 2 IGNORE NULLS)`.
 - Every aggregate above over a whole partition; `count`, `sum`, `avg`, `min`,
   `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame.
 - Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
@@ -116,6 +117,10 @@ joins. Two tables are paired row by row only when no equality connects them.
   default applies: with `ORDER BY`, from the partition's first row through
   the current row and the rows that tie with it; without, the whole
   partition.
+- A frame whose offsets leave no rows between them, as in
+  `ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING`, is empty for every row: a count
+  over it is 0 and every other function null. A frame written to run
+  backward (`1 FOLLOWING AND 1 PRECEDING`) is an error.
 - Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w ORDER BY x)`) and
   `QUALIFY`.
 - Windows over a grouped query, computed after `GROUP BY` and `HAVING`:
@@ -207,9 +212,6 @@ and `--tpcds SCALE`). Values agree; these are the known differences:
   and with `LIMIT` either engine may keep any of the tied rows.
 - **Float aggregates.** Sums and averages of floats are computed in
   parallel, so the last digits can differ from run to run and from DuckDB.
-- **Empty frames.** A frame that ends before it starts
-  (`ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING`) is an empty frame in DuckDB
-  and an error here.
 - **Reader options.** `read_csv('file.csv', delim = '|')` and the other
   reader options are not read from SQL; pass a scanned frame instead.
 - **Statements.** Anything that is not a query (`CREATE`, `INSERT`, `SET`,
@@ -257,14 +259,13 @@ operators.
 Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
 
 - `RANGE` frames with an offset, and `GROUPS` frames.
-- `min`, `max`, `bool_and` and `bool_or` over a `ROWS` frame bounded on both
-  sides.
 - `median`, `quantile`, `stddev`, `variance`, `product`, `any_value`,
   `arg_max`, `arg_min`, `approx_count_distinct` and `count(DISTINCT x)` over
   a frame that is part of the partition.
-- `nth_value` over a frame that starts after the partition's first row.
-- A frame that ends before it starts, frame offsets that are not whole-number
-  literals, `EXCLUDE`, and `IGNORE NULLS`.
+- `nth_value` over a `RANGE` frame that starts at the current row, and
+  `nth_value` with `IGNORE NULLS`.
+- Frame offsets that are not whole-number literals, and `EXCLUDE` other than
+  `EXCLUDE NO OTHERS`.
 
 A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
 or another window, is an error in SQL itself; filter by a window with

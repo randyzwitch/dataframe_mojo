@@ -94,15 +94,20 @@ from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
 from dataframe.sql.windows import (
+    ROW_EDGE,
     WindowColumns,
     WindowFrame,
     WindowSteps,
     is_ranking,
+    no_rows,
+    no_rows_count,
     window_count,
     window_extreme,
     window_first,
+    window_first_valid,
     window_frame,
     window_last,
+    window_last_valid,
     window_mean,
     window_nth,
     window_ranking,
@@ -4013,6 +4018,20 @@ struct _Binder(Movable):
             if message.startswith("SQL error"):
                 raise error^
             raise self.error(window.start, message)
+        var ignore_nulls = node.extra == "ignore nulls"
+        if ignore_nulls and name not in [
+            "lag",
+            "lead",
+            "first_value",
+            "last_value",
+            "nth_value",
+        ]:
+            # An aggregate skips nulls already, and a rank reads no value.
+            raise self.error(
+                node.start,
+                "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and"
+                " LAST_VALUE, not to " + name.upper(),
+            )
         if is_aggregate(name):
             if frame.whole() or frame.peers():
                 # The aggregate of a group of rows, given to each of them.
@@ -4021,6 +4040,19 @@ struct _Binder(Movable):
                 if frame.whole():
                     return value.over(columns.partition)
                 return value.over(columns.peers)
+            if frame.empty():
+                # The aggregate over each row alone has the result's type
+                # and raises the errors the call would.
+                var typed = self.framed_aggregate(
+                    node,
+                    WindowFrame(ROW_EDGE, 0, ROW_EDGE, 0),
+                    columns,
+                    scope,
+                    steps,
+                )
+                if name == "count":
+                    return no_rows_count(columns)
+                return no_rows(typed, columns)
             return self.framed_aggregate(node, frame, columns, scope, steps)
         if node.flag or node.filter >= 0:
             raise self.error(
@@ -4058,18 +4090,38 @@ struct _Binder(Movable):
                 self.check(sides[1], node.args[2], scope)
             self.check(value, node.args[0], scope)
             return window_shift(
-                value, offset if name == "lag" else -offset, fill, columns
+                value,
+                offset if name == "lag" else -offset,
+                fill,
+                columns,
+                ignore_nulls,
             )
         if name == "first_value" or name == "last_value":
             self.argument_count(node, 1)
             var value = self.checked(node.args[0], scope)
+            if frame.empty():
+                return no_rows(value, columns)
             if name == "first_value":
+                if ignore_nulls:
+                    return window_first_valid(value, frame, columns, steps)
                 return window_first(value, frame, columns)
+            if ignore_nulls:
+                return window_last_valid(value, frame, columns, steps)
             return window_last(value, frame, columns)
         if name == "nth_value":
             self.argument_count(node, 2)
             var value = self.checked(node.args[0], scope)
             var position = self.integer_of(node.args[1], "NTH_VALUE's position")
+            if ignore_nulls:
+                raise self.unsupported(
+                    node.start, "NTH_VALUE with IGNORE NULLS is"
+                )
+            if frame.empty():
+                if position < 1:
+                    raise self.error(
+                        node.start, "NTH_VALUE's position must be 1 or more"
+                    )
+                return no_rows(value, columns)
             try:
                 return window_nth(value, position, frame, columns)
             except error:
