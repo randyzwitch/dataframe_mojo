@@ -22,6 +22,7 @@ from dataframe.expr import (
     STR_DECODE,
     STR_UPPER,
     STR_LOWER,
+    STR_TITLECASE,
     STR_PAD,
     STR_ESCAPE_REGEX,
     STR_REVERSE,
@@ -335,6 +336,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_TITLECASE,
             STR_REVERSE,
             STR_ESCAPE_REGEX,
             STR_PAD,
@@ -351,7 +353,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         if checked_mul(frame.height(), extra) > 67108864:
             return None
     var dtype = frame.column(source.text).dtype()
-    var case_op = root.op == STR_UPPER or root.op == STR_LOWER
+    var case_op = root.op in [STR_UPPER, STR_LOWER, STR_TITLECASE]
     if case_op:
         if dtype != DataType.STRING:
             return None
@@ -504,6 +506,7 @@ def _byte_projection(
                 UInt32(rows),
                 Int64(count),
                 UInt32(plan.op == STR_UPPER),
+                UInt32(plan.op == STR_TITLECASE),
                 output,
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
@@ -778,6 +781,7 @@ def execute_text_length(
             STR_SLICE,
             STR_UPPER,
             STR_LOWER,
+            STR_TITLECASE,
             STR_REVERSE,
             STR_ESCAPE_REGEX,
             STR_PAD,
@@ -850,7 +854,7 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
-    if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
+    if plan.op in [STR_UPPER, STR_LOWER, STR_TITLECASE, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
     elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX]:
         mode = HEX_ENCODE_WINDOW
