@@ -65,8 +65,50 @@ struct LiteralFilter(Copyable, Movable):
     var capture: String
 
 
+def _terminal_group(
+    pattern: String, start: Int, mut needle: List[UInt8]
+) -> Int:
+    # Only the entire match matters to find, contains and count. With no
+    # suffix a greedy group never needs to give back a partial repetition.
+    var raw = pattern.as_bytes()
+    var end = len(raw) - 2
+    if end <= start + 1 or raw[end] != 41 or raw[end + 1] != 43:
+        return -1
+    var begin = start + 1
+    if begin + 1 < end and raw[begin] == 63 and raw[begin + 1] == 58:
+        begin += 2
+    if begin == end:
+        return -1
+    for i in range(begin, end):
+        if Int(raw[i]) in [
+            94,
+            36,
+            42,
+            63,
+            40,
+            41,
+            91,
+            93,
+            123,
+            125,
+            124,
+            92,
+            46,
+            43,
+        ]:
+            return -1
+    var width = end - begin
+    needle.append(UInt8(start + width))
+    needle.append(UInt8(width))
+    for i in range(start):
+        needle.append(raw[i])
+    for i in range(begin, end):
+        needle.append(raw[i])
+    return 3
+
+
 def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
-    """Return 0 for a literal, 1 for a dot, 2 for a repeated scalar or -1."""
+    """Literal (0), dot (1), scalar run (2), group run (3) or unsupported (-1)."""
     if pattern.byte_length() > 256:
         return -1
     var raw = pattern.as_bytes()
@@ -75,6 +117,8 @@ def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
     var atom = 0
     for i in range(len(raw)):
         var byte = Int(raw[i])
+        if byte == 40 and kind == 0:
+            return _terminal_group(pattern, i, needle)
         if byte == 46 or byte == 43:
             if kind != 0 or (byte == 43 and i == 0):
                 return -1
@@ -345,7 +389,12 @@ def literal_key(plan: LiteralFilter) -> String:
     var op = Int(plan.options >> 8)
     if op in [STR_CONTAINS, STR_FIND, STR_COUNT_MATCHES] and (plan.options & 3):
         return (
-            String("utf8_regex:v1:")
+            (
+                String("utf8_group:v1:atom=")
+                + String(Int(plan.literal[1]))
+                + ":" if (plan.options & 3)
+                == 3 else String("utf8_regex:v1:")
+            )
             + String(plan.options)
             + ":width="
             + String(len(plan.literal))

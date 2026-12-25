@@ -2479,7 +2479,10 @@ def check_partitions() raises -> Int:
         "regex_count_runs", text.lazy().select(s.count_matches("a+"))
     )
     fails += check("regex_contains_dot", text.lazy().select(s.contains("a.")))
-    fails += check("regex_group_cpu", text.lazy().select(s.find("(a)+")), False)
+    fails += check(
+        "regex_group_runs", text.lazy().select(s.count_matches("(?:ab)+"))
+    )
+    fails += check("regex_group_find", text.lazy().select(s.find("(a)+")))
     fails += check(
         "named_zone",
         local_clock.lazy().select(x.dt().replace_time_zone("America/New_York")),
