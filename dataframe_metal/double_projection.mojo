@@ -1,5 +1,8 @@
 """Direct binary64 projections over aligned tiles of native Float64 columns."""
 from std.memory import bitcast
+from std.bit import count_trailing_zeros
+from dataframe.kernels.binary import _binary_validity
+from dataframe.storage.column import _pack_bits
 from dataframe.binding import bind, BoundExpr
 from std.time import perf_counter_ns
 from dataframe import BoolColumn, Column, DataFrame, DataType, LazyFrame, Series
@@ -221,7 +224,9 @@ def _tile[
     var right = y.values().create_sub_buffer[DType.uint64](y.value_offset, rows)
     var out = ctx.enqueue_create_buffer[D](rows)
     var values = List[Float64](length=0 if comparison else rows, fill=0)
-    var answers = List[UInt8](length=rows if comparison else 0, fill=0)
+    # The comparison kernel writes one UInt8 of value 0 or 1 per row,
+    # matching the one-byte lanes consumed by the storage packer.
+    var answers = List[Bool](length=rows if comparison else 0, fill=False)
     var code = ctx.enqueue_create_buffer[DType.uint64](
         len(program)
     ) if program else left.copy()
@@ -256,7 +261,7 @@ def _tile[
             scope.enqueue_download(
                 ctx,
                 out.create_sub_buffer[DType.uint8](0, rows),
-                answers.unsafe_ptr(),
+                answers.unsafe_ptr().unsafe_bitcast[UInt8](),
             )
         else:
             scope.enqueue_download(
@@ -277,21 +282,29 @@ def _tile[
     started = Int(perf_counter_ns())
     ref ac = a._data[Column[Float64]]
     ref bc = b._data[Column[Float64]]
-    var valid = List[Bool](length=rows, fill=True)
-    if len(ac._bits[]) or len(bc._bits[]):
-        for i in range(rows):
-            if not ac._valid(i) or not bc._valid(i):
-                valid[i] = False
-                comptime if not comparison:
-                    values[i] = 0
+    # Both slices have the same logical row count but may differ in
+    # byte alignment. Keep all-valid results free of a validity bitmap.
+    var bits = _binary_validity(ac, bc, rows)
     var result: Series
     comptime if comparison:
-        var flags = List[Bool](capacity=rows)
-        for i in range(rows):
-            flags.append(valid[i] and answers[i] != 0)
-        result = Series(name, BoolColumn(flags, valid))
+        var packed = _pack_bits(answers)
+        for i in range(len(bits)):
+            packed[i] &= bits[i]
+        result = Series(
+            name, BoolColumn(values=packed^, bits=bits^, length=rows)
+        )
     else:
-        result = Series(name, Column[Float64](values^, valid))
+        # A null input can contain any payload. Clear only the invalid
+        # lanes, ignoring padding bits beyond the last logical row.
+        for i in range(len(bits)):
+            var missing = ~bits[i]
+            while missing:
+                var row = 8 * i + Int(count_trailing_zeros(missing))
+                if row >= rows:
+                    break
+                values[row] = 0
+                missing &= missing - 1
+        result = Series(name, Column[Float64](values=values^, bits=bits^))
     times.finish_ns += Int(perf_counter_ns()) - started
     return result^
 
