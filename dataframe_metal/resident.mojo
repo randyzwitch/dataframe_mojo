@@ -1,4 +1,4 @@
-"""Opt-in snapshots for repeated queries over the same numeric columns."""
+"""Opt-in snapshots for repeated queries over the same device columns."""
 from dataframe import (
     Column,
     DataFrame,
@@ -10,6 +10,9 @@ from dataframe import (
     lit,
 )
 from max.gpu.host import DeviceBuffer
+from max.gpu.globals import WARP_SIZE
+from std.memory import ArcPointer
+from .resident_text import ResidentText
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
@@ -88,7 +91,7 @@ struct ResidentFrame(Movable):
     """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
-    Packed Boolean values and validity are always copied, including when
+    packed Boolean buffers and variable-width payloads are copied even when
     map_input is requested. The schema has no host rows. Destruction releases the buffers and context.
     """
 
@@ -97,6 +100,7 @@ struct ResidentFrame(Movable):
     var _schema: DataFrame
     var _backing: List[Series]
     var _columns: Dict[String, NativeColumnAny]
+    var _text: Dict[String, ArcPointer[ResidentText]]
     var _filters: List[Expr]
 
     def __init__(
@@ -112,6 +116,7 @@ struct ResidentFrame(Movable):
         var schema = List[Series]()
         var backing = List[Series]()
         var owners = Dict[String, NativeColumnAny]()
+        var text = Dict[String, ArcPointer[ResidentText]]()
         for name in frame.columns():
             var source = frame.column(name)
             var dtype = source.dtype()
@@ -148,7 +153,10 @@ struct ResidentFrame(Movable):
                     owners[name] = _store[D](scope, source, map_input, backing)
             if dtype == DataType.BOOL:
                 owners[name] = upload_resident_bitmap(scope, source)
-            if name not in owners:
+            if dtype == DataType.STRING or dtype == DataType.BINARY:
+                if len(source):
+                    text[name] = ArcPointer(ResidentText(scope, source))
+            elif name not in owners:
                 raise Error("Unsupported resident column type for " + name)
             var field = Series.full_null(name, dtype, 0)
             field._field_metadata = source._field_metadata.copy()
@@ -156,6 +164,7 @@ struct ResidentFrame(Movable):
         self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
+        self._text = text^
         self._scope = scope^
         self._filters = List[Expr]()
         self._backing = backing^
@@ -165,6 +174,7 @@ struct ResidentFrame(Movable):
         self._rows = _source._rows
         self._schema = _source._schema.copy()
         self._columns = _source._columns.copy()
+        self._text = _source._text.copy()
         self._filters = _source._filters.copy()
         self._filters.append(_predicate.copy())
         self._backing = _source._backing.copy()
@@ -270,7 +280,7 @@ struct ResidentFrame(Movable):
 
     def _page_fits(self, plan: RowFilterPlan, rows: Int, limit: Int) -> Bool:
         # Keep the small-window path for heavily constrained snapshots.
-        if rows < TICKET_BLOCK:
+        if rows < TICKET_BLOCK or WARP_SIZE != 32:
             return False
         var live, _, budget = self._scope.info()
         if budget < 0:
@@ -372,6 +382,18 @@ struct ResidentFrame(Movable):
         if take > 0:
             for i in range(schema.width()):
                 ref field = schema._columns[i]
+                if field.name() in self._text:
+                    pieces[i].append(
+                        self._text[field.name()][].read(
+                            self._scope,
+                            field,
+                            start,
+                            rows,
+                            take,
+                            tickets.copy(),
+                        )
+                    )
+                    continue
                 var view = self._columns[field.name()].view(start, rows)
                 pieces[i].append(
                     read_selected(self._scope, view, field, tickets, take)
@@ -470,6 +492,14 @@ struct ResidentFrame(Movable):
                             break
             for i in range(schema.width()):
                 ref field = schema._columns[i]
+                if field.name() in self._text:
+                    var text_part = self._text[field.name()][].read(
+                        self._scope, field, start + left, span, span
+                    )
+                    if selected:
+                        text_part = text_part.take(selected)
+                    pieces[i].append(text_part^)
+                    continue
                 var view = self._columns[field.name()].view(start + left, span)
                 if sparse and not view.is_packed_bool():
                     pieces[i].append(view.readback_series(field, selected))
@@ -636,10 +666,14 @@ struct ResidentFrame(Movable):
                 raise Error("Expected a resident column")
             var name = self._schema.columns()[0].copy()
             for candidate in self._schema.columns():
-                if supported_dtype(self._columns[candidate].logical):
+                if candidate in self._columns and supported_dtype(
+                    self._columns[candidate].logical
+                ):
                     name = candidate.copy()
                     break
-            if not supported_dtype(self._columns[name].logical):
+            if name not in self._columns or not supported_dtype(
+                self._columns[name].logical
+            ):
                 raise Error("Unsupported resident summary type")
             var zero = lit(Int64(0))
             if self._columns[name].logical == DataType.FLOAT32:
@@ -674,7 +708,7 @@ struct ResidentFrame(Movable):
             )
         if not nulls:
             return result^
-        var rows = self._columns[self._schema.columns()[0]].length
+        var rows = self._rows
         if filtered:
             rows = Int(result.column(selected).int64().value(0))
         var columns = List[Series]()
@@ -897,6 +931,16 @@ struct ResidentFrame(Movable):
         # while projected columns gather in the same device order.
         for i in range(len(fields)):
             var field = fields[i].copy()
+            if field.name() in self._text:
+                fields[i] = self._text[field.name()][].read(
+                    self._scope,
+                    field,
+                    0,
+                    self._rows,
+                    len(result),
+                    rank.ids.copy(),
+                )
+                continue
             fields[i] = read_selected(
                 self._scope,
                 self._columns[field.name()],
