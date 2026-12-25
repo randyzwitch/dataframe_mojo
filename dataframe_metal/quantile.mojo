@@ -1,9 +1,12 @@
-"""Exact ungrouped quantiles from one or two sorted Metal row tickets."""
+"""Exact order statistics and approximate quantiles from Metal-sorted buffers."""
 
+from dataframe.kernels.tdigest import TDigest, _BUFFER
+from .accelerator.gpu.digest import sort_digest_buffers
+from .accelerator.gpu.typed_storage import _NativeReservation
 from std.math import floor, ceil, isfinite
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, Column, Series, LazyFrame, Expr
-from dataframe.expr import COL, MEDIAN, QUANTILE, CAST
+from dataframe.expr import COL, MEDIAN, QUANTILE, APPROX_QUANTILE, CAST
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.aggregation.reducer import quantile_of, quantile_output
 from .general_sort_plan import (
@@ -42,7 +45,7 @@ def plan_quantile(region: LazyFrame) raises -> Optional[List[QuantilePlan]]:
         return None
     if len(root.exprs[0]._nodes) not in [2, 3] or root.exprs[0]._nodes[
         1
-    ].op not in [MEDIAN, QUANTILE]:
+    ].op not in [MEDIAN, QUANTILE, APPROX_QUANTILE]:
         return None
     var frame = row_scan_frame(region, 0)
     var outputs = List[String]()
@@ -63,12 +66,13 @@ def _column(frame: DataFrame, expr: Expr) raises -> Optional[QuantilePlan]:
         return None
     ref op = expr._nodes[1]
     if (
-        op.op not in [MEDIAN, QUANTILE]
+        op.op not in [MEDIAN, QUANTILE, APPROX_QUANTILE]
         or op.left != 0
         or not isfinite(op.floating)
         or op.floating < 0
         or op.floating > 1
-        or op.text not in ["linear", "midpoint", "nearest", "lower", "higher"]
+        or op.op != APPROX_QUANTILE
+        and op.text not in ["linear", "midpoint", "nearest", "lower", "higher"]
     ):
         return None
     ref name = expr._nodes[0].text
@@ -76,6 +80,20 @@ def _column(frame: DataFrame, expr: Expr) raises -> Optional[QuantilePlan]:
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
+    if op.op == APPROX_QUANTILE:
+        # Bound the working set to one default CPU collection batch.
+        if (
+            dtype != DataType.INT32
+            or frame.height() > 65536
+            or len(expr._nodes) != 2
+        ):
+            return None
+        for chunk in source.chunks():
+            if not sort_key_span_supported[DType.int32](chunk):
+                return None
+        return QuantilePlan(
+            name.copy(), expr._name.copy(), dtype, op.floating, String("digest")
+        )
     # LazyFrame.median and quantile restore Float32 explicitly.
     if len(expr._nodes) == 3:
         ref final = expr._nodes[2]
@@ -139,7 +157,9 @@ def execute_quantile(
         region._plan._device_observation.value()[].provider = "metal"
     var groups = Dict[String, List[Int]]()
     for i in range(len(plans)):
-        ref key = plans[i].name
+        var key = (
+            "digest:" if plans[i].method == "digest" else "exact:"
+        ) + plans[i].name
         if key not in groups:
             groups[key] = List[Int]()
         groups[key].append(i)
@@ -183,6 +203,9 @@ def _select_quantiles(
 ) raises:
     ref plan = plans[group[0]]
     var source = frame.column(plan.name)
+    if plan.method == "digest":
+        _select_digest(source, plans, group, scope, times, outputs)
+        return
     var n = len(source) - source.null_count()
     if not n:
         var dtype = (
@@ -248,4 +271,81 @@ def _select_quantiles(
         outputs[field.output] = quantile_output(
             Series(field.output, Column[Float64]([answer])), field.dtype
         )
+    times.finish_ns += Int(perf_counter_ns()) - started
+
+
+def _select_digest(
+    source: Series,
+    plans: List[QuantilePlan],
+    group: List[Int],
+    scope: Scope,
+    mut times: HandoffTimings,
+    mut outputs: Dict[String, Series],
+) raises:
+    var n = len(source) - source.null_count()
+    if not n:
+        for i in group:
+            ref name = plans[i].output
+            outputs[name] = Series.full_null(name, DataType.INT32, 1)
+        return
+    var started = Int(perf_counter_ns())
+    var ctx = scope.context()
+    times.context_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var reservation = _NativeReservation(
+        scope, 16 * n, owned=8 * n, staging=8 * n
+    )
+    # The CPU sketch flushes once per _BUFFER valid rows, even across chunks.
+    var compact = List[Int32](capacity=n)
+    for part in source.chunks():
+        ref col = part._data[Column[Int32]]
+        for row in range(len(part)):
+            if col._valid(row):
+                compact.append(col._get(row))
+    if len(compact) != n:
+        raise Error("Invalid digest null count")
+    var ordered = List[Int32](length=n, fill=0)
+    var data = ctx.enqueue_create_buffer[DType.int32](n)
+    var sorted_values = ctx.enqueue_create_buffer[DType.int32](n)
+    try:
+        ctx.enqueue_copy(data, compact.unsafe_ptr())
+        scope.record_upload(4 * n)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[sort_digest_buffers](
+            data,
+            UInt32(n),
+            sorted_values,
+            grid_dim=(n + _BUFFER - 1) // _BUFFER,
+            block_dim=256,
+        )
+        scope.record_launches(1)
+        scope.enqueue_download(ctx, sorted_values, ordered.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (reservation^, compact^, ordered^, data^, sorted_values^)
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var sketch = TDigest()
+    for start in range(0, n, _BUFFER):
+        var end = min(n, start + _BUFFER)
+        sketch.low = min(sketch.low, Float64(ordered[start]))
+        sketch.high = max(sketch.high, Float64(ordered[end - 1]))
+        for j in range(start, end):
+            sketch.buffer.append(Float64(ordered[j]))
+        # The batch is sorted on device. Use the CPU's Float64 compression
+        # and interpolation rules, bypassing only its sort.
+        var means = sketch.means.copy()
+        var weights = sketch.weights.copy()
+        sketch._fold(means, weights)
+    for i in group:
+        ref field = plans[i]
+        var answer = Int32(round(sketch.quantile(field.q)))
+        outputs[field.output] = Series(field.output, Column[Int32]([answer]))
+    _ = (reservation^, compact^, ordered^, data^, sorted_values^)
     times.finish_ns += Int(perf_counter_ns()) - started
