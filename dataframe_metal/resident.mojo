@@ -14,7 +14,7 @@ from .accelerator.gpu.erased_input import resident_view, NumericView
 from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
-from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
+from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
 from .composition_plan import needs_general_values
@@ -255,19 +255,75 @@ struct ResidentFrame(Movable):
     def select(
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
-        """Compute one row of numeric summaries sharing up to four value fields."""
+        """Compute one row of ordinary summaries and grouped pairs of measures."""
         var region = self._region()
         if predicate:
             region = region.filter(predicate.value())
-        if (
-            expressions
-            and expressions[0]._nodes
-            and expressions[0]._nodes[len(expressions[0]._nodes) - 1].op
-            in [CORR, COV]
-        ):
+        var filtered = Bool(self._filters) or Bool(predicate)
+        for expression in expressions:
+            if expression._nodes and expression._nodes[
+                len(expression._nodes) - 1
+            ].op in [CORR, COV]:
+                return self._mixed_summaries(region, expressions, filtered)
+        return self._ordinary_summaries(region^, expressions, filtered)
+
+    def _mixed_summaries(
+        self, region: LazyFrame, expressions: List[Expr], filtered: Bool
+    ) raises -> DataFrame:
+        # Preserve the requested output order while sharing a scan for each
+        # ordered pair. All groups use the same snapshot and predicate chain.
+        var groups = List[List[Expr]]()
+        var ordinary = List[Expr]()
+        var names = Dict[String, Bool]()
+        for expression in expressions:
+            if not expression._nodes:
+                raise Error("Empty resident expression")
+            if expression._name in names:
+                raise Error("Duplicate resident output name")
+            names[expression._name] = True
+            ref nodes = expression._nodes
+            if nodes[len(nodes) - 1].op not in [CORR, COV]:
+                ordinary.append(expression.copy())
+                continue
+            if len(nodes) != 3 or nodes[0].op != COL or nodes[1].op != COL:
+                raise Error("Expected paired reductions on two columns")
+            var group = 0
+            while group < len(groups):
+                ref pair = groups[group][0]._nodes
+                if (
+                    pair[0].text == nodes[0].text
+                    and pair[1].text == nodes[1].text
+                ):
+                    break
+                group += 1
+            if group == len(groups):
+                groups.append(List[Expr]())
+            groups[group].append(expression.copy())
+        if not ordinary and len(groups) == 1:
             return resident_pairs(
                 self._scope, self._columns, region, expressions
             )
+        var outputs = Dict[String, Series]()
+        if ordinary:
+            var result = self._ordinary_summaries(
+                region.copy(), ordinary, filtered
+            )
+            for field in result._columns:
+                outputs[field.name()] = field.copy()
+        for group in groups:
+            var result = resident_pairs(
+                self._scope, self._columns, region, group
+            )
+            for field in result._columns:
+                outputs[field.name()] = field.copy()
+        var columns = List[Series](capacity=len(expressions))
+        for expression in expressions:
+            columns.append(outputs[expression._name].copy())
+        return DataFrame(columns^)
+
+    def _ordinary_summaries(
+        self, var region: LazyFrame, expressions: List[Expr], filtered: Bool
+    ) raises -> DataFrame:
         var requested = expressions.copy()
         var nulls = List[String]()
         for idx in range(len(requested)):
@@ -279,7 +335,6 @@ struct ResidentFrame(Movable):
                 root.op = COUNT
                 nulls.append(expr._name.copy())
         var selected = String("__resident_selected")
-        var filtered = Bool(self._filters) or Bool(predicate)
         if nulls and filtered:
             # A non-null field counts every matching row. Keep the auxiliary
             # output private even when users choose the same alias.
