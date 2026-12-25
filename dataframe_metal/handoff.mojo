@@ -100,6 +100,7 @@ from .gather_values import (
     accepts_frame_gather,
     execute_frame_gather,
 )
+from .repeat_values import plan_repeat, execute_repeat
 from .list_explode import plan_list_explode, execute_list_explode
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
@@ -284,6 +285,7 @@ def supports(
             or Bool(plan_gather_values(region))
             or Bool(plan_text_integer(region))
             or accepts_frame_gather(region)
+            or Bool(plan_repeat(region))
             or Bool(plan_list_explode(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_number_labels(region))
@@ -528,6 +530,16 @@ def region_key(region: LazyFrame) raises -> String:
         return String("row_index:v1:int64")
     if accepts_frame_gather(region):
         return String("gather_frame:v1")
+    var repeated = plan_repeat(region)
+    if repeated:
+        return (
+            String("repeat_by:v1:")
+            + repeated.value().dtype.name()
+            + ":literal="
+            + String(Int(repeated.value().literal))
+            + ":children="
+            + String(repeated.value().total)
+        )
     var exploded = plan_list_explode(region)
     if exploded:
         return (
@@ -1047,6 +1059,7 @@ def _derive_layout_keys(
         or plan_row_index(region)
         or plan_gather_values(region)
         or accepts_frame_gather(region)
+        or plan_repeat(region)
         or plan_list_explode(region)
         or plan_time_bucket(region)
         or plan_number_labels(region)
@@ -1597,6 +1610,8 @@ def _impl_execute_timed(
             return execute_row_index(region)
         if accepts_frame_gather(region):
             return execute_frame_gather(region, zero_copy)
+        if plan_repeat(region):
+            return execute_repeat(region)
         if plan_list_explode(region):
             return execute_list_explode(region, zero_copy)
         if plan_gather_values(region):
