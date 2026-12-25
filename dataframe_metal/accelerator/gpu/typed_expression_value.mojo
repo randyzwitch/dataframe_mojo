@@ -9,6 +9,10 @@ from dataframe.expr import (
     MUL,
     FILL_NULL,
     FILL_NAN,
+    SIN,
+    COS,
+    TANH,
+    LOG1P,
     SQRT,
     EXP,
     LOG,
@@ -155,7 +159,15 @@ def typed_expression_value(
                     if descriptor & 1:
                         fault |= 1
                     present = False
-        elif op == UInt32(SQRT) or op == UInt32(EXP) or op == UInt32(LOG):
+        elif (
+            op == UInt32(SQRT)
+            or op == UInt32(EXP)
+            or op == UInt32(LOG)
+            or op == UInt32(SIN)
+            or op == UInt32(COS)
+            or op == UInt32(TANH)
+            or op == UInt32(LOG1P)
+        ):
             top -= 1
             present = Bool(validity[top])
             if present:
