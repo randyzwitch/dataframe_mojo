@@ -2,7 +2,15 @@
 from std.time import perf_counter_ns
 from std.sys import bit_width_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, EXPR_GATHER, EXPR_GET, split_names
+from dataframe.expr import (
+    COL,
+    EXPR_GATHER,
+    EXPR_GET,
+    EXPR_SAMPLE,
+    SAMPLE_SEEDED,
+    split_names,
+)
+from dataframe.sequence import _sample_count, _sample_rows
 from .accelerator.faults import data_fault
 from dataframe.lazy import SCAN_FRAME, SELECT, GATHER
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
@@ -23,6 +31,7 @@ struct GatherValuesPlan(Copyable, Movable):
     var index_dtype: DataType
     var rows: Int
     var literal: Bool
+    var sampled: Bool
 
 
 def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
@@ -47,13 +56,44 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
     if value.text not in frame.columns():
         return None
     var values = frame.column(value.text)
-    if values.dtype() not in [DataType.INT32, DataType.INT64] or len(
-        values
-    ) >= Int(Int32.max):
+    var sampled = gather.op == EXPR_SAMPLE
+    if values.dtype() not in [DataType.INT32, DataType.INT64] and not (
+        sampled and values.dtype() == DataType.FLOAT32
+    ):
+        return None
+    if len(values) >= Int(Int32.max):
         return None
     for part in values.chunks():
         if len(part) and not _physical_predicate_buffers(part):
             return None
+    if sampled:
+        # Limit host sampling state independently of device windows. The
+        # shared CPU sampler needs at most twice the requested row count
+        # in its dense Fisher-Yates branch, even for much larger inputs.
+        if (
+            len(expr._nodes) != 2
+            or gather.right >= 0
+            or (gather.min_count & SAMPLE_SEEDED) == 0
+        ):
+            return None
+        var count = 0
+        if len(values):
+            try:
+                count = _sample_count(gather, len(values))
+            except:
+                return None
+            if count < 0 or count > 65536:
+                return None
+        return GatherValuesPlan(
+            value.text.copy(),
+            String(),
+            expr._name.copy(),
+            values.dtype(),
+            DataType.INT64,
+            count,
+            False,
+            True,
+        )
     if len(expr._nodes) == 2:
         if gather.right >= 0 or gather.op not in [EXPR_GET, EXPR_GATHER]:
             return None
@@ -71,6 +111,7 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
             DataType.INT64,
             rows,
             True,
+            False,
         )
     ref indices = expr._nodes[1]
     if (
@@ -99,6 +140,7 @@ def plan_gather_values(region: LazyFrame) raises -> Optional[GatherValuesPlan]:
         values.dtype(),
         picks.dtype(),
         len(values),
+        False,
         False,
     )
 
@@ -239,6 +281,10 @@ def execute_gather_values(
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
         var values = frame.column(plan.values)
+        if plan.sampled and not len(values):
+            # The planner also receives an empty schema. Only an actual
+            # empty source should report invalid sample sizes.
+            _ = _sample_count(region._plan._nodes[1].exprs[0]._nodes[1], 0)
         if plan.literal and plan.rows and not len(values):
             raise data_fault("Expression index out of bounds")
         var scope = Scope(
@@ -251,15 +297,20 @@ def execute_gather_values(
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
         if plan.rows == 0:
-            var empty = Series(
-                plan.output, Column[Int32](List[Int32]())
-            ) if plan.value_dtype == DataType.INT32 else Series(
-                plan.output, Column[Int64](List[Int64]())
-            )
+            var empty = values.slice(0, 0).rename(plan.output)
             scope.mark_success()
             return (DataFrame([empty^], height=0), times^)
         var indices: Series
-        if plan.literal:
+        if plan.sampled:
+            started = Int(perf_counter_ns())
+            ref sample_node = region._plan._nodes[1].exprs[0]._nodes[1]
+            var rows = _sample_rows(sample_node, len(values), plan.rows)
+            var tickets = List[Int64](capacity=plan.rows)
+            for row in rows:
+                tickets.append(Int64(row))
+            indices = Series("index", Column[Int64](tickets^))
+            times.finish_ns += Int(perf_counter_ns()) - started
+        elif plan.literal:
             ref node = region._plan._nodes[1].exprs[0]._nodes[1]
             var picks = List[Int64](capacity=plan.rows)
             if node.op == EXPR_GET:

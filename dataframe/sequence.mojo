@@ -188,12 +188,12 @@ def call_function(node: Node, input: Series) raises -> Series:
 def _sample(node: Node, input: Series) raises -> Series:
     """A sample or shuffle of one column or partition. The rows drawn
     depend on the seed and the row count only, never on threads."""
-    var n = len(input)
+    var rows = _sample_rows(node, len(input), _sample_count(node, len(input)))
+    return take_rows(input, rows^)
+
+
+def _sample_count(node: Node, n: Int) raises -> Int:
     var flags = node.min_count
-    var seed = (
-        Optional[Int](Int(node.text2)) if (flags & SAMPLE_SEEDED)
-        != 0 else Optional[Int]()
-    )
     var count = n
     if (flags & SAMPLE_PERMUTATION) == 0:
         count = sample_size(
@@ -204,14 +204,22 @@ def _sample(node: Node, input: Series) raises -> Series:
             != 0 else Optional[Float64](),
             (flags & SAMPLE_WITH_REPLACEMENT) != 0,
         )
-    var rows = sample_indices(
+    return count
+
+
+def _sample_rows(node: Node, n: Int, count: Int) raises -> List[Int]:
+    var flags = node.min_count
+    var seed = (
+        Optional[Int](Int(node.text2)) if (flags & SAMPLE_SEEDED)
+        != 0 else Optional[Int]()
+    )
+    return sample_indices(
         n,
         count,
         (flags & SAMPLE_WITH_REPLACEMENT) != 0,
         (flags & (SAMPLE_SHUFFLE | SAMPLE_PERMUTATION)) != 0,
         seed,
     )
-    return take_rows(input, rows^)
 
 
 def select_sequence(node: Node, input: Series, other: Series) raises -> Series:
