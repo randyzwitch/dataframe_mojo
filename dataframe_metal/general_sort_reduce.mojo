@@ -354,13 +354,57 @@ def _merge_runs[
     return output^
 
 
+def _merge_int32_runs(
+    keys: List[Column[Int32]],
+    fields: List[SortField],
+    left: List[UInt32],
+    right: List[UInt32],
+    limit: Int,
+) -> List[UInt32]:
+    var count = min(limit, len(left) + len(right))
+    var output = List[UInt32](capacity=count)
+    var i = 0
+    var j = 0
+    while len(output) < count:
+        var take_right = i == len(left)
+        if not take_right and j < len(right):
+            var a = Int(left[i])
+            var b = Int(right[j])
+            # Equal keys, including pairs of nulls, advance to the next
+            # field. The older run wins when every field ties.
+            for k in range(len(keys)):
+                ref key = keys[k]
+                var va = key._valid(a)
+                var vb = key._valid(b)
+                if va != vb:
+                    take_right = vb == fields[k].nulls_last
+                    break
+                if va and key._get(a) != key._get(b):
+                    take_right = (key._get(a) < key._get(b)) == fields[
+                        k
+                    ].descending
+                    break
+        if take_right:
+            output.append(right[j])
+            j += 1
+        else:
+            output.append(left[i])
+            i += 1
+    return output^
+
+
 def _merge_key_runs(
-    source: Series,
-    field: SortField,
+    sources: List[Series],
+    plan: GeneralSort,
+    keys: List[Column[Int32]],
     left: List[UInt32],
     right: List[UInt32],
     limit: Int,
 ) raises -> List[UInt32]:
+    if keys:
+        return _merge_int32_runs(keys, plan.fields, left, right, limit)
+    ref source = sources[0]
+    ref field = plan.fields[0]
     comptime for i in range(len(SORT_DTYPES)):
         comptime D = SORT_DTYPES[i]
         if source._data.isa[Column[Scalar[D]]]():
@@ -381,25 +425,28 @@ def _bounded_tickets[
     mut times: HandoffTimings,
 ) raises -> List[UInt32]:
     var info = scope.info()
-    if (
-        info[2] < 0
-        or len(plan.fields) != 1
-        or plan.fields[0].dtype == DataType.BOOL
-    ):
+    if info[2] < 0:
         return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
-    ref field = plan.fields[0]
-    var source = frame.column(field.name)
-    if source.n_chunks() != 1 or source.is_chunked():
-        return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
-    # Copy the exact span instead of mapping the backing allocation.
-    # Include the code planes, two ticket buffers, download staging,
-    # physical value and up to two bitmap bytes for an unaligned slice.
-    var row_bytes = (
-        plan.planes * size_of[Scalar[C]]()
-        + 12
-        + field.dtype.bit_width() // 8
-        + 2
-    )
+    var sources = List[Series]()
+    var names = List[String]()
+    var keys = List[Column[Int32]]()
+    # Code planes, two ticket buffers and download staging are shared.
+    # Each field retains its exact value span and unaligned validity span.
+    var row_bytes = plan.planes * size_of[Scalar[C]]() + 12
+    for field in plan.fields:
+        if field.dtype == DataType.BOOL or (
+            len(plan.fields) > 1 and field.dtype != DataType.INT32
+        ):
+            return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
+        var source = frame.column(field.name)
+        if source.n_chunks() != 1 or source.is_chunked():
+            return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
+        if len(plan.fields) > 1:
+            keys.append(source._data[Column[Int32]].copy())
+        row_bytes += field.dtype.bit_width() // 8 + 2
+        if field.name not in names:
+            names.append(field.name.copy())
+            sources.append(source^)
     var window = (info[2] - info[0] - 1) // row_bytes
     if window < 1:
         _ = scope.check(1 + row_bytes)
@@ -408,7 +455,10 @@ def _bounded_tickets[
     for start in range(0, frame.height(), min(window, frame.height())):
         var count = min(window, frame.height() - start)
         var retained = min(limit, count)
-        var piece = DataFrame([source.slice(start, count)])
+        var spans = List[Series](capacity=len(sources))
+        for source in sources:
+            spans.append(source.slice(start, count))
+        var piece = DataFrame(spans^)
         var bytes = checked_mul(retained, 4)
         var staging = _NativeReservation(scope, bytes, staging=bytes)
         var tickets = _sorted_rows[C](
@@ -423,7 +473,7 @@ def _bounded_tickets[
         var level = 0
         while level < len(runs) and runs[level]:
             tickets = _merge_key_runs(
-                source, field, runs[level], tickets, limit
+                sources, plan, keys, runs[level], tickets, limit
             )
             runs[level] = List[UInt32]()
             level += 1
@@ -438,7 +488,7 @@ def _bounded_tickets[
         if runs[level]:
             if result:
                 result = _merge_key_runs(
-                    source, field, runs[level], result, limit
+                    sources, plan, keys, runs[level], result, limit
                 )
             else:
                 swap(result, runs[level])

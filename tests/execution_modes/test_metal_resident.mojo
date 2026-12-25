@@ -897,3 +897,74 @@ def test_metal_resident_sparse_page_skips_gaps_in_one_payload_wait() raises:
         assert_equal(after[3] - selected[3], selected[3] - before[3] + 1)
         assert_equal(snapshot.memory_info().live_reserved, initial)
         assert_true(view.collect().equals(source.take(indices)))
+
+
+# requires: metal
+def test_metal_resident_ranked_payload() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var scores = Series(
+        "s",
+        Column[Int32](
+            [99, 3, 9, 0, 9, 7, 1], [True, True, True, False, True, True, True]
+        ),
+    ).slice(1, 6)
+    var frame = DataFrame(
+        [
+            scores.copy(),
+            Series("d", Column[Int64]([0, 1, 2, 3, 4, 5])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "v",
+                Column[Float64](
+                    [0.5, 1.5, 2.5, 3.5, 4.5, 5.5],
+                    [True, True, False, False, True, True],
+                ),
+            ),
+            Series(
+                "flag",
+                BoolColumn(
+                    [True, False, False, True, True, True],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    for mapped in [True, False]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var source = base.filter(col("s") > 2)
+        # The filter uploads its predicate descriptor each time. Returning
+        # the payload should have exactly the same upload cost as indices.
+        var initial = source.transfers()
+        assert_equal(source.topk_indices("s", 3), List[Int]([1, 3, 4]))
+        var before = source.transfers()
+        var got = source.topk("s", 3, columns=["v", "flag", "d"])
+        var after = source.transfers()
+        assert_equal(after[0] - before[0], before[0] - initial[0])
+        # Three tickets, two eight-byte fields and one Bool, each with
+        # one validity byte per selected value.
+        assert_equal(after[1] - before[1], 3 * (4 + 9 + 9 + 2))
+        assert_equal(got.height(), 3)
+        assert_equal(got.width(), 3)
+        assert_true(got.column("d").dtype() == DataType.DATE)
+        assert_true(got.item(0, "v").float64() == 1.5)
+        assert_true(got.item(1, "v").is_null())
+        assert_true(got.item(1, "flag").is_null())
+        assert_true(got.item(2, "flag").bool())
+        assert_true(got.item(2, "v").float64() == 4.5)
+        var ascending = base.topk(
+            "s", 2, descending=False, nulls_last=True, columns=["s"]
+        )
+        assert_true(ascending.item(0, "s").int32() == 1)
+        assert_true(ascending.item(1, "s").int32() == 3)
+        var fewer = source.topk("s", 8)
+        assert_true(fewer.height() == 4)
+        assert_true(fewer.item(3, "s").int32() == 3)
+        var empty = source.filter(col("s") > 10).topk("s", 2, columns=["d"])
+        assert_true(
+            empty.height() == 0 and empty.column("d").dtype() == DataType.DATE
+        )
+        with assert_raises(contains="Duplicate"):
+            _ = source.topk("s", 2, columns=["s", "s"])

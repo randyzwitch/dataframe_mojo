@@ -152,7 +152,7 @@ def test_metal_row_shift_rejects_nonliteral_fills_and_non_numeric_columns() rais
     assert_false(
         Bool(
             plan_row_shift(
-                numeric.lazy().select(col("x").shift(2, ignore_nulls=True))
+                numeric.lazy().select(col("x").shift(0, ignore_nulls=True))
             )
         )
     )
@@ -350,7 +350,7 @@ def test_metal_skip_null_shift() raises:
             ).slice(1, 6)
         ]
     )
-    for n in [1, -1]:
+    for n in [1, -1, 2, -2, 3, -3, Int.max, Int.min]:
         var query = frame.lazy().select(
             col("x").shift(n, ignore_nulls=True).alias("y")
         )
@@ -374,3 +374,31 @@ def test_metal_skip_null_shift() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_skip_null_shift_full_block_and_long_gaps() raises:
+    _ = require_metal()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(4099):
+        values.append(Int32(i - 2048))
+        valid.append(i % 3 != 0 and (i < 1000 or i > 2700))
+    var frame = DataFrame(
+        [Series("x", Column[Int32](values^, valid^)).slice(3, 4096)]
+    )
+    for n in [2, -2, 513, -513, 4096, -4096]:
+        var query = frame.lazy().select(
+            col("x").shift(n, ignore_nulls=True).alias("moved")
+        )
+        var expected = query.collect(engine="cpu")
+        var result = execute_row_shift(query, False)
+        assert_true(result[0].equals(expected))
+    var identity = frame.lazy().select(col("x").shift(0, ignore_nulls=True))
+    assert_false(Bool(plan_row_shift(identity)))
+    assert_true(identity.collect(accelerator=require_metal()).equals(frame))
+    var missing = DataFrame(
+        [Series("x", Column[Int32]([1, 2, 3], [False, False, False]))]
+    )
+    var query = missing.lazy().select(col("x").shift(-2, ignore_nulls=True))
+    assert_true(execute_row_shift(query)[0].equals(query.collect(engine="cpu")))

@@ -1104,6 +1104,8 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var asof = plan_asof_search(region)
     if asof:
+        if len(asof.value().group_keys) == 2:
+            return String("asof_search:v1:by=i32,i32")
         if asof.value().grouped:
             return String("asof_search:v1:by=i32")
         return String("asof_search:v1")

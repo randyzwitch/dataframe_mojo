@@ -1,5 +1,6 @@
 """Bind native casts without changing CPU promotion or checked intermediates."""
 from std.memory import bitcast
+from std.math import log
 from dataframe import DataFrame, DataType, Expr
 from dataframe.binding import bind, BoundExpr
 from dataframe.expr import (
@@ -67,6 +68,16 @@ def numeric_tag(dtype: DataType) -> Int:
     )
 
 
+def _safe_log_base(base: Float64) -> Bool:
+    # Avoid amplifying denominator rounding around the singularity.
+    # The CPU converts the base to the input dtype before taking its log.
+    return (
+        base >= 1.1754943508222875e-38
+        and base <= Float64(Float32.max_finite)
+        and abs(base - 1.0) >= 0.125
+    )
+
+
 def _projection_math(op: Int) -> Bool:
     return op in [
         SQRT,
@@ -118,10 +129,7 @@ def compile_typed_expression(
                 or expression._nodes[0].op != COL
                 or (
                     expression._nodes[i].op == LOG_BASE
-                    # Exact integer bases avoid rounding a Float64 base
-                    # near one to a zero logarithm on the device.
-                    and expression._nodes[i].floating != 2.0
-                    and expression._nodes[i].floating != 10.0
+                    and not _safe_log_base(expression._nodes[i].floating)
                 )
             ):
                 return None
@@ -230,7 +238,7 @@ def compile_typed_expression(
             var parameter = bitcast[DType.uint64](node.integer)
             if node.op == LOG_BASE:
                 parameter = UInt64(
-                    bitcast[DType.uint32](Float32(node.floating))
+                    bitcast[DType.uint32](log(Float32(node.floating)))
                 )
             nodes.append(ValueNode(node.op, "", -1, parameter, tag))
         elif node.op in [

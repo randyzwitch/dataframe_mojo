@@ -1,4 +1,5 @@
 """Admission for direct, ungrouped native row shifts, differences and reversals."""
+from .accelerator.gpu.row_shift import MAX_SKIP_ROWS
 from dataframe import Column, LazyFrame, DataType, Expr, Series, StringColumn
 from dataframe.binding import bind
 from dataframe.expr import (
@@ -242,7 +243,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
                 return None
             n = Int(shift.integer)
             skip_nulls = shift.min_count == SHIFT_IGNORE_NULLS
-            if skip_nulls and (n not in [-1, 1] or rows > 4096):
+            if skip_nulls and rows > MAX_SKIP_ROWS:
                 return None
         elif _literal_shift(expr):
             n = Int(expr._nodes[6].integer)

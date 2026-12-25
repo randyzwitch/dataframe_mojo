@@ -17,7 +17,7 @@ from .accelerator.gpu.query_scope import (
     shared_service,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
-from .accelerator.gpu.row_shift import shift_native
+from .accelerator.gpu.row_shift import shift_native, shift_valid_int32
 from .accelerator.gpu.row_shift_utf8 import shift_utf8
 from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
@@ -73,24 +73,41 @@ def _shift_column[
     var values = List[Scalar[result_type]](length=rows, fill=0)
     var valid_bytes = List[UInt8](length=rows, fill=0)
     try:
-        ctx.enqueue_function[shift_native[dtype, result_type]](
-            input.values(),
-            bits,
-            output_values,
-            output_validity,
-            UInt32(rows),
-            plan.period,
-            Int64(input.value_offset),
-            Int64(input.validity_bit_offset),
-            UInt32(input.has_validity()),
-            UInt32(plan.difference),
-            fill,
-            fill_valid,
-            UInt32(plan.reverse),
-            UInt32(plan.skip_nulls),
-            grid_dim=1 if plan.skip_nulls else (rows + 255) // 256,
-            block_dim=256,
-        )
+        if plan.skip_nulls:
+            comptime if dtype == DType.int32 and result_type == DType.int32:
+                ctx.enqueue_function[shift_valid_int32](
+                    input.values(),
+                    bits,
+                    output_values,
+                    output_validity,
+                    UInt32(rows),
+                    plan.period,
+                    Int64(input.value_offset),
+                    Int64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    grid_dim=1,
+                    block_dim=256,
+                )
+            else:
+                raise Error("Metal null-skipping shift requires Int32")
+        else:
+            ctx.enqueue_function[shift_native[dtype, result_type]](
+                input.values(),
+                bits,
+                output_values,
+                output_validity,
+                UInt32(rows),
+                plan.period,
+                Int64(input.value_offset),
+                Int64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(plan.difference),
+                fill,
+                fill_valid,
+                UInt32(plan.reverse),
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches(1)
         ctx.enqueue_copy(values.unsafe_ptr(), output_values)
         ctx.enqueue_copy(valid_bytes.unsafe_ptr(), output_validity)

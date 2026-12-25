@@ -622,3 +622,83 @@ def test_metal_base64_encode_rows() raises:
             .encode("base64url")
         )
         assert_true(not plan_text_length(frame.lazy().select(other)))
+
+
+# requires: metal
+def test_metal_latin1_and_cjk_lowercase() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var expr = col("text").str().to_lowercase().alias("lower")
+    var frame = DataFrame([Series("text", StringColumn(["Río", "雪"]))])
+    var query = frame.lazy().select(expr)
+    var expected = query.collect(engine="cpu")
+    assert_true(Bool(plan_text_length(query)))
+    assert_true(execute_text_length(query)[0].equals(expected))
+    var routed = query.profile(accelerator=runtime)
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var source = Series(
+        "text",
+        StringColumn(
+            ["outside", "ÀÖ×ØÞ", "ßÿ", "一龥", "İ", "ÉCOLE", ""],
+            [True, True, True, True, False, True, True],
+        ),
+    )
+    var mixed = DataFrame(
+        [Series._from_chunks([source.slice(1, 3), source.slice(4, 3)])]
+    )
+    var sliced = mixed.lazy().select(expr)
+    sliced._plan._device_memory_limit = 46
+    assert_true(
+        execute_text_length(sliced)[0].equals(sliced.collect(engine="cpu"))
+    )
+
+
+# requires: metal
+def test_metal_lowercase_declines_expansion_and_final_sigma() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    for token in ["İ", "ΟΣ"]:
+        var frame = DataFrame([Series("text", StringColumn([String(token)]))])
+        var query = frame.lazy().select(col("text").str().to_lowercase())
+        assert_true(not Bool(plan_text_length(query)))
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(query.collect(engine="cpu")))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_device").string() == "cpu")
+        assert_true(
+            report.item(last, "device_status").string() == "cpu_fallback"
+        )
+
+
+# requires: metal
+def test_metal_mixed_latin_ideograph_nfd() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(["AÉ雪ç", "一ÿ鿿Å", "雪", "À雪É", ""])),
+        ]
+    )
+    var expr = col("s").str().normalize("NFD").alias("nfd")
+    var query = frame.lazy().select(expr)
+    var expected = query.collect(engine="cpu")
+    assert_true(Bool(plan_text_length(query)))
+    assert_true(execute_text_length(query)[0].equals(expected))
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    for value in ["雪가", "éé", "Ā", "䷿", "ꀀ"]:
+        var other = DataFrame([Series("s", StringColumn([value]))])
+        assert_true(not Bool(plan_text_length(other.lazy().select(expr))))

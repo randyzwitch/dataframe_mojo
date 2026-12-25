@@ -1,5 +1,6 @@
 """Small fixed-row integer rolling extrema windows."""
-from max.gpu import global_idx
+from max.gpu import global_idx, block_idx, thread_idx
+from max.gpu.sync import barrier
 from std.memory import Pointer
 
 
@@ -142,3 +143,136 @@ def rolling_order(
     output[unsafe_offset=2 * row] = first
     output[unsafe_offset=2 * row + 1] = second
     status[unsafe_offset=row] = UInt8(n)
+
+
+@always_inline
+def _rank_increments(var mask: UInt64, remaining: Int) -> Int:
+    from std.bit import pop_count
+
+    if remaining <= 0:
+        return 0
+    if remaining < 64:
+        mask &= (UInt64(1) << UInt64(remaining)) - 1
+    return Int(pop_count(UInt32(mask))) + Int(pop_count(UInt32(mask >> 32)))
+
+
+def rolling_order_tile(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    rows: UInt32,
+    width: UInt32,
+    needed: UInt32,
+    centered: UInt32,
+    steps0: UInt64,
+    steps1: UInt64,
+    steps2: UInt64,
+    steps3: UInt64,
+    rank: UInt32,
+    output: Pointer[Int32, MutUntrackedOrigin],
+    status: Pointer[UInt8, MutUntrackedOrigin],
+):
+    """One 256-lane block per output. Counts 1..255 fit the status byte."""
+    from std.memory import unsafe_stack_allocation
+
+    var row = Int(block_idx.x)
+    if row >= Int(rows):
+        return
+    var lane = Int(thread_idx.x)
+    var after = 1 if centered == 0 else (Int(width) + 1) // 2
+    var lo = max(0, row + after - Int(width))
+    var hi = min(Int(rows), row + after)
+    var at = lo + lane
+    var valid = at < hi
+    if valid and nullable != 0:
+        var bit = bit_offset + UInt64(at)
+        valid = ((bits[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1) != 0
+    # Padding sorts with real Int32.max values. A separate count keeps
+    # exactly the valid prefix without excluding either signed extreme.
+    var ordered = unsafe_stack_allocation[256, Int32, address_space=.shared]()
+    var counts = unsafe_stack_allocation[256, UInt32, address_space=.shared]()
+    var value = Int32.max
+    if valid:
+        value = values[unsafe_offset=Int(value_offset) + at]
+    ordered[unsafe_offset=lane] = value
+    counts[unsafe_offset=lane] = UInt32(valid)
+    barrier()
+    var current = ordered[unsafe_offset=row - lo]
+    var found = counts[unsafe_offset=row - lo] != 0
+    barrier()
+    # Disjoint comparator pairs at each stride. One lane writes both ends.
+    comptime for level in range(8):
+        comptime span = 2 << level
+        comptime for step in range(level + 1):
+            comptime stride = 1 << (level - step)
+            var partner = lane ^ stride
+            if lane < partner:
+                var a = ordered[unsafe_offset=lane]
+                var b = ordered[unsafe_offset=partner]
+                if (a > b) == ((lane & span) == 0):
+                    ordered[unsafe_offset=lane] = b
+                    ordered[unsafe_offset=partner] = a
+            barrier()
+    comptime for step in range(8):
+        comptime distance = 128 >> step
+        if lane < distance:
+            counts[unsafe_offset=lane] += counts[unsafe_offset=lane + distance]
+        barrier()
+    var n = Int(counts[unsafe_offset=0])
+    if n == 0 or n < Int(needed) or (rank != 0 and not found):
+        if lane == 0:
+            output[unsafe_offset=2 * row] = 0
+            output[unsafe_offset=2 * row + 1] = 0
+            status[unsafe_offset=row] = 0
+        return
+    if rank == 0:
+        if lane == 0:
+            # Host _positions supplies one increment bit per count transition.
+            var start = (
+                _rank_increments(steps0, n - 1)
+                + _rank_increments(steps1, n - 65)
+                + _rank_increments(steps2, n - 129)
+                + _rank_increments(steps3, n - 193)
+            )
+            output[unsafe_offset=2 * row] = ordered[unsafe_offset=start]
+            output[unsafe_offset=2 * row + 1] = ordered[
+                unsafe_offset=min(start + 1, n - 1)
+            ]
+            status[unsafe_offset=row] = UInt8(n)
+        return
+
+    # No component exceeds 255. Count smaller, equal, and distinct smaller
+    # values in separate bytes of a single addition tree.
+    var contribution = UInt32(0)
+    if lane < n:
+        var item = ordered[unsafe_offset=lane]
+        if item < current:
+            contribution = 1
+            if lane == 0 or ordered[unsafe_offset=lane - 1] != item:
+                contribution += 65536
+        elif item == current:
+            contribution = 256
+    barrier()
+    counts[unsafe_offset=lane] = contribution
+    barrier()
+    comptime for step in range(8):
+        comptime distance = 128 >> step
+        if lane < distance:
+            counts[unsafe_offset=lane] += counts[unsafe_offset=lane + distance]
+        barrier()
+    if lane == 0:
+        var packed = counts[unsafe_offset=0]
+        var below = Int32(packed & 255)
+        var equal = Int32((packed >> 8) & 255)
+        var result = Int32(packed >> 16) + 1
+        if rank == 1:
+            result = 2 * below + equal + 1
+        elif rank == 2:
+            result = below + 1
+        elif rank == 3:
+            result = below + equal
+        output[unsafe_offset=2 * row] = result
+        output[unsafe_offset=2 * row + 1] = 0
+        status[unsafe_offset=row] = UInt8(n)

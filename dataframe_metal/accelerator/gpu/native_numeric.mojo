@@ -370,21 +370,24 @@ def float32_math_bits(
         )
         return (bitcast[DType.uint32](x * scale), False)
     if op == LOG_BASE:
+        var denominator = bitcast[DType.float32](parameter)
         if magnitude == 0:
-            return (UInt32(0xFF80_0000), False)
+            return (
+                UInt32(0x7F80_0000 if denominator < 0 else 0xFF80_0000),
+                False,
+            )
         if sign != 0:
             return (UInt32(0x7FC0_0000), False)
         if magnitude == 0x7F80_0000:
-            return (raw, False)
+            return (UInt32(0xFF80_0000) if denominator < 0 else raw, False)
         if magnitude < 0x0080_0000:
             return (UInt32(0), True)
         var x = bitcast[DType.float32](raw)
-        if parameter == 0x4000_0000 and (magnitude & 0x007F_FFFF) == 0:
+        if parameter == 0x3F31_7218 and (magnitude & 0x007F_FFFF) == 0:
             # Match CPU log2f exactly for normal powers of two.
             var exponent = Int32(magnitude >> 23) - 127
             return (bitcast[DType.uint32](Float32(exponent)), False)
-        var base = bitcast[DType.float32](parameter)
-        return (bitcast[DType.uint32](log(x) / log(base)), False)
+        return (bitcast[DType.uint32](log(x) / denominator), False)
     if op == ARCSIN or op == ARCCOS or op == ARCTAN:
         comptime HALF_PI = UInt32(0x3FC9_0FDB)
         if op == ARCTAN:
