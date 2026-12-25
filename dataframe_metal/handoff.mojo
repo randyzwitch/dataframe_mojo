@@ -133,6 +133,7 @@ from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .struct_field import supports_field, execute_field
 from .integer_bits import plan_bit_counts, execute_bit_counts
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
@@ -258,6 +259,7 @@ def supports(
             return True
         if (
             Bool(plan_distinct(region))
+            or supports_field(region)
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -521,6 +523,8 @@ def region_key(region: LazyFrame) raises -> String:
         ):
             key += ":segmented_classes:v1"
         return key^
+    if supports_field(region):
+        return String("struct_field:i32:v1")
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -830,7 +834,7 @@ def _derive_layout_keys(
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
-    if plan_bit_counts(region):
+    if supports_field(region) or plan_bit_counts(region):
         return (String(), String())
     var normalized = normalize_region(region)
     if not normalized:
@@ -1396,6 +1400,8 @@ def _impl_execute_timed(
             return execute_rolling_extrema(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
+        if supports_field(region):
+            return execute_field(region)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)
