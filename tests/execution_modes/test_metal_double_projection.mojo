@@ -279,7 +279,14 @@ def test_metal_binary64_projection_memory_and_limits() raises:
     var shared = frame.lazy().select(x + x)
     assert_true(double_projection_key(q) != double_projection_key(plus))
     assert_true(double_projection_key(shared) != double_projection_key(plus))
-    for op in [x.round(2), x.sum(), x.log(), (x + y).log()]:
+    for op in [
+        x.round(2),
+        x.sum(),
+        x.log(10.0),
+        (x + y).log(),
+        x.log().abs(),
+        x.log() > 0,
+    ]:
         assert_true(not plan_double_projection(frame.lazy().select(op)))
 
 
@@ -703,3 +710,72 @@ def test_metal_binary64_norm_matches_dataframe_rounding() raises:
     var q = frame.lazy().select((x * x + y * y).sqrt().alias("answer"))
     var cpu = q.collect(engine="cpu")
     _check_binary64(execute_double_projection(q)[0], cpu)
+
+
+# requires: metal
+def test_metal_binary64_log_near_one_and_all_exponents() raises:
+    from std.math import isinf
+
+    var runtime = require_metal()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    var special: List[UInt64] = [
+        0,
+        0x8000000000000000,
+        1,
+        0x000FFFFFFFFFFFFF,
+        0x7FEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0xFFF0000000000000,
+        0x7FF8000000000001,
+        0xBFF0000000000000,
+        0x8000000000000001,
+    ]
+    for bits in special:
+        values.append(bitcast[DType.float64](bits))
+        valid.append(True)
+    for e in range(2047):
+        for tail in [0, 1, 0x6A09E667F3BCC, 0x6A09E667F3BCD, 0xFFFFFFFFFFFFF]:
+            values.append(
+                bitcast[DType.float64]((UInt64(e) << 52) | UInt64(tail))
+            )
+            valid.append(e % 53 != 5)
+    for offset in range(-2048, 2049):
+        values.append(
+            bitcast[DType.float64](UInt64(0x3FF0000000000000 + offset))
+        )
+        valid.append(True)
+    var source = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [source.slice(0, 17), source.slice(17, len(source) - 17)]
+            )
+        ]
+    )
+    var query = frame.lazy().select(col("x").log().alias("answer"))
+    var expected = query.collect(engine="cpu").column("answer").float64()
+    query._plan._device_memory_limit = 25 * 1024
+    var observed = query.profile(accelerator=runtime)
+    var last = observed[1].height() - 1
+    assert_equal(observed[1].item(last, "result_device").string(), "metal")
+    assert_true(observed[1].item(last, "gpu_completed_launches").int64() > 1)
+    var actual = observed[0].column("answer").float64()
+    for i in range(len(expected)):
+        assert_equal(actual.is_valid(i), expected.is_valid(i))
+        if not expected.is_valid(i):
+            continue
+        var want = expected.value(i)
+        var got = actual.value(i)
+        if isnan(want):
+            assert_true(isnan(got))
+            continue
+        var a = bitcast[DType.uint64](want)
+        var b = bitcast[DType.uint64](got)
+        if isinf(want) or want == 0:
+            assert_equal(a, b)
+        else:
+            assert_true(max(a, b) - min(a, b) <= 2)
+    assert_true(
+        not plan_double_projection(frame.lazy().filter(col("x").log() > 0))
+    )
