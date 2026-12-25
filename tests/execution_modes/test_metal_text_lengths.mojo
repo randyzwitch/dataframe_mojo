@@ -511,3 +511,63 @@ def test_metal_hex_string_and_binary_projections() raises:
     with assert_raises(contains="budget"):
         _ = execute_text_length(query)
     assert_equal(rejected[].completed_launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_latin_nfd() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var frame = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    ["skip", "Été", "", "ÿÅñØß", "ascii"],
+                    [True, True, False, True, True],
+                ),
+            ).slice(1, 4)
+        ]
+    )
+    var x = col("s").str()
+    var query = frame.lazy().select(x.normalize("NFD").alias("normalized"))
+    var expected = query.collect(engine="cpu")
+    assert_true(Bool(plan_text_length(query)))
+    assert_true(execute_text_length(query)[0].equals(expected))
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    assert_true(report.item(report.height() - 1, "result_used").bool())
+    assert_true(
+        report.item(report.height() - 1, "gpu_completed_launches").int64() > 0
+    )
+    assert_true(
+        not Bool(plan_text_length(frame.lazy().select(x.normalize("NFC"))))
+    )
+    var complex_frame = DataFrame([Series("s", StringColumn(["é", "東京"]))])
+    assert_true(
+        not Bool(
+            plan_text_length(complex_frame.lazy().select(x.normalize("NFD")))
+        )
+    )
+
+
+# requires: metal
+def test_metal_latin_nfd_full_range() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe.text.unicode.normalization import normalize_series
+
+    _ = require_metal()
+    var bytes = List[UInt8]()
+    for i in range(256):
+        if i < 128:
+            bytes.append(UInt8(i))
+        else:
+            bytes.append(UInt8(192 + i // 64))
+            bytes.append(UInt8(128 + i % 64))
+    var all_chars = String(unsafe_from_utf8=Span(bytes))
+    var s = Series("s", StringColumn([all_chars.copy(), "", all_chars.copy()]))
+    var frame = DataFrame([s.copy()])
+    var query = frame.lazy().select(col("s").str().normalize("NFD"))
+    var got = execute_text_length(query)[0].copy()
+    var reference = normalize_series(s, "NFD")
+    assert_true(got.column("s").equals(reference))
