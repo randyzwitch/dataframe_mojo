@@ -68,7 +68,7 @@ The tests linked below are representative contracts for each family.
 | Row filtering | Native Int32, Int64, Float32 and supported Boolean predicates. Null-aware comparisons, numeric membership in eligible reductions and bounded compound predicates | General regex, arbitrary callbacks, unrepresentable literals, unsupported layouts | [Filter](../../dataframe_metal/row_filter_plan.mojo) · [tests](../../tests/execution_modes/test_metal_row_filter.mojo) |
 | Derived features | Bounded arithmetic, casts, fills, clipping and conditional expressions feeding compatible reductions | General materialized value projections, arbitrary math functions, host-defined functions | [Typed expressions](../../dataframe_metal/typed_expression_plan.mojo) · [tests](../../tests/execution_modes/test_metal_expression_trees.mojo) |
 | Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two dictionary-backed string keys, at most 65,536 groups | Raw text keys, grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
-| Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One direct expression. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
+| Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One expression over at most two columns and Float64 literals. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 and ordering | Direct binary64 comparisons, ordered positions, exact distinct and supported grouped means | General Float64 arithmetic and casts. Never use an implicit Float32 conversion | [Ordered](../../dataframe_metal/ordered_plan.mojo) · [tests](../../tests/execution_modes/test_metal_float64_selection.mojo) |
 | Statistics | Native variance and standard deviation with checked CPU finishing where needed | Unsupported grouped quantile shapes, general covariance and correlation expressions, nonfinite or unstable inputs | [Moments](../../dataframe_metal/moment_plan.mojo) · [tests](../../tests/execution_modes/test_metal_moments.mojo) |
 | Cardinality | Exact distinct counts with bounded group/value tables and explicit null policy | Unsupported duplicate keys, other sketch types and excess capacity | [Distinct](../../dataframe_metal/distinct_plan.mojo) · [tests](../../tests/execution_modes/test_metal_distinct.mojo) |
@@ -403,5 +403,11 @@ rounding mirrors the CPU addition of one half before taking the floor of
 the magnitude. Comparison checks include the sign of zero and the exact
 bits of finite values, with NaNs compared by classification. No Float32
 conversion is involved. These routes have separate placement keys.
-General Float64 logarithms, reductions and
-compound expressions can still stay on CPU.
+For standardization with known training statistics, use
+`frame.lazy().select(((col("x") - 1.25) / 0.5).alias("z"))`.
+The validated program combines arithmetic and unary operations in one
+launch per tile. Each intermediate is rounded at its own operation.
+Only the final value crosses back to the host. Each node must bind to
+Float64, with at most two distinct columns, 31 nodes and eight live
+values. A direct unary or column pair needs no program upload. General
+Float64 logarithms, reductions and larger expressions can stay on CPU.

@@ -1,8 +1,12 @@
 """Direct binary64 projections over aligned tiles of native Float64 columns."""
+from std.memory import bitcast
+from dataframe.binding import bind, BoundExpr
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
+    LIT_FLOAT,
+    LIT_INT,
     ADD,
     SUB,
     MUL,
@@ -16,7 +20,10 @@ from dataframe.expr import (
     TRUNCATE,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
-from .accelerator.gpu.double_projection import project_binary64
+from .accelerator.gpu.double_projection import (
+    project_binary64,
+    evaluate_binary64,
+)
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.typed_storage import _NativeReservation
@@ -25,7 +32,14 @@ from .row_rolling_plan import _native_input
 from .row_selection_layout import row_scan_frame
 
 
-def plan_double_projection(region: LazyFrame) raises -> Bool:
+@fieldwise_init
+struct _Projection(Copyable, Movable):
+    var names: List[String]
+    var program: List[UInt64]
+    var key: String
+
+
+def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     ref nodes = region._plan._nodes
     if (
         len(nodes) != 2
@@ -35,44 +49,118 @@ def plan_double_projection(region: LazyFrame) raises -> Bool:
         or nodes[1].left != 0
         or len(nodes[1].exprs) != 1
     ):
-        return False
-    ref tree = nodes[1].exprs[0]._nodes
-    if len(tree) not in [2, 3] or tree[0].op != COL:
-        return False
-    ref root = tree[len(tree) - 1]
-    if root.left != 0:
-        return False
-    if len(tree) == 3:
-        if (
-            root.op not in [ADD, SUB, MUL, DIV]
-            or root.right != 1
-            or tree[1].op != COL
-        ):
-            return False
-    elif root.op not in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
-        root.op == ROUND and root.integer != 0
-    ):
-        return False
+        return None
+    ref expr = nodes[1].exprs[0]
+    ref tree = expr._nodes
+    if len(tree) < 2 or len(tree) > 31:
+        return None
     var frame = row_scan_frame(region, 0)
-    for pos in range(len(tree) - 1):
-        if tree[pos].text not in frame.columns():
-            return False
-        var field = frame.column(tree[pos].text)
-        if field.dtype() != DataType.FLOAT64 or not _native_input[
-            DType.float64
-        ](field):
-            return False
-    return True
+    var names = List[String]()
+    for node in tree:
+        if node.op == COL:
+            if node.text in names:
+                continue
+            if len(names) == 2 or node.text not in frame.columns():
+                return None
+            var field = frame.column(node.text)
+            if field.dtype() != DataType.FLOAT64 or not _native_input[
+                DType.float64
+            ](field):
+                return None
+            names.append(node.text.copy())
+        elif node.op not in [
+            LIT_FLOAT,
+            LIT_INT,
+            ADD,
+            SUB,
+            MUL,
+            DIV,
+            ABS,
+            SIGN,
+            NEG,
+            ROUND,
+            FLOOR,
+            CEIL,
+            TRUNCATE,
+        ]:
+            return None
+    if not names:
+        return None
+    # Bind weak literals exactly as the CPU does. A typed or intermediate
+    # result of any other precision requires a different evaluator.
+    var bound: BoundExpr
+    try:
+        bound = bind(expr, frame._columns, fuse=False)
+    except:
+        return None
+    if len(bound.expr._nodes) != len(tree):
+        return None
+    var stack = List[Int]()
+    var program = List[UInt64]()
+    var key = String("binary64_program:v1")
+    var columns = 0
+    for i in range(len(tree)):
+        ref node = bound.expr._nodes[i]
+        if node.extra >= 0 or bound.dtypes[i] != DataType.FLOAT64:
+            return None
+        var op = node.op
+        var word = UInt64(0)
+        if op == COL or op == LIT_FLOAT:
+            if node.left >= 0 or node.right >= 0 or len(stack) == 8:
+                return None
+            if op == COL:
+                if node.text not in names:
+                    return None
+                word = UInt64(node.text != names[0])
+                columns += 1
+            else:
+                word = bitcast[DType.uint64](node.floating)
+        elif op in [ADD, SUB, MUL, DIV]:
+            if (
+                len(stack) < 2
+                or stack.pop() != node.right
+                or stack.pop() != node.left
+            ):
+                return None
+        elif op in [NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE]:
+            if (
+                not stack
+                or stack.pop() != node.left
+                or node.right >= 0
+                or (op == ROUND and node.integer != 0)
+            ):
+                return None
+        else:
+            return None
+        key += ":" + String(op)
+        if op == COL:
+            key += "/" + String(word)
+        stack.append(i)
+        program.append(UInt64(op))
+        program.append(word)
+    if len(stack) != 1:
+        return None
+    # A direct unary or two-column operation needs no uploaded program.
+    if len(tree) == 2 or (len(tree) == 3 and columns == 2):
+        key = (
+            String("binary64_projection:v1:op=")
+            + String(tree[len(tree) - 1].op)
+            + ":shared="
+            + String(Int(len(names) == 1))
+        )
+        program = List[UInt64]()
+    return _Projection(names^, program^, key^)
 
 
-def double_projection_key(region: LazyFrame) -> String:
-    ref tree = region._plan._nodes[1].exprs[0]._nodes
-    return (
-        String("binary64_projection:v1:op=")
-        + String(tree[len(tree) - 1].op)
-        + ":shared="
-        + String(Int(len(tree) == 2 or tree[0].text == tree[1].text))
-    )
+def plan_double_projection(region: LazyFrame) raises -> Bool:
+    return Bool(_projection(region))
+
+
+def double_projection_key(region: LazyFrame) raises -> String:
+    var plan = _projection(region)
+    if not plan:
+        raise Error("Unsupported Metal binary64 projection")
+    return plan.value().key.copy()
 
 
 def _tile(
@@ -81,6 +169,7 @@ def _tile(
     b: Series,
     shared: Bool,
     op: Int,
+    program: List[UInt64],
     zero_copy: Bool,
     name: String,
     mut times: HandoffTimings,
@@ -88,27 +177,43 @@ def _tile(
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
     var rows = len(a)
-    var hold = _NativeReservation(
-        scope, 16 * rows, owned=8 * rows, staging=8 * rows
-    )
+    var size = 8 * (rows + len(program))
+    var hold = _NativeReservation(scope, 2 * size, owned=size, staging=size)
     var x = _place[DType.float64](scope, a, zero_copy)
     var y = x.copy() if shared else _place[DType.float64](scope, b, zero_copy)
     var left = x.values().create_sub_buffer[DType.uint64](x.value_offset, rows)
     var right = y.values().create_sub_buffer[DType.uint64](y.value_offset, rows)
     var out = ctx.enqueue_create_buffer[DType.uint64](rows)
     var values = List[Float64](length=rows, fill=0)
-    times.upload_ns += Int(perf_counter_ns()) - started
-    started = Int(perf_counter_ns())
+    var code = ctx.enqueue_create_buffer[DType.uint64](
+        len(program)
+    ) if program else left.copy()
     try:
-        ctx.enqueue_function[project_binary64](
-            left,
-            right,
-            UInt32(rows),
-            Int32(op),
-            out,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if program:
+            scope.enqueue_upload(ctx, code, program.unsafe_ptr())
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        if program:
+            ctx.enqueue_function[evaluate_binary64](
+                left,
+                right,
+                UInt32(rows),
+                code,
+                UInt32(len(program) // 2),
+                out,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[project_binary64](
+                left,
+                right,
+                UInt32(rows),
+                Int32(op),
+                out,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(
             ctx,
@@ -121,9 +226,9 @@ def _tile(
             scope.synchronize()
         except:
             pass
-        _ = (left^, right^, out^, x^, y^, values^, hold^)
+        _ = (code^, left^, right^, out^, x^, y^, values^, hold^)
         raise error^
-    _ = (left^, right^, out^, x^, y^, hold^)
+    _ = (code^, left^, right^, out^, x^, y^, hold^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     ref ac = a._data[Column[Float64]]
@@ -145,8 +250,10 @@ def execute_double_projection(
     comptime if not METAL_TARGET:
         raise Error("Metal binary64 projection requires Apple silicon")
     else:
-        if not plan_double_projection(region):
+        var accepted = _projection(region)
+        if not accepted:
             raise Error("Unsupported Metal binary64 projection")
+        var plan = accepted.take()
         ref expr = region._plan._nodes[1].exprs[0]
         ref tree = expr._nodes
         var source = row_scan_frame(region, 0)
@@ -164,9 +271,9 @@ def execute_double_projection(
         var started = Int(perf_counter_ns())
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
-        var shared = len(tree) == 2 or tree[0].text == tree[1].text
-        var a = source.column(tree[0].text).chunks()
-        var b = a.copy() if shared else source.column(tree[1].text).chunks()
+        var shared = len(plan.names) == 1
+        var a = source.column(plan.names[0]).chunks()
+        var b = a.copy() if shared else source.column(plan.names[1]).chunks()
         var op = tree[len(tree) - 1].op
         var i = 0
         var j = 0
@@ -180,7 +287,13 @@ def execute_double_projection(
         var limit = region._plan.device_memory_limit()
         var width = 65536
         if limit >= 0:
-            width = min(width, max(1, limit // (25 if shared else 34)))
+            width = min(
+                width,
+                max(
+                    1,
+                    (limit - 16 * len(plan.program)) // (25 if shared else 34),
+                ),
+            )
         var parts = List[Series]()
         while done < source.height():
             while i < len(a) and left == len(a[i]):
@@ -199,6 +312,7 @@ def execute_double_projection(
                     b[j].slice(right, n),
                     shared,
                     op,
+                    plan.program,
                     zero_copy and (shared or limit < 0),
                     expr._name,
                     times,

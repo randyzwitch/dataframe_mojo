@@ -148,7 +148,7 @@ def test_metal_binary64_projection_memory_and_limits() raises:
     var shared = frame.lazy().select(x + x)
     assert_true(double_projection_key(q) != double_projection_key(plus))
     assert_true(double_projection_key(shared) != double_projection_key(plus))
-    for op in [x.round(2), x.sum(), x.log(), (x + y).abs()]:
+    for op in [x.round(2), x.sum(), x.log(), (x + y).log()]:
         assert_true(not plan_double_projection(frame.lazy().select(op)))
 
 
@@ -179,3 +179,90 @@ def test_metal_binary64_product_quotient_all_exponents() raises:
         _check_binary64(
             execute_double_projection(q)[0], q.collect(engine="cpu")
         )
+
+
+# requires: metal
+def test_metal_binary64_fused_program_placement_and_replay() raises:
+    var runtime = require_metal()
+    var a = Series(
+        "a",
+        Column[Float64](
+            [9, -0.0, 0.125, -2.5, 3.75, 2.0e-300, 8.0e200, 1.0],
+            [True, True, True, True, False, True, True, True],
+        ),
+    )
+    var b = Series(
+        "b",
+        Column[Float64](
+            [7, 0, 5, 2.5, 0, 4, 2e200, 0.125],
+            [True, True, False, True, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame([a.slice(1, 7), b.slice(1, 7)])
+    var x = col("a")
+    var y = col("b")
+    for op in [
+        (x - 1.25) / 0.5,
+        (x - y) / (x + y),
+        (x * 2.0 + y * 0.25).abs(),
+        1.0 / x,
+        0.5 - x,
+        (x + y).sign(),
+        (x * 0.125).round(),
+        x.abs().ceil(),
+    ]:
+        var q = frame.lazy().select(op.alias("answer"))
+        assert_true(plan_double_projection(q))
+        var cpu = q.collect(engine="cpu")
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        _check_binary64(execute_double_projection(q, False)[0], cpu)
+        assert_equal(observed[].completed_launches.load(), Int64(1))
+        assert_equal(observed[].download_bytes.load(), Int64(56))
+        var result = q.profile(accelerator=runtime)
+        _check_binary64(result[0], cpu)
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_equal(
+            result[1].item(last, "gpu_completed_launches").int64(), Int64(1)
+        )
+        q._plan._device_memory_limit = 64
+        with assert_raises(contains="budget"):
+            _ = execute_double_projection(q)
+        _check_binary64(q.collect(accelerator=runtime), cpu)
+    var z = col("c")
+    var wide = DataFrame([a.copy(), b.copy(), b.rename("c")])
+    assert_true(not plan_double_projection(wide.lazy().select((x + y) / z)))
+    var deep = x.copy()
+    for _ in range(8):
+        deep = x + deep
+    assert_true(not plan_double_projection(frame.lazy().select(deep)))
+    var long_expr = x.copy()
+    for _ in range(31):
+        long_expr = long_expr.abs()
+    assert_true(not plan_double_projection(frame.lazy().select(long_expr)))
+    assert_true(
+        double_projection_key(frame.lazy().select(x - 0.5))
+        != double_projection_key(frame.lazy().select(0.5 - x))
+    )
+
+
+# requires: metal
+def test_metal_binary64_intermediates_round_before_addition() raises:
+    _ = require_metal()
+    var high = bitcast[DType.float64](UInt64(0x7FEFFFFFFFFFFFFF))
+    var neg_inf = bitcast[DType.float64](UInt64(0xFFF0000000000000))
+    var frame = DataFrame(
+        [
+            Series("a", Column[Float64]([high, high])),
+            Series("b", Column[Float64]([neg_inf, -high])),
+        ]
+    )
+    # The first product overflows before the addition. Contracting this
+    # expression into a scalar multiply-add would change the first result.
+    var q = frame.lazy().select(
+        (col("a") * 2.0 + col("b") * 0.25).abs().alias("answer")
+    )
+    var cpu = q.collect(engine="cpu")
+    assert_true(isnan(cpu.column("answer").float64().value(0)))
+    _check_binary64(execute_double_projection(q)[0], cpu)

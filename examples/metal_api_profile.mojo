@@ -269,6 +269,18 @@ def check_features() raises -> Int:
     var db = col("b")
     fails += check("double_add", doubles.lazy().select(da + db))
     fails += check("double_sub", doubles.lazy().select(da - db))
+    fails += check(
+        "double_scale",
+        doubles.lazy().select(((da - 1.25) / 0.5).alias("standard")),
+    )
+    fails += check(
+        "double_contrast",
+        doubles.lazy().select(((da - db) / (da + db)).alias("ratio")),
+    )
+    fails += check(
+        "double_distance",
+        doubles.lazy().select((da * 2.0 + db * 0.25).abs().alias("dist")),
+    )
     fails += check("double_multiply", doubles.lazy().select(da * db))
     fails += check("double_divide", doubles.lazy().select(da / db))
     fails += check("double_neg", doubles.lazy().select(-da))
