@@ -384,8 +384,8 @@ def execute_double_projection(
         var done = 0
         # Count output and readback (two bytes for a comparison or 16
         # for a value), one or two 8-byte inputs and sliced validity.
-        # Under a hard limit, avoid reserving whole mapping pages for
-        # the first input at the expense of its partner.
+        # The per-row allowance covers a copy. Even a single input's
+        # page-aligned mapping may exceed it under an explicit limit.
         var limit = region._plan.device_memory_limit()
         var width = 65536
         if limit >= 0:
@@ -414,7 +414,7 @@ def execute_double_projection(
             var n = min(width, min(len(a[i]) - left, len(b[j]) - right))
             var x = a[i].slice(left, n)
             var y = b[j].slice(right, n)
-            var mapped = zero_copy and (shared or limit < 0)
+            var mapped = zero_copy and limit < 0
             if plan.comparison:
                 var flags = _tile[True](
                     scope,

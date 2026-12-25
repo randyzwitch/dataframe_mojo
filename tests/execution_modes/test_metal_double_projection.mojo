@@ -595,3 +595,28 @@ def test_metal_binary64_classification_after_arithmetic() raises:
     for i in range(len(predicates)):
         var q = frame.lazy().filter(predicates[i])
         assert_equal(execute_double_projection(q)[0].height(), counts[i])
+
+
+# requires: metal
+def test_metal_binary64_single_input_budget_uses_copied_windows() raises:
+    _ = require_metal()
+    var n = 65539
+    var values = List[Float64](length=n + 3, fill=2.0)
+    var valid = List[Bool](length=n + 3, fill=True)
+    for i in range(0, n + 3, 13):
+        valid[i] = False
+    var source = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame([source.slice(3, n)])
+    var x = col("x")
+    for op in [x.is_finite(), (x / x).is_nan(), x + x]:
+        var q = frame.lazy().select(op.alias("value"))
+        var expected = q.collect(engine="cpu")
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        q._plan._device_memory_limit = 145600
+        assert_true(execute_double_projection(q)[0].equals(expected))
+        assert_true(observed[].completed_launches.load() > 1)
+        assert_true(observed[].peak_reserved_bytes.load() <= 145600)
+    var q = frame.slice(0, 7).lazy().filter(x.is_finite())
+    q._plan._device_memory_limit = 256
+    assert_true(execute_double_projection(q)[0].equals(q.collect(engine="cpu")))
