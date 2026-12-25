@@ -145,7 +145,7 @@ def _whole_selection(self: QueryContext) -> Bool:
     ):
         return False
     if len(self._nodes) == 9:
-        # Only offer a two-scan positional update as an intact selection.
+        # Only offer a two-scan bounded update as an intact selection.
         ref right = self._nodes[2]
         return (
             self._nodes[8].kind == DROP
@@ -232,7 +232,7 @@ def plan_handoff_region(
                     streaming,
                     batch_size,
                 )
-    # A trailing drop can complete an ordered unique or positional update.
+    # A trailing drop can complete an ordered unique or bounded update.
     if (
         index == len(self._nodes) - 1
         and kind in [SELECT, UNIQUE, DROP]
@@ -242,7 +242,7 @@ def plan_handoff_region(
         region._handoff = HANDOFF_OFF
         var source = self._execute(0, False, streaming, batch_size)
         var algorithm = String(
-            "handoff positional update"
+            "handoff bounded update"
         ) if index == 8 else String("handoff ordered unique")
         if kind == SELECT:
             algorithm = (

@@ -44,3 +44,60 @@ def test_metal_update_rows_preserves_null_policy_and_order() raises:
     )
     var wide = DataFrame([Series("a", Column[Int64]([1, 2]))])
     assert_true(not plan_update_rows(wide.lazy().update(wide.lazy())))
+
+
+# requires: metal
+def test_metal_keyed_update() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([3, 1, 2, 1])),
+            Series("a", Column[Int32]([10, 20, 30, 40])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 1, 9])),
+            Series("a", Column[Int32]([7, 8, 9], [False, True, True])),
+        ]
+    )
+    for overwrite in [True, False]:
+        var query = left.lazy().update(
+            right.lazy(), on="k", include_nulls=overwrite
+        )
+        var expected = query.collect(engine="cpu")
+        assert_true(execute_update_rows(query)[0].equals(expected))
+        var routed = query.profile(accelerator=require_metal())
+        assert_true(routed[0].equals(expected))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        assert_true(report.item(last, "result_used").bool())
+        assert_true(report.item(last, "result_device").string() == "metal")
+    var renamed = DataFrame(
+        [
+            Series("id", Column[Int32]([1])),
+            Series("a", Column[Int32]([5])),
+        ]
+    )
+    var named = left.lazy().update(
+        renamed.lazy(), left_on=["k"], right_on=["id"]
+    )
+    assert_true(
+        execute_update_rows(named)[0].equals(named.collect(engine="cpu"))
+    )
+    assert_true(not plan_update_rows(left.lazy().update(left.lazy(), on="k")))
+    assert_true(
+        not plan_update_rows(
+            left.lazy().update(right.lazy(), on="k", how="inner")
+        )
+    )
+    var nullable = DataFrame(
+        [
+            Series("k", Column[Int32]([1], [False])),
+            Series("a", Column[Int32]([5])),
+        ]
+    )
+    assert_true(
+        not plan_update_rows(left.lazy().update(nullable.lazy(), on="k"))
+    )

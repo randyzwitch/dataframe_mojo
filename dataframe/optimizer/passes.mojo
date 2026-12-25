@@ -154,7 +154,7 @@ from std.memory import (
 
 
 def plan_optimized(self: QueryContext) raises -> QueryContext:
-    # A provider accepting the complete positional update has already
+    # A provider accepting the complete bounded update has already
     # checked the exact join, writes, restoration sort and hidden fields.
     # Projection pushdown would split this into independently placed nodes.
     if (

@@ -1,5 +1,6 @@
 """Bounded direct updates over resident Int32 payload columns."""
 from std.time import perf_counter_ns
+from std.collections import Dict
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.planning.model import SCAN_FRAME, ROW_INDEX, DROP
 from .cross_join import _i32_storage_supported
@@ -15,6 +16,8 @@ from .row_selection_layout import row_scan_frame
 struct UpdateRowsPlan(Copyable, Movable):
     var include_nulls: Bool
     var output_rows: Int
+    var keys: List[String]
+    var indices: List[Int32]
 
 
 def plan_update_rows(region: LazyFrame) raises -> Optional[UpdateRowsPlan]:
@@ -32,11 +35,7 @@ def plan_update_rows(region: LazyFrame) raises -> Optional[UpdateRowsPlan]:
         return None
     var left = row_scan_frame(region, 0)
     var right = row_scan_frame(region, 2)
-    if (
-        left.columns() != right.columns()
-        or not left.columns()
-        or left.width() > 64
-    ):
+    if left.width() != right.width() or not left.columns() or left.width() > 64:
         return None
     if max(left.height(), right.height()) > 1_000_000:
         return None
@@ -49,6 +48,46 @@ def plan_update_rows(region: LazyFrame) raises -> Optional[UpdateRowsPlan]:
                 return None
             if not _i32_storage_supported(source):
                 return None
+    var left_keys = List[String]()
+    var right_keys = List[String]()
+    var indices = List[Int32]()
+    ref joined = nodes[5]
+    if len(nodes[1].names) != 1 or len(nodes[3].names) != 1:
+        return None
+    if nodes[1].row_index_name() == nodes[3].row_index_name():
+        if left.columns() != right.columns():
+            return None
+    else:
+        if (
+            left.width() != 2
+            or len(joined.join_left_keys()) != 1
+            or len(joined.join_right_keys()) != 1
+        ):
+            return None
+        left_keys = joined.join_left_keys().copy()
+        right_keys = joined.join_right_keys().copy()
+        if (
+            left_keys[0] not in left.columns()
+            or right_keys[0] not in right.columns()
+        ):
+            return None
+        for name in left.columns():
+            if name != left_keys[0] and (
+                name not in right.columns() or name == right_keys[0]
+            ):
+                return None
+        var lhs = left.column(left_keys[0])
+        var rhs = right.column(right_keys[0])
+        if lhs.null_count() or rhs.null_count():
+            return None
+        var lookup = Dict[Int32, Int]()
+        for i in range(right.height()):
+            var key = rhs.int32().value(i)
+            if key in lookup:
+                return None
+            lookup[key] = i
+        for i in range(left.height()):
+            indices.append(Int32(lookup.get(lhs.int32().value(i), -1)))
     # Compare every operator against the public lowering, including aliases,
     # join validation, null policy, ordering and hidden column removal.
     for overwrite in [False, True]:
@@ -56,8 +95,8 @@ def plan_update_rows(region: LazyFrame) raises -> Optional[UpdateRowsPlan]:
         var b = LazyFrame(_context=region._plan.with_input(right))
         var expected = a._update_with_names(
             b,
-            List[String](),
-            List[String](),
+            left_keys,
+            right_keys,
             "left",
             overwrite,
             "left",
@@ -83,12 +122,15 @@ def plan_update_rows(region: LazyFrame) raises -> Optional[UpdateRowsPlan]:
                     matches = False
                     break
         if matches:
-            return UpdateRowsPlan(overwrite, left.height())
+            return UpdateRowsPlan(
+                overwrite, left.height(), left_keys^, indices^
+            )
     return None
 
 
 def _update_i32(
     scope: Scope,
+    indices: List[Int32],
     source: Series,
     other: Series,
     left_rows: Int,
@@ -106,6 +148,7 @@ def _update_i32(
     # _place accounts for the input values and bitmap separately.
     var owned = output_bytes + rows + 2
     var staging = output_bytes + 2 * rows + (rows + 7) // 8
+    owned += 4 * max(1, len(indices))
     var reservation = _NativeReservation(
         scope, owned + staging, owned=owned, staging=staging
     )
@@ -122,6 +165,10 @@ def _update_i32(
     var patch_bits = bitmap.take() if bitmap else ctx.enqueue_create_buffer[
         DType.uint8
     ](1)
+    var mapping = ctx.enqueue_create_buffer[DType.int32](max(1, len(indices)))
+    if len(indices):
+        ctx.enqueue_copy(mapping, indices.unsafe_ptr())
+        scope.record_upload(len(indices) * 4)
     var output = ctx.enqueue_create_buffer[DType.int32](rows)
     var output_bits = ctx.enqueue_create_buffer[DType.uint8](rows)
     var host_values = List[Int32](length=rows, fill=0)
@@ -140,6 +187,8 @@ def _update_i32(
             patch_bits,
             UInt64(patch.validity_bit_offset),
             UInt32(patch.has_validity()),
+            mapping,
+            UInt32(len(indices)),
             UInt32(right_rows),
             UInt32(rows),
             UInt32(1 if overwrite else 0),
@@ -159,6 +208,7 @@ def _update_i32(
         except:
             pass
         _ = (
+            mapping^,
             patch^,
             patch_bits^,
             input^,
@@ -177,6 +227,7 @@ def _update_i32(
         valid[i] = host_bits[i] != 0
     var result = Series(name, Column[Int32](host_values^, valid))
     _ = (
+        mapping^,
         patch^,
         patch_bits^,
         input^,
@@ -215,12 +266,13 @@ def execute_update_rows(
         times.context_ns = Int(perf_counter_ns()) - started
         var columns = List[Series]()
         for name in left.columns():
-            if right.height() == 0:
+            if right.height() == 0 or name in plan.keys:
                 columns.append(left.column(name))
                 continue
             columns.append(
                 _update_i32(
                     scope,
+                    plan.indices,
                     left.column(name),
                     right.column(name),
                     left.height(),
