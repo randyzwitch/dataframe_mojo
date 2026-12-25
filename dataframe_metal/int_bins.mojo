@@ -9,11 +9,13 @@ from dataframe import (
     Series,
     StringColumn,
 )
+from dataframe.aggregation.reducer import quantile_of, validity_of
 from dataframe.binding import bind
 from dataframe.expr import (
     CAST,
     COL,
     CUT,
+    QCUT,
     BINS_INDEX,
     BINS_ENUM,
     SEP,
@@ -77,7 +79,7 @@ def plan_int_bins(region: LazyFrame) raises -> Optional[IntBinsPlan]:
         return None
     ref node = tree[1]
     if (
-        node.op != CUT
+        node.op not in [CUT, QCUT]
         or node.left != 0
         or node.right >= 0
         or node.text.byte_length() + node.text2.byte_length() > 131072
@@ -108,6 +110,38 @@ def plan_int_bins(region: LazyFrame) raises -> Optional[IntBinsPlan]:
     try:
         var bound = bind(expression, frame._columns, fuse=False)
         var dtype = bound.dtypes[len(tree) - 1]
+        if node.op == QCUT:
+            if indexed or frame.height() > 65536:
+                return None
+            var probabilities = List[Float64]()
+            if node.text.byte_length():
+                for token in node.text.split(SEP):
+                    var q = parse_float64(String(token))
+                    if (
+                        not isfinite(q)
+                        or q < 0
+                        or q > 1
+                        or len(probabilities) >= 64
+                        or (
+                            probabilities
+                            and q < probabilities[len(probabilities) - 1]
+                        )
+                    ):
+                        return None
+                    probabilities.append(q)
+            var custom = split_names(
+                node.text2
+            ) if node.text2.byte_length() else List[String]()
+            if custom and len(custom) != len(probabilities) + 1:
+                return None
+            return IntBinsPlan(
+                tree[0].text.copy(),
+                expression._name.copy(),
+                dtype^,
+                List[Int64](),
+                custom^,
+                probabilities^,
+            )
         var left_closed = Bool(node.integer & 1)
         var edges = List[Float64]()
         var thresholds = List[Int64]()
@@ -239,15 +273,57 @@ def _assign(
     return codes^
 
 
+def _quantile_bins(source: Series, mut plan: IntBinsPlan, flags: Int64) raises:
+    # Match CPU linear interpolation exactly before device interval search.
+    var samples = List[Float64](capacity=len(source))
+    for chunk in source.chunks():
+        var valid = validity_of(chunk)
+        ref values = chunk._data[Column[Int32]]
+        for row in range(len(chunk)):
+            if valid[row]:
+                samples.append(Float64(values._get(row)))
+    var edges = List[Float64]()
+    var indices: List[Int] = [0]
+    var left_closed = Bool(flags & 1)
+    for i in range(len(plan.breaks)):
+        var edge = quantile_of(samples.copy(), plan.breaks[i], "linear")
+        if not edge:
+            continue
+        var value = edge.value()
+        if edges and value == edges[len(edges) - 1]:
+            if (flags & 4) == 0:
+                raise Error("breaks must be unique and strictly increasing")
+            indices[len(indices) - 1] = i + 1
+        else:
+            edges.append(value)
+            indices.append(i + 1)
+            plan.thresholds.append(_threshold(value, left_closed))
+    var custom = plan.labels.copy()
+    plan.labels = List[String]()
+    for idx in range(len(indices)):
+        if custom:
+            plan.labels.append(custom[indices[idx]])
+        else:
+            plan.labels.append(_bin_label(edges, idx, left_closed))
+    plan.breaks = List[Float64]()
+    if (flags & 2) != 0:
+        edges.append(Float64(1) / Float64(0))
+        plan.breaks = edges^
+
+
 def execute_int_bins(
-    region: LazyFrame, plan: IntBinsPlan, zero_copy: Bool = True
+    region: LazyFrame, offered: IntBinsPlan, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
         raise Error("Metal bin assignment requires an Apple target")
     else:
         var frame = row_scan_frame(region, 0)
+        var plan = offered.copy()
         var column = frame.column(plan.source)
         var timings = HandoffTimings()
+        ref node = region._plan._nodes[1].exprs[0]._nodes[1]
+        if node.op == QCUT:
+            _quantile_bins(column, plan, node.integer)
         if not len(column):
             return (DataFrame([_finish_bins(plan, List[UInt32]())]), timings^)
         if region._plan._device_observation:
