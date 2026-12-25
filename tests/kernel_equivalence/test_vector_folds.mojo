@@ -496,13 +496,11 @@ def _within_bound[
         var products = Float64(0)
         for k in range(n):
             products += abs(xs[a._start(i) + k] * ys[b._start(i) + k])
-        var bound = Float64(0)
+        var bound = 6 * Float64(n) * eps
         if kind == VECTOR_INNER_PRODUCT:
             bound = 2 * Float64(n) * eps * products
         elif kind == VECTOR_DISTANCE:
             bound = 2 * Float64(n) * eps * abs(y[i])
-        else:
-            bound = 6 * Float64(n) * eps
         var gap = abs(x[i] - y[i])
         assert_true(
             gap <= bound,
