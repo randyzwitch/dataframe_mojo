@@ -247,11 +247,7 @@ def execute_asof_search(
         var matches: List[Int]
         if plan.grouped:
             started = Int(perf_counter_ns())
-            index_asof_groups(
-                plan,
-                left.column(plan.group_key).rechunk(),
-                right.column(plan.group_key).rechunk(),
-            )
+            index_asof_groups(plan, left, right)
             var grouped_right_key = right_key.take(plan.right_order)
             times.upload_ns += Int(perf_counter_ns()) - started
             if plan.dtype.physical() == DataType.INT32:
