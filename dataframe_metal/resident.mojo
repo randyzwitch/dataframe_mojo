@@ -14,6 +14,7 @@ from .accelerator.gpu.erased_input import resident_view, NumericView
 from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
+from .value_program_metadata import predicate_words
 from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
@@ -162,25 +163,33 @@ struct ResidentFrame(Movable):
             raise Error("Unsupported resident filter")
         if not self._rows:
             return result^
+        return self._selected_window(plan.value(), 0, self._rows)
+
+    def _selected_window(
+        self, plan: RowFilterPlan, start: Int, length: Int
+    ) raises -> List[Int]:
+        var result = List[Int]()
         var dummy = _NativeReservation(self._scope, 1)
         var ctx = self._scope.context()
         var bits = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = List[NumericView]()
-        for name in plan.value().inputs:
-            inputs.append(resident_view(self._columns[name], bits))
+        for name in plan.inputs:
+            inputs.append(
+                resident_view(self._columns[name].view(start, length), bits)
+            )
         var mask = Optional[FilterMask]()
         var tickets: List[UInt32]
         try:
             mask = enqueue_filter_mask(
                 ctx,
                 self._scope,
-                plan.value(),
+                plan,
                 [inputs.copy()],
                 bits,
-                self._rows,
+                length,
             )
             tickets = compact_row_flags(
-                ctx, self._scope, mask.value().flags, self._rows
+                ctx, self._scope, mask.value().flags, length
             )
         except error:
             try:
@@ -194,11 +203,61 @@ struct ResidentFrame(Movable):
         var previous = -1
         for ticket in tickets:
             var row = Int(ticket)
-            if row <= previous or row >= self._rows:
+            if row <= previous or row >= length:
                 raise Error("Invalid resident selection position")
             result.append(row)
             previous = row
         return result^
+
+    def collect(self) raises -> DataFrame:
+        """Read snapshot rows in input order, applying deferred filters.
+
+        Each window borrows the original device buffers. Only predicate
+        metadata and block offsets are uploaded. The host gathers selected
+        rows after downloading each nonempty window.
+        """
+        var plan = Optional[RowFilterPlan]()
+        var overhead = 0
+        if self._filters:
+            plan = plan_row_filter(self._region())
+            if not plan:
+                raise Error("Unsupported resident filter")
+            overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
+        if not self._rows:
+            return self._schema.copy()
+        var memory = self._scope.info()
+        var window = min(self._rows, 65536)
+        if memory[2] >= 0:
+            # Word flags, worst-case tickets and block counts use at most
+            # 12 bytes per row. Once released, a single typed readback needs
+            # at most eight value bytes, two source bitmap bytes and a repack.
+            var available = memory[2] - memory[0] - overhead
+            window = min(window, max(1, available // 12))
+        var pieces = List[List[Series]]()
+        for _ in range(self._schema.width()):
+            pieces.append(List[Series]())
+        var height = 0
+        for start in range(0, self._rows, window):
+            var count = min(window, self._rows - start)
+            var selected = List[Int]()
+            if plan:
+                selected = self._selected_window(plan.value(), start, count)
+                if not selected:
+                    continue
+            height += len(selected) if plan else count
+            for i in range(self._schema.width()):
+                ref field = self._schema._columns[i]
+                var view = self._columns[field.name()].view(start, count)
+                var part = view.readback_series(field)
+                if plan and len(selected) != count:
+                    part = part.take(selected)
+                pieces[i].append(part^)
+        if height == 0:
+            return self._schema.copy()
+        var output = List[Series]()
+        for chunks in pieces:
+            output.append(Series._from_chunks(chunks))
+        return DataFrame(output^, height=height)
 
     def memory_info(self) -> ScopeMemory:
         return self._scope.memory_info()
