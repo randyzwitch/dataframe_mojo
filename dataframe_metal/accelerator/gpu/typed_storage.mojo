@@ -141,6 +141,23 @@ def _native_logical_dtype_matches[dtype: DType](logical: DataType) -> Bool:
         return logical.physical() == DataType.of(dtype)
 
 
+def _transport_type[
+    dtype: DType
+](logical: DataType, resident_payload: Bool) -> Bool:
+    """Extra logical types are restricted to snapshot payloads and their views."""
+    if not _native_logical_dtype_matches[dtype](logical):
+        return False
+    if logical.is_categorical():
+        return resident_payload and logical.has_dictionary()
+    if logical.is_decimal():
+        return resident_payload and logical.decimal_width() <= 64
+    return (
+        logical.is_numeric()
+        or logical == DataType.BOOL
+        or logical.is_temporal()
+    )
+
+
 struct NativeColumn[dtype: DType](Copyable):
     """Immutable row view over an Arc-owned typed device allocation."""
 
@@ -361,19 +378,13 @@ struct NativeColumnAny(Copyable):
     var value_offset: Int
     var validity_bit_offset: Int
 
-    def __init__[dtype: DType](out self, column: NativeColumn[dtype]) raises:
+    def __init__[
+        dtype: DType
+    ](
+        out self, column: NativeColumn[dtype], *, resident_payload: Bool = False
+    ) raises:
         var logical = column.logical
-        if (
-            logical.is_decimal()
-            or logical.is_categorical()
-            or logical.is_nested()
-            or not (
-                logical.is_numeric()
-                or logical == DataType.BOOL
-                or logical.is_temporal()
-            )
-            or not _native_logical_dtype_matches[dtype](logical)
-        ):
+        if not _transport_type[dtype](logical, resident_payload):
             raise Error(
                 "Native table column logical or physical dtype is unsupported"
             )
@@ -390,7 +401,8 @@ struct NativeColumnAny(Copyable):
             raise Error("Mojo GPU typed column slice is outside its view")
         if self._storage.isa[NativeColumn[DType.int64]]():
             return Self(
-                self._storage[NativeColumn[DType.int64]].view(offset, length)
+                self._storage[NativeColumn[DType.int64]].view(offset, length),
+                resident_payload=True,
             )
         if self._storage.isa[NativeColumn[DType.float64]]():
             return Self(
@@ -410,19 +422,23 @@ struct NativeColumnAny(Copyable):
             )
         if self._storage.isa[NativeColumn[DType.int32]]():
             return Self(
-                self._storage[NativeColumn[DType.int32]].view(offset, length)
+                self._storage[NativeColumn[DType.int32]].view(offset, length),
+                resident_payload=True,
             )
         if self._storage.isa[NativeColumn[DType.uint8]]():
             return Self(
-                self._storage[NativeColumn[DType.uint8]].view(offset, length)
+                self._storage[NativeColumn[DType.uint8]].view(offset, length),
+                resident_payload=True,
             )
         if self._storage.isa[NativeColumn[DType.uint16]]():
             return Self(
-                self._storage[NativeColumn[DType.uint16]].view(offset, length)
+                self._storage[NativeColumn[DType.uint16]].view(offset, length),
+                resident_payload=True,
             )
         if self._storage.isa[NativeColumn[DType.uint32]]():
             return Self(
-                self._storage[NativeColumn[DType.uint32]].view(offset, length)
+                self._storage[NativeColumn[DType.uint32]].view(offset, length),
+                resident_payload=True,
             )
         if self._storage.isa[NativeColumn[DType.uint64]]():
             return Self(
@@ -1007,7 +1023,9 @@ def _append_native_bits(
 
 def _upload_native_unpacked[
     dtype: DType
-](scope: Scope, series: Series) raises -> NativeColumn[dtype]:
+](
+    scope: Scope, series: Series, *, resident_payload: Bool = False
+) raises -> NativeColumn[dtype]:
     """Bulk-upload a native-width primitive Series, preserving slices and packed validity.
 
     Values always move at their physical width. A single nullable chunk retains the
@@ -1015,17 +1033,7 @@ def _upload_native_unpacked[
     concatenate row ranges. Source chunks remain alive through synchronization.
     """
     var logical = series.dtype()
-    if (
-        logical.is_decimal()
-        or logical.is_categorical()
-        or logical.is_nested()
-        or not (
-            logical.is_numeric()
-            or logical == DataType.BOOL
-            or logical.is_temporal()
-        )
-        or not _native_logical_dtype_matches[dtype](logical)
-    ):
+    if not _transport_type[dtype](logical, resident_payload):
         raise Error("Native upload requires a supported fixed-width dtype")
     if logical == DataType.BOOL:
         raise Error("Native Bool upload is not implemented")
