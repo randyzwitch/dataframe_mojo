@@ -289,11 +289,20 @@ DATAFRAME_THREADS=4 pixi run --locked python scripts/check_packaged_metal.py
 ```
 
 This check builds the CPU and Metal modules under `build/placement-package`.
-Before each case it compares the running provider identity with
-`provider.json`. Each case starts in a fresh process so that a previous
-case cannot warm the next query. The tests use controlled cost profiles
-to check routing, invalidation, replay and memory limits. They do not
-install a profile or measure performance.
+Before each calibration case the driver compares the running provider
+identity with `provider.json`. Each case starts in a fresh process so
+that a previous case cannot warm the next query. The tests use controlled
+cost profiles to check routing, invalidation, replay and memory limits.
+They do not install a profile or measure performance. The driver also
+checks Float64 arithmetic and comparisons on misaligned chunks, with
+constrained device memory and after falling back to CPU.
+
+The same binary then runs the [public example](../../examples/metal_api_profile.mojo)
+in a separate process with calibration discovery disabled. Its strict
+checks require CPU parity, the expected device for each case and no
+automatic launches. The [reporter](../../scripts/metal_profile_report.py)
+checks every named case in `build/placement-package/metal-api.log`.
+The local hardware suite includes this step.
 
 On Apple silicon, run the device probe, package build, repeated capture and
 holdout placement audit together:
