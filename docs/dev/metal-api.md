@@ -241,8 +241,16 @@ after integrating the companion changes, run the same binary without a
 calibration file.
 
 ```sh
-DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --strict
+DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --strict > build/metal-api.log &&
+    pixi run --locked python scripts/metal_profile_report.py build/metal-api.log
 ```
+
+The strict executable checks each expected device. After it succeeds, the
+report checks that the log contains every named example exactly once, that
+each result matched the CPU, and that launch counts agree. The JSON summary
+lists CPU reasons and counts empty inputs separately. Launch counts refer to
+the reported terminal operators. They exclude unused intermediate attempts.
+Use the example source and executable from the same checkout.
 
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Fourteen controls
