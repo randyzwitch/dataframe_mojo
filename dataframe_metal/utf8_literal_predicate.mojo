@@ -1,6 +1,13 @@
-"""Filter plain UTF-8 storage on Metal and gather the selected payload."""
+"""Compute literal predicates on UTF-8 storage for filters and Boolean features."""
 from std.time import perf_counter_ns
-from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
+from dataframe import (
+    BoolColumn,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
 from dataframe.expr import (
     COL,
     NOT,
@@ -29,6 +36,7 @@ struct LiteralFilter(Copyable, Movable):
     var column: String
     var literal: String
     var options: UInt32
+    var project: Bool
     var sources: List[String]
     var outputs: List[String]
 
@@ -42,8 +50,9 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     ):
         return None
     ref selection = nodes[1]
+    var project = len(nodes) == 2 and selection.kind == SELECT
     if (
-        selection.kind != FILTER
+        (not project and selection.kind != FILTER)
         or selection.left != 0
         or len(selection.exprs) != 1
     ):
@@ -82,7 +91,9 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             return None
     var sources = List[String]()
     var outputs = List[String]()
-    if len(nodes) == 3:
+    if project:
+        outputs.append(selection.exprs[0]._name.copy())
+    elif len(nodes) == 3:
         ref root = nodes[2]
         if root.kind != SELECT or root.left != 1 or not root.exprs:
             return None
@@ -98,7 +109,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     else:
         sources = frame.columns()
         outputs = sources.copy()
-    if not gather_supported(frame, sources):
+    if not project and not gather_supported(frame, sources):
         return None
     var mode = 0 if op.op == STR_STARTS_WITH else (
         1 if op.op == STR_ENDS_WITH else 2
@@ -107,6 +118,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         name.copy(),
         op.text.copy(),
         UInt32(mode + 4 * Int(invert)),
+        project,
         sources^,
         outputs^,
     )
@@ -114,7 +126,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 
 def literal_key(plan: LiteralFilter) -> String:
     return (
-        "utf8_literal:v1:"
+        ("utf8_literal_bool:v1:" if plan.project else "utf8_literal:v1:")
         + String(plan.options)
         + ":width="
         + String(len(plan.literal.as_bytes()))
@@ -153,7 +165,10 @@ def _select(
                 max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
             ),
         )
-        var reservation = _NativeReservation(scope, total, owned=total)
+        var staging = checked_mul(rows, 4) if plan.project else 0
+        var reservation = _NativeReservation(
+            scope, checked_add(total, staging), owned=total, staging=staging
+        )
         var ctx = scope.context()
         var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
         var data = ctx.enqueue_create_buffer[DType.uint8](max(1, count))
@@ -162,7 +177,7 @@ def _select(
             max(1, len(literal))
         )
         var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
-        var ids: List[UInt32]
+        var ids = List[UInt32]()
         try:
             ctx.enqueue_copy(starts, offsets)
             if count:
@@ -193,11 +208,18 @@ def _select(
                 block_dim=256,
             )
             scope.record_launches(1)
-            ids = compact_row_flags(ctx, scope, flags, rows)
+            if plan.project:
+                # Keep null rows in place. The original bitmap is applied
+                # when packing the observed flags into a Boolean column.
+                ids = List[UInt32](length=rows, fill=0)
+                scope.enqueue_download(ctx, flags, ids.unsafe_ptr())
+                scope.synchronize()
+            else:
+                ids = compact_row_flags(ctx, scope, flags, rows)
             times.kernel_ns += Int(perf_counter_ns()) - started
         except error:
             scope.synchronize()
-            _ = (starts^, data^, valid^, needle^, flags^, reservation^)
+            _ = (starts^, data^, valid^, needle^, flags^, ids^, reservation^)
             raise error^
         _ = (starts^, data^, valid^, needle^, flags^, reservation^)
         return ids^
@@ -216,6 +238,8 @@ def execute_utf8_filter(
         observation=region._plan._device_observation,
     )
     var tickets = List[UInt32]()
+    var values = List[Bool]()
+    var validity = List[Bool]()
     var source = frame.column(plan.column)
     var windows = List[List[TextWindow]]()
     var memory = scope.info()
@@ -244,11 +268,22 @@ def execute_utf8_filter(
                 window.start,
                 window.rows,
             )
-            for id in local:
-                tickets.append(UInt32(base + window.start) + id)
+            if plan.project:
+                ref text = part._data[StringColumn]
+                for i in range(window.rows):
+                    values.append(local[i] != 0)
+                    validity.append(text.is_valid(window.start + i))
+            else:
+                for id in local:
+                    tickets.append(UInt32(base + window.start) + id)
         base += len(part)
         chunk += 1
     var start = Int(perf_counter_ns())
+    if plan.project:
+        var feature = Series(plan.outputs[0], BoolColumn(values, validity))
+        times.finish_ns = Int(perf_counter_ns()) - start
+        scope.mark_success()
+        return (DataFrame([feature^]), times^)
     var columns = List[Series]()
     for i in range(len(plan.sources)):
         columns.append(frame.column(plan.sources[i]).rename(plan.outputs[i]))

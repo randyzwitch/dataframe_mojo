@@ -123,3 +123,58 @@ def test_metal_utf8_literal_predicates_nullable_slices_and_inversion() raises:
     var query = empty.lazy().filter(col("s").str().ends_with("")).select(["id"])
     var projected = execute_utf8_filter(query, plan_utf8_filter(query).value())
     assert_true(projected[0].equals(DataFrame([empty.column("id")])))
+
+
+# requires: metal
+def test_metal_utf8_literal_boolean_output_preserves_null_positions() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import ArcPointer
+    from dataframe import BoolColumn, Expr
+    from dataframe.execution_observation import DeviceObservation
+
+    _ = require_metal()
+    var chunk = Series(
+        "s",
+        StringColumn(
+            ["skip", "éx", "", "abc", "café"], [True, True, True, False, True]
+        ),
+    ).slice(1, 4)
+    var text = Series._from_chunks(
+        [chunk.copy(), Series("s", StringColumn(["xx", "é"]))]
+    )
+    var frame = DataFrame([text^])
+    var exprs: List[Expr] = [
+        col("s").str().starts_with("é"),
+        ~col("s").str().ends_with("é"),
+        col("s").str().contains("é", literal=True),
+        col("s").str().starts_with(""),
+    ]
+    var valid: List[Bool] = [True, True, False, True, True, True]
+    for i in range(len(exprs)):
+        var query = frame.lazy().select(exprs[i].alias("flag"))
+        var plan = plan_utf8_filter(query)
+        assert_true(Bool(plan))
+        var expected: List[Bool] = [True, False, False, False, False, True]
+        if i == 1:
+            expected = [True, True, False, False, True, False]
+        elif i == 2:
+            expected = [True, False, False, True, False, True]
+        elif i == 3:
+            expected = [True, True, False, True, True, True]
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        query._plan._device_memory_limit = 64
+        var actual = execute_utf8_filter(query, plan.value())[0].copy()
+        assert_true(
+            actual.column("flag").equals(
+                Series("flag", BoolColumn(expected, valid))
+            )
+        )
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_equal(observed[].download_bytes.load(), Int64(24))
+        assert_true(observed[].completed_launches.load() >= 3)
+    assert_true(
+        not plan_utf8_filter(
+            frame.lazy().select(col("s").str().contains("ab.*"))
+        )
+    )
