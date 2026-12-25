@@ -9,6 +9,7 @@ from dataframe import (
     ListColumn,
     Series,
 )
+from dataframe.checked import OVERFLOW
 from dataframe.storage.column import _pack_bits
 from dataframe.kernels.list_transforms import _slice_bounds
 from .accelerator.gpu.target import MetalContext, METAL_TARGET
@@ -91,6 +92,7 @@ def _gather_child(
             UInt32(child_rows),
             UInt32(plan.step),
             UInt32(plan.shifted),
+            UInt32(plan.differenced),
             Int64(plan.offset),
             output_values,
             output_validity,
@@ -123,6 +125,8 @@ def _gather_child(
     started = Int(perf_counter_ns())
     var valid = List[Bool](capacity=child_rows)
     for bit in host_validity:
+        if plan.differenced and bit == 2:
+            raise Error(String(DType.int32) + " subtraction" + OVERFLOW)
         if bit > 1:
             raise Error("Invalid Metal list gather validity")
         valid.append(bit != 0)

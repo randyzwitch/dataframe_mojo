@@ -1,9 +1,10 @@
-"""Direct Int32 list shifts, slices, strides and List/Array reversal."""
+"""Direct Int32 list differences, shifts, slices, strides and List/Array reversal."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
 from dataframe.expr import (
     ARR_FROM_LIST,
     ARR_TO_LIST,
     COL,
+    LIST_DIFF,
     LIST_GATHER_EVERY,
     LIST_REVERSE,
     LIST_SHIFT,
@@ -19,6 +20,7 @@ struct ListReversePlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var rows: Int
+    var differenced: Bool
     var shifted: Bool
     var sliced: Bool
     var offset: Int
@@ -40,6 +42,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref expr = root.exprs[0]
     ref tree = expr._nodes
     var array = False
+    var differenced = False
     var shifted = False
     var sliced = False
     var offset = 0
@@ -55,15 +58,16 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
                 LIST_SLICE,
                 LIST_GATHER_EVERY,
                 LIST_SHIFT,
+                LIST_DIFF,
             ]
             or root_op.left != 0
             or root_op.right >= 0
         ):
             return None
-        if root_op.op == LIST_SHIFT:
-            # Unlike slices, shifts retain the entire width of each valid
-            # parent. The signed offset is the number of positions moved.
-            shifted = True
+        if root_op.op in [LIST_SHIFT, LIST_DIFF]:
+            # Both operations use the same signed lag within each parent.
+            shifted = root_op.op == LIST_SHIFT
+            differenced = root_op.op == LIST_DIFF
             offset = Int(root_op.integer)
         elif root_op.op == LIST_SLICE:
             # head and tail are lowered to literal LIST_SLICE expressions.
@@ -135,6 +139,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         expr._name.copy(),
         dtype,
         len(source),
+        differenced,
         shifted,
         sliced,
         offset,
@@ -144,6 +149,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.differenced:
+        return String("list_diff_int32:v1:period=") + String(plan.offset)
     if plan.shifted:
         return String("list_shift_int32:v1:period=") + String(plan.offset)
     if plan.sliced:
