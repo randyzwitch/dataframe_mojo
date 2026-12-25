@@ -12,6 +12,7 @@ Int32, Int64, Float32 and Bool predicate inputs retain their physical widths.
 Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
+from std.memory import bitcast
 from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
@@ -74,7 +75,13 @@ from .category_codes import (
     execute_category_code_compare,
 )
 from .row_index import plan_row_index, execute_row_index
-from .gather_values import plan_gather_values, execute_gather_values
+from .text_integer import plan_text_integer, execute_text_integer
+from .gather_values import (
+    plan_gather_values,
+    execute_gather_values,
+    accepts_frame_gather,
+    execute_frame_gather,
+)
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .grouped_quantiles import (
@@ -148,6 +155,8 @@ from .multi_plan import plan_bundle, bundle_key
 from .multi_reduce import execute_bundle
 from .arithmetic_plan import plan_arithmetic, arithmetic_key
 from .arithmetic_sum import execute_arithmetic
+from .integer_power_plan import plan_integer_power, integer_power_key
+from .integer_power_reduce import execute_integer_power
 from .composition_plan import plan_composition, composition_key
 from .composition_reduce import execute_composition
 from .extrema_plan import plan_extrema, extrema_key
@@ -228,6 +237,8 @@ def supports(
             or Bool(plan_category_code_compare(region))
             or Bool(plan_row_index(region))
             or Bool(plan_gather_values(region))
+            or Bool(plan_text_integer(region))
+            or accepts_frame_gather(region)
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
@@ -252,6 +263,7 @@ def supports(
             or Bool(plan_rolling_by(region))
             or Bool(plan_interpolation(region))
             or Bool(plan_row_rolling(region))
+            or Bool(plan_integer_power(region))
             or Bool(plan_projection(region))
             or supports_features(region)
         ):
@@ -398,15 +410,29 @@ def region_key(region: LazyFrame) raises -> String:
         )
     if plan_row_index(region):
         return String("row_index:v1:int64")
+    if accepts_frame_gather(region):
+        return String("gather_frame:v1")
     var gather = plan_gather_values(region)
     if gather:
         return (
             String("gather_values:v1:")
+            + ("literal:" if gather.value().literal else "column:")
             + gather.value().value_dtype.name()
             + ":"
             + gather.value().index_dtype.name()
             + ":"
             + String(gather.value().rows)
+        )
+    var integer_text = plan_text_integer(region)
+    if integer_text:
+        if integer_text.value().date:
+            return String("iso_date:v1") + (
+                ":strict" if integer_text.value().strict else ":lenient"
+            )
+        return (
+            String("text_integer:v1:")
+            + String(integer_text.value().base)
+            + (":strict" if integer_text.value().strict else ":lenient")
         )
     var date_part = plan_date_part(region)
     if date_part:
@@ -489,6 +515,12 @@ def region_key(region: LazyFrame) raises -> String:
             + String(plan.offset)
             + ":min="
             + String(plan.min_samples)
+            + ":ddof="
+            + String(plan.ddof)
+            + ":method="
+            + String(plan.method)
+            + ":q="
+            + String(bitcast[DType.uint64](plan.quantile))
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
@@ -501,6 +533,9 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    var integer_power = plan_integer_power(region)
+    if integer_power:
+        return integer_power_key(integer_power.value())
     var projection = plan_projection(region)
     if projection:
         return projection_key(projection.value())
@@ -764,7 +799,11 @@ def _derive_layout_keys(
         return (String(), String())
     if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
-    if plan_text_length(region) or plan_text_replace(region):
+    if (
+        plan_text_length(region)
+        or plan_text_replace(region)
+        or plan_text_integer(region)
+    ):
         return (String(), String())
     if plan_utf8_filter(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -781,6 +820,7 @@ def _derive_layout_keys(
         or plan_category_code_compare(region)
         or plan_row_index(region)
         or plan_gather_values(region)
+        or accepts_frame_gather(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
         or plan_grouped_quantile(region)
@@ -824,6 +864,9 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    var integer_power = plan_integer_power(region)
+    if integer_power:
+        return shape_keys(region, integer_power_key(integer_power.value()))
     var projection = plan_projection(region)
     if projection:
         return shape_keys(region, projection_key(projection.value()))
@@ -1293,8 +1336,12 @@ def _impl_execute_timed(
             return execute_category_code_compare(region, zero_copy)
         if plan_row_index(region):
             return execute_row_index(region)
+        if accepts_frame_gather(region):
+            return execute_frame_gather(region, zero_copy)
         if plan_gather_values(region):
             return execute_gather_values(region, zero_copy)
+        if plan_text_integer(region):
+            return execute_text_integer(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
@@ -1321,6 +1368,9 @@ def _impl_execute_timed(
             return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        var integer_power = plan_integer_power(region)
+        if integer_power:
+            return execute_integer_power(region, zero_copy)
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)

@@ -1,9 +1,9 @@
-"""Reverse Int32 list children with one thread per output child."""
+"""Gather reversed, sliced or strided Int32 children, one thread per result."""
 from max.gpu import global_idx
 from std.memory import Pointer
 
 
-def list_reverse_int32(
+def list_gather_int32(
     source_offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     output_offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     values: Pointer[Int32, UntrackedOrigin[mut=False]],
@@ -13,6 +13,8 @@ def list_reverse_int32(
     child_nullable: UInt32,
     rows: UInt32,
     child_count: UInt32,
+    step: UInt32,
+    offset: Int64,
     output_values: Pointer[Int32, MutUntrackedOrigin],
     output_bits: Pointer[UInt8, MutUntrackedOrigin],
 ):
@@ -33,7 +35,17 @@ def list_reverse_int32(
         return
     var output_start = output_offsets[unsafe_offset=low]
     var source_end = source_offsets[unsafe_offset=low + 1]
-    var source_row = source_end - 1 - (Int64(output_row) - output_start)
+    var local = Int64(output_row) - output_start
+    var source_row = source_end - 1 - local
+    if step != 0:
+        # Output offsets already bound the run. Only its first source
+        # position is needed; null and empty parents own no output slots.
+        var first = source_offsets[unsafe_offset=low]
+        var width = source_end - first
+        var begin = max(Int64(0), width + offset) if offset < 0 else offset
+        # Host counts ensure local * step is less than the source width,
+        # including a step wider than an entire parent.
+        source_row = first + begin + local * Int64(step)
     var valid = child_nullable == 0 or (
         (
             (

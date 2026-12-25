@@ -1,6 +1,13 @@
-"""Admission for direct List/Array reverse with contiguous Int32 children."""
+"""Direct Int32 list slices, strides and List/Array reversal over flat children."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
-from dataframe.expr import ARR_FROM_LIST, ARR_TO_LIST, COL, LIST_REVERSE
+from dataframe.expr import (
+    ARR_FROM_LIST,
+    ARR_TO_LIST,
+    COL,
+    LIST_GATHER_EVERY,
+    LIST_REVERSE,
+    LIST_SLICE,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
 
@@ -11,6 +18,10 @@ struct ListReversePlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var rows: Int
+    var sliced: Bool
+    var offset: Int
+    var length: Int
+    var step: Int  # zero selects reversal, slices advance by one
 
 
 def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
@@ -27,9 +38,33 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref expr = root.exprs[0]
     ref tree = expr._nodes
     var array = False
+    var sliced = False
+    var offset = 0
+    var length = -1
+    var step = 0
     if len(tree) == 2:
-        if tree[0].op != COL or tree[1].op != LIST_REVERSE or tree[1].left != 0:
+        ref root_op = tree[1]
+        if (
+            tree[0].op != COL
+            or root_op.op not in [LIST_REVERSE, LIST_SLICE, LIST_GATHER_EVERY]
+            or root_op.left != 0
+            or root_op.right >= 0
+        ):
             return None
+        if root_op.op == LIST_SLICE:
+            # head and tail are lowered to literal LIST_SLICE expressions.
+            sliced = True
+            step = 1
+            offset = Int(root_op.integer)
+            length = root_op.min_count
+            if length < -1:
+                return None
+        elif root_op.op == LIST_GATHER_EVERY:
+            # Keep invalid arguments on CPU for the public diagnostics.
+            step = Int(root_op.integer)
+            offset = root_op.min_count
+            if step <= 0 or step > Int(UInt32.max) or offset < 0:
+                return None
     elif len(tree) == 5:
         if (
             tree[0].op != COL
@@ -75,8 +110,37 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref physical = child._data[Column[Int32]]
     if physical._data.repeats() or physical._bits.repeats():
         return None
-    return ListReversePlan(name.copy(), expr._name.copy(), dtype, len(source))
+    if sliced and length >= 0:
+        # CPU computes end = begin + length before clipping either endpoint.
+        # Reject an overflowing intermediate even on the widest possible row.
+        var largest_begin = offset + len(child) if offset < 0 else offset
+        if largest_begin > Int.max - length:
+            return None
+    return ListReversePlan(
+        name.copy(),
+        expr._name.copy(),
+        dtype,
+        len(source),
+        sliced,
+        offset,
+        length,
+        step,
+    )
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.sliced:
+        return (
+            String("list_slice_int32:v1:offset=")
+            + String(plan.offset)
+            + ":length="
+            + String(plan.length)
+        )
+    if plan.step:
+        return (
+            String("list_gather_every_int32:v1:step=")
+            + String(plan.step)
+            + ":offset="
+            + String(plan.offset)
+        )
     return String("list_reverse_int32:v2:") + plan.dtype.name()
