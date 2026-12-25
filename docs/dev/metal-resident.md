@@ -26,10 +26,18 @@ Use `snapshot.collect()` to return the stored columns as a host dataframe,
 including after one or more calls to `filter`. This works after the source
 frame goes out of scope. The snapshot reads up to 65,536 rows at a time,
 reducing that window to fit its remaining budget. Filters run on Metal.
-In each window with matches, the host downloads the requested columns and
-validity bytes between the first and last requested positions, then gathers
-the matching rows in input order. Empty windows skip column downloads. Budget for the final host
-dataframe separately. Use `select` for a summary to avoid reading back rows.
+For windows of 256 rows or more with sufficient scratch space, Metal
+packs the filter bits, counts matches and keeps the selected row positions
+on the device. The host reads eight bytes for the count and status. Each
+requested column then returns only the values and validity bytes for the
+requested page in input order. Skipped matches and gaps between selected
+rows do not cause extra payload reads. For example, a four-row Int64
+page within one such window reads 44 bytes including status and validity.
+
+Small or tightly budgeted windows can instead download matching positions
+and gather on the host. Sparse reads can skip gaps between runs. Empty
+windows skip column downloads. Budget for the final host dataframe
+separately. Use `select` for a summary to avoid reading back rows.
 
 For a preview use
 `snapshot.filter(col("score") > 3).collect(columns=["score"], offset=1, limit=5)`.

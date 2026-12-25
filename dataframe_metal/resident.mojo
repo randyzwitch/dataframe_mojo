@@ -13,6 +13,12 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
+from .accelerator.gpu.row_selection import (
+    TICKET_BLOCK,
+    row_flag_counts,
+    scan_ticket_counts,
+    scatter_row_flags,
+)
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
 from .value_program_metadata import predicate_words
@@ -36,7 +42,7 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
-from .resident_payload import read_ranked
+from .resident_payload import read_selected
 from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
@@ -262,6 +268,117 @@ struct ResidentFrame(Movable):
             previous = row
         return result^
 
+    def _page_fits(self, plan: RowFilterPlan, rows: Int, limit: Int) -> Bool:
+        # Keep the small-window path for heavily constrained snapshots.
+        if rows < TICKET_BLOCK:
+            return False
+        var live, _, budget = self._scope.info()
+        if budget < 0:
+            return True
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var words = (rows + 31) // 32
+        var metadata = 8 * (2 + predicate_words(plan.predicate))
+        # Dummy bitmap, packed flags, prefix directory and two host words.
+        # Charge one ticket and both copies of the widest field plus
+        # validity for each requested row. Fields are read one at a time.
+        var fixed = 1 + metadata + 4 * (words + blocks + 2) + 8
+        return fixed + 22 * min(rows, limit) <= budget - live
+
+    def _filtered_page(
+        self,
+        plan: RowFilterPlan,
+        start: Int,
+        rows: Int,
+        skip: Int,
+        limit: Int,
+        schema: DataFrame,
+        mut pieces: List[List[Series]],
+    ) raises -> Int:
+        """Keep stable positions on the device. Return the entire match count."""
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var capacity = min(rows, limit)
+        var size = 1 + 4 * (blocks + 2 + capacity)
+        var reservation = _NativeReservation(
+            self._scope, size + 8, owned=size, staging=8
+        )
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var counts = ctx.enqueue_create_buffer[DType.uint32](blocks + 2)
+        var tickets = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var inputs = List[NumericView]()
+        for name in plan.inputs:
+            inputs.append(
+                resident_view(self._columns[name].view(start, rows), bits)
+            )
+        var mask = Optional[FilterMask]()
+        var status = List[UInt32](length=2, fill=UInt32.max)
+        try:
+            mask = enqueue_filter_mask[True](
+                ctx, self._scope, plan, [inputs.copy()], bits, rows
+            )
+            ctx.enqueue_function[row_flag_counts[True]](
+                mask.value().flags,
+                counts,
+                UInt32(rows),
+                grid_dim=blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            ctx.enqueue_function[scan_ticket_counts](
+                counts,
+                UInt32(rows),
+                grid_dim=1,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            ctx.enqueue_memset(tickets, NO_TICKET)
+            ctx.enqueue_function[scatter_row_flags[True]](
+                mask.value().flags,
+                counts,
+                tickets,
+                UInt32(rows),
+                UInt32(skip),
+                UInt32(capacity),
+                grid_dim=blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            self._scope.enqueue_download(
+                ctx,
+                counts.create_sub_buffer[DType.uint32](blocks, 2),
+                status.unsafe_ptr(),
+            )
+            self._scope.synchronize()
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (
+                inputs^,
+                mask^,
+                bits^,
+                counts^,
+                tickets^,
+                status^,
+                reservation^,
+            )
+            raise error^
+        _ = (inputs^, mask^, bits^, counts^)
+        var total = Int(status[0])
+        if status[1] or total > rows:
+            raise Error("Invalid resident page count")
+        var take = min(total - skip, capacity)
+        if take > 0:
+            for i in range(schema.width()):
+                ref field = schema._columns[i]
+                var view = self._columns[field.name()].view(start, rows)
+                pieces[i].append(
+                    read_selected(self._scope, view, field, tickets, take)
+                )
+        _ = (tickets^, reservation^)
+        return total
+
     def _projected_schema(self, columns: List[String]) raises -> DataFrame:
         var schema = self._schema.copy()
         if columns:
@@ -285,10 +402,8 @@ struct ResidentFrame(Movable):
         """Read a page in input order, counting the offset after filtering.
 
         Empty columns select all fields. A limit of -1 reads the remainder.
-        Filter fields stay available even if absent from the result. Only
-        the requested payload between the first and last matching position
-        of each window is read back. For sparse numeric payloads with few
-        contiguous runs, skip intervening values in the same submission.
+        Filter fields can be omitted from the result. Gather the requested
+        payload with device positions when the window budget permits.
         """
         if offset < 0 or limit < -1:
             raise Error("Resident collect requires offset >= 0 and limit >= -1")
@@ -312,6 +427,16 @@ struct ResidentFrame(Movable):
             end = first + min(limit, end - first)
         for start in range(first, end, window):
             var count = min(window, end - start)
+            var remaining = limit - height if limit >= 0 else count
+            if plan and self._page_fits(plan.value(), count, remaining):
+                var matches = self._filtered_page(
+                    plan.value(), start, count, skip, remaining, schema, pieces
+                )
+                height += min(max(0, matches - skip), remaining)
+                skip = max(0, skip - matches)
+                if limit >= 0 and height == limit:
+                    break
+                continue
             var selected = List[Int]()
             var left = 0
             var span = count
@@ -772,7 +897,7 @@ struct ResidentFrame(Movable):
         # while projected columns gather in the same device order.
         for i in range(len(fields)):
             var field = fields[i].copy()
-            fields[i] = read_ranked(
+            fields[i] = read_selected(
                 self._scope,
                 self._columns[field.name()],
                 field,

@@ -1,4 +1,4 @@
-"""Read a bounded projection in the order of device Top-K tickets."""
+"""Read a bounded projection in the order of device selection tickets."""
 from std.sys import size_of
 from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataType, Series
@@ -50,7 +50,7 @@ def _gather[
             UInt32(source.nullable),
             bytes,
             mask,
-            grid_dim=1,
+            grid_dim=(count + 127) // 128,
             block_dim=128,
         )
         scope.record_launches()
@@ -85,7 +85,7 @@ def _gather[
     return result^
 
 
-def read_ranked(
+def read_selected(
     scope: Scope,
     owner: NativeColumnAny,
     field: Series,
@@ -94,8 +94,8 @@ def read_ranked(
 ) raises -> Series:
     if count == 0:
         return field.copy()
-    if count < 0 or count > 128 or count > owner.length or count > len(ids):
-        raise Error("Invalid resident Top-K count")
+    if count < 0 or count > 65536 or count > owner.length or count > len(ids):
+        raise Error("Invalid resident selection count")
     comptime types: Array[DType, 11] = [
         DType.int8,
         DType.int16,

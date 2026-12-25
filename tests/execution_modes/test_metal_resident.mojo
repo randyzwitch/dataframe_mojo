@@ -891,10 +891,10 @@ def test_metal_resident_sparse_page_skips_gaps_in_one_payload_wait() raises:
         )
         assert_true(page.equals(expected))
         assert_equal(len(indices), 6)
-        var payload = after[1] - selected[1] - (selected[1] - before[1])
-        # Four Int64 values and at most 513 bytes of source validity.
-        assert_true(payload >= 32 and payload <= 545)
-        assert_equal(after[3] - selected[3], selected[3] - before[3] + 1)
+        # Count and status plus four Int64 values and validity bytes.
+        assert_equal(after[1] - selected[1], 8 + 4 * 9)
+        assert_equal(after[3] - selected[3], 2)
+        assert_true(after[1] - selected[1] < selected[1] - before[1])
         assert_equal(snapshot.memory_info().live_reserved, initial)
         assert_true(view.collect().equals(source.take(indices)))
 
@@ -968,3 +968,89 @@ def test_metal_resident_ranked_payload() raises:
         )
         with assert_raises(contains="Duplicate"):
             _ = source.topk("s", 2, columns=["s", "s"])
+
+
+# requires: metal
+def test_metal_resident_fragmented_page_retains_tickets() raises:
+    var ids = List[Int32]()
+    var values = List[Float64]()
+    var flags = List[Bool]()
+    var valid = List[Bool]()
+    var matches = List[Int]()
+    for i in range(66054):
+        ids.append(Int32(i % 3))
+        values.append(Float64(i) + 0.125)
+        flags.append(i % 7 != 4)
+        valid.append(i % 11 != 3)
+        if i >= 5 and i % 3 == 1:
+            matches.append(i - 5)
+    var source = DataFrame(
+        [
+            Series("tag", Column[Int32](ids^)),
+            Series("d", Column[Float64](values^, valid)),
+            Series("b", BoolColumn(flags^, valid)),
+        ]
+    ).slice(5, 66049)
+    var projected = source.select(["b", "d"]).take(matches)
+    for mapped in [False, True]:
+        var base = ResidentFrame(source, map_input=mapped)
+        var view = base.filter(col("tag") == 1)
+        var initial = base.memory_info().live_reserved
+        for start in [5, 21803]:
+            var before = base.transfers()
+            var actual = view.collect(
+                columns=["b", "d"], offset=start, limit=143
+            )
+            var after = base.transfers()
+            assert_true(actual.equals(projected.slice(start, 143)))
+            var windows = 1 if start == 5 else 2
+            # One count and status per window, then only the requested values
+            # and validity bytes. No input ticket array leaves the device.
+            assert_equal(after[1] - before[1], 8 * windows + 143 * 11)
+            assert_equal(after[3] - before[3], 3 * windows)
+            assert_equal(base.memory_info().live_reserved, initial)
+        var before = base.transfers()
+        assert_true(view.collect(offset=len(matches)).equals(source.clear()))
+        assert_equal(base.transfers()[1] - before[1], 16)
+        assert_equal(base.memory_info().live_reserved, initial)
+        assert_true(view.collect().equals(source.take(matches)))
+        assert_equal(base.memory_info().live_reserved, initial)
+
+
+# requires: metal
+def test_metal_resident_page_budget_switches_between_gathers() raises:
+    var tags = List[Int32]()
+    var values = List[Int64]()
+    var wanted = List[Int]()
+    for i in range(4096):
+        tags.append(Int32(i % 2))
+        values.append(Int64(i + 1000))
+        if i % 2 == 0:
+            wanted.append(i)
+    var frame = DataFrame(
+        [
+            Series("tag", Column[Int32](tags^)),
+            Series("day", Column[Int64](values^)).with_dtype(DataType.DATE),
+        ]
+    )
+    var expected = DataFrame([frame.column("day")]).take(wanted)
+    # 52,000 spare bytes fit the existing host ticket route for a whole
+    # window and a small device page, but not a worst-case full gather.
+    var budget = 4096 * 12 + 52000
+    var table = ResidentFrame(frame, memory_limit_bytes=budget)
+    var live = table.memory_info().live_reserved
+    var view = table.filter(col("tag") == 0)
+    for small in [True, False, True]:
+        var before = table.transfers()
+        var page = view.collect(columns=["day"], limit=128 if small else -1)
+        var after = table.transfers()
+        if small:
+            assert_true(page.equals(expected.slice(0, 128)))
+            assert_equal(after[1] - before[1], 8 + 128 * 9)
+            assert_equal(after[3] - before[3], 2)
+        else:
+            assert_true(page.equals(expected))
+            assert_equal(after[3] - before[3], 3)
+        assert_equal(page.column("day").dtype(), DataType.DATE)
+        assert_true(table.memory_info().peak_reserved <= budget)
+        assert_equal(table.memory_info().live_reserved, live)
