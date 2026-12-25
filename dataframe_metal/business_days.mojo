@@ -3,7 +3,7 @@ from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import _copy_validity
-from dataframe.expr import DT_IS_BUSINESS_DAY
+from dataframe.expr import DT_IS_BUSINESS_DAY, DT_ADD_BUSINESS_DAYS
 from .accelerator.gpu.query_scope import (
     Scope,
     checked_add,
@@ -145,6 +145,7 @@ def _business_count_window(
             UInt64(right_native.value_offset),
             UInt32(rows),
             plan.week_mask,
+            UInt32(plan.op == DT_ADD_BUSINESS_DAYS),
             output,
             grid_dim=(rows + 255) // 256,
             block_dim=256,
@@ -222,6 +223,8 @@ def execute_business_day(
         var times = HandoffTimings()
         var is_day = plan.op == DT_IS_BUSINESS_DAY
         var dtype = DataType.BOOL if is_day else DataType.INT64
+        if plan.op == DT_ADD_BUSINESS_DAYS:
+            dtype = DataType.DATE
         if not rows:
             return (
                 DataFrame([Series.full_null(plan.output, dtype, 0)]),
@@ -273,5 +276,8 @@ def execute_business_day(
                     )
                 )
                 cursor += count
+        if plan.op == DT_ADD_BUSINESS_DAYS:
+            for index in range(len(parts)):
+                parts[index] = parts[index].with_dtype(DataType.DATE)
         scope.mark_success()
         return (DataFrame([Series._from_chunks(parts)], height=rows), times^)

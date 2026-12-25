@@ -58,6 +58,7 @@ def business_day_count_rows(
     end_offset: UInt64,
     rows: UInt32,
     week_mask: UInt8,
+    add_days: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
 ):
     var row = global_idx.x
@@ -65,6 +66,22 @@ def business_day_count_rows(
         return
     var start = starts[unsafe_offset=Int(start_offset) + row]
     var end = ends[unsafe_offset=Int(end_offset) + row]
+    if add_days:
+        # Admission bounds both operands to Int32 for safe intermediate sums.
+        var weekday = _weekday_index(start)
+        if weekday >= 5:
+            if week_mask:
+                start += Int64(7 - weekday)
+                weekday = 0
+            else:
+                start -= Int64(weekday - 4)
+                weekday = 4
+        var position = Int64(weekday) + end
+        var weeks = position // 5
+        if position - weeks * 5 < 0:
+            weeks -= 1
+        output[unsafe_offset=row] = start + end + weeks * 2
+        return
     # The CPU takes the nonnegative difference in either direction.
     # Signal an unrepresentable span without overflowing signed arithmetic.
     var first = min(start, end)
