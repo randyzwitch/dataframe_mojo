@@ -3,7 +3,7 @@
 from std.math import floor, ceil, isfinite
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, Column, Series, LazyFrame, Expr
-from dataframe.expr import COL, MEDIAN, QUANTILE, CAST
+from dataframe.expr import COL, MEDIAN, QUANTILE, APPROX_QUANTILE, CAST
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.aggregation.reducer import quantile_of, quantile_output
 from .general_sort_plan import (
@@ -42,7 +42,7 @@ def plan_quantile(region: LazyFrame) raises -> Optional[List[QuantilePlan]]:
         return None
     if len(root.exprs[0]._nodes) not in [2, 3] or root.exprs[0]._nodes[
         1
-    ].op not in [MEDIAN, QUANTILE]:
+    ].op not in [MEDIAN, QUANTILE, APPROX_QUANTILE]:
         return None
     var frame = row_scan_frame(region, 0)
     var outputs = List[String]()
@@ -63,12 +63,13 @@ def _column(frame: DataFrame, expr: Expr) raises -> Optional[QuantilePlan]:
         return None
     ref op = expr._nodes[1]
     if (
-        op.op not in [MEDIAN, QUANTILE]
+        op.op not in [MEDIAN, QUANTILE, APPROX_QUANTILE]
         or op.left != 0
         or not isfinite(op.floating)
         or op.floating < 0
         or op.floating > 1
-        or op.text not in ["linear", "midpoint", "nearest", "lower", "higher"]
+        or op.op != APPROX_QUANTILE
+        and op.text not in ["linear", "midpoint", "nearest", "lower", "higher"]
     ):
         return None
     ref name = expr._nodes[0].text
@@ -76,6 +77,21 @@ def _column(frame: DataFrame, expr: Expr) raises -> Optional[QuantilePlan]:
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
+    if op.op == APPROX_QUANTILE:
+        # With compression 100 the widest unit scale interval spans
+        # at most pi/200 of the mass. At 63 rows it cannot join two.
+        if (
+            dtype != DataType.INT32
+            or frame.height() > 63
+            or len(expr._nodes) != 2
+        ):
+            return None
+        for chunk in source.chunks():
+            if not sort_key_span_supported[DType.int32](chunk):
+                return None
+        return QuantilePlan(
+            name.copy(), expr._name.copy(), dtype, op.floating, String("digest")
+        )
     # LazyFrame.median and quantile restore Float32 explicitly.
     if len(expr._nodes) == 3:
         ref final = expr._nodes[2]
@@ -159,6 +175,11 @@ def execute_quantile(
 
 def _ranks(plan: QuantilePlan, n: Int) -> Tuple[Int, Int, Float64]:
     var position = plan.q * Float64(n - 1)
+    if plan.method == "digest":
+        # Unit-weight centroids sit at half-integer ranks.
+        position = max(
+            Float64(0), min(Float64(n - 1), plan.q * Float64(n) - 0.5)
+        )
     var lo = Int(floor(position))
     var hi = min(Int(ceil(position)), n - 1)
     var fraction = position - Float64(lo)
@@ -244,7 +265,12 @@ def _select_quantiles(
         var pair = List[Float64]()
         for rank in range(interval[0], interval[1] + 1):
             pair.append(values[index[rank]])
-        var answer = quantile_of(pair^, interval[2], field.method).value()
+        var answer = pair[0]
+        if field.method == "digest":
+            if len(pair) == 2:
+                answer += interval[2] * (pair[1] - pair[0])
+        else:
+            answer = quantile_of(pair^, interval[2], field.method).value()
         outputs[field.output] = quantile_output(
             Series(field.output, Column[Float64]([answer])), field.dtype
         )

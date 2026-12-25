@@ -214,3 +214,50 @@ def test_metal_quantile_shares_sorts_for_sparse_interleaved_ranks() raises:
     assert_equal(selected.item(0, "b").float64(), Float64(4092))
     assert_true(selected.equals(tail.collect(engine="cpu")))
     assert_equal(tail_obs[].download_bytes.load(), Int64(8))
+
+
+# requires: metal
+def test_metal_digest_unit_centroids() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [10, 0, 80, 20, 99], [True, True, True, True, False]
+                ),
+            )
+        ]
+    )
+    var query = frame.lazy().select(col("x").approx_quantile(0.25))
+    var plan = plan_quantile(query)
+    assert_true(Bool(plan))
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var direct = execute_quantile(query, plan.value(), True)[0].copy()
+    assert_true(obs[].download_bytes.load() > 0)
+    assert_equal(direct.column("x").float64().value(0), Float64(5))
+    var expected = query.collect(engine="cpu")
+    assert_true(direct.equals(expected))
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var large = DataFrame(
+        [Series("x", Column[Int32](List[Int32](length=64, fill=1)))]
+    )
+    assert_true(
+        not plan_quantile(large.lazy().select(col("x").approx_quantile(0.5)))
+    )
+    assert_true(
+        not plan_quantile(frame.lazy().select(col("x").approx_quantile(-0.1)))
+    )
+    var wide = DataFrame([Series("x", Column[Int64]([1, 2]))])
+    assert_true(
+        not plan_quantile(wide.lazy().select(col("x").approx_quantile(0.5)))
+    )
