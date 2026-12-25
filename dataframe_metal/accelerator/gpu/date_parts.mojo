@@ -28,6 +28,7 @@ from dataframe.expr import (
     DT_MICROSECOND,
     DT_NANOSECOND,
     DT_DATE,
+    DT_REPLACE_TZ,
     DT_TIME,
 )
 
@@ -43,6 +44,13 @@ def date_part(
     if row >= Int(rows):
         return
     var ticks = values[unsafe_offset=row]
+    if part == DT_REPLACE_TZ:
+        # The host supplies offset ticks and checks valid rows for overflow.
+        var utc = bitcast[DType.uint64](ticks) - bitcast[DType.uint64](
+            per_second
+        )
+        output[unsafe_offset=row] = bitcast[DType.int64](utc)
+        return
     var per_day = per_second * 86400
     if part == DT_TIME:
         output[unsafe_offset=row] = (ticks % per_day) * (
