@@ -73,7 +73,11 @@ def _unique_present(
     return (bits[unsafe_offset=Int(bit >> 3)] & mask) != 0
 
 
-def list_int32_n_unique(
+# Int32 values widen losslessly, leaving an unambiguous tag for a null.
+comptime UNIQUE_NULL = Int64.max
+
+
+def list_int32_unique(
     offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
     values: Pointer[Int32, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -83,6 +87,7 @@ def list_int32_n_unique(
     child_offset: UInt64,
     bit_offset: UInt64,
     nullable: UInt32,
+    emit_children: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
     valid_output: Pointer[UInt32, MutUntrackedOrigin],
 ):
@@ -104,12 +109,15 @@ def list_int32_n_unique(
         return
 
     var selected = UInt32(0)
+    var item = Int64(0)
     var index = Int(start) + lane
     if index < Int(end):
         var present = _unique_present(bits, bit_offset, nullable, index)
         var value = Int32(0)
         if present:
             value = values[unsafe_offset=Int(child_offset) + index]
+        if emit_children:
+            item = Int64(value) if present else UNIQUE_NULL
         selected = 1
         for previous in range(Int(start), index):
             if _unique_present(bits, bit_offset, nullable, previous) != present:
@@ -121,6 +129,18 @@ def list_int32_n_unique(
             ):
                 selected = 0
                 break
+    if emit_children:
+        # Stable compaction within the original row span. Inclusive ranks
+        # let the last lane publish the count even for partial or empty rows.
+        var rank = block.prefix_sum[block_size=UNIQUE_WIDTH, exclusive=False](
+            selected
+        )
+        if selected:
+            output[unsafe_offset=Int(rows) + Int(start) + Int(rank) - 1] = item
+        if lane == UNIQUE_WIDTH - 1:
+            output[unsafe_offset=row] = Int64(rank)
+            valid_output[unsafe_offset=row] = 1
+        return
     var total = block.sum[block_size=UNIQUE_WIDTH, broadcast=False](selected)
     if lane == 0:
         output[unsafe_offset=row] = Int64(total)
