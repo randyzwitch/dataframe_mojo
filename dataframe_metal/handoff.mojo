@@ -414,6 +414,10 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var integer_text = plan_text_integer(region)
     if integer_text:
+        if integer_text.value().date:
+            return String("iso_date:v1") + (
+                ":strict" if integer_text.value().strict else ":lenient"
+            )
         return (
             String("text_integer:v1:")
             + String(integer_text.value().base)
