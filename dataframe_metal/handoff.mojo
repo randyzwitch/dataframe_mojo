@@ -198,6 +198,7 @@ from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .json_records import supports_json, execute_json
 from .struct_field import supports_field, execute_field
 from .approx_distinct import plan_approx_distinct, execute_approx_distinct
 from .hash_rows import plan_hash_rows, execute_hash_rows
@@ -377,6 +378,7 @@ def supports(
         if (
             Bool(plan_distinct(region))
             or Bool(plan_reverse_shift(region))
+            or supports_json(region)
             or supports_field(region)
             or Bool(plan_approx_distinct(region))
             or Bool(plan_hash_rows(region))
@@ -911,6 +913,8 @@ def region_key(region: LazyFrame) raises -> String:
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return reverse_shift_key(reflected_shift.value())
+    if supports_json(region):
+        return String("struct_json:i32:v1")
     if supports_field(region):
         return String("struct_field:i32:v1")
     if plan_approx_distinct(region):
@@ -1295,7 +1299,8 @@ def _derive_layout_keys(
     if reflected_shift:
         return shape_keys(region, reverse_shift_key(reflected_shift.value()))
     if (
-        supports_field(region)
+        supports_json(region)
+        or supports_field(region)
         or plan_approx_distinct(region)
         or plan_hash_rows(region)
     ):
@@ -1970,6 +1975,8 @@ def _impl_execute_timed(
         var reflected_shift = plan_reverse_shift(region)
         if reflected_shift:
             return execute_reverse_shift(region, zero_copy)
+        if supports_json(region):
+            return execute_json(region)
         if supports_field(region):
             return execute_field(region)
         var sketch = plan_approx_distinct(region)
