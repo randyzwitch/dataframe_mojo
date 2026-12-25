@@ -45,9 +45,37 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | ReverseShift | 2 | Bare integer on the left and an integer count column through 64 bits on the right. Int64 result. Explicit typed literals are excluded. |
 | TimeRank | 2 | Sorted clock, Int32 values and at most 32 rows per window. Right or both closure. Average, min, max and dense rank counts finish on the host. |
 | ListCompact | 1 | Direct List(Int32) child null removal. Device counts and stable scatter with host parent offsets. Native non-repeating storage only. |
-| ListShift | 1 | Direct List(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded. |
+| ListShift | 2 | Direct List(Int32) or Array(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded. |
 | Like | 1 | UTF-8 SQL LIKE on native offsets and bytes with patterns up to 128 bytes. Excludes views and dictionary storage. |
 | ParseTime | 1 | Empty format only, including strptime targeting Time. Hours and minutes, optional seconds and up to nine fractional digits. CPU strict diagnostic. |
+| Close | 1 | Two direct unchunked Int32 or Float32 columns of the same dtype. Host Float64 comparison handles exceptional inputs and ambiguous tolerance boundaries. |
+| FrameExpand | 3 | One list or array column. GPU expands child and parent positions, then the host gathers supported sibling columns in source order. |
+| BuildDuration | 1 | Direct Int32 fields and integer defaults with checked overflow. Host validates the full sum and device constructs ms, us or ns ticks in bounded batches. |
+| Branches | 2 | Literal UTF-8 arms selected by a single Boolean column or an Int32 comparison to a literal. |
+| FrameFill | 2 | Frame fill with one literal string on selected raw UTF-8 columns, including a selector resolving to supported columns. |
+| RollingHigher | 2 | One native Int32 column, up to 128 rows per centered or trailing window. GPU tile sums and Float64 host correction. |
+| Unpivot | 2 | Int32 index fields expanded by GPU, compatible numeric measures shared on host. At most 32 indices, 256 measures, 1,048,576 output rows and 64 MiB of index payload. |
+| CompactDistinct | 2 | Int32 lists or arrays up to 64 children per row. Stable device compaction retains one null child and produces List(Int32). |
+| Coordinate | 1 | Interpolate numeric values with a sorted non-null Int32 or Int64 axis. Device finds both neighbors and the host computes the Float64 result. |
+| NumberLabels | 2 | Direct strict Int32 to UTF-8 lookup. Device produces codes and host assembles labels, up to one million rows and 64 MiB estimated output. |
+| RepeatValues | 2 | Direct Int32 or Int64 source with literal or Int32 counts. Host checks list offsets and GPU expands at most 1,048,576 children. |
+| TimeExpression | 2 | Direct Int32 sum, mean or extremum projected over a sorted trailing temporal window, with the frame rolling limits. |
+| TimeFrame | 5 | Ungrouped trailing frame windows over a sorted Date or naive Datetime. Up to 16 direct Int32 sums, means or extrema, 65,536 rows and 4,096 observations per window. |
+| Expand | 3 | Direct explode projection for one list or array. At most 1,048,576 parents and as many physical Int32, Int64 or Float32 children. GPU span scan, ticket generation and typed gather. |
+| Higher | 2 | One Int32 column. Metal returns exact tile power sums. The host merges Float64 central moments and applies sample corrections. Rounding can differ from a sequential reduction. |
+| Clock | 2 | Direct Int32 fields and integer defaults, with host validity and range checks. Nanosecond Time or naive Datetime in ms, us or ns. |
+| RowPosition | 5 | Stable Metal sort and host scatter for int_range(len()).over(order_by=...) and ordered frame row indexes. Requires unit step starting at zero and global mapping back to input order. |
+| Concat | 3 | Two native UTF-8 columns. Host sizes output and handles validity. Metal assembles at most 64 MiB of output from up to one million rows. |
+| ShiftText | 2 | Single raw UTF-8 column with literal fill. At most one million rows, 64 MiB input and output each and 1 MiB fill. No ignore_nulls. |
+| OrderedDistinct | 1 | Ordered frame unique with first or last winners. Stable Metal sort by subset and order keys, host subset equality and survivor selection. |
+| Relative | 1 | Direct Int32 or Int64 percentage change over one native column. Checked Metal lag and subtraction, then host Float64 division. |
+| DateFormat | 2 | Date to fixed-width UTF-8. Supports the default ISO format, literals, %%, %Y, %y, %m, %d, %e, %j and %u. Up to 128 format bytes and years 0000 through 9999. |
+| DateFields | 1 | Date constructor on three native Int32 columns. Host field and null validation, device conversion to days. |
+| Cross | 1 | Two direct native Int32 frames. At most 1,000,000 output rows and 64 MiB of payload. Metal derives source positions while gathering each output. |
+| ListItem | 1 | Singleton rows in one physical list chunk. Metal checks cardinality and the host gathers selected children. Empty input rows follow allow_empty. |
+| ListDiff | 1 | Direct native unchunked Int32 lists. Signed lag within each parent with checked Int32 subtraction. |
+| NestedMedian | 2 | Direct Int32 lists and arrays up to 64 children. Metal selects middle values and the host divides the exact sum in Float64. |
+| OrderKeys | 4 | Lexicographic min_by and max_by over a list of direct sortable column names or plain column expressions. First matching payload wins, including nulls. |
 | FilteredFields | 6 | After an admitted filter, retain selected columns or project aliases. Name resolution stays on the host. A standalone drop or rename needs no kernel. |
 | MergeRuns | 2 | Two nonempty sorted frames, one matching native integer key, stable nulls-first ordering, forced placement. Host order check and payload gathering with Metal merge tickets. |
 | Sample | 2 | Seeded direct sampling and shuffling. The CPU sampler chooses indices and Metal gathers admitted native values. Up to 65,536 output rows. |
@@ -56,7 +84,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | NestedOrder | 2 | Direct Int32 list or array sort. Up to 64 children per row. Ascending or descending with independent null placement. |
 | ParseDatetime | 1 | ISO Datetime, empty format, no target time zone, ms, us or ns precision. Explicit UTC offsets are applied. CPU strict diagnostic. |
 | TextFill | 1 | Direct UTF-8 literal null fill. Up to 1 MiB per literal and 64 MiB worst-case added bytes. Native storage and bounded copy windows. |
-| TextMapping | 11 | Direct UTF-8 string-to-string replacement, including strict defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly. |
+| TextMapping | 12 | Direct UTF-8 replacement with string output or strict Int64 codes, including literal defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly. |
 | FrameGather | 2 | Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit. |
 | TimeQuantile | 4 | Fixed-duration median and quantile using sorted Date or naive Datetime keys, Int32 values and at most 32 rows per window. Host Float64 interpolation. |
 | Power | 3 | Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics. |
@@ -73,6 +101,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Intervals | 3 | Direct Int32 input with up to 4,096 finite, increasing breaks. Device bin indices and CPU labels, ordered enums or breakpoint structs. |
 | TimeWindow | 12 | Trailing Int32 sums, means, minima, maxima, variance and standard deviation over sorted, non-null Date or naive Datetime clocks. Fixed durations only. At most 65,536 rows and 4,096 rows in a window. |
 | ChildReverse | 2 | Reverse native contiguous Int32 list or array children, with rebased row boundaries and a device position search per output child. |
+| Observed | 1 | Observed labels for a stable categorical or enum dictionary with up to 65,536 codes. Metal computes first positions, then the host orders and decodes present labels. |
 | Codes | 1 | Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation. |
 | Frequency | 1 | One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization. |
 | Insertion | 1 | Sorted Int32 or Int64 input and a matching query column, null or representable integer literal. Binary search in lookup tiles. The source must fit. |
@@ -90,7 +119,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Replace | 7 | For UTF-8 literals see TextMapping. An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output. |
 | NestedMoments | 4 | Int32 list or array std and var with nonnegative ddof. Metal accumulates exact sums and squared totals, with a host Float64 finish. |
 | RollingPair | 4 | Two direct Int32 columns and at most 128 trailing rows per output. Metal computes exact sums and products. The CPU finishes normalization in Float64. |
-| NestedSearch | 8 | Lookup or count an integer literal or typed null against bounded Int32 children, with at most 65,536 items per row. |
+| NestedSearch | 10 | Lookup or count an integer or Boolean literal or typed null against bounded Int32 or Boolean children, with at most 65,536 items per row. |
 | NestedBool | 4 | Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null. |
 | NestedInt | 12 | Direct min, max, zero-based first extremum position, Int64 sum or Float64 mean for Int32 child runs of at most 65,536 entries. Sum returns zero for valid empty or all-null runs. Other reductions return null. |
 | Positions | 8 | One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch. |
@@ -99,7 +128,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Text | 33 | Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering, set membership and literal substring sets with optional ASCII folding. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
 | Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation. |
-| Unmatched | 168 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Unmatched | 105 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -109,6 +138,22 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 
 ## `ArrNamespace`
+
+**ListShift**
+
+`shift`
+
+**CompactDistinct**
+
+`unique`
+
+**Expand**
+
+`explode`
+
+**NestedMedian**
+
+`median`
 
 **NestedDistinct**
 
@@ -132,7 +177,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **NestedSearch**
 
-`contains` (3), `count_matches`
+`contains` (4), `count_matches`
 
 **NestedBool**
 
@@ -148,7 +193,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`contains` (3), `count_matches`, `explode`, `join`, `median`, `shift`, `to_list`, `to_struct`, `unique`
+`contains` (2), `count_matches`, `join`, `to_list`, `to_struct`
 
 
 ## `ArrowArray`
@@ -189,6 +234,10 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `CatNamespace`
 
+**Observed**
+
+`get_categories`
+
 **Codes**
 
 `physical`
@@ -200,10 +249,6 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 **Text**
 
 `ends_with`, `len_bytes`, `len_chars`, `starts_with`
-
-**Unmatched**
-
-`get_categories`
 
 
 ## `Column`
@@ -285,6 +330,26 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `all_horizontal` (3), `any_horizontal` (3), `max_horizontal` (3), `mean_horizontal` (3), `min_horizontal` (3), `sum_horizontal` (3)
 
+**BuildDuration**
+
+`duration`
+
+**Clock**
+
+`datetime`, `time`
+
+**RowPosition**
+
+`int_range` (2)
+
+**Concat**
+
+`concat_str` (3)
+
+**DateFields**
+
+`date`
+
 **Business**
 
 `business_day_count`
@@ -307,7 +372,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`arctan2`, `as_struct`, `concat_list`, `concat_str` (3), `date`, `datetime`, `duration`, `element`, `field`, `format` (2), `grouping`, `grouping_id`, `int_range` (2), `time`
+`arctan2`, `as_struct`, `concat_list`, `element`, `field`, `format` (2), `grouping`, `grouping_id`
 
 
 ## `DataType`
@@ -339,13 +404,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `century`, `date`, `day`, `days_in_month`, `hour`, `is_leap_year`, `iso_year`, `microsecond`, `millennium`, `millisecond`, `minute`, `month`, `month_end`, `month_start`, `nanosecond`, `ordinal_day`, `quarter`, `second`, `time`, `week`, `weekday`, `year`
 
+**DateFormat**
+
+`strftime`, `to_string`
+
 **Business**
 
 `is_business_day`
 
 **Unmatched**
 
-`add_business_days`, `combine`, `offset_by`, `replace`, `replace_time_zone`, `strftime`, `to_string`
+`add_business_days`, `combine`, `offset_by`, `replace`, `replace_time_zone`
 
 
 ## `dtypes`
@@ -449,6 +518,54 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `rolling_rank_by` (2)
 
+**Close**
+
+`is_close`
+
+**RollingHigher**
+
+`rolling_kurtosis`, `rolling_skew`
+
+**Coordinate**
+
+`interpolate_by`
+
+**NumberLabels**
+
+`replace_strict` (2)
+
+**RepeatValues**
+
+`repeat_by` (2)
+
+**TimeExpression**
+
+`rolling` (2)
+
+**Expand**
+
+`explode`
+
+**Higher**
+
+`kurtosis`, `skew`
+
+**RowPosition**
+
+`over`
+
+**ShiftText**
+
+`shift` (2)
+
+**Relative**
+
+`pct_change`
+
+**OrderKeys**
+
+`max_by` (2), `min_by` (2)
+
 **Sample**
 
 `sample`, `shuffle`
@@ -463,7 +580,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **TextMapping**
 
-`replace` (4), `replace_strict` (7)
+`replace` (4), `replace_strict` (8)
 
 **TimeQuantile**
 
@@ -523,7 +640,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`approx_n_unique`, `approx_quantile`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `explode`, `extend_constant` (2), `hash`, `implode`, `interpolate_by`, `is_close`, `kurtosis`, `map_batches`, `map_elements`, `max_by` (2), `min_by` (2), `over`, `pct_change`, `qcut`, `repeat_by` (2), `replace_strict` (3), `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_skew`, `search_sorted`, `shift` (2), `skew`
+`approx_n_unique`, `approx_quantile`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `extend_constant` (2), `hash`, `implode`, `map_batches`, `map_elements`, `qcut`, `rolling_map`, `search_sorted`
 
 
 ## `FeatureMatrix`
@@ -630,6 +747,34 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `product`
 
+**FrameExpand**
+
+`explode` (3)
+
+**FrameFill**
+
+`fill_null` (2)
+
+**Unpivot**
+
+`unpivot` (2)
+
+**TimeFrame**
+
+`rolling` (2)
+
+**RowPosition**
+
+`with_row_index` (2)
+
+**OrderedDistinct**
+
+`unique`
+
+**Cross**
+
+`join`
+
 **FilteredFields**
 
 `drop` (3), `rename` (3)
@@ -672,7 +817,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`clear`, `concat`, `describe`, `explode` (3), `fill_null` (2), `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `insert_column`, `join`, `map_batches` (2), `pivot` (3), `rolling` (3), `unique`, `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (2)
+`clear`, `concat`, `describe`, `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `insert_column`, `map_batches` (2), `pivot` (3), `rolling`, `unnest`, `update` (3), `upsample` (2)
 
 
 ## `LazyGroupBy`
@@ -715,7 +860,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `LazyTimeGroupBy`
 
-**Unmatched**
+**TimeFrame**
 
 `agg` (3)
 
@@ -736,6 +881,26 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 **ListShift**
 
 `shift`
+
+**CompactDistinct**
+
+`unique`
+
+**Expand**
+
+`explode`
+
+**ListItem**
+
+`item`
+
+**ListDiff**
+
+`diff`
+
+**NestedMedian**
+
+`median`
 
 **NestedDistinct**
 
@@ -759,7 +924,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **NestedSearch**
 
-`contains` (3), `count_matches`
+`contains` (4), `count_matches`
 
 **NestedBool**
 
@@ -775,7 +940,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`agg`, `concat` (2), `contains` (3), `count_matches`, `diff`, `eval`, `explode`, `filter`, `gather`, `item`, `join`, `median`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `to_array`, `to_struct`, `unique`
+`agg`, `concat` (2), `contains` (2), `count_matches`, `eval`, `filter`, `gather`, `join`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `to_array`, `to_struct`
 
 
 ## `NamedRowIterator`
@@ -972,7 +1137,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `alias`, `end`, `otherwise`, `when` (2)
 
-**Unmatched**
+**Branches**
 
 `otherwise`
 
@@ -990,6 +1155,6 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `then`
 
-**Unmatched**
+**Branches**
 
 `then`
