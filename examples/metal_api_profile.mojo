@@ -14,6 +14,7 @@ from dataframe import (
     corr,
     rolling_corr,
     rolling_cov,
+    business_day_count,
     cov,
     mean_horizontal,
     sum_horizontal,
@@ -1083,6 +1084,47 @@ def check_partitions() raises -> Int:
         [array_seq.column("x").cast(DataType.array(DataType.FLOAT32, 3))]
     )
     fails += check("float_dot", arr_f32.lazy().select(x.arr().dot(x)))
+    fails += check("scalar_reverse", text.lazy().select(s.reverse()))
+    fails += check(
+        "replace_limited", text.lazy().select(s.replace("ab", "x", n=1))
+    )
+    fails += check(
+        "replace_every", text.lazy().select(s.replace_all("ab", "é"))
+    )
+    fails += check("count_values", times.lazy().select(col("g").value_counts()))
+    fails += check(
+        "count_ranked", times.lazy().select(col("g").value_counts(sort=True))
+    )
+    fails += check(
+        "count_fraction",
+        times.lazy().select(col("g").value_counts(sort=True, normalize=True)),
+    )
+    fails += check(
+        "insert_many", times.lazy().select(x.search_sorted(col("g"), "right"))
+    )
+    fails += check(
+        "insert_one",
+        times.lazy().select(x.search_sorted(lit(Int64(4)), "left")),
+    )
+    var dates = DataFrame(
+        [
+            Series("a", Column[Int64]([-5, 0, 19726, 19730])).with_dtype(
+                DataType.DATE
+            ),
+            Series("b", Column[Int64]([5, -4, 19733, 19730])).with_dtype(
+                DataType.DATE
+            ),
+        ]
+    )
+    fails += check(
+        "working_days", dates.lazy().select(col("a").dt().is_business_day())
+    )
+    fails += check(
+        "working_span",
+        dates.lazy().select(
+            business_day_count(col("a"), col("b"), holidays=["2024-01-08"])
+        ),
+    )
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
