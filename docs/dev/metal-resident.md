@@ -29,6 +29,11 @@ def main() raises:
     var data = ResidentFrame(frame, memory_limit_bytes=16 * 1024 * 1024)
     for cutoff in [3, 4, 8]:
         print(data.select(col("score").sum(), predicate=col("score") > cutoff))
+    print(data.select([
+        col("score").count().alias("n"),
+        col("score").mean().alias("average"),
+        col("score").std(ddof=1).alias("sample_sd"),
+    ]))
     print(frame.take(data.topk_indices("score", 2)))
     print(data.transfers())
     print(data.memory_info().peak_reserved)
@@ -50,13 +55,44 @@ build/resident_example
 ```
 
 `ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
-just the columns you need before constructing it. `select` accepts a single
-sum, its alias and minimum count, and an optional range predicate on that
-same column. The snapshot uses the provider's existing sum kernels and
-overflow checks. `topk_indices` accepts an Int32 or Int64 key and a limit
+just the columns you need before constructing it. Pass one expression or
+a list to `select` for a one-row result. Give each output a distinct name.
+A single scan can summarize up to four distinct numeric values using
+`sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Use `count` for valid
+values and `null_count` for missing ones. A filtered `null_count` needs a
+field for the matching row count within the same four-field limit. Variance and standard deviation
+default to a sample estimate and accept `ddof=0` for a population estimate.
+An empty or insufficient sample yields a null estimate.
+
+Both forms accept a numeric `predicate` on any resident column. A single
+sum with a range on the same column retains the specialized sum kernel.
+General summaries upload query metadata and read partials for host finishing.
+They reuse the device columns. If precision checks require CPU evaluation,
+the snapshot raises an error. Use the original frame for CPU evaluation.
+
+`topk_indices` accepts an Int32 or Int64 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
 their original order. The indices refer to the complete snapshot.
+
+## Chain filters before summaries or Top-K
+
+```mojo
+    var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
+    print(eligible.select(col("score").mean()))
+    print(frame.take(eligible.topk_indices("score", 2)))
+```
+
+Each `filter` returns a view sharing the original device buffers, budget
+and counters. The view keeps those buffers alive even if the original
+snapshot goes out of scope. Predicates combine with AND and may use
+different columns. Null predicates do not select a row.
+
+Filters execute when you request a result. A summary tests the predicates
+during its scan. Top-K builds a temporary device mask and downloads only
+the bounded row positions. Positions still refer to the original frame.
+The view reruns its predicates on each call. It never materializes the
+filtered table. Unsupported combinations raise at the terminal call.
 
 ## Search a fixed-width array column
 

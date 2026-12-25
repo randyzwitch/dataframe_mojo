@@ -52,10 +52,12 @@ def test_metal_resident_reuses_owned_columns() raises:
     assert_equal(after[3] - before[3], 12)
     assert_true(after[1] > 0)
     assert_equal(snapshot.memory_info().live_reserved, live)
-    with assert_raises():
-        _ = snapshot.select(col("x").sum(), predicate=col("z") > 1)
-    with assert_raises():
-        _ = snapshot.select(col("x").mean())
+    var across = snapshot.select(col("z").sum(), predicate=col("x") > 1)
+    assert_equal(across.column("z").int64().value(0), Int64(7))
+    assert_equal(
+        snapshot.select(col("x").mean()).column("x").float64().value(0),
+        Float64(2),
+    )
 
 
 # requires: metal
@@ -111,3 +113,108 @@ def test_metal_resident_rank_after_sum() raises:
         _ = snapshot.topk_indices("missing", 2)
     with assert_raises():
         _ = snapshot.topk_indices("x", 0)
+
+
+# requires: metal
+def test_metal_resident_summary() raises:
+    var table = _snapshot()
+    var before = table.transfers()
+    var stats = table.select(
+        [
+            col("x").count().alias("n"),
+            col("x").null_count().alias("missing"),
+            col("x").mean().alias("avg"),
+            col("x").min().alias("lo"),
+            col("y").max().alias("hi"),
+            col("z").sum().alias("sum"),
+            col("z").var(ddof=0).alias("pop"),
+            col("z").std().alias("sd"),
+        ]
+    )
+    assert_equal(stats.column("n").int64().value(0), Int64(3))
+    assert_equal(stats.column("missing").int64().value(0), Int64(1))
+    assert_equal(stats.column("avg").float64().value(0), Float64(2))
+    assert_equal(stats.column("lo").int32().value(0), Int32(-1))
+    assert_equal(stats.column("hi").float32().value(0), Float32(4))
+    assert_equal(stats.column("sum").int64().value(0), Int64(10))
+    assert_equal(stats.column("pop").float64().value(0), Float64(1.25))
+    assert_true(
+        abs(stats.column("sd").float64().value(0) - 1.2909944487358056) < 1e-12
+    )
+    assert_equal(table.transfers()[2] - before[2], 1)
+    assert_equal(table.memory_info().live_reserved, 65)
+
+    var filtered = table.select(
+        [col("y").mean().alias("m"), col("x").max().alias("mx")],
+        predicate=col("z") > 2,
+    )
+    assert_equal(filtered.column("m").float64().value(0), Float64(3.5))
+    assert_equal(filtered.column("mx").int32().value(0), Int32(4))
+    var empty = ResidentFrame(
+        DataFrame([Series("x", Column[Int64](List[Int64]()))])
+    )
+    var result = empty.select(
+        [
+            col("x").var().alias("v"),
+            col("x").mean().alias("m"),
+            col("x").count().alias("n"),
+        ]
+    )
+    assert_equal(result.column("m").null_count(), 1)
+    assert_equal(result.column("v").null_count(), 1)
+    assert_equal(result.column("n").int64().value(0), Int64(0))
+    assert_equal(empty.transfers()[2], 0)
+    var invalid = ResidentFrame(
+        DataFrame([Series("x", Column[Float32]([1, 2], [False, False]))])
+    )
+    var missing = invalid.select(
+        [
+            col("x").min().alias("lo"),
+            col("x").null_count().alias("n"),
+            col("x").std().alias("s"),
+        ]
+    )
+    assert_equal(missing.column("lo").null_count(), 1)
+    assert_equal(missing.column("n").int64().value(0), Int64(2))
+    assert_equal(missing.column("s").null_count(), 1)
+    with assert_raises():
+        _ = table.select([col("z").median()])
+
+
+# requires: metal
+def test_metal_resident_filter_chain() raises:
+    var base = _snapshot()
+    var before = base.transfers()
+    var subset = base.filter(col("z") >= 2).filter(col("y") < 4.0)
+    assert_equal(base.transfers()[0], before[0])
+    assert_equal(base.transfers()[2], before[2])
+    var stats = subset.select(
+        [
+            col("x").mean().alias("m"),
+            col("z").sum().alias("sum"),
+            col("x").null_count().alias("missing"),
+            col("z").var(ddof=0).alias("v"),
+        ]
+    )
+    assert_equal(stats.column("m").float64().value(0), Float64(3))
+    assert_equal(stats.column("sum").int64().value(0), Int64(5))
+    assert_equal(stats.column("missing").int64().value(0), Int64(1))
+    assert_equal(stats.column("v").float64().value(0), Float64(0.25))
+    assert_equal(base.transfers()[2] - before[2], 1)
+    var prior = subset.transfers()
+    assert_equal(subset.topk_indices("x", 4), List[Int]([1, 2]))
+    assert_equal(subset.transfers()[3] - prior[3], 1)
+    assert_equal(subset.transfers()[1] - prior[1], 16)
+    assert_equal(
+        subset.topk_indices("x", 4, nulls_last=True), List[Int]([2, 1])
+    )
+    assert_equal(subset.filter(col("x") > 4).topk_indices("z", 2), List[Int]())
+    assert_equal(base.topk_indices("z", 2), List[Int]([3, 2]))
+    assert_equal(base.memory_info().live_reserved, 65)
+    var kept = _snapshot().filter(col("x").is_null())
+    assert_equal(
+        kept.select(col("z").sum()).column("z").int64().value(0), Int64(2)
+    )
+    with assert_raises():
+        _ = kept.filter(col("bad") > 2).topk_indices("z", 1)
+    assert_equal(kept.memory_info().live_reserved, 65)
