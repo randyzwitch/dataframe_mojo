@@ -23,6 +23,7 @@ from dataframe.expr import (
     STR_UPPER,
     STR_LOWER,
     STR_PAD,
+    STR_ESCAPE_REGEX,
     STR_REVERSE,
 )
 from dataframe.text.bytes import _Bytes
@@ -31,6 +32,8 @@ from dataframe.text.functions import _end_row
 from .text_trim import is_text_trim, trim_pattern
 from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
+from .text_escape import compact_escape
+from .accelerator.gpu.text_escape import escape_bytes
 from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -333,6 +336,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             STR_UPPER,
             STR_LOWER,
             STR_REVERSE,
+            STR_ESCAPE_REGEX,
             STR_PAD,
         ]
     ):
@@ -485,6 +489,14 @@ def _byte_projection(
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
+        elif plan.op == STR_ESCAPE_REGEX:
+            ctx.enqueue_function[escape_bytes](
+                data,
+                Int64(count),
+                output,
+                grid_dim=max(1, (count + 255) // 256),
+                block_dim=256,
+            )
         elif mode == TEXT_CASE_WINDOW:
             ctx.enqueue_function[ascii_case](
                 starts,
@@ -535,6 +547,8 @@ def _byte_projection(
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
         return decoded^
+    if plan.op == STR_ESCAPE_REGEX:
+        compact_escape(host_bytes, result_offsets)
     var bits = _copy_validity(column._bits[], row_offset, rows)
     var result = Series(
         plan.output,
@@ -569,7 +583,9 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(pattern)
+        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(
+            pattern
+        )
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
@@ -763,6 +779,7 @@ def execute_text_length(
             STR_UPPER,
             STR_LOWER,
             STR_REVERSE,
+            STR_ESCAPE_REGEX,
             STR_PAD,
         ]:
             return (
@@ -835,7 +852,7 @@ def execute_text_length(
     # case conversion budget and offsets also describe the reverse result.
     if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
-    elif plan.op in [STR_ENCODE, BIN_ENCODE]:
+    elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX]:
         mode = HEX_ENCODE_WINDOW
     elif plan.op in [STR_DECODE, BIN_DECODE]:
         mode = HEX_DECODE_WINDOW
