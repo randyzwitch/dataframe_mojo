@@ -1038,6 +1038,51 @@ def check_partitions() raises -> Int:
     fails += check("list_sd", seq.lazy().select(x.list().std()))
     fails += check("array_variance", array_seq.lazy().select(x.arr().var()))
     fails += check("array_sd", array_seq.lazy().select(x.arr().std()))
+    fails += check("frame_cardinality", times.lazy().n_unique())
+    fails += check("key_cardinality", times.lazy().n_unique(["g", "t"]))
+    var grouped = DataFrame([times.column("g"), times.column("x")])
+    fails += check(
+        "group_median",
+        grouped.lazy().group_by("g", maintain_order=True).median(),
+    )
+    fails += check(
+        "group_quantile",
+        grouped.lazy()
+        .group_by("g", maintain_order=True)
+        .quantile(0.35, "linear"),
+    )
+    fails += check("run_ids", times.lazy().select(col("g").rle_id()))
+    fails += check("run_values", times.lazy().select(col("g").rle()))
+    fails += check(
+        "run_features",
+        times.lazy().with_columns(col("g").rle_id().alias("run")),
+    )
+    fails += check("strip", text.lazy().select(s.strip_chars("aé")))
+    fails += check("strip_start", text.lazy().select(s.strip_chars_start()))
+    fails += check("strip_end", text.lazy().select(s.strip_chars_end()))
+    fails += check("strip_prefix", text.lazy().select(s.strip_prefix("a")))
+    fails += check("strip_suffix", text.lazy().select(s.strip_suffix("é")))
+    fails += check("text_hex", text.lazy().select(s.encode("hex")))
+    fails += check(
+        "binary_hex", blob.lazy().select(col("s").bin().encode("hex"))
+    )
+    var hexrows = DataFrame(
+        [Series("s", StringColumn(["FF", "4142", "", "9", "xx"]))]
+    )
+    var hexbytes = DataFrame([hexrows.column("s").with_dtype(DataType.BINARY)])
+    fails += check(
+        "text_unhex", hexrows.lazy().select(s.decode("hex", strict=False))
+    )
+    fails += check(
+        "binary_unhex",
+        hexbytes.lazy().select(col("s").bin().decode("hex", strict=False)),
+    )
+    fails += check("base64_cpu", text.lazy().select(s.encode("base64")), False)
+    fails += check("array_dot", array_seq.lazy().select(x.arr().dot(x)))
+    var arr_f32 = DataFrame(
+        [array_seq.column("x").cast(DataType.array(DataType.FLOAT32, 3))]
+    )
+    fails += check("float_dot", arr_f32.lazy().select(x.arr().dot(x)))
     fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
     var features: List[Expr] = [
         x.sqrt().alias("x"),
