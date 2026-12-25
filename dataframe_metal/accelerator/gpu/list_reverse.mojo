@@ -1,4 +1,4 @@
-"""Gather or rank Int32 children, one thread per selected child."""
+"""Gather, difference or rank Int32 children, one thread per selected child."""
 from max.gpu import global_idx
 from std.memory import Pointer
 
@@ -28,6 +28,7 @@ def list_gather_int32(
     child_count: UInt32,
     step: UInt32,
     shifted: UInt32,
+    differenced: UInt32,
     offset: Int64,
     sort_flags: Int32,
     output_values: Pointer[Int32, MutUntrackedOrigin],
@@ -52,7 +53,7 @@ def list_gather_int32(
     var source_end = source_offsets[unsafe_offset=low + 1]
     var local = Int64(output_row) - output_start
     var source_row = source_end - 1 - local
-    if shifted != 0:
+    if shifted != 0 or differenced != 0:
         # A shift reads local - offset only when it belongs to this parent.
         # Compare before subtracting: even Int.min is safe and no vacated
         # slot ever reads another row's value or validity.
@@ -103,5 +104,18 @@ def list_gather_int32(
                     )
             rank += Int(before)
         output_row = Int(output_start) + rank
-    output_values[unsafe_offset=output_row] = value
+    if differenced != 0 and valid:
+        var current = source_offsets[unsafe_offset=low] + local
+        valid = _child_present(child_bits, bit_offset, child_nullable, current)
+        if valid:
+            var x = values[unsafe_offset=Int(value_offset) + Int(current)]
+            var delta = Int64(x) - Int64(value)
+            # Match CPU checked Int32 subtraction. The validity byte also
+            # carries an overflow sentinel, avoiding a separate error buffer.
+            if delta < Int64(Int32.min) or delta > Int64(Int32.max):
+                output_bits[unsafe_offset=output_row] = 2
+                output_values[unsafe_offset=output_row] = 0
+                return
+            value = Int32(delta)
+    output_values[unsafe_offset=output_row] = value if valid else Int32(0)
     output_bits[unsafe_offset=output_row] = UInt8(valid)
