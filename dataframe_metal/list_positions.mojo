@@ -4,6 +4,7 @@ from std.math import sqrt
 from std.memory import bitcast
 from std.sys import size_of
 from dataframe import (
+    StringColumn,
     BoolColumn,
     Column,
     DataFrame,
@@ -32,13 +33,16 @@ from dataframe.expr import (
     LIST_STD,
     LIST_VAR,
     LIST_HAS,
+    LIST_CONTAINS,
     LIST_COUNT_MATCHES,
     LIT_BOOL,
+    LIT_STRING,
     LIT_INT,
     LIT_NULL,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.storage.column import _copy_validity
+from .accelerator.gpu.list_float_contains import list_float_contains
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -62,6 +66,7 @@ from .accelerator.gpu.list_positions import (
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
 from .list_reverse_plan import LIST_SORT_LIMIT
+from .list_text import text_rows, text_window
 from .row_selection_layout import row_scan_frame
 from .accelerator.faults import data_fault
 
@@ -80,6 +85,7 @@ struct ListPositionPlan(Copyable, Movable):
     var bool_membership: Bool
     var target: Int64
     var target_null: Bool
+    var probe: Optional[String]
     var ddof: Int
 
 
@@ -136,14 +142,29 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     var membership = op.op == LIST_HAS or op.op == LIST_COUNT_MATCHES
     var bool_membership = membership and dtype.inner() == DataType.BOOL
-    if membership:
+    var floating = op.op == LIST_CONTAINS
+    if floating:
+        if (
+            len(nodes) != list_index + 2
+            or op.left != list_index
+            or op.right >= 0
+            or op.extra >= 0
+            or op.min_count != 2
+            or dtype.inner() != DataType.FLOAT64
+        ):
+            return None
+        membership = True
+    elif membership:
         if (
             len(nodes) != list_index + 3
             or op.left != list_index
             or op.right != len(nodes) - 2
             or op.right <= list_index
             or op.extra >= 0
-            or (not bool_membership and dtype.inner() != DataType.INT32)
+            or (
+                not bool_membership
+                and dtype.inner() not in [DataType.INT32, DataType.STRING]
+            )
         ):
             return None
     elif (
@@ -175,9 +196,16 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     var target = Int64(0)
     var target_null = False
-    if membership:
+    var probe = Optional[String]()
+    if floating:
+        target = bitcast[DType.int64](op.floating)
+    elif membership:
         ref item = nodes[op.right]
-        if item.op == LIT_NULL:
+        if dtype.inner() == DataType.STRING:
+            if item.op != LIT_STRING or item.text.byte_length() > 256:
+                return None
+            probe = item.text.copy()
+        elif item.op == LIT_NULL:
             target_null = True
             if len(item.dtypes) == 0 or not item.dtypes[0]:
                 return None
@@ -247,20 +275,57 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             var child = lists.child()
             if len(child) >= Int(UInt32.max):
                 return None
-            if reduction or membership:
+            if probe:
+                if len(child.chunks()) != 1 or child.dtype() != DataType.STRING:
+                    return None
+                for chunk in child.chunks():
+                    if not chunk._data.isa[StringColumn]():
+                        return None
+                    ref text = chunk._data[StringColumn]
+                    if (
+                        text._is_view_storage()
+                        or text._codes
+                        or text._offsets.repeats()
+                        or text._bits.repeats()
+                        or text._bytes.repeats()
+                    ):
+                        return None
+                    var starts = text.unsafe_offsets().unsafe_offset(
+                        text.validity_offset()
+                    )
+                    for row in range(len(lists)):
+                        var first = lists._start(row)
+                        var end = lists._end(row)
+                        if (
+                            end - first > 65536
+                            or (
+                                starts[unsafe_offset=end]
+                                - starts[unsafe_offset=first]
+                            )
+                            > 8388608
+                        ):
+                            return None
+            elif reduction or membership:
                 for row in range(len(lists)):
                     if lists._end(row) - lists._start(row) > width_limit:
                         return None
-            if reduction or (membership and not bool_membership):
-                if child.dtype() != DataType.INT32:
+            if reduction or (membership and not bool_membership and not probe):
+                if child.dtype() != dtype.inner():
                     return None
                 for child_part in child.chunks():
+                    if floating:
+                        if not child_part._data.isa[Column[Float64]]():
+                            return None
+                        ref floats = child_part._data[Column[Float64]]
+                        if floats._data.repeats() or floats._bits.repeats():
+                            return None
+                        continue
                     if not child_part._data.isa[Column[Int32]]():
                         return None
                     ref values = child_part._data[Column[Int32]]
                     if values._data.repeats() or values._bits.repeats():
                         return None
-            else:
+            elif not probe:
                 if child.dtype() != DataType.BOOL:
                     return None
                 for child_part in child.chunks():
@@ -282,6 +347,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         bool_membership,
         target,
         target_null,
+        probe^,
         op.min_count if op.op == LIST_STD or op.op == LIST_VAR else 0,
     )
 
@@ -383,6 +449,7 @@ def _int32_reduction_rows(
     budget: Int,
     moments: Bool,
     compact: Bool = False,
+    floating: Bool = False,
 ) raises -> Int:
     var first = lists._start(start)
     var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
@@ -395,7 +462,9 @@ def _int32_reduction_rows(
         # Allow a staging bitmap for a fragmented child, or a nonzero
         # first bit for a single source bitmap. Inputs under a budget use
         # compact copies so that page-aligned mappings cannot exceed it.
-        var child_bytes = 4 * count + 2 * ((count + 7) // 8)
+        var child_bytes = (8 if floating else 4) * count + 2 * (
+            (count + 7) // 8
+        )
         var peak = (64 if moments else 32) * candidate + 9 + child_bytes
         if compact:
             # One Int64 per potential child on the device and in staging.
@@ -689,7 +758,9 @@ def _int32_reduction_window(
     return result^
 
 
-def _int32_membership_window(
+def _membership_window[
+    D: DType
+](
     scope: Scope,
     lists: ListColumn,
     plan: ListPositionPlan,
@@ -704,7 +775,7 @@ def _int32_membership_window(
     if child_count == 0:
         for row in range(rows):
             valid[row] = lists._valid(start + row)
-        if plan.membership == LIST_HAS:
+        if plan.membership in [LIST_HAS, LIST_CONTAINS]:
             var found = List[Bool](length=rows, fill=False)
             return Series(plan.output.copy(), Column[Bool](found^, valid))
         return Series(plan.output.copy(), Column[UInt32](output_values^, valid))
@@ -720,7 +791,17 @@ def _int32_membership_window(
         staging=staging,
     )
     var child = lists.child().slice(first, child_count).rechunk()
-    var input = _place[DType.int32](scope, child, False)
+    comptime if D == DType.int64:
+        ref floats = child._data[Column[Float64]]
+        var words = List[Int64](capacity=child_count)
+        var present = List[Bool](capacity=child_count)
+        for i in range(child_count):
+            present.append(floats._valid(i))
+            words.append(
+                bitcast[DType.int64](floats._get(i)) if present[i] else Int64(0)
+            )
+        child = Series("", Column[Int64](words^, present))
+    var input = _place[D](scope, child, False)
     var ctx = scope.context()
     var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
     var output = ctx.enqueue_create_buffer[DType.uint32](rows)
@@ -739,23 +820,40 @@ def _int32_membership_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_int32_membership](
-            offsets,
-            input.values(),
-            bits,
-            UInt32(rows),
-            UInt32(child_count),
-            Int64(first),
-            UInt64(input.value_offset),
-            UInt64(input.validity_bit_offset),
-            UInt32(input.has_validity()),
-            plan.target,
-            UInt32(plan.target_null),
-            UInt32(plan.membership == LIST_COUNT_MATCHES),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        comptime if D == DType.int64:
+            ctx.enqueue_function[list_float_contains](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                plan.target,
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[list_int32_membership](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                plan.target,
+                UInt32(plan.target_null),
+                UInt32(plan.membership == LIST_COUNT_MATCHES),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, host.unsafe_ptr())
         scope.synchronize()
@@ -779,7 +877,7 @@ def _int32_membership_window(
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     var result: Series
-    if plan.membership == LIST_HAS:
+    if plan.membership in [LIST_HAS, LIST_CONTAINS]:
         var found = List[Bool](length=rows, fill=False)
         for row in range(rows):
             if host[row] == UInt32.max:
@@ -974,7 +1072,7 @@ def execute_list_position(
             )
         var dtype = (
             DataType.BOOL if plan.membership
-            == LIST_HAS else DataType.UINT32 if plan.membership
+            in [LIST_HAS, LIST_CONTAINS] else DataType.UINT32 if plan.membership
             == LIST_COUNT_MATCHES else DataType.INT64 if plan.lengths else DataType.INT32 if plan.reduction
             in [LIST_MIN, LIST_MAX] else DataType.UINT32 if plan.reduction
             in [
@@ -1014,8 +1112,21 @@ def execute_list_position(
         for part in source.chunks():
             var cursor = 0
             while cursor < len(part):
+                if plan.probe:
+                    cursor += text_rows(
+                        part._data[ListColumn],
+                        cursor,
+                        budget,
+                        plan.probe.value(),
+                    )
+                    continue
                 cursor += _int32_reduction_rows(
-                    part._data[ListColumn], cursor, budget, moments, compact
+                    part._data[ListColumn],
+                    cursor,
+                    budget,
+                    moments,
+                    compact,
+                    plan.membership == LIST_CONTAINS,
                 )
     elif budget >= 0:
         _ = scope.check(32)
@@ -1028,7 +1139,22 @@ def execute_list_position(
         var start = 0
         while start < len(part):
             var window = min(rows, len(part) - start)
-            if plan.truth or plan.bool_membership:
+            if plan.probe:
+                ref lists = part._data[ListColumn]
+                window = text_rows(lists, start, budget, plan.probe.value())
+                parts.append(
+                    text_window(
+                        scope,
+                        lists,
+                        plan.output,
+                        plan.probe.value(),
+                        plan.membership == LIST_HAS,
+                        start,
+                        window,
+                        times,
+                    )
+                )
+            elif plan.truth or plan.bool_membership:
                 window = _bool_rows(
                     part._data[ListColumn], start, budget, plan.bool_membership
                 )
@@ -1047,10 +1173,28 @@ def execute_list_position(
                     )
             elif plan.membership:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget, moments
+                    part._data[ListColumn],
+                    start,
+                    budget,
+                    moments,
+                    compact,
+                    plan.membership == LIST_CONTAINS,
                 )
+                if plan.membership == LIST_CONTAINS:
+                    parts.append(
+                        _membership_window[DType.int64](
+                            scope,
+                            part._data[ListColumn],
+                            plan,
+                            start,
+                            window,
+                            times,
+                        )
+                    )
+                    start += window
+                    continue
                 parts.append(
-                    _int32_membership_window(
+                    _membership_window[DType.int32](
                         scope,
                         part._data[ListColumn],
                         plan,

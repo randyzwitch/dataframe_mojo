@@ -29,6 +29,7 @@ from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
 from .feature_columns import supports_features, execute_features
+from dataframe.expr import LIST_CONTAINS
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_dot_plan import plan_array_dot
@@ -42,6 +43,7 @@ from .row_filter_plan import (
     row_filter_layout_keys,
 )
 from .row_filter_reduce import execute_row_filter
+from .text_split import plan_text_split, execute_text_split
 from .text_lengths import plan_text_length, execute_text_length
 from .text_like import plan_text_like, execute_text_like
 from .text_fill_null import (
@@ -56,6 +58,7 @@ from .string_concat import (
     execute_string_concat,
 )
 from .text_branches import plan_text_branch, execute_text_branch
+from .text_multiple import plan_text_multiple, execute_text_multiple
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -73,6 +76,7 @@ from .general_sort_plan import (
     general_sort_key,
     general_sort_layout_keys,
 )
+from .date_offset import plan_date_offset, execute_date_offset
 from .date_parts import plan_date_part, execute_date_part
 from .date_format import plan_date_format, execute_date_format
 from .date_build import plan_date_build, execute_date_build
@@ -145,13 +149,24 @@ from .semijoin import (
     execute_semijoin,
 )
 from .int_bins import plan_int_bins, execute_int_bins
+from .extend_plan import plan_extend
+from .extend_reduce import execute_extend
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
 from .search_sorted_plan import plan_search_sorted, search_sorted_key
 from .search_sorted_reduce import execute_search_sorted
+from .list_sets_plan import plan_list_sets
+from .list_sets_reduce import execute_list_sets
+from .nested_join_plan import plan_nested_join
+from .nested_join import execute_nested_join
+from .list_concat import plan_list_concat, execute_list_concat
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
+from .entropy_plan import plan_entropy, entropy_key
+from .list_gather_plan import plan_list_gather, list_gather_key
+from .list_gather_reduce import execute_list_gather
 from .peak_plan import plan_peak, peak_key
+from .entropy_reduce import execute_entropy
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
     plan_row_rolling,
@@ -171,6 +186,7 @@ from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
+from .struct_field import supports_field, execute_field
 from .integer_bits import plan_bit_counts, execute_bit_counts
 from .reverse_shift_plan import plan_reverse_shift, reverse_shift_key
 from .reverse_shift_reduce import execute_reverse_shift
@@ -262,6 +278,7 @@ def supports(
     try:
         if (
             Bool(plan_row_filter(region, allow_page=True))
+            or Bool(plan_text_split(region))
             or Bool(plan_text_length(region))
             or Bool(plan_text_like(region))
             or Bool(plan_text_fill_null(region))
@@ -269,9 +286,11 @@ def supports(
             or Bool(plan_text_recode(region))
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
+            or Bool(plan_text_multiple(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
+            or Bool(plan_date_offset(region))
             or Bool(plan_date_part(region))
             or Bool(plan_date_format(region))
             or Bool(plan_date_build(region))
@@ -307,9 +326,15 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_int_bins(region))
+            or Bool(plan_extend(region))
             or Bool(plan_row_shift(region))
             or Bool(plan_search_sorted(region))
+            or Bool(plan_list_sets(region))
+            or Bool(plan_nested_join(region))
+            or Bool(plan_list_concat(region))
             or Bool(plan_list_reverse(region))
+            or Bool(plan_entropy(region))
+            or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
             or Bool(plan_close(region))
             or Bool(plan_row_pair(region))
@@ -328,6 +353,7 @@ def supports(
         if (
             Bool(plan_distinct(region))
             or Bool(plan_reverse_shift(region))
+            or supports_field(region)
             or Bool(plan_bit_counts(region))
             or Bool(plan_ordered(region))
             or Bool(plan_rolling_extrema(region))
@@ -430,6 +456,8 @@ def region_key(region: LazyFrame) raises -> String:
         return String("utf8_fill_null:v1:literal_bytes=") + String(
             text_fill.value().literal.byte_length()
         )
+    if plan_text_split(region):
+        return String("text_split:v1")
     var length = plan_text_length(region)
     if length:
         if length.value().categorical:
@@ -458,6 +486,14 @@ def region_key(region: LazyFrame) raises -> String:
             + String(branch.value().yes.byte_length())
             + ":no="
             + String(branch.value().no.byte_length())
+        )
+    var multiple = plan_text_multiple(region)
+    if multiple:
+        return (
+            String("utf8_replace_many:v1:")
+            + String(len(multiple.value().widths))
+            + ":"
+            + String(multiple.value().leftmost)
         )
     var replace = plan_text_replace(region)
     if replace:
@@ -620,6 +656,8 @@ def region_key(region: LazyFrame) raises -> String:
             String("interpolate_by:v1:")
             + interpolate_by.value().axis_dtype.name()
         )
+    if plan_date_offset(region):
+        return String("date_offset:v1")
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -701,12 +739,35 @@ def region_key(region: LazyFrame) raises -> String:
             + ":output="
             + bins.value().dtype.name()
         )
+    var sets = plan_list_sets(region)
+    if sets:
+        return String("list_sets_int32:v1:") + String(sets.value().mode)
+    var joined = plan_nested_join(region)
+    if joined:
+        return (
+            String("nested_join:v1:")
+            + joined.value().dtype.name()
+            + ":"
+            + String(joined.value().strict)
+            + ":"
+            + String(joined.value().separator.byte_length())
+        )
+    if plan_list_concat(region):
+        return String("list_concat_int32:v1")
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
         return list_reverse_key(reversed_list.value())
+    if plan_extend(region):
+        return String("extend_int32:v1")
+    var gathered_list = plan_list_gather(region)
+    if gathered_list:
+        return list_gather_key(gathered_list.value())
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
+    var entropy = plan_entropy(region)
+    if entropy:
+        return entropy_key(entropy.value())
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
@@ -779,6 +840,8 @@ def region_key(region: LazyFrame) raises -> String:
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return reverse_shift_key(reflected_shift.value())
+    if supports_field(region):
+        return String("struct_field:i32:v1")
     var bits = plan_bit_counts(region)
     if bits:
         if bits.value().reduces():
@@ -829,13 +892,16 @@ def region_key(region: LazyFrame) raises -> String:
     var position = plan_list_position(region)
     if position:
         if position.value().membership:
+
+            if position.value().membership == LIST_CONTAINS:
+                return String("list_float64_contains:v1")
             return (
                 (
-                    String(
-                        "list_bool_membership:v1:"
-                    ) if position.value().bool_membership else String(
-                        "list_int32_membership:v1:"
-                    )
+                    String("list_bool_membership:v1:") if position.value()
+                    .bool_membership else String(
+                        "list_utf8_membership:v1:"
+                    ) if position.value()
+                    .probe else String("list_int32_membership:v1:")
                 )
                 + String(position.value().membership)
                 + (":null" if position.value().target_null else ":value")
@@ -1041,6 +1107,8 @@ def _derive_layout_keys(
         or plan_text_recode(region)
         or plan_string_concat(region)
         or plan_text_branch(region)
+        or plan_text_split(region)
+        or plan_text_multiple(region)
     ):
         return (String(), String())
     if plan_utf8_filter(region):
@@ -1053,6 +1121,7 @@ def _derive_layout_keys(
     if (
         plan_business_day(region)
         or plan_interpolate_by(region)
+        or plan_date_offset(region)
         or plan_date_part(region)
         or plan_date_format(region)
         or plan_date_build(region)
@@ -1099,12 +1168,18 @@ def _derive_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
     if (
-        plan_row_shift(region)
+        plan_extend(region)
+        or plan_row_shift(region)
+        or plan_entropy(region)
         or plan_peak(region)
         or plan_close(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
+        or plan_nested_join(region)
+        or plan_list_concat(region)
         or plan_list_reverse(region)
+        or plan_list_sets(region)
+        or plan_list_gather(region)
         or plan_int_bins(region)
     ):
         return (String(), String())
@@ -1132,7 +1207,7 @@ def _derive_layout_keys(
     var reflected_shift = plan_reverse_shift(region)
     if reflected_shift:
         return shape_keys(region, reverse_shift_key(reflected_shift.value()))
-    if plan_bit_counts(region):
+    if supports_field(region) or plan_bit_counts(region):
         return (String(), String())
     var normalized = normalize_region(region)
     if not normalized:
@@ -1579,6 +1654,8 @@ def _impl_execute_timed(
             return execute_row_filter(region, zero_copy)
         if plan_text_like(region):
             return execute_text_like(region, zero_copy)
+        if plan_text_split(region):
+            return execute_text_split(region)
         if plan_text_length(region):
             return execute_text_length(region)
         var text_fill = plan_text_fill_null(region)
@@ -1593,6 +1670,9 @@ def _impl_execute_timed(
         var branch = plan_text_branch(region)
         if branch:
             return execute_text_branch(region, branch.value())
+        var multiple = plan_text_multiple(region)
+        if multiple:
+            return execute_text_multiple(region, multiple.value())
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
@@ -1629,6 +1709,8 @@ def _impl_execute_timed(
         var interpolate_by = plan_interpolate_by(region)
         if interpolate_by:
             return execute_interpolate_by(region, interpolate_by.value())
+        if plan_date_offset(region):
+            return execute_date_offset(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         if plan_date_build(region):
@@ -1731,10 +1813,22 @@ def _impl_execute_timed(
         var bins = plan_int_bins(region)
         if bins:
             return execute_int_bins(region, bins.value(), zero_copy)
+        if plan_list_sets(region):
+            return execute_list_sets(region, zero_copy)
+        if plan_nested_join(region):
+            return execute_nested_join(region)
+        if plan_list_concat(region):
+            return execute_list_concat(region, zero_copy)
         if plan_list_reverse(region):
             return execute_list_reverse(region, zero_copy)
+        if plan_extend(region):
+            return execute_extend(region, zero_copy)
+        if plan_list_gather(region):
+            return execute_list_gather(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
+        if plan_entropy(region):
+            return execute_entropy(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
         var close_plan = plan_close(region)
@@ -1760,6 +1854,8 @@ def _impl_execute_timed(
         var reflected_shift = plan_reverse_shift(region)
         if reflected_shift:
             return execute_reverse_shift(region, zero_copy)
+        if supports_field(region):
+            return execute_field(region)
         var bits = plan_bit_counts(region)
         if bits:
             return execute_bit_counts(region, bits.value(), zero_copy)
