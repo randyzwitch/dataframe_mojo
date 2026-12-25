@@ -13,6 +13,7 @@ Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
 from std.memory import bitcast
+from dataframe.expr import QCUT
 from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
@@ -733,12 +734,14 @@ def region_key(region: LazyFrame) raises -> String:
         return search_sorted_key(searched.value())
     var bins = plan_int_bins(region)
     if bins:
-        return (
-            String("int32_explicit_bins:v1:edges=")
-            + String(len(bins.value().thresholds))
-            + ":output="
-            + bins.value().dtype.name()
+        var name = String("int32_explicit_bins:v1:edges=") + String(
+            len(bins.value().thresholds)
         )
+        if region._plan._nodes[1].exprs[0]._nodes[1].op == QCUT:
+            name = String("int32_quantile_bins:v1:specs=") + String(
+                len(bins.value().breaks)
+            )
+        return name + ":output=" + bins.value().dtype.name()
     var sets = plan_list_sets(region)
     if sets:
         return String("list_sets_int32:v1:") + String(sets.value().mode)
