@@ -598,3 +598,69 @@ def test_metal_resident_collect_crosses_readback_windows() raises:
     assert_true(selected.collect().equals(source.take(wanted)))
     assert_true(selected.collect().equals(source.take(wanted)))
     assert_equal(snapshot.memory_info().live_reserved, initial)
+
+
+# requires: metal
+def test_metal_resident_collect_projected_pages_and_readback() raises:
+    var ids = List[Int32]()
+    var tags = List[Int32]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    var wanted = List[Int]()
+    for i in range(301):
+        ids.append(Int32(i))
+        tags.append(Int32(i % 3))
+        values.append(Int64(10 * i))
+        valid.append(i % 5 != 0)
+        if i > 0 and i % 3 == 1:
+            wanted.append(i - 1)
+    var source = DataFrame(
+        [
+            Series("id", Column[Int32](ids^)),
+            Series("g", Column[Int32](tags^)),
+            Series("v", Column[Int64](values^, valid)),
+        ]
+    ).slice(1, 300)
+    var projected = DataFrame([source.column("v"), source.column("id")])
+    var snapshot = ResidentFrame(source, memory_limit_bytes=5500)
+    var initial = snapshot.memory_info().live_reserved
+    var before = snapshot.transfers()
+    var order: List[String] = ["v", "id"]
+    assert_true(
+        snapshot.collect(columns=["id"], offset=71, limit=4).equals(
+            DataFrame([source.column("id").slice(71, 4)])
+        )
+    )
+    assert_equal(snapshot.transfers()[1] - before[1], 16)
+    var view = snapshot.filter(col("g") == 1)
+    var expected = projected.take(wanted)
+    var start = snapshot.transfers()
+    assert_true(
+        view.collect(columns=order, offset=14, limit=21).equals(
+            expected.slice(14, 21)
+        )
+    )
+    assert_true(snapshot.transfers()[1] - start[1] < 1500)
+    assert_true(
+        view.collect(columns=order, offset=98, limit=Int(Int64.max)).equals(
+            expected.slice(98)
+        )
+    )
+    assert_true(
+        view.collect(columns=order, offset=101).equals(projected.clear())
+    )
+    var downloads = snapshot.transfers()[1]
+    assert_true(view.collect(columns=order, limit=0).equals(projected.clear()))
+    assert_true(
+        snapshot.collect(columns=order, offset=301).equals(projected.clear())
+    )
+    assert_equal(downloads, snapshot.transfers()[1])
+    with assert_raises(contains="Duplicate"):
+        _ = snapshot.collect(columns=["id", "id"])
+    with assert_raises(contains="offset"):
+        _ = snapshot.collect(offset=-1)
+    with assert_raises(contains="limit"):
+        _ = snapshot.collect(limit=-2)
+    assert_true(snapshot.collect().equals(source))
+    assert_equal(snapshot.memory_info().live_reserved, initial)
+    assert_true(snapshot.memory_info().peak_reserved <= 5500)
