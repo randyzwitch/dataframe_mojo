@@ -201,6 +201,7 @@ from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .json_records import supports_json, execute_json
 from .build_record import record_fields, record_key, execute_record
+from .record_update import supports_update, execute_update
 from .struct_field import supports_field, execute_field
 from .approx_distinct import plan_approx_distinct, execute_approx_distinct
 from .hash_rows import plan_hash_rows, execute_hash_rows
@@ -383,6 +384,7 @@ def supports(
             or Bool(plan_reverse_shift(region))
             or supports_json(region)
             or len(record_fields(region)) > 0
+            or supports_update(region)
             or supports_field(region)
             or Bool(plan_approx_distinct(region))
             or Bool(plan_hash_rows(region))
@@ -929,6 +931,8 @@ def region_key(region: LazyFrame) raises -> String:
         return String("struct_json:i32:v1")
     if len(record_fields(region)):
         return record_key(region)
+    if supports_update(region):
+        return String("record_update:i32:v1")
     if supports_field(region):
         return String("struct_field:i32:v1")
     if plan_approx_distinct(region):
@@ -1316,6 +1320,7 @@ def _derive_layout_keys(
     if (
         supports_json(region)
         or len(record_fields(region))
+        or supports_update(region)
         or supports_field(region)
         or plan_approx_distinct(region)
         or plan_hash_rows(region)
@@ -1998,6 +2003,8 @@ def _impl_execute_timed(
             return execute_json(region)
         if len(record_fields(region)):
             return execute_record(region, zero_copy)
+        if supports_update(region):
+            return execute_update(region)
         if supports_field(region):
             return execute_field(region)
         var sketch = plan_approx_distinct(region)
