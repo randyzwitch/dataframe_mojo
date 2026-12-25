@@ -1,6 +1,7 @@
 """Shift numeric values and validity on Metal, returning result-sized columns."""
 from std.time import perf_counter_ns
 from std.sys import size_of
+from .accelerator.faults import data_fault
 from .accelerator.gpu.target import MetalContext
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
@@ -23,6 +24,7 @@ def _shift_column[
     period: Int32,
     zero_copy: Bool,
     mut timings: HandoffTimings,
+    difference: Bool,
 ) raises -> Series:
     var started = Int(perf_counter_ns())
     var input = _place[dtype](scope, source, zero_copy)
@@ -54,6 +56,7 @@ def _shift_column[
             Int64(input.value_offset),
             Int64(input.validity_bit_offset),
             UInt32(input.has_validity()),
+            UInt32(difference),
             grid_dim=(rows + 255) // 256,
             block_dim=256,
         )
@@ -81,6 +84,8 @@ def _shift_column[
     started = Int(perf_counter_ns())
     var valid = List[Bool](length=rows, fill=False)
     for row in range(rows):
+        if valid_bytes[row] > 1:
+            raise data_fault("integer subtraction overflow")
         valid[row] = valid_bytes[row] != 0
     var result = Series(source.name(), Column[Scalar[dtype]](values^, valid))
     _ = (
@@ -138,7 +143,13 @@ def execute_row_shift(
                 comptime D = types[j]
                 if source.dtype() == DataType.of(D):
                     var shifted = _shift_column[D](
-                        ctx, scope, source, plan.period, zero_copy, timings
+                        ctx,
+                        scope,
+                        source,
+                        plan.period,
+                        zero_copy,
+                        timings,
+                        plan.difference,
                     )
                     columns.append(shifted.rename(plan.outputs[i]))
         var result = DataFrame(columns^, height=plan.rows)
