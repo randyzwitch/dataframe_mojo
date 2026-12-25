@@ -22,6 +22,9 @@ from dataframe.expr import (
     SQRT,
     EXP,
     LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 
 
@@ -282,13 +285,39 @@ def native_numeric_binary(
 
 
 @always_inline
-def float32_math_bits(raw: UInt32, op: Int) -> Tuple[UInt32, Bool]:
+def float32_math_bits(
+    raw: UInt32, op: Int, parameter: UInt32 = 0
+) -> Tuple[UInt32, Bool]:
     """Use IEEE identities at the boundaries and request CPU evaluation for
     subnormals or exponential values near underflow and overflow."""
     var magnitude = raw & 0x7FFF_FFFF
     var sign = raw >> 31
     if magnitude > 0x7F80_0000:
         return (raw, False)
+    if op == DEGREES or op == RADIANS:
+        if magnitude == 0 or magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000 or (
+            op == RADIANS and magnitude < 0x0380_0000
+        ):
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        var scale = Float32(57.29577951308232) if op == DEGREES else Float32(
+            0.017453292519943295
+        )
+        return (bitcast[DType.uint32](x * scale), False)
+    if op == LOG_BASE:
+        if magnitude == 0:
+            return (UInt32(0xFF80_0000), False)
+        if sign != 0:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        var base = bitcast[DType.float32](parameter)
+        return (bitcast[DType.uint32](log(x) / log(base)), False)
     if op == SIN or op == COS or op == TANH or op == LOG1P:
         if magnitude == 0:
             return (UInt32(0x3F80_0000) if op == COS else raw, False)

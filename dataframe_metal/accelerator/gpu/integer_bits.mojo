@@ -48,23 +48,23 @@ def count_bits[
 
 
 def transform_bits[
-    D: DType
+    D: DType, O: DType
 ](
     source: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
     rows: UInt32,
     op: Int32,
     literal: Int64,
-    output: Pointer[Scalar[D], MutUntrackedOrigin],
+    output: Pointer[Scalar[O], MutUntrackedOrigin],
 ):
     var i = global_idx.x
     if i >= Int(rows):
         return
-    var value = source[unsafe_offset=i]
-    var mask = literal.cast[D]()
+    var value = source[unsafe_offset=i].cast[O]()
+    var mask = literal.cast[O]()
     if op == Int32(SHIFT_LEFT):
-        value = _shifted[SHIFT_LEFT, D](value, Int(literal))
+        value = _shifted[SHIFT_LEFT, O](value, Int(literal))
     elif op == Int32(SHIFT_RIGHT):
-        value = _shifted[SHIFT_RIGHT, D](value, Int(literal))
+        value = _shifted[SHIFT_RIGHT, O](value, Int(literal))
     elif op == Int32(AND):
         value &= mask
     elif op == Int32(OR):

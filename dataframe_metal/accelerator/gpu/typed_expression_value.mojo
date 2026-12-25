@@ -16,6 +16,9 @@ from dataframe.expr import (
     SQRT,
     EXP,
     LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 from ...expression_format import (
     EXPRESSION_NODE_WORDS,
@@ -167,11 +170,18 @@ def typed_expression_value(
             or op == UInt32(COS)
             or op == UInt32(TANH)
             or op == UInt32(LOG1P)
+            or op == UInt32(LOG_BASE)
+            or op == UInt32(DEGREES)
+            or op == UInt32(RADIANS)
         ):
             top -= 1
             present = Bool(validity[top])
             if present:
-                var math = float32_math_bits(UInt32(values[top]), Int(op))
+                var math = float32_math_bits(
+                    UInt32(values[top]),
+                    Int(op),
+                    UInt32(program[unsafe_offset=at + 3]),
+                )
                 bits = UInt64(math[0])
                 fault |= UInt32(math[1]) << 2
         elif numeric_unary(Int(op)):

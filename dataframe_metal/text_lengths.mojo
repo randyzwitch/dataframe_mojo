@@ -1,4 +1,4 @@
-"""Direct one-expression Metal string and binary length projection."""
+"""Direct one-expression Metal string length, binary size and byte projection."""
 from dataframe import (
     Column,
     DataFrame,
@@ -13,6 +13,7 @@ from dataframe.expr import (
     STR_LEN_CHARS,
     STR_LEN_BYTES,
     BIN_SIZE,
+    BIN_GET,
     STR_UPPER,
     STR_LOWER,
 )
@@ -24,6 +25,7 @@ from .accelerator.gpu.query_scope import (
     shared_service,
 )
 from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.faults import data_fault
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.text_lengths import (
     text_lengths,
@@ -49,6 +51,8 @@ struct TextLengthPlan(Copyable, Movable):
     var output: String
     var op: Int
     var categorical: Bool
+    var index: Int64
+    var null_on_oob: Bool
 
 
 comptime _CODE_DTYPES: Array[DType, 3] = [
@@ -221,7 +225,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             if not _eligible_codes(part):
                 return None
         return TextLengthPlan(
-            source.text.copy(), expr._name.copy(), root.op, True
+            source.text.copy(), expr._name.copy(), root.op, True, 0, False
         )
     if len(expr._nodes) != 2:
         return None
@@ -229,7 +233,9 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     ref root = expr._nodes[1]
     if source.op != COL or root.left != 0 or root.right >= 0:
         return None
-    var binary = root.op == BIN_SIZE and root.text == "b"
+    var binary = root.op == BIN_GET or (
+        root.op == BIN_SIZE and root.text == "b"
+    )
     if not binary and root.op not in [
         STR_LEN_CHARS,
         STR_LEN_BYTES,
@@ -249,7 +255,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             if not _ascii_case_supported(part):
                 return None
         return TextLengthPlan(
-            source.text.copy(), expr._name.copy(), root.op, False
+            source.text.copy(), expr._name.copy(), root.op, False, 0, False
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -267,7 +273,14 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             or text._bits.repeats()
         ):
             return None
-    return TextLengthPlan(source.text.copy(), expr._name.copy(), root.op, False)
+    return TextLengthPlan(
+        source.text.copy(),
+        expr._name.copy(),
+        root.op,
+        False,
+        root.integer,
+        root.min_count == 1,
+    )
 
 
 def _ascii_case(
@@ -376,7 +389,7 @@ def _lengths(
             raise Error("Invalid string offsets")
         var characters = plan.op == STR_LEN_CHARS
         # Byte-length queries never upload the payload.
-        var count = last - first if characters else 0
+        var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
         var staging = checked_mul(rows, 8)
         var reservation = _NativeReservation(
@@ -401,6 +414,8 @@ def _lengths(
                 data,
                 UInt32(rows),
                 UInt32(characters),
+                UInt32(plan.op == BIN_GET),
+                plan.index,
                 Int64(last - first),
                 output,
                 grid_dim=(rows + 255) // 256,
@@ -421,6 +436,26 @@ def _lengths(
         _ = (starts^, data^, output^, reservation^)
         if Int64(-1) in result:
             raise Error("Invalid string row offsets")
+        if plan.op == BIN_GET:
+            # The device uses -2 for out-of-bounds, distinct from a malformed
+            # offset (-1) and all 256 bytes. Null inputs never raise.
+            var values = List[UInt8](length=rows, fill=0)
+            var valid = List[Bool](length=rows, fill=False)
+            for i in range(rows):
+                if not column._valid(row_start + i):
+                    continue
+                if result[i] == -2:
+                    if plan.null_on_oob:
+                        continue
+                    raise data_fault(
+                        "bin.get index is out of bounds; use null_on_oob=True to get"
+                        " null instead"
+                    )
+                values[i] = UInt8(result[i])
+                valid[i] = True
+            var bytes = Series(plan.output, Column[UInt8](values^, valid))
+            times.finish_ns += Int(perf_counter_ns()) - started
+            return bytes^
         var bits = _copy_validity(column._bits[], offset, rows)
         var answer: Series
         if plan.op == BIN_SIZE:
@@ -453,6 +488,8 @@ def execute_text_length(
                 HandoffTimings(),
             )
         var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
+        if plan.op == BIN_GET:
+            dtype = DataType.UINT8
         return (
             DataFrame([Series.full_null(plan.output, dtype, 0)]),
             HandoffTimings(),
@@ -483,7 +520,7 @@ def execute_text_length(
     var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
     var mode = (
         TEXT_CHAR_LENGTH_WINDOW if plan.op
-        == STR_LEN_CHARS else TEXT_BYTE_LENGTH_WINDOW
+        in [STR_LEN_CHARS, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
     )
     if plan.op == STR_UPPER or plan.op == STR_LOWER:
         mode = TEXT_CASE_WINDOW
