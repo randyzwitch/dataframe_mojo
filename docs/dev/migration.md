@@ -53,5 +53,7 @@ Behavioral differences worth knowing:
   Polars in a few cases (`Int64 + Float32` is Float32, `decimal[10,2] + Int64`
   is `decimal[22,2]`, `Int8 + UInt8` is Int64); see
   [Expressions: Binding and shape](expressions.md#binding-and-shape). UInt64
-  beside a signed integer still needs an explicit `cast`. Sums of 8- and
-  16-bit integers produce Int64, as in Polars.
+  beside a signed integer still needs an explicit `cast`. Sums of integers
+  up to 32 bits produce Int64 (Polars widens 8- and 16-bit integers and
+  lets Int32 and UInt32 sums wrap); `cum_sum` widens only 8- and 16-bit
+  integers, as in Polars.

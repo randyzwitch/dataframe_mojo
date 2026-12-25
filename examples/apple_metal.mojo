@@ -107,7 +107,7 @@ def main() raises:
     var values = List[Int32](capacity=n)
     var buckets = List[Int32](capacity=n)
     var valid = List[Bool](capacity=n)
-    var total = Int32(0)
+    var total = Int64(0)
     var sums = List[Int64](length=3, fill=0)
     for i in range(n):
         var v = Int32(i % 16 - 8)
@@ -119,7 +119,7 @@ def main() raises:
         if i % 5 != 0:
             sums[2] += Int64(v)
         if i % 4 != 0:
-            total += v
+            total += Int64(v)
     var frame = DataFrame(
         [
             Series("i", Column[Int32](values.copy())),
@@ -131,7 +131,8 @@ def main() raises:
     var query = (
         frame.lazy().filter(col("p") > 0).select(col("i").sum().alias("sum"))
     )
-    compare(query, DataFrame([Series("sum", Column[Int32]([total]))]), True)
+    # A sum of Int32 values is Int64.
+    compare(query, DataFrame([Series("sum", Column[Int64]([total]))]), True)
 
     print("Median (CPU)")
     var median = frame.lazy().select(col("i").median().alias("middle"))

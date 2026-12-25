@@ -4429,10 +4429,7 @@ struct _Binder(Movable):
                 return value.n_unique(ignore_nulls=True)
             return value.count()
         if name == "sum":
-            # Narrower integers already add up as Int64.
-            var dtype = self.dtype(bound, rows)
-            if dtype.is_integer() and dtype.bit_width() == 32:
-                value = value.cast(DataType.INT64)
+            # Integers of up to 32 bits add up as Int64 (`sum_type`).
             var total = value.sum(min_count=1)
             if self.is_condition(node.args[0], rows):
                 return total.cast(DataType.INT64)

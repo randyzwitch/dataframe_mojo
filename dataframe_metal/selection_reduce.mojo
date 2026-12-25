@@ -166,22 +166,16 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
                     )
                 )
         elif total.count < output.min_count:
-            columns.append(Series.full_null(output.name, dtype, 1))
+            columns.append(Series.full_null(output.name, dtype.sum_type(), 1))
         elif dtype == DataType.FLOAT32:
             columns.append(
                 Series(
                     output.name, Column[Float32]([Float32(total.floating())])
                 )
             )
-        elif dtype == DataType.INT32:
-            if total.integer > Int128(Int32.max) or total.integer < Int128(
-                Int32.min
-            ):
-                raise data_fault("int32 selected sum overflow")
-            columns.append(
-                Series(output.name, Column[Int32]([Int32(total.integer)]))
-            )
         else:
+            # An Int32 sum is Int64, as an Int64 sum is
+            # (`DataType.sum_type`).
             if total.integer > Int128(Int64.max) or total.integer < Int128(
                 Int64.min
             ):

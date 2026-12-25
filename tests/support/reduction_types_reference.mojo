@@ -210,7 +210,7 @@ def assert_typed_reductions(
     var is_bool = source.dtype() == DataType.BOOL
     if source.dtype().is_numeric() or source.dtype().is_duration() or is_bool:
         var expected_dtype = source.dtype()
-        if expected_dtype.is_integer() and expected_dtype.bit_width() <= 16:
+        if expected_dtype.is_integer() and expected_dtype.bit_width() <= 32:
             expected_dtype = DataType.INT64
         if is_bool:
             # The number of true values, as UInt32 in Polars.

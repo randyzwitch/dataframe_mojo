@@ -429,8 +429,14 @@ def test_metal_bundle_empty_min_count_and_integer_mean_without_sum_overflow() ra
     var overflow = frame.lazy().select_exprs(
         [col("i").sum().alias("s"), col("i").count().alias("c")]
     )
-    with assert_raises(contains="int32 expression sum overflow"):
-        _ = overflow.collect(accelerator=runtime)
+    # Two Int32.max values pass Int32: their sum is Int64 (#1876).
+    _close_bundle(
+        overflow.collect(accelerator=runtime), overflow.collect(engine="cpu")
+    )
+    assert_equal(
+        overflow.collect(engine="cpu").item(0, "s").int64(),
+        Int64(Int32.max) * 2,
+    )
 
 
 # requires: metal
@@ -559,11 +565,12 @@ def test_metal_handoff_overflow_raises_the_cpu_error() raises:
     var frame = DataFrame(
         [Series("i", Column[Int32](List[Int32](length=3, fill=Int32.max)))]
     )
+    # An Int32 total past Int32 is an Int64 value, not an error (#1876).
     var plan = frame.lazy().select(col("i").sum())
-    with assert_raises(contains="int32 expression sum overflow"):
-        _ = plan.collect(engine="cpu")
-    with assert_raises(contains="int32 expression sum overflow"):
-        _ = plan.collect(accelerator=runtime)
+    assert_equal(
+        plan.collect(engine="cpu").item(0, "i").int64(), Int64(Int32.max) * 3
+    )
+    _close(plan.collect(accelerator=runtime), plan.collect(engine="cpu"))
     var extremes = DataFrame(
         [Series("l", Column[Int64]([Int64.max, Int64.min, Int64.max, -1]))]
     )
@@ -1056,17 +1063,31 @@ def test_metal_arithmetic_checks_intermediate_overflow_before_cancelling_sum() r
                     Series("p", Column[Int32]([0, 0])),
                 ]
             )
-        for expression in [
+        # The first three pass their own type in one row, which raises
+        # whatever the rows add up to. The last keeps every row in range
+        # and only its total passes the column's type: that raises for
+        # Int64, and is an Int64 value for Int32.
+        var expressions: List[Expr] = [
             col("a") * col("b"),
             col("a") + col("a"),
             col("b") - col("a"),
             col("a") * 1,
-        ]:
+        ]
+        for index in range(len(expressions)):
+            ref expression = expressions[index]
             var plan = frame.lazy().select(expression.sum())
-            with assert_raises(contains="overflow"):
-                _ = execute_timed(plan)
-            with assert_raises(contains="overflow"):
-                _ = plan.collect(accelerator=runtime)
+            if dtype == DataType.INT32 and index == 3:
+                var total = plan.collect(engine="cpu")
+                assert_equal(total.item().int64(), Int64(Int32.max) * 2)
+                _close_bundle(execute_timed(plan)[0], total)
+                _close_bundle(plan.collect(accelerator=runtime), total)
+            else:
+                with assert_raises(contains="overflow"):
+                    _ = plan.collect(engine="cpu")
+                with assert_raises(contains="overflow"):
+                    _ = execute_timed(plan)
+                with assert_raises(contains="overflow"):
+                    _ = plan.collect(accelerator=runtime)
             var excluded = (
                 frame.lazy()
                 .filter(col("p") > 0)
@@ -1323,8 +1344,16 @@ def test_metal_composition_checks_overflow_empty_and_exact_float_retry() raises:
         var sum = frame.lazy().select_exprs(
             [(col("a") * 1).sum().alias("s"), col("b").count().alias("c")]
         )
-        with assert_raises(contains="overflow"):
-            _ = execute_timed(sum)
+        if wide:
+            with assert_raises(contains="overflow"):
+                _ = sum.collect(engine="cpu")
+            with assert_raises(contains="overflow"):
+                _ = execute_timed(sum)
+        else:
+            # Two Int32.max values add up to an Int64 value.
+            var total = sum.collect(engine="cpu")
+            assert_equal(total.item(0, "s").int64(), Int64(Int32.max) * 2)
+            _close_bundle(execute_timed(sum)[0], total)
         var empty = (
             frame.clear()
             .lazy()

@@ -2,7 +2,8 @@
 
 Generated from `mojo doc` by `scripts/api_docs.py`; covers every name
 exported by `dataframe/__init__.mojo`. Contracts live in the guides:
-[semantics](semantics.md), [expressions](expressions.md), [csv](csv.md).
+[semantics](dev/semantics.md), [expressions](dev/expressions.md),
+[csv](dev/csv.md).
 
 ## `all`
 
@@ -962,7 +963,9 @@ struct(names, dtypes) holds one value of each named field per row.
 - `def bit_width(self) -> Int`
   Bits per value for fixed-width types; 0 for variable-width.
 - `def sum_type(self) -> Self`
-  The result type of sum and cumulative sums: 8- and 16-bit integers widen to INT64, decimals to decimal(38) at their scale, and other types retain their type.
+  The result type of sum: integers of up to 32 bits widen to INT64, since their totals soon pass their own width; decimals widen to decimal(38) at their scale, and other types retain their type. The sum reads the stored values and widens only its running total.
+- `def cum_sum_type(self) -> Self`
+  The result type of cumulative sums, which hold one total per row: 8- and 16-bit integers widen to INT64, as in `sum_type`, and 32-bit integers retain their type, so a running total takes no more memory than its input. Other types are as in `sum_type`.
 - `def product_type(self) -> Self`
   The result type of product and cum_prod: INT64 for Bool and integers up to 32 bits, which would soon overflow their own width; retain Int64, Int128, UInt64, UInt128, and floating types. Decimal products use FLOAT64 because the product's scale may exceed the input scale.
 - `def write_to(self, mut writer: T)`
@@ -1476,7 +1479,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def cast(self, dtype: String, strict: Bool = True) -> Self`
   Convert to any dtype by name (numeric, bool, string, temporal).
 - `def cum_sum(self, reverse: Bool = False) -> Self`
-  Running sum of non-null values; null rows stay null. Int64 is checked for overflow. A Bool gives a UInt32 running count of true values.
+  Running sum of non-null values; null rows stay null. 8- and 16-bit integers give Int64; wider integers keep their type (32-bit ones too, unlike `sum`: there is a total for every row) and raise on overflow. A Bool gives a UInt32 running count of true values.
 - `def cum_prod(self, reverse: Bool = False) -> Self`
   Running product of non-null values; null rows stay null.
 - `def cum_min(self, reverse: Bool = False) -> Self`
@@ -1659,7 +1662,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
 - `def sum(self, min_count: Int = Int(0)) -> Self`
-  Skip nulls; zero when empty unless fewer than min_count are valid. A Bool sum counts true values as UInt32.
+  Skip nulls; zero when empty unless fewer than min_count are valid. Integers of up to 32 bits, signed or unsigned, sum to Int64; Int64 and UInt64 keep their type and raise on overflow. A Bool sum counts true values as UInt32.
 - `def product(self) -> Self`
   Product of the non-null values; 1 when there are none.
 - `def arg_min(self) -> Self`

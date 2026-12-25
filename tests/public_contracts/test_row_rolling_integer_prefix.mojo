@@ -82,7 +82,7 @@ def test_integer_row_rolling_center_and_narrow_result_dtype() raises:
                 [
                     Series(
                         "v",
-                        Column[UInt32](
+                        Column[Int64](
                             [4, 13, 11, 2, 0], [True, True, True, True, False]
                         ),
                     )
@@ -97,5 +97,6 @@ def test_integer_row_rolling_center_and_narrow_result_dtype() raises:
     assert_equal(sum.column("v").dtype().name(), "int64")
     assert_equal(sum.item(1, "v").int64(), Int64(65534))
     var i32 = DataFrame([Series("v", Column[Int32]([Int32.max, 1]))])
-    with assert_raises(contains="overflow"):
-        _ = i32.lazy().select(col("v").rolling_sum(2)).collect(engine="cpu")
+    var wide = i32.lazy().select(col("v").rolling_sum(2)).collect(engine="cpu")
+    assert_equal(wide.column("v").dtype().name(), "int64")
+    assert_equal(wide.item(1, "v").int64(), Int64(Int32.max) + 1)
