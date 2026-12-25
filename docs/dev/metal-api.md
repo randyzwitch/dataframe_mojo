@@ -18,7 +18,9 @@ aliases. Provider-only methods appear in this guide separately. The generator
 joins names to an explicit list of provider routes. A route applies to a
 family of overloads with explicit exclusions, such
 as ordered versus positional row numbers and keyless versus keyed joins. Use the CSV to
-investigate a specific signature.
+investigate a specific signature. The generated inventory includes a
+digest of the sorted signature and route rows. Changing a parameter type
+or default now requires review even when all counts stay the same.
 A new operation on an existing lazy namespace starts as **Unmatched**
 until its route is reviewed. An unknown owner or stale rule fails generation.
 The inventory is a source audit. It cannot substitute for execution tests.
@@ -343,7 +345,8 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 
 The strict executable checks each expected device. After it succeeds, the
 report checks that the log contains every named example exactly once, that
-each result matched the CPU, and that launch counts agree. The JSON summary
+each result matched the CPU, that each device matches the expectation in
+the example source, and that launch counts agree. The JSON summary
 lists CPU reasons and counts empty inputs separately. Launch counts refer to
 the reported terminal operators. They exclude unused intermediate attempts.
 Use the example source and executable from the same checkout.

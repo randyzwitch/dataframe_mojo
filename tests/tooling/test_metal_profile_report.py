@@ -44,6 +44,37 @@ class ProfileReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             summarize(self.source + self.source, self.rows)
 
+    def test_rejects_device_swaps_even_when_counts_match(self):
+        rows = [
+            HEADER,
+            "lag True 0 cpu cpu_fallback 0 0 unsupported_operator_or_dtype",
+            "retag_cpu True 0 metal completed 2 2",
+            "empty lag True",
+        ]
+        with self.assertRaisesRegex(ValueError, "expected metal"):
+            summarize(self.source, rows)
+        with self.assertRaisesRegex(ValueError, "expected cpu"):
+            summarize(self.source, [*self.rows[:2], *rows[2:]])
+
+    def test_nested_arguments_and_comments_do_not_change_placement(self):
+        source = """
+        # check("ignored", query, False)
+        def check(label: String, query: LazyFrame, gpu: Bool = True):
+            pass
+
+        fails += check("lag", frame.select(x.foo([1, 2], False, "a, )")),)
+        fails += check(
+            "retag_cpu", frame.select(x.method(")", True)),
+            gpu=False,  # control
+        )
+        fails += empty_parity("lag", frame.slice(0, 0))
+        """
+        self.assertEqual(summarize(source, self.rows), summarize(self.source, self.rows))
+
+    def test_rejects_unknown_device_expression(self):
+        with self.assertRaisesRegex(ValueError, "device control"):
+            summarize(self.source.replace("False", "dynamic"), self.rows)
+
     def test_rejects_invalid_evidence(self):
         for observation in (
             "lag False 0 metal completed 2 2",
