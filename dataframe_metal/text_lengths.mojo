@@ -89,7 +89,7 @@ struct TextLengthPlan(Copyable, Movable):
     var null_on_oob: Bool
     var length: Int
     var fill: String
-    var expanding_lower: Bool
+    var paired_lower: Bool
 
     def composes(self) -> Bool:
         return self.op == STR_NORMALIZE and self.fill == "NFC"
@@ -249,7 +249,11 @@ def _composable_letter(base: UInt8, tail: UInt8) -> Bool:
 
 
 def _text_scalars_supported(
-    part: Series, allow_latin_cjk: Bool, compose: Bool, mut dotted: Bool
+    part: Series,
+    allow_latin_cjk: Bool,
+    compose: Bool,
+    lower: Bool,
+    mut paired: Bool,
 ) -> Bool:
     if not len(part):
         return True
@@ -289,8 +293,17 @@ def _text_scalars_supported(
                 ):
                     at += width
                     continue
+                if lower and 0xCE <= lead <= 0xD1:
+                    var cp = (Int(lead & 31) << 6) | Int(raw[at + 1] & 63)
+                    if (
+                        0x0386 <= cp <= 0x03CE
+                        and cp not in [0x038B, 0x038D, 0x03A2]
+                    ) or 0x0400 <= cp <= 0x045F:
+                        paired = True
+                        at += width
+                        continue
                 if lead == 0xC4 and raw[at + 1] == 0xB0:
-                    dotted = True
+                    paired = True
                     at += width
                     continue
                 if not (
@@ -432,13 +445,14 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if case_op or root.op == STR_NORMALIZE:
         if dtype != DataType.STRING:
             return None
-        var dotted = False
+        var paired = False
         for part in frame.column(source.text).chunks():
             if not _text_scalars_supported(
                 part,
                 root.op in [STR_LOWER, STR_NORMALIZE],
                 root.op == STR_NORMALIZE and root.text == "NFC",
-                dotted,
+                root.op == STR_LOWER,
+                paired,
             ):
                 return None
         return TextLengthPlan(
@@ -450,7 +464,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             False,
             0,
             root.text.copy() if root.op == STR_NORMALIZE else String(),
-            dotted and root.op == STR_LOWER,
+            paired and root.op == STR_LOWER,
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -618,7 +632,7 @@ def _byte_projection(
                 grid_dim=max(1, (count + 255) // 256),
                 block_dim=256,
             )
-        elif plan.expanding_lower:
+        elif plan.paired_lower:
             ctx.enqueue_function[latin_pairs[True]](
                 data,
                 Int64(count),
@@ -708,7 +722,7 @@ def _byte_projection(
             result_offsets[row] = Int64(written)
             start = end
         host_bytes.resize(written, fill=0)
-    elif plan.op == STR_NORMALIZE or plan.expanding_lower:
+    elif plan.op == STR_NORMALIZE or plan.paired_lower:
         var written = 0
         var start = 0
         for row in range(1, len(result_offsets)):
@@ -1030,7 +1044,7 @@ def execute_text_length(
         available = min(available, 1048576) if available >= 0 else 1048576
     # Reversing scalar order preserves every row's byte length, so the
     # case conversion budget and offsets also describe the reverse result.
-    if plan.expanding_lower:
+    if plan.paired_lower:
         # Same two-slot reservation and host compaction as decomposition.
         mode = HEX_ENCODE_WINDOW
     elif plan.composes() or plan.op in [

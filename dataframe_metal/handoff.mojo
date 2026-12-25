@@ -531,8 +531,8 @@ def region_key(region: LazyFrame) raises -> String:
     if length:
         if length.value().composes():
             return String("utf8_compose:v1")
-        if length.value().expanding_lower:
-            return String("utf8_expanding_lower:v1")
+        if length.value().paired_lower:
+            return String("utf8_paired_lower:v2")
         if length.value().categorical:
             return String("category_length:v1:") + String(length.value().op)
         return String("text_length:v1:") + String(length.value().op)
