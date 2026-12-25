@@ -42,6 +42,9 @@ from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
 
 
+from std.memory import bitcast
+
+
 def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
     # Every case has one terminal output. A launch on an input node alone
     # cannot establish placement of the operation under examination.
@@ -98,6 +101,19 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         <= Float32(3e-6) * max(Float32(1), abs(want))
                         and abs(want) <= Float32.max_finite
                     )
+        if label == "double_log":
+
+            var want = expected.column("d").float64()
+            var got = result[0].column("d").float64()
+            same = expected.equals(automatic[0]) and len(want) == len(got)
+            if not same:
+                return 1
+            for i in range(len(want)):
+                var a = bitcast[DType.uint64](want.value(i))
+                var b = bitcast[DType.uint64](got.value(i))
+                same &= got.is_valid(i) and (
+                    a == b if a == 0 else max(a, b) - min(a, b) <= 2
+                )
         if label in ["level_rollup", "level_cube", "level_sets"]:
             var by = expected.columns()
             var ordered = expected.sort(by)
@@ -332,7 +348,10 @@ def check_features() raises -> Int:
     fails += check("double_ceil", doubles.lazy().select(da.ceil()))
     fails += check("double_round", doubles.lazy().select(da.round()))
     fails += check("double_truncate", doubles.lazy().select(da.truncate()))
-    fails += check("unsupported", dbl.lazy().select(col("d").log()), False)
+    fails += check("double_log", dbl.lazy().select(col("d").log()))
+    fails += check(
+        "double_log_base_cpu", dbl.lazy().select(col("d").log(10.0)), False
+    )
     return fails
 
 

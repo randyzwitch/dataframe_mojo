@@ -27,6 +27,7 @@ from dataframe.expr import (
     MUL,
     DIV,
     SQRT,
+    LOG,
     NEG,
     ABS,
     SIGN,
@@ -36,6 +37,7 @@ from dataframe.expr import (
     TRUNCATE,
 )
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
+from .accelerator.gpu.soft_log import project_log_binary64
 from .accelerator.gpu.double_projection import (
     project_binary64,
     evaluate_binary64,
@@ -107,6 +109,11 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
             ](field):
                 return None
             names.append(node.text.copy())
+        elif node.op == LOG:
+            # Keep approximate transcendental results out of predicates
+            # and arithmetic programs that can amplify rounding error.
+            if len(tree) != 2 or root != LOG:
+                return None
         elif node.op not in [
             IS_NAN,
             IS_NOT_NAN,
@@ -175,9 +182,17 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
                 or stack.pop() != node.left
             ):
                 return None
-        elif op in [SQRT, NEG, ABS, SIGN, ROUND, FLOOR, CEIL, TRUNCATE] or (
-            terminal and classification
-        ):
+        elif op in [
+            LOG,
+            SQRT,
+            NEG,
+            ABS,
+            SIGN,
+            ROUND,
+            FLOOR,
+            CEIL,
+            TRUNCATE,
+        ] or (terminal and classification):
             if (
                 not stack
                 or stack.pop() != node.left
@@ -279,6 +294,14 @@ def _tile[
                 code,
                 UInt32(len(program) // 2),
                 out,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        elif op == LOG:
+            ctx.enqueue_function[project_log_binary64](
+                left,
+                UInt32(rows),
+                out.create_sub_buffer[DType.uint64](0, rows),
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
