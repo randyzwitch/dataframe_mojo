@@ -41,6 +41,15 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "radians",
             "log10",
             "decimal_base",
+            "tangent",
+            "arcsin",
+            "arccos",
+            "arctan",
+            "sinh",
+            "cosh",
+            "arcsinh",
+            "arccosh",
+            "arctanh",
         ]:
             var cpu = expected.column("x")
             var gpu = result[0].column("x")
@@ -409,7 +418,9 @@ def check_more() raises -> Int:
     )
     fails += check("logical", bools.lazy().select(col("b").any()))
     fails += check(
-        "filled_shift_cpu", frame.lazy().shift(1, fill_value=lit(0)), False
+        "ignore_null_shift_cpu",
+        frame.lazy().select(col("x").shift(1, ignore_nulls=True)),
+        False,
     )
     fails += check(
         "arbitrary_base_cpu", floats.lazy().select(col("x").log(2.0)), False
@@ -798,6 +809,182 @@ def check_ticks_and_nested() raises -> Int:
     return fails
 
 
+def check_partitions() raises -> Int:
+    var fails = 0
+    var x = col("x")
+    var f = DataFrame([Series("x", Column[Float32]([-1, -0.5, 0, 0.25, 1]))])
+    fails += check("tangent", f.lazy().select(x.tan()))
+    fails += check("arcsin", f.lazy().select(x.arcsin()))
+    fails += check("arccos", f.lazy().select(x.arccos()))
+    fails += check("arctan", f.lazy().select(x.arctan()))
+    var times = DataFrame(
+        [
+            Series("g", Column[Int32]([2, 1, 2, 2, 1])),
+            Series("x", Column[Int32]([1, 2, 3, 4, 5])),
+            Series("t", Column[Int32]([1, 2, 1, 0, 1])),
+        ]
+    )
+    var labels = DataFrame(
+        [
+            Series("g", Column[Int32]([1, 2, 1, 2])),
+            Series("x", Column[Int32]([2, 1, 5, 3])),
+            Series("y", Column[Int32]([1, 2, 3, 4])),
+        ]
+    )
+    fails += check(
+        "by_backward", times.lazy().join_asof(labels.lazy(), on="x", by="g")
+    )
+    fails += check(
+        "by_forward",
+        times.lazy().join_asof(
+            labels.lazy(), on="x", by=["g"], strategy="forward", tolerance=2
+        ),
+    )
+    fails += check(
+        "by_nearest",
+        times.lazy().join_asof(
+            labels.lazy(),
+            on="x",
+            by="g",
+            strategy="nearest",
+            tolerance=2.0,
+            allow_exact_matches=False,
+        ),
+    )
+    fails += check("row_var", times.lazy().select(x.rolling_var(3)))
+    fails += check(
+        "row_std", times.lazy().select(x.rolling_std(3, 3, 1, center=True))
+    )
+    fails += check("partition_len", times.lazy().select(x.len().over("g")))
+    fails += check("partition_count", times.lazy().select(x.count().over("g")))
+    fails += check(
+        "partition_cum",
+        times.lazy().select(x.cum_count().over("g", order_by="t")),
+    )
+    fails += check(
+        "partition_reverse", times.lazy().select(x.cum_count(True).over("g"))
+    )
+    fails += check(
+        "partition_first",
+        times.lazy().select(x.first(ignore_nulls=True).over("g", order_by="t")),
+    )
+    fails += check(
+        "partition_last", times.lazy().select(x.last().over(["g", "t"]))
+    )
+    fails += check("group_head", times.lazy().group_by("g").head(1))
+    fails += check("group_tail", times.lazy().group_by("g").tail(2))
+    var child = Series(
+        "item",
+        Column[Int32](
+            [4, 2, 2, -1, 0, 8], [True, True, True, True, False, True]
+        ),
+    )
+    var lists = DataFrame(
+        [Series("x", ListColumn([0, 3, 3, 4, 6], child.copy()))]
+    )
+    var fixed = DataFrame(
+        [
+            Series("x", ListColumn([0, 3, 6], child^)).cast(
+                DataType.array(DataType.INT32, 3)
+            )
+        ]
+    )
+    fails += check("list_min", lists.lazy().select(x.list().min()))
+    fails += check("list_max", lists.lazy().select(x.list().max()))
+    fails += check("list_argmin", lists.lazy().select(x.list().arg_min()))
+    fails += check("list_argmax", lists.lazy().select(x.list().arg_max()))
+    fails += check("arr_min", fixed.lazy().select(x.arr().min()))
+    fails += check("arr_max", fixed.lazy().select(x.arr().max()))
+    fails += check("arr_argmin", fixed.lazy().select(x.arr().arg_min()))
+    fails += check("arr_argmax", fixed.lazy().select(x.arr().arg_max()))
+    fails += check("array_sum", fixed.lazy().select(x.arr().sum()))
+    fails += check("array_mean", fixed.lazy().select(x.arr().mean()))
+    fails += check("list_sum", lists.lazy().select(x.list().sum()))
+    fails += check("list_mean", lists.lazy().select(x.list().mean()))
+    var text = DataFrame(
+        [
+            Series("s", StringColumn(["éab", "abab", "ab", ""])),
+            Series("x", Column[Float32]([1, 4, 9, 16])),
+        ]
+    )
+    var s = col("s").str()
+    fails += check(
+        "find_literal", text.lazy().select(s.find("ab", literal=True))
+    )
+    fails += check(
+        "count_literal", text.lazy().select(s.count_matches("ab", literal=True))
+    )
+    fails += check(
+        "empty_pattern", text.lazy().select(s.count_matches("", literal=True))
+    )
+    fails += check("sinh", f.lazy().select(x.sinh()))
+    fails += check("cosh", f.lazy().select(x.cosh()))
+    fails += check("arcsinh", f.lazy().select(x.arcsinh()))
+    var positive = DataFrame([Series("x", Column[Float32]([1, 1.25, 2, 10]))])
+    fails += check("arccosh", positive.lazy().select(x.arccosh()))
+    fails += check("arctanh", f.lazy().select(x.arctanh()))
+    fails += check(
+        "literal_set", text.lazy().select(s.contains_any(["ab", "é", ""]))
+    )
+    fails += check(
+        "literal_set_filter",
+        text.lazy().filter(
+            s.contains_any(["B", "É"], ascii_case_insensitive=True)
+        ),
+    )
+    var weeks = DataFrame(
+        [
+            Series("x", Column[Int64]([-10, -1, 0, 3, 4, 8])).with_dtype(
+                DataType.DATE
+            )
+        ]
+    )
+    var buckets = DataFrame(
+        [
+            Series(
+                "x", Column[Int64]([-900001, -1, 0, 450000, 900000])
+            ).with_dtype(DataType.datetime("ms"))
+        ]
+    )
+    fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
+    fails += check(
+        "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
+    )
+    fails += check("time_round", buckets.lazy().select(x.dt().round("15m")))
+    fails += check(
+        "calendar_bucket_cpu",
+        weeks.lazy().select(x.dt().truncate("1mo")),
+        False,
+    )
+    fails += check(
+        "list_contains", lists.lazy().select(x.list().contains(lit(Int32(2))))
+    )
+    fails += check(
+        "list_matches",
+        lists.lazy().select(x.list().count_matches(lit(Int32(2)))),
+    )
+    fails += check(
+        "arr_contains", fixed.lazy().select(x.arr().contains(lit(Int32(2))))
+    )
+    fails += check(
+        "arr_matches", fixed.lazy().select(x.arr().count_matches(lit(Int32(2))))
+    )
+    fails += check("regex_cpu", text.lazy().select(s.find("a.")), False)
+    var features: List[Expr] = [
+        x.sqrt().alias("x"),
+        s.len_chars().alias("width"),
+        x.alias("original"),
+    ]
+    fails += check("mixed_features", text.lazy().select_exprs(features))
+    fails += check("append_features", text.lazy().with_columns(features))
+    fails += check(
+        "filled_expr", times.lazy().select(x.shift(-1, lit(Int32(-7))))
+    )
+    fails += check("filled_lag", times.lazy().shift(1, fill_value=lit(0)))
+    return fails
+
+
 def run_audit() raises:
     var args = argv()
     if len(args) > 2 or (len(args) == 2 and String(args[1]) != "--strict"):
@@ -813,6 +1000,7 @@ def run_audit() raises:
     failures += check_transforms()
     failures += check_integer_and_date()
     failures += check_ticks_and_nested()
+    failures += check_partitions()
     failures += empty_queries()
     if failures:
         raise Error("Metal routing audit failures", failures)

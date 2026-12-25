@@ -17,7 +17,7 @@ rules, including operators, constructors, overloads, selectors and dtype
 aliases. Provider-only methods appear in this guide separately. The generator
 joins names to an explicit list of provider routes. A route applies to a
 family of overloads with explicit exclusions, such
-as the keyless cross join and shifts with fill values. Use the CSV to
+as the keyless cross join and shifts with string fills. Use the CSV to
 investigate a specific signature.
 A new operation on an existing lazy namespace starts as **Unmatched**
 until its route is reviewed. An unknown owner or stale rule fails generation.
@@ -65,7 +65,7 @@ The tests linked below are representative contracts for each family.
 | Text filters | Raw UTF-8 literal prefix, suffix and containment use device byte comparisons [#1975](https://github.com/randyzwitch/dataframe_mojo/pull/1975). Dictionary predicates [#1976](https://github.com/randyzwitch/dataframe_mojo/pull/1976) evaluate labels on CPU and match codes on Metal. | Raw patterns have a 256-byte limit. The dictionary path caps labels at 4,096 and label bytes at 1 MiB. Categorical predicates only support prefix and suffix. |
 | Global median and quantile | Metal identifies one or two positions and CPU interpolates [#1973](https://github.com/randyzwitch/dataframe_mojo/pull/1973) | The initial version accepts one Int32, Int64, Float32 or Float64 column. See the multi-column extension below. |
 | Full join | The device produces left-outer matches. The host appends unused right rows and gathers payloads [#1980](https://github.com/randyzwitch/dataframe_mojo/pull/1980). | The default coalesced form [#1988](https://github.com/randyzwitch/dataframe_mojo/pull/1988) takes the unmatched suffix from the right key. Match fan-out and host tickets can dominate memory. |
-| Sequence features | Integer cumulative count and sum [#1982](https://github.com/randyzwitch/dataframe_mojo/pull/1982), numeric lag and lead [#1985](https://github.com/randyzwitch/dataframe_mojo/pull/1985), and stable ticket sorting for ordinal ranks [#1987](https://github.com/randyzwitch/dataframe_mojo/pull/1987) | Direct shifts require Int32, Int64 or Float32 and no fill. Ordinal rank scatters on the host. Grouped windows remain separate. |
+| Sequence features | Integer cumulative count and sum [#1982](https://github.com/randyzwitch/dataframe_mojo/pull/1982), numeric lag and lead [#1985](https://github.com/randyzwitch/dataframe_mojo/pull/1985), and stable ticket sorting for ordinal ranks [#1987](https://github.com/randyzwitch/dataframe_mojo/pull/1987) | Direct shifts require Int32, Int64 or Float32. Numeric and null literal fills [#2061](https://github.com/randyzwitch/dataframe_mojo/pull/2061) apply to vacated positions. Nonliteral fills and ignore_nulls decline. Ordinal rank scatters on the host. Grouped windows remain separate. |
 | Repeated queries | Explicit snapshots can retain mapped numeric owners [#1969](https://github.com/randyzwitch/dataframe_mojo/pull/1969) and evaluate repeated paired Int32 statistics [#1947](https://github.com/randyzwitch/dataframe_mojo/pull/1947). The lazy path [#1989](https://github.com/randyzwitch/dataframe_mojo/pull/1989) also accepts one common Int32 pair and optional compatible filters. | Snapshot operations have a restricted expression set and can raise on unsupported input. |
 | Feature exchange | Dense Float32/64 matrices [#1967](https://github.com/randyzwitch/dataframe_mojo/pull/1967) and read-only CPU DLPack export [#1968](https://github.com/randyzwitch/dataframe_mojo/pull/1968) can share eligible host buffers. Embedding search accepts row-major Float32 matrices [#1970](https://github.com/randyzwitch/dataframe_mojo/pull/1970). | Nulls, layout and conversion policy determine materialization. DLPack describes CPU storage. |
 | Limited memory | Eligible row filters [#1971](https://github.com/randyzwitch/dataframe_mojo/pull/1971) retry with smaller device windows and gather the original payload on the host. | An input-sized host ticket list can still be required. A device allocation limit does not bound process memory. |
@@ -115,11 +115,21 @@ The tests linked below are representative contracts for each family.
 | Float32 trigonometry | Standalone inverse sine, cosine and tangent, and guarded tangent [#2056](https://github.com/randyzwitch/dataframe_mojo/pull/2056). | Subnormals replay on CPU. Tangent requires magnitude at most 8 and absolute cosine at least 0.25. |
 | Partitioned windows | For a single first, last, len, count or cumulative count expression [#2057](https://github.com/randyzwitch/dataframe_mojo/pull/2057), Metal sorts partition keys and optional ordering keys. | The host finds group boundaries and restores input order. Direct columns and group_to_rows only. Full sort scratch space is required. |
 | Nested extrema | Min, max and the first position of either extremum [#2058](https://github.com/randyzwitch/dataframe_mojo/pull/2058). | Native Int32 children in lists and arrays. One list can contain at most 65,536 items. Host code handles parent validity. |
+| Literal search | UTF-8 find reports the byte offset of the first match. Count advances past each match [#2059](https://github.com/randyzwitch/dataframe_mojo/pull/2059). | Direct literal patterns up to 256 bytes. Empty literals match every code point boundary. Regex stays on CPU. |
+| Nested totals | Direct Int32 list or array sum and mean [#2060](https://github.com/randyzwitch/dataframe_mojo/pull/2060). | Same bounded child scans as nested extrema. The host divides the Int64 total by the count for means. Null parents stay null. Empty or all-null inputs have zero sum and null mean. |
+| Independent features | Mixed select and with_columns over supported numeric, text, date and nested fields [#2062](https://github.com/randyzwitch/dataframe_mojo/pull/2062). | Each computed output must have a length-preserving route. Separate dispatches can read the same input more than once. Siblings see the original frame. |
+| Grouped head and tail | Select the first or last rows per group [#2063](https://github.com/randyzwitch/dataframe_mojo/pull/2063). | Direct frame lowering only. Metal sorts stable row positions. The host finds equal runs, restores group encounter order and gathers rows. |
+| Snapshot collection | Return stored columns in source order after deferred filters [#2064](https://github.com/randyzwitch/dataframe_mojo/pull/2064). | Explicit ResidentFrame only. Metal compacts masks. The host downloads values and validity for each nonempty window and gathers matches. The host result can exceed the device budget. |
+| Literal substring sets | String contains_any in direct projections and filters [#2065](https://github.com/randyzwitch/dataframe_mojo/pull/2065). | Up to 256 encoded bytes including prefixes. Optional case folding applies to ASCII only. |
+| Hyperbolic functions | Float32 sinh, cosh and the inverse hyperbolic functions [#2066](https://github.com/randyzwitch/dataframe_mojo/pull/2066). | Domain and infinity behavior is explicit. Subnormals may require CPU replay. |
+| Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar months and timezone-aware operations decline. |
+| Nested search | Int32 list and array contains and count_matches [#2068](https://github.com/randyzwitch/dataframe_mojo/pull/2068). | A literal integer or typed null target. Null parents stay null. Dynamic targets decline. |
+| String and binary slicing | Code point or byte bounds for slice, head and tail [#2069](https://github.com/randyzwitch/dataframe_mojo/pull/2069). | For categorical slice, the device maps codes to precomputed label bounds. Host assembly handles variable-length results. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 151 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 204 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -144,12 +154,13 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Eight controls
-use the CPU on the combined branches through #2053. They cover Float64
-natural log, Float32 log base 2, a shift with a fill, frame mean fill,
-string-key deduplication, a 17-row rolling median, Unicode case conversion
-and a metadata-only change of time unit. Float32 log base 10 is a positive
-case. Float32 math projections compare
+submitted and completed launches for each candidate. Ten controls
+use the CPU on the combined branches through #2068. They cover Float64
+natural log, Float32 log base 2, a shift that ignores nulls, frame mean
+fill, string-key deduplication, a 17-row rolling median, Unicode case
+conversion, a metadata-only change of time unit, calendar-month
+truncation and regular expression search. Float32 log base 10 and
+supported shifts with literal fills use Metal. Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.
 Automatic execution must submit no GPU work without calibration. A checkout with only some of the companion
