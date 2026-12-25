@@ -79,6 +79,7 @@ from .general_sort_plan import (
 from .date_offset import plan_date_offset, execute_date_offset
 from .date_parts import plan_date_part, execute_date_part
 from .date_format import plan_date_format, execute_date_format
+from .date_combine import plan_date_combine, execute_date_combine
 from .date_build import plan_date_build, execute_date_build
 from .duration_build import plan_duration_build, execute_duration_build
 from .interpolate_by import plan_interpolate_by, execute_interpolate_by
@@ -293,6 +294,7 @@ def supports(
             or Bool(plan_date_offset(region))
             or Bool(plan_date_part(region))
             or Bool(plan_date_format(region))
+            or Bool(plan_date_combine(region))
             or Bool(plan_date_build(region))
             or Bool(plan_duration_build(region))
             or Bool(plan_interpolate_by(region))
@@ -635,6 +637,9 @@ def region_key(region: LazyFrame) raises -> String:
         return String("date_format_fixed:v1:width=") + String(
             date_format.value().width
         )
+    var combined = plan_date_combine(region)
+    if combined:
+        return String("date_combine:v1:") + combined.value().dtype.name()
     var date_build = plan_date_build(region)
     if date_build:
         if date_build.value().is_datetime:
@@ -1124,6 +1129,7 @@ def _derive_layout_keys(
         or plan_date_offset(region)
         or plan_date_part(region)
         or plan_date_format(region)
+        or plan_date_combine(region)
         or plan_date_build(region)
         or plan_duration_build(region)
         or plan_value_counts(region)
@@ -1713,6 +1719,8 @@ def _impl_execute_timed(
             return execute_date_offset(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        if plan_date_combine(region):
+            return execute_date_combine(region, zero_copy)
         if plan_date_build(region):
             return execute_date_build(region, zero_copy)
         var duration = plan_duration_build(region)
