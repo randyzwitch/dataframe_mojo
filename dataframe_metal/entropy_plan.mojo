@@ -13,6 +13,7 @@ struct EntropyPlan(Copyable, Movable):
     var column: String
     var output: String
     var base: Float64
+    var normalize: Bool
 
 
 def plan_entropy(region: LazyFrame) raises -> Optional[EntropyPlan]:
@@ -31,8 +32,7 @@ def plan_entropy(region: LazyFrame) raises -> Optional[EntropyPlan]:
         return None
     ref input = expr._nodes[0]
     ref entropy = expr._nodes[1]
-    # Without normalization the CPU logarithms alone determine the answer.
-    if entropy.left != 0 or entropy.op != ENTROPY or not entropy.integer:
+    if entropy.left != 0 or entropy.op != ENTROPY:
         return None
     var frame = row_scan_frame(region, 0)
     if frame.height() > 1048576 or input.text not in frame.columns():
@@ -58,8 +58,11 @@ def plan_entropy(region: LazyFrame) raises -> Optional[EntropyPlan]:
         input.text.copy(),
         expr._name.copy(),
         entropy.floating,
+        Bool(entropy.integer),
     )
 
 
 def entropy_key(plan: EntropyPlan) -> String:
+    if not plan.normalize:
+        return String("entropy_positive:v1:rows=") + String(plan.rows)
     return String("entropy_sum:v1:rows=") + String(plan.rows)
