@@ -1,6 +1,6 @@
 """Gregorian components of physical days and naive timestamp ticks."""
 from max.gpu import global_idx
-from std.memory import Pointer
+from std.memory import Pointer, bitcast
 from dataframe.time.calendar import civil_from_days, days_in_month, is_leap
 from dataframe.kernels.temporal import _iso_fields
 from dataframe.expr import (
@@ -97,3 +97,26 @@ def date_part(
         output[unsafe_offset=row] = date[2]
     else:
         output[unsafe_offset=row] = (date[1] - 1) // 3 + 1
+
+
+def duration_total(
+    values: Pointer[Int64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    divide: Int64,
+    multiply: Int64,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
+    """Apply the CPU TotalUnits scale. Negative fractions truncate toward zero."""
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var value = values[unsafe_offset=row]
+    if divide > 0:
+        var whole = value // divide
+        if value < 0 and value % divide != 0:
+            whole += 1
+        output[unsafe_offset=row] = whole
+    else:
+        # Preserve the low 64 bits even for finer units at the Int64 limits.
+        var product = bitcast[DType.uint64](value) * UInt64(multiply)
+        output[unsafe_offset=row] = bitcast[DType.int64](product)

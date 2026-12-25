@@ -162,3 +162,103 @@ def test_metal_category_lengths_enum_codes_and_sliced_nulls() raises:
         var q = empty.lazy().select(col("s").cat().len_bytes())
         assert_true(Bool(plan_text_length(q)))
         assert_equal(execute_text_length(q)[0].height(), 0)
+
+
+# requires: metal
+def test_metal_ascii_case_sliced_nullable_and_empty_strings() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var source = Series(
+        "text",
+        StringColumn(
+            ["outside", "aBc", "", "MiXeD", "hidden"],
+            [True, True, True, True, False],
+        ),
+    ).slice(1, 4)
+    var frame = DataFrame(
+        [Series._from_chunks([source.slice(0, 2), source.slice(2, 2)])]
+    )
+    var upper = frame.lazy().select(
+        col("text").str().to_uppercase().alias("case")
+    )
+    var lower = frame.lazy().select(
+        col("text").str().to_lowercase().alias("case")
+    )
+    assert_true(Bool(plan_text_length(upper)))
+    assert_true(Bool(plan_text_length(lower)))
+    var observation = ArcPointer(DeviceObservation())
+    upper._plan._device_observation = observation
+    var actual_upper = execute_text_length(upper)[0].copy()
+    var actual_lower = execute_text_length(lower)[0].copy()
+    assert_true(
+        actual_upper.equals(
+            DataFrame(
+                [
+                    Series(
+                        "case",
+                        StringColumn(
+                            ["ABC", "", "MIXED", ""],
+                            [True, True, True, False],
+                        ),
+                    )
+                ]
+            )
+        )
+    )
+    assert_true(actual_upper.equals(upper.collect(engine="cpu")))
+    assert_true(
+        actual_lower.equals(
+            DataFrame(
+                [
+                    Series(
+                        "case",
+                        StringColumn(
+                            ["abc", "", "mixed", ""],
+                            [True, True, True, False],
+                        ),
+                    )
+                ]
+            )
+        )
+    )
+    assert_true(actual_lower.equals(lower.collect(engine="cpu")))
+    assert_equal(observation[].completed_launches.load(), Int64(2))
+    var bounded = ArcPointer(DeviceObservation())
+    upper._plan._device_memory_limit = 31
+    upper._plan._device_observation = bounded
+    assert_true(execute_text_length(upper)[0].equals(actual_upper))
+    assert_true(bounded[].completed_launches.load() > 2)
+    var declined = ArcPointer(DeviceObservation())
+    upper._plan._device_observation = declined
+    upper._plan._device_memory_limit = 30
+    with assert_raises(contains="budget"):
+        _ = execute_text_length(upper)
+    assert_equal(declined[].completed_launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_ascii_case_declines_unicode_to_cpu() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var frame = DataFrame(
+        [
+            Series(
+                "text",
+                StringColumn(
+                    ["ASCII", "café", "雪", "🙂", ""],
+                    [True, True, True, True, True],
+                ),
+            )
+        ]
+    )
+    var query = frame.lazy().select(
+        col("text").str().to_uppercase().alias("case")
+    )
+    assert_true(not Bool(plan_text_length(query)))
+    var routed = query.profile(accelerator=require_metal())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_device").string() == "cpu")
+    assert_true(report.item(last, "device_status").string() == "cpu_fallback")
+    assert_true(routed[0].equals(query.collect(engine="cpu")))

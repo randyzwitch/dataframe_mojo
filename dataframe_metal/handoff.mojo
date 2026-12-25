@@ -83,6 +83,8 @@ from .semijoin import (
 )
 from .row_shift_plan import plan_row_shift, row_shift_key
 from .row_shift_reduce import execute_row_shift
+from .peak_plan import plan_peak, peak_key
+from .peak_reduce import execute_peak
 from .row_rolling_plan import (
     plan_row_rolling,
     row_rolling_key,
@@ -190,6 +192,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
+            or Bool(plan_peak(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
         ):
@@ -270,7 +273,12 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
-    if plan_rolling_extrema(region):
+    var window = plan_rolling_extrema(region)
+    if window:
+        if window.value().rank:
+            return String("rolling_integer_rank:v1")
+        if window.value().method:
+            return String("rolling_integer_quantile:v1")
         return String("rolling_integer_extrema:v1")
     var row_filter = plan_row_filter(region)
     if row_filter:
@@ -316,6 +324,9 @@ def region_key(region: LazyFrame) raises -> String:
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
+    var peak = plan_peak(region)
+    if peak:
+        return peak_key(peak.value())
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -563,7 +574,7 @@ def _derive_layout_keys(
         return equijoin_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
-    if plan_row_shift(region):
+    if plan_row_shift(region) or plan_peak(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1083,6 +1094,8 @@ def _impl_execute_timed(
             )
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
+        if plan_peak(region):
+            return execute_peak(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):

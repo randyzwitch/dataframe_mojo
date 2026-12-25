@@ -92,6 +92,10 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
             col("x").sqrt().alias("out"),
             col("x").exp().alias("out"),
             col("x").log().alias("out"),
+            col("x").sin().alias("out"),
+            col("x").cos().alias("out"),
+            col("x").tanh().alias("out"),
+            col("x").log1p().alias("out"),
         ]
     )
     for expression in expressions:
@@ -126,7 +130,7 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
         bitcast[DType.uint32](sqrt_values.float32().value(1)),
         UInt32(0x8000_0000),
     )
-    assert_true(not Bool(plan_projection(frame.lazy().select(col("x").sin()))))
+    assert_true(not Bool(plan_projection(frame.lazy().select(col("x").tan()))))
 
     assert_true(not plan_projection(frame.lazy().select(col("x").log(10.0))))
     var large = DataFrame([Series("x", Column[Float32]([81]))])
@@ -135,3 +139,60 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     assert_true(Bool(admitted))
     with assert_raises(contains="checked CPU"):
         _ = execute_projection(overflow, admitted.value(), False)
+
+
+# requires: metal
+def test_metal_dense_float32_transforms_and_checked_ranges() raises:
+    from std.ffi import external_call
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var samples = List[Float32]()
+    for i in range(65537):
+        samples.append(Float32(i - 32768) / 4096)
+    samples.append(bitcast[DType.float32](UInt32(0x8000_0000)))
+    samples.append(Float32(0.0000001))
+    samples.append(Float32(-0.0000001))
+    var frame = DataFrame([Series("x", Column[Float32](samples.copy()))])
+    var x = col("x")
+    var exprs = [x.sin(), x.cos(), x.tanh(), x.log1p()]
+    for op in range(len(exprs)):
+        var query = frame.lazy().select(exprs[op].alias("y"))
+        var plan = plan_projection(query)
+        assert_true(Bool(plan))
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        var actual = execute_projection(query, plan.value(), True)[0].column(
+            "y"
+        )
+        assert_true(obs[].completed_launches.load() > 0)
+        for i in range(len(samples)):
+            var v = samples[i]
+            var expected: Float32
+            if op == 0:
+                expected = external_call["sinf", Float32](v)
+            elif op == 1:
+                expected = external_call["cosf", Float32](v)
+            elif op == 2:
+                expected = external_call["tanhf", Float32](v)
+            else:
+                expected = external_call["log1pf", Float32](v)
+            var got = actual.float32().value(i)
+            if expected != expected:
+                assert_true(got != got)
+            elif expected == 0 or abs(expected) > Float32.max_finite:
+                assert_equal(
+                    bitcast[DType.uint32](got), bitcast[DType.uint32](expected)
+                )
+            else:
+                assert_true(
+                    abs(got - expected)
+                    <= Float32(3e-6) * max(Float32(1), abs(expected))
+                )
+    var extreme = DataFrame([Series("x", Column[Float32]([9]))])
+    var outside = extreme.lazy().select(x.sin())
+    with assert_raises(contains="checked CPU"):
+        _ = execute_projection(outside, plan_projection(outside).value(), False)
+    var wide = DataFrame([Series("x", Column[Float64]([1]))])
+    assert_true(not plan_projection(wide.lazy().select(x.cos())))
