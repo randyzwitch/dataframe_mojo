@@ -118,13 +118,8 @@ def test_metal_asof_search_declines_unverified_shapes() raises:
             )
         )
     )
-    assert_false(
-        Bool(
-            plan_asof_search(
-                left.lazy().join_asof(sorted.lazy(), on="k", tolerance=1)
-            )
-        )
-    )
+    var tolerated = left.lazy().join_asof(sorted.lazy(), on="k", tolerance=1)
+    assert_true(Bool(plan_asof_search(tolerated)))
     var by_left = DataFrame(
         [Series("k", Column[Int32]([1, 2])), Series("g", Column[Int32]([1, 1]))]
     )
@@ -136,5 +131,84 @@ def test_metal_asof_search_declines_unverified_shapes() raises:
             plan_asof_search(
                 by_left.lazy().join_asof(by_right.lazy(), on="k", by=["g"])
             )
+        )
+    )
+
+
+# requires: metal
+def test_metal_asof_search_integer_tolerance_extreme_distance() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var left = DataFrame(
+        [Series("k", Column[Int64]([Int64.min, 0, Int64.max]))]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64]([Int64.min])),
+            Series("value", Column[Int32]([7])),
+        ]
+    )
+    var query = left.lazy().join_asof(
+        right.lazy(),
+        on="k",
+        strategy="backward",
+        tolerance=Float64(UInt64.max),
+    )
+    assert_true(Bool(plan_asof_search(query)))
+    var actual = execute_asof_search(query)[0].copy()
+    var expected = DataFrame(
+        [
+            Series("k", Column[Int64]([Int64.min, 0, Int64.max])),
+            Series("value", Column[Int32]([7, 7, 7])),
+        ]
+    )
+    assert_true(actual.equals(expected))
+    assert_true(
+        actual.equals(
+            query.collect(engine="cpu", optimize=False, streaming=False)
+        )
+    )
+
+    var limited = left.lazy().join_asof(
+        right.lazy(), on="k", tolerance=Int(Int64.max)
+    )
+    var limited_values = execute_asof_search(limited, False)[0].column("value")
+    assert_true(
+        limited_values.equals(
+            Series("value", Column[Int32]([7, 0, 0], [True, False, False]))
+        )
+    )
+
+
+# requires: metal
+def test_metal_asof_search_temporal_tolerance() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var left = DataFrame(
+        [Series("when", Column[Int64]([4, 5])).with_dtype(DataType.DATE)]
+    )
+    var right = DataFrame(
+        [
+            Series("when", Column[Int64]([1, 3])).with_dtype(DataType.DATE),
+            Series("value", Column[Int32]([10, 30])),
+        ]
+    )
+    var query = left.lazy().join_asof(
+        right.lazy(), on="when", strategy="backward", tolerance=1
+    )
+    assert_true(Bool(plan_asof_search(query)))
+    var actual = execute_asof_search(query)[0].copy()
+    var expected = DataFrame(
+        [
+            Series("when", Column[Int64]([4, 5])).with_dtype(DataType.DATE),
+            Series("value", Column[Int32]([30, 0], [True, False])),
+        ]
+    )
+    assert_true(actual.equals(expected))
+    assert_true(
+        actual.equals(
+            query.collect(engine="cpu", optimize=False, streaming=False)
         )
     )
