@@ -5,6 +5,7 @@ from dataframe.lazy import ASOF, SCAN_FRAME
 from .row_selection_layout import row_scan_frame
 from .row_rolling_plan import _native_input
 from dataframe.query_execution.asof_sink import asof_outputs
+from dataframe.asof import asof_key_checks
 
 
 @fieldwise_init
@@ -13,6 +14,8 @@ struct AsOfSearchPlan(Copyable, Movable):
     var right_key: String
     var strategy: String
     var exact: Bool
+    var has_tolerance: Bool
+    var tolerance: UInt64
     var rows: Int
     var right_rows: Int
     var dtype: DataType
@@ -54,7 +57,6 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         or node.left != 0
         or node.right != 1
         or node.asof_group_count() != 0
-        or node.asof_tolerance
         or node.text not in ["backward", "forward"]
         or len(node.join_left_keys()) != 1
         or len(node.join_right_keys()) != 1
@@ -88,6 +90,15 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
             ):
                 return None
     # CPU key validation and right-column naming, including suffix collisions.
+    var checked_tolerance = asof_key_checks(
+        left_series, right_series, node.text, node.asof_tolerance
+    )
+    var tolerance = UInt64(0)
+    if checked_tolerance[0]:
+        tolerance = (
+            UInt64.max if checked_tolerance[1]
+            >= Int128(UInt64.max) else checked_tolerance[1].cast[DType.uint64]()
+        )
     var outputs = asof_outputs(
         left,
         right,
@@ -103,6 +114,8 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         right_name^,
         node.text.copy(),
         node.asof_allow_exact_matches(),
+        checked_tolerance[0],
+        tolerance,
         left.height(),
         right.height(),
         dtype,
