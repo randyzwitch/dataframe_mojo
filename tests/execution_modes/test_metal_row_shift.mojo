@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
-from dataframe import Column, DataFrame, Series, col, lit, null
+from dataframe import Column, DataFrame, Series, StringColumn, col, lit, null
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.row_shift_plan import plan_row_shift
 from dataframe_metal.row_shift_reduce import execute_row_shift
@@ -216,3 +216,80 @@ def test_metal_integer_diff_overflow_matches_cpu_error() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_reverse_native_payloads_and_sliced_chunk_validity() raises:
+    _ = require_metal()
+    var first = Series(
+        "x",
+        Column[Int16](
+            [100, -7, 0, 15, 44],
+            [True, True, False, True, True],
+        ),
+    ).slice(1, 3)
+    var second = Series(
+        "x",
+        Column[Int16](
+            [20, 30, 40, 50, 60, 70, 80],
+            [True, False, True, True, True, False, True],
+        ),
+    ).slice(2, 5)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([first^, second^]),
+            Series("f", Column[Float32]([99, 1, 2, 3, 4, 5, 6, 7, 8])).slice(
+                1, 8
+            ),
+            Series("u", Column[UInt64]([UInt64.max, 0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    var query = frame.lazy().reverse()
+    var plan = plan_row_shift(query)
+    assert_true(Bool(plan))
+    assert_true(plan.value().reverse)
+    var expected = frame.take([7, 6, 5, 4, 3, 2, 1, 0])
+    for mapped in [True, False]:
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        var actual = execute_row_shift(query, mapped)
+        assert_true(actual[0].equals(expected))
+        assert_equal(observed[].completed_launches.load(), Int64(3))
+        # The device returns values and a validity byte for every column.
+        assert_equal(observed[].download_bytes.load(), Int64(8 * (3 + 5 + 9)))
+    var constrained = frame.lazy().reverse()
+    constrained._plan._device_memory_limit = 85
+    var bounded = ArcPointer(DeviceObservation())
+    constrained._plan._device_observation = bounded
+    assert_true(execute_row_shift(constrained, True)[0].equals(expected))
+    assert_true(bounded[].peak_reserved_bytes.load() <= 85)
+    assert_true(bounded[].completed_launches.load() > 3)
+    var profiled = query.profile(accelerator=require_metal())
+    ref report = profiled[1]
+    var last = report.height() - 1
+    assert_true(profiled[0].equals(expected))
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "gpu_completed_launches").int64() >= 3)
+    var selected = frame.lazy().select(col("x").reverse().alias("backwards"))
+    var projected = execute_row_shift(selected)
+    assert_true(projected[0].equals(selected.collect(engine="cpu")))
+    var both = frame.lazy().select_exprs(
+        [
+            col("u").reverse().alias("u_back"),
+            col("x").reverse().alias("x_back"),
+        ]
+    )
+    var actual = execute_row_shift(both)
+    assert_true(actual[0].equals(both.collect(engine="cpu")))
+    var empty = frame.clear().lazy().reverse()
+    assert_true(execute_row_shift(empty)[0].equals(frame.clear()))
+    assert_false(
+        Bool(
+            plan_row_shift(
+                frame.lazy().select_exprs([col("x").reverse(), col("u")])
+            )
+        )
+    )
+    var text = DataFrame([Series("s", StringColumn(["one", "two"]))])
+    assert_false(Bool(plan_row_shift(text.lazy().reverse())))
