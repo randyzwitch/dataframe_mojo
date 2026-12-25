@@ -45,3 +45,28 @@ def category_lengths[
             output[unsafe_offset=row] = table[unsafe_offset=Int(code)]
         else:
             output[unsafe_offset=row] = -1
+
+
+def ascii_case(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    extent: Int64,
+    uppercase: UInt32,
+    output: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var first = offsets[]
+    var start = offsets[unsafe_offset=row]
+    var end = offsets[unsafe_offset=row + 1]
+    if start < first or end < start or end - first > extent:
+        return
+    for at in range(Int(start - first), Int(end - first)):
+        var byte = data[unsafe_offset=at]
+        if uppercase != 0 and byte >= 97 and byte <= 122:
+            byte -= 32
+        elif uppercase == 0 and byte >= 65 and byte <= 90:
+            byte += 32
+        output[unsafe_offset=at] = byte
