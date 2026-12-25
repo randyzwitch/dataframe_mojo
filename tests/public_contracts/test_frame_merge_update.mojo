@@ -342,7 +342,10 @@ def test_sort_of_one_run_and_of_three_runs() raises:
                 short.sort("k", descending=True, maintain_order=True),
                 _by_key_then_position(short, True, False),
             )
-            assert_frame(short.merge_sorted(short.head(0), "k"), short)
+            assert_frame(
+                short.merge_sorted(short.head(0), "k"),
+                _by_key_then_position(short, False, False),
+            )
         # All rows equal, and every row of the second run before the first.
         var flat = one.with_columns((col("v") * 0).alias("k"))
         assert_frame(
