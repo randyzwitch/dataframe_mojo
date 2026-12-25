@@ -1,4 +1,4 @@
-"""Direct Metal rolling sums and means over sorted date keys."""
+"""Direct Metal rolling reductions over sorted date keys."""
 # contract-group: execution.backends
 from std.testing import assert_false, assert_true
 from dataframe import Column, DataFrame, DataType, Series, col
@@ -116,3 +116,56 @@ def test_metal_rolling_by_naive_datetime_and_key_limits() raises:
         ]
     )
     assert_false(Bool(plan_rolling_by(missing.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_rolling_by_int32_min_max_duplicate_edges_and_empty_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64]([-2, -1, -1, 0, 0, 3])).with_dtype(
+                DataType.DATE
+            ),
+            Series(
+                "x",
+                Column[Int32](
+                    [5, 8, 3, 7, 2, 9], [True, False, True, True, True, True]
+                ),
+            ),
+        ]
+    )
+    for closed in ["right", "left", "both", "none"]:
+        for minimum in [0, 1, 2]:
+            var min_query = frame.lazy().select(
+                col("x").rolling_min_by("t", "1d", closed, minimum).alias("min")
+            )
+            var max_query = frame.lazy().select(
+                col("x").rolling_max_by("t", "1d", closed, minimum).alias("max")
+            )
+            assert_true(Bool(plan_rolling_by(min_query)))
+            assert_true(Bool(plan_rolling_by(max_query)))
+            var minimums = execute_rolling_by(min_query)[0].copy()
+            var maximums = execute_rolling_by(max_query)[0].copy()
+            assert_true(minimums.column("min").dtype() == DataType.INT32)
+            assert_true(maximums.column("max").dtype() == DataType.INT32)
+            assert_true(minimums.equals(min_query.collect(engine="cpu")))
+            assert_true(maximums.equals(max_query.collect(engine="cpu")))
+            assert_true(min_query.collect(accelerator=runtime).equals(minimums))
+            assert_true(max_query.collect(accelerator=runtime).equals(maximums))
+    var null_frame = DataFrame(
+        [
+            Series("t", Column[Int64]([0, 1])).with_dtype(DataType.DATE),
+            Series("x", Column[Int32]([0, 0], [False, False])),
+        ]
+    )
+    for expression in [
+        col("x").rolling_min_by("t", "1d", "left", 0).alias("min"),
+        col("x").rolling_max_by("t", "1d", "left", 0).alias("max"),
+    ]:
+        var query = null_frame.lazy().select(expression)
+        assert_true(Bool(plan_rolling_by(query)))
+        var actual = execute_rolling_by(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_true(actual._columns[0].null_count() == 2)
