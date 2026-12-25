@@ -103,23 +103,31 @@ struct ResidentFrame(Movable):
         for name in frame.columns():
             var source = frame.column(name)
             var dtype = source.dtype()
-            if not supported_dtype(dtype):
-                raise Error(
-                    "ResidentFrame requires Int32, Int64 or Float32: " + name
-                )
-            schema.append(Series.full_null(name, dtype, 0))
-            if dtype == DataType.INT32:
-                owners[name] = _store[DType.int32](
-                    scope, source, map_input, backing
-                )
-            elif dtype == DataType.INT64:
-                owners[name] = _store[DType.int64](
-                    scope, source, map_input, backing
-                )
-            else:
-                owners[name] = _store[DType.float32](
-                    scope, source, map_input, backing
-                )
+            # Selection and readback can preserve wider payloads than
+            # the individual arithmetic and ranking kernels accept.
+            comptime types: Array[DType, 11] = [
+                DType.int8,
+                DType.int16,
+                DType.int32,
+                DType.int64,
+                DType.uint8,
+                DType.uint16,
+                DType.uint32,
+                DType.uint64,
+                DType.float16,
+                DType.float32,
+                DType.float64,
+            ]
+            var physical = dtype.physical() if dtype.is_temporal() else dtype
+            comptime for i in range(len(types)):
+                comptime D = types[i]
+                if physical == DataType.of(D):
+                    owners[name] = _store[D](scope, source, map_input, backing)
+            if name not in owners:
+                raise Error("Unsupported resident column type for " + name)
+            var field = Series.full_null(name, dtype, 0)
+            field._field_metadata = source._field_metadata.copy()
+            schema.append(field^)
         self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
@@ -339,6 +347,8 @@ struct ResidentFrame(Movable):
         var floats = 0
         var int32s = 0
         for field in bundle.fields:
+            if not supported_dtype(field.dtype):
+                raise Error("Unsupported resident summary type")
             floats += Int(field.dtype == DataType.FLOAT32)
             int32s += Int(field.dtype == DataType.INT32)
         # The field grid handles mixed types with one workgroup per field
@@ -462,6 +472,12 @@ struct ResidentFrame(Movable):
             if not self._columns:
                 raise Error("Expected a resident column")
             var name = self._schema.columns()[0].copy()
+            for candidate in self._schema.columns():
+                if supported_dtype(self._columns[candidate].logical):
+                    name = candidate.copy()
+                    break
+            if not supported_dtype(self._columns[name].logical):
+                raise Error("Unsupported resident summary type")
             var zero = lit(Int64(0))
             if self._columns[name].logical == DataType.FLOAT32:
                 zero = lit(Float32(0))

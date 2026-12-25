@@ -390,8 +390,14 @@ def test_metal_resident_pair_rejects_floating_inputs() raises:
             Series("y", Column[Float64]([1e-300, 0, -1e-300])),
         ]
     )
+    var retained = ResidentFrame(original)
+    assert_true(retained.collect().equals(original))
+    var launches = retained.transfers()[2]
     with assert_raises():
-        _ = ResidentFrame(original)
+        _ = retained.select(corr(col("x"), col("y")))
+    with assert_raises():
+        _ = retained.select(cov(col("x"), col("y")))
+    assert_equal(launches, retained.transfers()[2])
     assert_equal(original.column("x").float64().value(2), Float64(1e300))
     assert_equal(original.column("y").float64().value(2), Float64(-1e-300))
 
@@ -664,3 +670,58 @@ def test_metal_resident_collect_projected_pages_and_readback() raises:
     assert_true(snapshot.collect().equals(source))
     assert_equal(snapshot.memory_info().live_reserved, initial)
     assert_true(snapshot.memory_info().peak_reserved <= 5500)
+
+
+# requires: metal
+def test_metal_resident_collect_preserves_payload_width_and_temporal_metadata() raises:
+    from dataframe import lit
+
+    var right = Series("u64", Column[UInt64]([UInt64.max, 1, 0, 42]))
+    var frame = DataFrame(
+        [
+            Series(
+                "f64",
+                Column[Float64](
+                    [1e300, 0, -1e-300, 2], [True, False, True, True]
+                ),
+            ),
+            Series("i8", Column[Int8]([-128, -1, 0, 127])),
+            Series("i16", Column[Int16]([-32768, 1, 0, 32767])),
+            Series("u8", Column[UInt8]([0, 1, 2, 255])),
+            Series("u16", Column[UInt16]([0, 65535, 1, 3])),
+            Series("u32", Column[UInt32]([0, UInt32.max, 1, 3])),
+            Series._from_chunks([right.slice(0, 2), right.slice(2, 2)]),
+            Series("f16", Column[Float16]([0.5, -1, 2, 4])),
+            Series("x", Column[Int32]([1, 2, 3, 4])),
+            Series(
+                "t",
+                Column[Int64](
+                    [99, 0, 3, 2, 1], [True, True, False, True, True]
+                ),
+            )
+            .slice(1, 4)
+            .with_dtype(DataType.datetime("ms", "UTC")),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        assert_true(snapshot.collect().equals(frame))
+        var rows = snapshot.filter(col("x") >= 2)
+        assert_true(rows.collect().equals(frame.slice(1, 3)))
+        var time = snapshot.filter(
+            col("t") >= lit(Int64(1), DataType.datetime("ms", "UTC"))
+        )
+        assert_true(time.collect().equals(frame.slice(2, 2)))
+        var indices: List[Int] = [2, 3]
+        assert_equal(time.selected_indices(), indices)
+        with assert_raises(contains="Unsupported"):
+            _ = snapshot.filter(
+                col("t") >= lit(Int64(1), DataType.datetime("us", "UTC"))
+            ).collect()
+        with assert_raises():
+            _ = snapshot.topk_indices("u64", 2)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        assert_true(snapshot.collect().equals(frame))
+    var empty = ResidentFrame(frame.clear())
+    assert_true(empty.collect().equals(frame.clear()))
