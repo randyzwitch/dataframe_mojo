@@ -350,13 +350,16 @@ def test_metal_rolling_by_int32_quantiles_interpolation_and_nulls() raises:
             Series("x", Column[Int32](List[Int32](length=33, fill=1))),
         ]
     )
-    var too_wide = wide.lazy().select(
+    var indexed = wide.lazy().select(
         col("x").rolling_median_by("t", "1d").alias("median")
     )
-    assert_false(Bool(plan_rolling_by(too_wide)))
+    assert_true(plan_rolling_by(indexed).value().indexed_width == 33)
     assert_true(
-        too_wide.collect(accelerator=runtime).equals(
-            too_wide.collect(engine="cpu")
+        execute_rolling_by(indexed)[0].equals(indexed.collect(engine="cpu"))
+    )
+    assert_true(
+        indexed.collect(accelerator=runtime).equals(
+            indexed.collect(engine="cpu")
         )
     )
 
@@ -418,7 +421,7 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
     with assert_raises(contains="closed must be right or both"):
         _ = excludes_current.collect(accelerator=runtime)
 
-    var too_wide = (
+    var indexed = (
         DataFrame(
             [
                 Series(
@@ -430,10 +433,13 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
         .lazy()
         .select(col("x").rolling_rank_by("t", "1d", "dense").alias("rank"))
     )
-    assert_false(Bool(plan_rolling_by(too_wide)))
+    assert_true(plan_rolling_by(indexed).value().indexed_width == 33)
     assert_true(
-        too_wide.collect(accelerator=runtime).equals(
-            too_wide.collect(engine="cpu")
+        execute_rolling_by(indexed)[0].equals(indexed.collect(engine="cpu"))
+    )
+    assert_true(
+        indexed.collect(accelerator=runtime).equals(
+            indexed.collect(engine="cpu")
         )
     )
 
@@ -493,3 +499,101 @@ def test_metal_rolling_sum_by_calendar_month() raises:
     ]:
         var rejected = DataFrame([key.copy(), Series("x", Column[Int32]([1]))])
         assert_false(Bool(plan_rolling_by(rejected.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_clock_index_duplicate_edges_and_tied_ranks() raises:
+    var ticks = List[Int64]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(1090):
+        ticks.append(Int64(i // 39 + (i // 270) * 10 - 15))
+        values.append(
+            Int32.min if i % 39
+            == 0 else Int32.max if i % 45
+            == 0 else Int32(i * i % 41 - 20)
+        )
+        valid.append(i % 7 != 0 and (i < 300 or i > 455))
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int32](values^, valid)),
+            Series("t", Column[Int64](ticks^)).with_dtype(
+                DataType.datetime("ms")
+            ),
+        ]
+    ).slice(5, 1061)
+    for closed in ["right", "left", "both", "none"]:
+        for method in [
+            "nearest",
+            "lower",
+            "higher",
+            "midpoint",
+            "linear",
+            "equiprobable",
+        ]:
+            var q = frame.lazy().select(
+                col("x")
+                .rolling_quantile_by("t", "4ms", 0.375, method, closed, 2)
+                .alias("q")
+            )
+            assert_true(plan_rolling_by(q).value().indexed_width > 32)
+            assert_true(
+                execute_rolling_by(q, closed != "both")[0].equals(
+                    q.collect(engine="cpu")
+                )
+            )
+        if closed in ["both", "right"]:
+            for method in ["average", "min", "max", "dense"]:
+                var rank = frame.lazy().select(
+                    col("x")
+                    .rolling_rank_by(
+                        "t", "4ms", method, min_samples=2, closed=closed
+                    )
+                    .alias("r")
+                )
+                assert_true(plan_rolling_by(rank).value().indexed_width > 32)
+                assert_true(
+                    execute_rolling_by(rank, closed != "both")[0].equals(
+                        rank.collect(engine="cpu")
+                    )
+                )
+
+
+# requires: metal
+def test_metal_clock_index_large_span_budget_and_retry() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var n = 65539
+    var frame = DataFrame(
+        [
+            Series(
+                "t", Column[Int64](List[Int64](length=n, fill=7))
+            ).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](List[Int32](length=n, fill=-1))),
+        ]
+    )
+    var q = frame.lazy().select(
+        col("x").rolling_median_by("t", "1d", min_samples=n).alias("m")
+    )
+    var expected = DataFrame(
+        [Series("m", Column[Float64](List[Float64](length=n, fill=-1)))]
+    )
+    assert_true(plan_rolling_by(q).value().indexed_width == n)
+    assert_true(execute_rolling_by(q, False)[0].equals(expected))
+    q._plan._device_memory_limit = 16 * n
+    with assert_raises(contains="budget"):
+        _ = execute_rolling_by(q, False)
+    assert_true(q.collect(accelerator=runtime).equals(expected))
+    q._plan._device_memory_limit = -1
+    assert_true(execute_rolling_by(q, False)[0].equals(expected))
+    var missing = frame.lazy().select(
+        col("x")
+        .rolling_rank_by("t", "1d", "dense", min_samples=n + 1)
+        .alias("rank")
+    )
+    assert_true(execute_rolling_by(missing)[0].column("rank").null_count() == n)
+    var empty = frame.lazy().select(
+        col("x").rolling_median_by("t", "1d", "left").alias("m")
+    )
+    assert_true(execute_rolling_by(empty)[0].column("m").null_count() == n)

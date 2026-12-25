@@ -1,4 +1,5 @@
 """Admission for direct sorted Int32 rolling temporal reductions."""
+from max.gpu.globals import WARP_SIZE
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
@@ -23,8 +24,7 @@ from .row_selection_layout import row_scan_frame
 
 comptime _MAX_ROLLING_BY_WINDOW = 4096
 comptime _MAX_ROLLING_BY_SCAN_PAIRS = 32_000_000
-comptime _MAX_ROLLING_QUANTILE_WINDOW = 32
-comptime _MAX_ROLLING_RANK_WINDOW = 32
+comptime _LOCAL_ORDER_WIDTH = 32
 
 
 @fieldwise_init
@@ -41,6 +41,7 @@ struct RollingByPlan(Copyable, Movable):
     var closed_left: Bool
     var closed_right: Bool
     var rows: Int
+    var indexed_width: Int
 
 
 def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
@@ -94,7 +95,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         or not (dtype.is_date() or dtype.is_datetime())
         or (dtype.is_datetime() and dtype.time_zone().byte_length())
         or len(source) != len(index)
-        or len(source) > 65536
+        or len(source) >= Int(Int32.max)
         or source.is_chunked()
         or index.is_chunked()
     ):
@@ -102,6 +103,9 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     positive_period(op.text)
     var quantile_mode = op.op == ROLLING_QUANTILE_BY
     var rank_mode = op.op == ROLLING_RANK_BY
+    var ordered = quantile_mode or rank_mode
+    if len(source) > 65536 and not ordered:
+        return None
     var sides = closed_sides(
         rolling_options(op).closed if quantile_mode or rank_mode else op.text2
     )
@@ -128,6 +132,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     var lo = 0
     var hi = 0
     var scan_pairs = 0
+    var widest = 0
     for row in range(rows):
         var tick = clock._get(row)
         var start_wide: Int128
@@ -151,11 +156,10 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         while hi < rows and clock._get(hi) < until:
             hi += 1
         var span = hi - lo
+        if ordered:
+            widest = max(widest, span)
+            continue
         if span > _MAX_ROLLING_BY_WINDOW:
-            return None
-        if quantile_mode and span > _MAX_ROLLING_QUANTILE_WINDOW:
-            return None
-        if rank_mode and span > _MAX_ROLLING_RANK_WINDOW:
             return None
         scan_pairs += span
         if scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS:
@@ -175,7 +179,17 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         method = rank_method_code(options.rank_method)
         if method == 4:
             return None
-    var min_samples = 65537 if op.floating >= 65537 else Int(op.floating)
+    # The indexed path does not visit every row in every frame. Its
+    # quantile table only needs entries up to the largest observed span.
+    var indexed_width = 0
+    if ordered and (widest > _LOCAL_ORDER_WIDTH or rows > 65536):
+        if WARP_SIZE != 32 or (
+            rank_mode and method == 3 and rows > Int(Int32.max) // 3
+        ):
+            return None
+        indexed_width = max(widest, 1)
+    var cap = max(rows + 1, 65537)
+    var min_samples = cap if op.floating >= Float64(cap) else Int(op.floating)
     return RollingByPlan(
         value.text.copy(),
         by.text.copy(),
@@ -189,4 +203,5 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         sides[0],
         sides[1],
         rows,
+        indexed_width,
     )

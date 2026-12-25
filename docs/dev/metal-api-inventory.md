@@ -58,7 +58,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Product | 2 | Int32 or Int64 reductions. Metal run summaries are checked and merged on the host. Ambiguous signed boundaries or overflow require CPU replay. |
 | RunningProduct | 1 | Int32 or Int64 to Int64, forward and reverse. Up to 65,536 rows per tile with ordered overflow checks. |
 | ReverseShift | 2 | Bare integer on the left and an integer count column through 64 bits on the right. Int64 result. Explicit typed literals are excluded. |
-| TimeRank | 2 | Sorted clock, Int32 values and at most 32 rows per window. Right or both closure. Average, min, max and dense rank counts finish on the host. |
+| TimeRank | 2 | Sorted clock, Int32 values and right or both closure. Average, min, max and dense ranks use a shared index for wide spans or more than 65,536 rows. Dense indexing needs three planes of at most 715,827,882 rows. |
 | ListCompact | 1 | Direct List(Int32) child null removal. Device counts and stable scatter with host parent offsets. Native non-repeating storage only. |
 | ListShift | 2 | Direct List(Int32) or Array(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded. |
 | Like | 1 | UTF-8 SQL LIKE on native offsets and bytes with patterns up to 128 bytes. Excludes views and dictionary storage. |
@@ -101,7 +101,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | TextFill | 1 | Direct UTF-8 literal null fill. Up to 1 MiB per literal and 64 MiB worst-case added bytes. Native storage and bounded copy windows. |
 | TextMapping | 12 | Direct UTF-8 replacement with string output or strict Int64 codes, including literal defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly. |
 | FrameGather | 2 | Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit. |
-| TimeQuantile | 4 | Fixed-duration median and quantile using sorted Date or naive Datetime keys, Int32 values and at most 32 rows per window. Host Float64 interpolation. |
+| TimeQuantile | 4 | Fixed-duration median and quantile using sorted Date or naive Datetime keys and Int32 values. A shared index handles spans above 32 rows or inputs above 65,536 rows. Host Float64 interpolation. |
 | Power | 3 | Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics. |
 | ListSlice | 4 | Contiguous List(Int32) children. The host computes output offsets, Metal selects child positions, values and validity. Positive steps must fit UInt32. |
 | ParseDate | 3 | ISO Date with empty format. For strptime targeting Time or Datetime see ParseTime or ParseDatetime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row. |
