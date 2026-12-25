@@ -836,6 +836,11 @@ def check_ticks_and_nested() raises -> Int:
     fails += check("zoned_epoch", t.lazy().select(x.dt().epoch("s")))
     fails += check("zoned_timestamp", t.lazy().select(x.dt().timestamp("us")))
     fails += check(
+        "already_zoned_cpu",
+        t.lazy().select(x.dt().replace_time_zone("America/New_York")),
+        False,
+    )
+    fails += check(
         "retag_cpu", t.lazy().select(x.dt().with_time_unit("us")), False
     )
     var binary = DataFrame(
@@ -2314,11 +2319,6 @@ def check_partitions() raises -> Int:
         dst_clock.lazy().select(
             x.dt().replace_time_zone("America/New_York", "latest", "null")
         ),
-    )
-    fails += check(
-        "already_zoned_cpu",
-        t.lazy().select(x.dt().replace_time_zone("America/New_York")),
-        False,
     )
     fails += check(
         "regex",
