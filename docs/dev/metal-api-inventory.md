@@ -27,14 +27,15 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Join | 10 | Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix. |
 | Window | 16 | Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks. |
 | Mask | 6 | Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key. |
-| Calendar | 8 | One field on a native Date or timezone-free Datetime. Clock fields require a timestamp. |
+| Calendar | 20 | One calendar field on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp. |
 | BitCount | 6 | One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved. |
 | Horizontal | 15 | Two matched Int32 or Int64 inputs for row-wise sum/min/max, or two Boolean inputs for any/all. Null policy follows the operator. |
+| Positions | 8 | One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch. |
 | Vector | 6 | Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math. |
-| Text | 19 | Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage. |
+| Text | 27 | Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. Binary literals and bounded categorical label lengths have separate paths. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
 | Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation. |
-| Unmatched | 444 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Unmatched | 416 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -45,9 +46,13 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `ArrNamespace`
 
+**Positions**
+
+`first`, `get`, `last`, `len`
+
 **Unmatched**
 
-`all`, `any`, `arg_max`, `arg_min`, `contains` (6), `count_matches` (2), `dot`, `explode`, `first`, `get`, `join`, `last`, `len`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `shift`, `sort`, `std`, `sum`, `to_list`, `to_struct`, `unique`, `var`
+`all`, `any`, `arg_max`, `arg_min`, `contains` (6), `count_matches` (2), `dot`, `explode`, `join`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `shift`, `sort`, `std`, `sum`, `to_list`, `to_struct`, `unique`, `var`
 
 
 ## `ArrowArray`
@@ -68,11 +73,11 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Text**
 
-`size`
+`contains` (2), `ends_with` (2), `size`, `starts_with` (2)
 
 **Unmatched**
 
-`contains` (2), `decode`, `encode`, `ends_with` (2), `get`, `head`, `slice`, `starts_with` (2), `tail`
+`decode`, `encode`, `get`, `head`, `slice`, `tail`
 
 
 ## `BoolColumn`
@@ -86,11 +91,11 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Text**
 
-`ends_with`, `starts_with`
+`ends_with`, `len_bytes`, `len_chars`, `starts_with`
 
 **Unmatched**
 
-`get_categories`, `len_bytes`, `len_chars`, `physical`, `slice`
+`get_categories`, `physical`, `slice`
 
 
 ## `Column`
@@ -200,11 +205,11 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Calendar**
 
-`day`, `hour`, `minute`, `month`, `quarter`, `second`, `weekday`, `year`
+`century`, `date`, `day`, `days_in_month`, `hour`, `is_leap_year`, `iso_year`, `microsecond`, `millennium`, `millisecond`, `minute`, `month`, `nanosecond`, `ordinal_day`, `quarter`, `second`, `time`, `week`, `weekday`, `year`
 
 **Unmatched**
 
-`add_business_days`, `century`, `combine`, `convert_time_zone`, `date`, `days_in_month`, `epoch`, `is_business_day`, `is_leap_year`, `iso_year`, `microsecond`, `millennium`, `millisecond`, `month_end`, `month_start`, `nanosecond`, `offset_by`, `ordinal_day`, `replace`, `replace_time_zone`, `round`, `strftime`, `time`, `timestamp`, `to_string`, `total`, `total_days`, `total_hours`, `total_microseconds`, `total_milliseconds`, `total_minutes`, `total_nanoseconds`, `total_seconds`, `truncate`, `week`, `with_time_unit`
+`add_business_days`, `combine`, `convert_time_zone`, `epoch`, `is_business_day`, `month_end`, `month_start`, `offset_by`, `replace`, `replace_time_zone`, `round`, `strftime`, `timestamp`, `to_string`, `total`, `total_days`, `total_hours`, `total_microseconds`, `total_milliseconds`, `total_minutes`, `total_nanoseconds`, `total_seconds`, `truncate`, `with_time_unit`
 
 
 ## `dtypes`
@@ -436,9 +441,13 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `ListNamespace`
 
+**Positions**
+
+`first`, `get`, `last`, `len`
+
 **Unmatched**
 
-`agg`, `all`, `any`, `arg_max`, `arg_min`, `concat` (2), `contains` (6), `count_matches` (2), `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `first`, `gather`, `gather_every`, `get`, `head`, `item`, `join`, `last`, `len`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `slice`, `sort`, `std`, `sum`, `tail`, `to_array`, `to_struct`, `unique`, `var`
+`agg`, `all`, `any`, `arg_max`, `arg_min`, `concat` (2), `contains` (6), `count_matches` (2), `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `gather`, `gather_every`, `head`, `item`, `join`, `max`, `mean`, `median`, `min`, `n_unique`, `reverse`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `slice`, `sort`, `std`, `sum`, `tail`, `to_array`, `to_struct`, `unique`, `var`
 
 
 ## `NamedRowIterator`

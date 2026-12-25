@@ -67,12 +67,20 @@ RULES = {
         "Order": "sort arg_sort sort_by top_k bottom_k top_k_by bottom_k_by min_by max_by",
         "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
-    "DtNamespace": {"Calendar": "year month day quarter weekday hour minute second"},
+    "DtNamespace": {
+        "Calendar": (
+            "year month day quarter weekday hour minute second week iso_year "
+            "ordinal_day century millennium days_in_month is_leap_year date time "
+            "millisecond microsecond nanosecond"
+        ),
+    },
+    "ListNamespace": {"Positions": "len get first last"},
+    "ArrNamespace": {"Positions": "len get first last"},
     "StrNamespace": {
         "Text": "len_chars len_bytes starts_with ends_with contains"
     },
-    "BinNamespace": {"Text": "size"},
-    "CatNamespace": {"Text": "starts_with ends_with"},
+    "BinNamespace": {"Text": "size starts_with ends_with contains"},
+    "CatNamespace": {"Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -139,11 +147,12 @@ ROUTES = {
     "Join": "Direct frame equality joins, restricted single-key semi/anti joins, or an ungrouped as-of search over sorted non-null right keys. See the shape matrix.",
     "Window": "Eligible integer rolling sums, means, extrema, prefixes and differences, numeric shifts without fill, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
-    "Calendar": "One field on a native Date or timezone-free Datetime. Clock fields require a timestamp.",
+    "Calendar": "One calendar field on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
-    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. No general regex or Unicode transformation coverage.",
+    "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. Binary literals and bounded categorical label lengths have separate paths. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
