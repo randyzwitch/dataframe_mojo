@@ -53,7 +53,7 @@ RULES = {
             "__rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __neg__ "
             "abs cast sign ceil floor truncate round clip clip_min clip_max fill_nan fill_null"
         ),
-        "Projection": "sqrt exp log sin cos tan arcsin arccos arctan tanh log1p log10 degrees radians",
+        "Projection": "sqrt exp log sin cos tan arcsin arccos arctan tanh sinh cosh arcsinh arccosh arctanh log1p log10 degrees radians",
         "Reduction": "sum count mean min max",
         "Logical": "len any all null_count has_nulls",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
@@ -77,6 +77,7 @@ RULES = {
     },
     "DtNamespace": {
         "Epoch": "epoch timestamp",
+        "Buckets": "round truncate",
         "Host": "convert_time_zone with_time_unit",
         "Duration": (
             "total total_days total_hours total_minutes total_seconds "
@@ -88,13 +89,14 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean"},
-    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches"},
+    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches"},
     "StrNamespace": {
-        "Text": "len_chars len_bytes starts_with ends_with contains find count_matches to_uppercase to_lowercase"
+        "Slices": "slice head tail",
+        "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
     },
-    "BinNamespace": {"Text": "size starts_with ends_with contains get"},
-    "CatNamespace": {"Text": "starts_with ends_with len_chars len_bytes"},
+    "BinNamespace": {"Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
+    "CatNamespace": {"Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -150,7 +152,7 @@ ROUTES = {
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host.",
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type.",
-    "Projection": "Float32 sqrt, exp, natural or decimal log, log1p, tanh, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation.",
+    "Projection": "Float32 sqrt, exp, natural or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
@@ -163,6 +165,7 @@ ROUTES = {
     "Partition": "Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows.",
     "Window": "Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts with an optional scalar literal, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
+    "Buckets": "Fixed periods on Date or zone-free Datetime only. Truncation floors, rounding moves ties forward and whole weeks align to Monday.",
     "Epoch": "Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant.",
     "Duration": "One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero.",
     "LocalOrder": "Direct Int32 peak comparisons or unweighted fixed windows of up to 16 Int32 rows for quantiles, medians and deterministic ranks. Float64 interpolation runs on the CPU.",
@@ -171,11 +174,13 @@ ROUTES = {
     "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "NestedSearch": "Lookup or count an integer literal or typed null against bounded Int32 children, with at most 65,536 items per row.",
     "NestedBool": "Boolean lists or arrays with regular offsets. A GPU lane scans each nonempty child span, skipping null children. Null parents stay null.",
     "NestedInt": "Direct min, max, zero-based first extremum position, Int64 sum or Float64 mean for Int32 child runs of at most 65,536 entries. Sum returns zero for valid empty or all-null runs. Other reductions return null.",
     "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
-    "Text": "Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
+    "Slices": "GPU byte bounds for binary and UTF-8 slices. For categories Metal looks up host-computed label bounds. The host assembles the variable-length output.",
+    "Text": "Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering, set membership and literal substring sets with optional ASCII folding. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
@@ -184,6 +189,10 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if route == "NestedSearch" and any(
+        "value: " + dtype in signature for dtype in ("Bool", "Float64", "String")
+    ):
+        return "Unmatched"
     if key[0] == "Expr" and route == "Predicate" and (
         "other: String" in signature or "other: List[String]" in signature
     ):
