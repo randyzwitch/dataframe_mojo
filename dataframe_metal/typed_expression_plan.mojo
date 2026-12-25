@@ -25,6 +25,9 @@ from dataframe.expr import (
     CLIP_HIGH,
     FILL_NULL,
     FILL_NAN,
+    SQRT,
+    EXP,
+    LOG,
 )
 from .expression_plan import ValueNode, ExpressionTree
 from .expression_format import (
@@ -47,7 +50,11 @@ def numeric_tag(dtype: DataType) -> Int:
 
 
 def compile_typed_expression(
-    expression: Expr, frame: DataFrame, root: Int = -1
+    expression: Expr,
+    frame: DataFrame,
+    root: Int = -1,
+    *,
+    projection_math: Bool = False,
 ) raises -> Optional[ExpressionTree]:
     var last = len(expression._nodes) - 1 if root < 0 else root
     if (
@@ -56,8 +63,18 @@ def compile_typed_expression(
         or last >= MAX_EXPRESSION_NODES
     ):
         return None
+    var standalone_math = False
     var has_native_program = False
     for i in range(last + 1):
+        if expression._nodes[i].op in [SQRT, EXP, LOG]:
+            if (
+                not projection_math
+                or i != 1
+                or last != 1
+                or expression._nodes[0].op != COL
+            ):
+                return None
+            standalone_math = True
         has_native_program = has_native_program or expression._nodes[i].op in [
             CAST,
             DIV,
@@ -74,6 +91,9 @@ def compile_typed_expression(
             CLIP_HIGH,
             FILL_NULL,
             FILL_NAN,
+            SQRT,
+            EXP,
+            LOG,
         ]
     if not has_native_program:
         return None
@@ -142,7 +162,18 @@ def compile_typed_expression(
                     tag,
                 )
             )
-        elif node.op in [NEG, ABS, SIGN, FLOOR, CEIL, TRUNCATE, ROUND]:
+        elif node.op in [
+            NEG,
+            ABS,
+            SIGN,
+            FLOOR,
+            CEIL,
+            TRUNCATE,
+            ROUND,
+            SQRT,
+            EXP,
+            LOG,
+        ]:
             if not stack or node.right >= 0 or original.left != stack.pop():
                 return None
             # Decimal scaling currently requires CPU Float64 arithmetic.
@@ -188,6 +219,15 @@ def compile_typed_expression(
             return None
     if len(stack) != 1 or stack[0] != last or not seed:
         return None
+    if standalone_math:
+        # Only the checked stack evaluator implements these instructions.
+        # Do not flag a register or scalar-chain program.
+        if (
+            bound.dtypes[0] != DataType.FLOAT32
+            or bound.dtypes[last] != DataType.FLOAT32
+        ):
+            return None
+        return ExpressionTree(bound.dtypes[last], nodes^, seed^)
     var chain = scalar_chain_schedule(nodes)
     if chain:
         nodes[0].literal |= chain
