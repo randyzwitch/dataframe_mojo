@@ -139,7 +139,7 @@ def _whole_selection(self: QueryContext) -> Bool:
     # Offer group edges, ordered unique and cardinality as linear plans
     # before splitting off a sort or unique producer. The provider
     # checks the exact expressions and key types.
-    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [3, 4, 6]:
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [2, 3, 4, 6]:
         return False
     # Collection initializes the memo before executing the root. A populated
     # memo can represent an already evaluated stage that must not be repeated.
@@ -159,7 +159,9 @@ def _whole_selection(self: QueryContext) -> Bool:
         SORT,
         SELECT,
     ] if len(self._nodes) == 6 else [SELECT, UNIQUE, SELECT]
-    if len(self._nodes) == 3:
+    if len(self._nodes) == 2:
+        chain = [UNIQUE]
+    elif len(self._nodes) == 3:
         chain = [SORT, UNIQUE]
     elif len(self._nodes) == 6 and self._nodes[5].kind == DROP:
         chain = [ROW_INDEX, SORT, UNIQUE, SORT, DROP]

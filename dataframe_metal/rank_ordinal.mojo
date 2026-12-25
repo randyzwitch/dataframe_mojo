@@ -1,5 +1,14 @@
 """Stable Metal tickets for direct sorted values, positions and ranks."""
-from dataframe import Column, DataFrame, Expr, LazyFrame, Series, col, lit
+from dataframe import (
+    DataType,
+    Column,
+    DataFrame,
+    Expr,
+    LazyFrame,
+    Series,
+    col,
+    lit,
+)
 from dataframe.row_expressions import int_range, len as row_len
 from dataframe.planning.properties import _same_expr
 from dataframe.storage.boolean import BoolColumn
@@ -41,11 +50,12 @@ from dataframe.expr import (
 )
 from dataframe.planning.model import UNIQUE, SORT, ROW_INDEX
 from dataframe.planning.node_builders import _drop_node, _unique_node
+from .resident_plan import resident_region
 from .region_plan import same_plan_shape
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
-from .row_selection_layout import row_scan_frame
+from .row_selection_layout import row_scan_frame, gather_supported
 from .row_selection import gather_row_tickets
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -249,6 +259,32 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     for _ in range(nodes - 1):
         _ = prefix._plan._nodes.pop()
     var subset_size = len(keys)
+    if (
+        nodes == 2
+        and subset_size == 1
+        and frame.column(keys[0]).dtype() == DataType.STRING
+    ):
+        if (
+            not root.maintain_order
+            or root.text not in [String("any"), "first"]
+            or len(root.names) != 1
+            or frame.height() > 1_048_576
+            or not gather_supported(frame, frame.columns())
+        ):
+            return None
+        var budget = 16777216
+        for part in frame.column(keys[0]).chunks():
+            var strings = part.string()
+            for row in range(len(part)):
+                if strings._valid(row):
+                    budget -= strings._byte_length(row)
+                    if budget < 0:
+                        return None
+        # The ticket sorter sees dense Int32 identifiers, including zero for null.
+        var schema = DataFrame(
+            [Series(keys[0].copy(), Column[Int32](List[Int32]()))]
+        )
+        prefix = resident_region(schema)
     if ordered:
         ref ordering = region._plan._nodes[index - 1]
         if (
@@ -304,8 +340,30 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     )
 
 
+def _string_ids(source: Series) raises -> DataFrame:
+    var ids = Dict[String, Int32]()
+    var codes = List[Int32](capacity=len(source))
+    for part in source.chunks():
+        var strings = part.string()
+        for i in range(len(strings)):
+            if not strings.is_valid(i):
+                codes.append(0)
+                continue
+            # Dict compares full UTF-8 keys on hash collisions.
+            var label = String(strings._get(i))
+            var code = ids.get(label, Int32(0))
+            if code == 0:
+                code = Int32(len(ids) + 1)
+                ids[label^] = code
+            codes.append(code)
+    return DataFrame([Series(source.name(), Column[Int32](codes^))])
+
+
 def _unique_result(
-    frame: DataFrame, tickets: List[UInt32], plan: OrdinalRankPlan
+    frame: DataFrame,
+    tickets: List[UInt32],
+    plan: OrdinalRankPlan,
+    payload: DataFrame,
 ) raises -> DataFrame:
     var keys = List[Series]()
     for field in plan.sort.fields:
@@ -357,7 +415,7 @@ def _unique_result(
             if counts[i]:
                 selected.append(UInt32(i))
     if plan.method:
-        return gather_row_tickets(frame, selected, True)
+        return gather_row_tickets(payload, selected, True)
     var source = DataFrame([frame.column(plan.column).rename(plan.output)])
     return gather_row_tickets(source, selected, plan.op != MODE)
 
@@ -609,7 +667,14 @@ def _ordered_index(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         return None
     var mode = String("with_row_index") if len(exprs) > 1 else String("range")
     return OrdinalRankPlan(
-        String(), expr._name.copy(), INT_RANGE, mode^, accepted.take(), False, False, 0
+        String(),
+        expr._name.copy(),
+        INT_RANGE,
+        mode^,
+        accepted.take(),
+        False,
+        False,
+        0,
     )
 
 
@@ -752,6 +817,13 @@ def execute_rank_ordinal(
         var frame = row_scan_frame(region, 0)
         var rows = frame.height()
         var times = HandoffTimings()
+        var payload = frame.copy()
+        if (
+            plan.op == EXPR_UNIQUE
+            and plan.method
+            and frame.column(plan.column).dtype() == DataType.STRING
+        ):
+            frame = _string_ids(payload.column(plan.column))
         var sorted_rows = List[UInt32]()
         var limit = min(rows, plan.sort.limit) if plan.sort.limit >= 0 else rows
         if limit:
@@ -809,7 +881,7 @@ def execute_rank_ordinal(
                 [_scatter_partition(frame, sorted_rows, plan, partitions)]
             )
         elif plan.op in [N_UNIQUE, EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
-            result = _unique_result(frame, sorted_rows, plan)
+            result = _unique_result(frame, sorted_rows, plan, payload)
         elif plan.op in [FIRST, LAST, EXPR_MIN_BY, EXPR_MAX_BY]:
             result = DataFrame([_pick_ordered(frame, sorted_rows, plan)])
         elif plan.op in [
