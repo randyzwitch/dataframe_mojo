@@ -7,9 +7,13 @@ from dataframe.expr import (
     LIST_GATHER_EVERY,
     LIST_REVERSE,
     LIST_SLICE,
+    LIST_SORT,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
+
+
+comptime LIST_SORT_LIMIT = 64
 
 
 @fieldwise_init
@@ -21,7 +25,8 @@ struct ListReversePlan(Copyable, Movable):
     var sliced: Bool
     var offset: Int
     var length: Int
-    var step: Int  # zero selects reversal, slices advance by one
+    var step: Int  # slices advance by one
+    var sort_flags: Int  # -1 for positional gathers, otherwise LIST_SORT flags
 
 
 def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
@@ -42,16 +47,20 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     var offset = 0
     var length = -1
     var step = 0
+    var sort_flags = -1
     if len(tree) == 2:
         ref root_op = tree[1]
         if (
             tree[0].op != COL
-            or root_op.op not in [LIST_REVERSE, LIST_SLICE, LIST_GATHER_EVERY]
+            or root_op.op
+            not in [LIST_REVERSE, LIST_SLICE, LIST_GATHER_EVERY, LIST_SORT]
             or root_op.left != 0
             or root_op.right >= 0
         ):
             return None
-        if root_op.op == LIST_SLICE:
+        if root_op.op == LIST_SORT:
+            sort_flags = Int(root_op.integer)
+        elif root_op.op == LIST_SLICE:
             # head and tail are lowered to literal LIST_SLICE expressions.
             sliced = True
             step = 1
@@ -70,7 +79,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             tree[0].op != COL
             or tree[1].op != ARR_TO_LIST
             or tree[1].left != 0
-            or tree[2].op != LIST_REVERSE
+            or tree[2].op not in [LIST_REVERSE, LIST_SORT]
             or tree[2].left != 1
             or tree[3].op != COL
             or tree[3].text != tree[0].text
@@ -80,6 +89,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         ):
             return None
         array = True
+        if tree[2].op == LIST_SORT:
+            sort_flags = Int(tree[2].integer)
     else:
         return None
     var frame = row_scan_frame(region, 0)
@@ -110,6 +121,13 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref physical = child._data[Column[Int32]]
     if physical._data.repeats() or physical._bits.repeats():
         return None
+    if sort_flags >= 0:
+        # Each child ranks itself against the other children of its parent.
+        if array and dtype.width() > LIST_SORT_LIMIT:
+            return None
+        for row in range(len(lists)):
+            if lists._end(row) - lists._start(row) > LIST_SORT_LIMIT:
+                return None
     if sliced and length >= 0:
         # CPU computes end = begin + length before clipping either endpoint.
         # Reject an overflowing intermediate even on the widest possible row.
@@ -125,10 +143,18 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         offset,
         length,
         step,
+        sort_flags,
     )
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.sort_flags >= 0:
+        return (
+            String("list_sort_int32:v1:")
+            + plan.dtype.name()
+            + ":flags="
+            + String(plan.sort_flags)
+        )
     if plan.sliced:
         return (
             String("list_slice_int32:v1:offset=")
