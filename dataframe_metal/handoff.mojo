@@ -571,6 +571,13 @@ def region_key(region: LazyFrame) raises -> String:
             + String(ordinal.value().op)
             + ":"
             + ordinal.value().method
+            + (
+                ":subset="
+                + String(
+                    ordinal.value().subset_size
+                ) if ordinal.value().subset_size
+                > 0 else String()
+            )
             + ":"
             + general_sort_key(region, ordinal.value().sort)
         )
