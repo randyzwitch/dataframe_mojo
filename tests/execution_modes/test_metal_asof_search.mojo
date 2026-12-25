@@ -28,7 +28,7 @@ def test_metal_asof_search_backward_forward_exact_and_duplicates() raises:
             Series("rid", Column[Int32]([11, 20, 21, 40])),
         ]
     )
-    for strategy in ["backward", "forward"]:
+    for strategy in ["backward", "forward", "nearest"]:
         for exact in [True, False]:
             var query = left.lazy().join_asof(
                 right.lazy(),
@@ -110,13 +110,6 @@ def test_metal_asof_search_declines_unverified_shapes() raises:
     )
     assert_false(
         Bool(plan_asof_search(left.lazy().join_asof(null_right.lazy(), on="k")))
-    )
-    assert_false(
-        Bool(
-            plan_asof_search(
-                left.lazy().join_asof(sorted.lazy(), on="k", strategy="nearest")
-            )
-        )
     )
     var tolerated = left.lazy().join_asof(sorted.lazy(), on="k", tolerance=1)
     assert_true(Bool(plan_asof_search(tolerated)))
@@ -211,4 +204,40 @@ def test_metal_asof_search_temporal_tolerance() raises:
         actual.equals(
             query.collect(engine="cpu", optimize=False, streaming=False)
         )
+    )
+
+
+# requires: metal
+def test_metal_asof_nearest_strict_ties_and_extreme_distance() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [Series("k", Column[Int64]([Int64.min, -1, 0, 1, 2, 3, Int64.max]))]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int64]([Int64.min, 0, 0, 2, 2, Int64.max])),
+            Series("id", Column[Int32]([1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    for exact in [True, False]:
+        for tolerance in [0, 1, Int.max]:
+            var q = left.lazy().join_asof(
+                right.lazy(),
+                on="k",
+                strategy="nearest",
+                allow_exact_matches=exact,
+                tolerance=tolerance,
+            )
+            var expected = q.collect(engine="cpu")
+            assert_true(Bool(plan_asof_search(q)))
+            assert_true(execute_asof_search(q, exact)[0].equals(expected))
+            assert_true(q.collect(accelerator=runtime).equals(expected))
+    var only = right.slice(1, 2)
+    var strict = left.lazy().join_asof(
+        only.lazy(), on="k", strategy="nearest", allow_exact_matches=False
+    )
+    assert_true(
+        execute_asof_search(strict)[0].equals(strict.collect(engine="cpu"))
     )

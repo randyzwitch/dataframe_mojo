@@ -57,7 +57,7 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         or node.left != 0
         or node.right != 1
         or node.asof_group_count() != 0
-        or node.text not in ["backward", "forward"]
+        or node.text not in ["backward", "forward", "nearest"]
         or len(node.join_left_keys()) != 1
         or len(node.join_right_keys()) != 1
     ):
