@@ -676,3 +676,29 @@ def test_metal_lowercase_declines_expansion_and_final_sigma() raises:
         assert_true(
             report.item(last, "device_status").string() == "cpu_fallback"
         )
+
+
+# requires: metal
+def test_metal_mixed_latin_ideograph_nfd() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(["AÉ雪ç", "一ÿ鿿Å", "雪", "À雪É", ""])),
+        ]
+    )
+    var expr = col("s").str().normalize("NFD").alias("nfd")
+    var query = frame.lazy().select(expr)
+    var expected = query.collect(engine="cpu")
+    assert_true(Bool(plan_text_length(query)))
+    assert_true(execute_text_length(query)[0].equals(expected))
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    for value in ["雪가", "éé", "Ā", "䷿", "ꀀ"]:
+        var other = DataFrame([Series("s", StringColumn([value]))])
+        assert_true(not Bool(plan_text_length(other.lazy().select(expr))))
