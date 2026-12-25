@@ -93,9 +93,12 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
 
 # requires: metal
 def test_metal_float64_siblings_preserve_input_and_budget() raises:
+    from dataframe_metal.metal import MetalRuntime
     from tests.support.metal_outcomes import require_metal
 
-    var runtime = require_metal()
+    _ = require_metal()
+
+    var runtime = MetalRuntime(memory_limit_bytes=256)
     var source = Series(
         "x",
         Column[Float64]([0.5, -2, 3, 4, 5], [True, True, False, True, True]),

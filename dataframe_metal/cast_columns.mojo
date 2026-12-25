@@ -93,7 +93,9 @@ def _convert[
             var rows = min(window, len(part) - start)
             var then = Int(perf_counter_ns())
             var slice = part.slice(start, rows)
-            var input = _place[D](scope, slice, mapped)
+            # The window accounts for the exact slice. A page-aligned
+            # mapping can exceed a hard budget even for one element.
+            var input = _place[D](scope, slice, mapped and room < 0)
             var bytes = checked_mul(rows, size_of[Scalar[T]]() + 1)
             var charge = _NativeReservation(
                 scope, 2 * bytes + 1, owned=bytes + 1, staging=bytes

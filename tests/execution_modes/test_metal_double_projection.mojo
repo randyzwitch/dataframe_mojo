@@ -714,9 +714,13 @@ def test_metal_binary64_norm_matches_dataframe_rounding() raises:
 
 # requires: metal
 def test_metal_binary64_log_near_one_and_all_exponents() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
     from std.math import isinf
 
-    var runtime = require_metal()
+    _ = require_metal()
+    var runtime = MetalRuntime(memory_limit_bytes=25600)
     var values = List[Float64]()
     var valid = List[Bool]()
     var special: List[UInt64] = [
