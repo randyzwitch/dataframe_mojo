@@ -102,6 +102,11 @@ The tests linked below are representative contracts for each family.
 | Peaks | Strict comparisons with both neighbors on native Int32 data [#2039](https://github.com/randyzwitch/dataframe_mojo/pull/2039). | One direct field with three-valued null semantics and zero beyond either end. |
 | Duration | Whole days through nanoseconds from millisecond, microsecond or nanosecond ticks [#2040](https://github.com/randyzwitch/dataframe_mojo/pull/2040). | One native Duration column. Negative fractions truncate toward zero. Int64 conversions follow CPU overflow behavior. |
 | Case conversion | Uppercase and lowercase on ASCII text [#2041](https://github.com/randyzwitch/dataframe_mojo/pull/2041). | Host validation reads valid bytes. Views, dictionaries and non-ASCII text decline. The device needs offsets, input and output bytes, plus download staging. |
+| Integer masks | Direct complement, masks with one fitting literal and shifts by a nonnegative literal [#2044](https://github.com/randyzwitch/dataframe_mojo/pull/2044). | Native signed and unsigned widths from 8 to 64 bits. A literal shifted by a column is unsupported. |
+| Horizontal mean | Two Int32 columns with either null policy [#2046](https://github.com/randyzwitch/dataframe_mojo/pull/2046). | The host reconstructs exact Float64 output from the GPU half sum and a remainder bit. |
+| Month boundaries | Month start and end preserve time of day [#2047](https://github.com/randyzwitch/dataframe_mojo/pull/2047). | Date or naive Datetime only. The host checks signed wrap before returning timestamps. |
+| Bitwise reductions | AND, OR and XOR over one native integer column [#2048](https://github.com/randyzwitch/dataframe_mojo/pull/2048). | At most 4,096 occupied or empty partials per chunk. Host combination skips empty lanes. |
+| Null presence | Direct has_nulls reuses validity counts [#2049](https://github.com/randyzwitch/dataframe_mojo/pull/2049). | A plain column and the exact comparison of null count against zero. Empty input returns false. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
