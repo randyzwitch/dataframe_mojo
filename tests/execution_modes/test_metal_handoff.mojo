@@ -607,7 +607,23 @@ def test_metal_handoff_float32_nan_and_explain_and_profile() raises:
         if report.item(row, "algorithm").string() == "handoff":
             handed = True
     assert_true(handed)
-    var declined = _columns(10, False).lazy().select(col("i").median())
+    var median = _columns(10, False).lazy().select(col("i").median())
+    assert_true("HANDOFF metal" in median.explain(accelerator=runtime))
+    var observed = median.profile(accelerator=runtime)
+    assert_true(observed[0].equals(median.collect(engine="cpu")))
+    ref detail = observed[1]
+    var completed = False
+    for row in range(detail.height()):
+        if detail.item(row, "result_device").string() == "metal":
+            assert_true(detail.item(row, "result_used").bool())
+            assert_equal(
+                detail.item(row, "device_status").string(), "completed"
+            )
+            assert_true(detail.item(row, "gpu_completed_launches").int64() > 0)
+            completed = True
+    assert_true(completed)
+    # Keep a negative control for unsupported Float64 arithmetic.
+    var declined = _frame().lazy().select(col("d").log())
     assert_true("supports no node" in declined.explain(accelerator=runtime))
     assert_true(
         declined.collect(accelerator=runtime).equals(
