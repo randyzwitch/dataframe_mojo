@@ -38,15 +38,21 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | BitReduction | 3 | One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes. |
 | BitCount | 6 | One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved. |
 | Horizontal | 18 | Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator. |
+| FrameGather | 2 | Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit. |
+| TimeQuantile | 4 | Fixed-duration median and quantile using sorted Date or naive Datetime keys, Int32 values and at most 32 rows per window. Host Float64 interpolation. |
+| Power | 3 | Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics. |
+| ListSlice | 4 | Contiguous List(Int32) children. The host computes output offsets, Metal selects child positions, values and validity. Positive steps must fit UInt32. |
+| ParseDate | 3 | ISO Date target and empty format only. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row. |
+| ParseInt | 1 | Signed Int64 strings with ASCII digits in base 2 through 36. Byte-bounded windows over raw UTF-8 offsets and payloads. Invalid strings raise in strict mode or yield null. |
 | RowIndex | 1 | Direct frame scan with a fresh name and representable Int64 offset and final index. Payloads are reused on the host. |
 | FrameCast | 4 | Direct non-identity casts between Int32, Int64 and Float32 in independent feature projections. Strict conversion faults trigger CPU error handling. |
-| Gather | 1 | Direct Int32 or Int64 source with an Int32, Int64 or UInt32 index column. The source must fit. Index lists and computed indices are excluded. |
+| Gather | 3 | Direct Int32 or Int64 source with an Int32, Int64 or UInt32 index column. The source must fit. Also supports scalar positions and up to 4,096 literal indices. Computed indices are excluded. |
 | Interpolation | 1 | Nearest or linear on one Int32 column. Device scans find valid neighbors. CPU finishes linear interpolation in Float64. |
 | Pad | 3 | Direct UTF-8 start, end and zero padding. The device counts code points and identifies a sign. Host assembly is limited to 64 MiB of projected growth. |
 | Inequality | 1 | A single inequality on matching Int32 or Int64 keys. The optimizer must produce a range join with ascending valid points. The host gathers matching payloads after the device finds boundaries. |
 | Histogram | 2 | Direct Int32 histogram with one to 256 bins. Bounds and breakpoints are computed on the host. Counting uses integer thresholds and shared counters across windows. |
 | Intervals | 3 | Direct Int32 input with up to 4,096 finite, increasing breaks. Device bin indices and CPU labels, ordered enums or breakpoint structs. |
-| TimeWindow | 8 | Trailing Int32 sums, means, minima and maxima over sorted, non-null Date or naive Datetime clocks. Fixed durations only. At most 65,536 rows and 4,096 rows in a window. |
+| TimeWindow | 12 | Trailing Int32 sums, means, minima, maxima, variance and standard deviation over sorted, non-null Date or naive Datetime clocks. Fixed durations only. At most 65,536 rows and 4,096 rows in a window. |
 | ChildReverse | 2 | Reverse native contiguous Int32 list or array children, with rebased row boundaries and a device position search per output child. |
 | Codes | 1 | Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation. |
 | Frequency | 1 | One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization. |
@@ -74,7 +80,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Text | 33 | Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering, set membership and literal substring sets with optional ASCII folding. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage. |
 | Paired | 2 | One repeated Int32 pair for Pearson or covariance outputs. CPU finishes exact centered partials. |
 | Quantile | 6 | Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation. |
-| Unmatched | 237 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
+| Unmatched | 214 | No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors. |
 
 ## `AnyValue`
 
@@ -392,9 +398,17 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `bitwise_count_ones`, `bitwise_count_zeros`, `bitwise_leading_ones`, `bitwise_leading_zeros`, `bitwise_trailing_ones`, `bitwise_trailing_zeros`
 
+**TimeQuantile**
+
+`rolling_median_by` (2), `rolling_quantile_by` (2)
+
+**Power**
+
+`__pow__`, `__rpow__`, `pow`
+
 **Gather**
 
-`gather`
+`gather` (2), `get`
 
 **Interpolation**
 
@@ -410,7 +424,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **TimeWindow**
 
-`rolling_max_by` (2), `rolling_mean_by` (2), `rolling_min_by` (2), `rolling_sum_by` (2)
+`rolling_max_by` (2), `rolling_mean_by` (2), `rolling_min_by` (2), `rolling_std_by` (2), `rolling_sum_by` (2), `rolling_var_by` (2)
 
 **Frequency**
 
@@ -442,7 +456,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`__pow__`, `__rlshift__`, `__rpow__`, `__rrshift__`, `approx_n_unique`, `approx_quantile`, `cum_prod`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `explode`, `extend_constant` (2), `fill_null`, `filter` (2), `gather`, `get`, `hash`, `head`, `implode`, `interpolate_by`, `is_close`, `kurtosis`, `map_batches`, `map_elements`, `max_by` (2), `min_by` (2), `nan_max`, `nan_min`, `over`, `pct_change`, `pow`, `product`, `qcut`, `repeat_by` (2), `replace` (4), `replace_strict` (10), `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_median_by` (2), `rolling_quantile_by` (2), `rolling_rank_by` (2), `rolling_skew`, `rolling_std_by` (2), `rolling_var_by` (2), `sample`, `search_sorted`, `shift` (2), `shuffle`, `skew`, `slice`, `tail`
+`__rlshift__`, `__rrshift__`, `approx_n_unique`, `approx_quantile`, `cum_prod`, `drop_nans`, `entropy`, `ewm_mean`, `ewm_mean_by` (2), `ewm_std`, `ewm_sum`, `ewm_sum_by` (2), `ewm_var`, `explode`, `extend_constant` (2), `fill_null`, `filter` (2), `hash`, `head`, `implode`, `interpolate_by`, `is_close`, `kurtosis`, `map_batches`, `map_elements`, `max_by` (2), `min_by` (2), `nan_max`, `nan_min`, `over`, `pct_change`, `product`, `qcut`, `repeat_by` (2), `replace` (4), `replace_strict` (10), `rolling` (2), `rolling_kurtosis`, `rolling_map`, `rolling_rank_by` (2), `rolling_skew`, `sample`, `search_sorted`, `shift` (2), `shuffle`, `skew`, `slice`, `tail`
 
 
 ## `FeatureMatrix`
@@ -545,6 +559,10 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 `is_duplicated`, `is_unique`
 
+**FrameGather**
+
+`gather` (2)
+
 **RowIndex**
 
 `with_row_index`
@@ -575,7 +593,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`clear`, `concat`, `describe`, `drop` (3), `explode` (3), `fill_null` (2), `gather` (2), `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `insert_column`, `join`, `map_batches` (2), `merge_sorted` (2), `pivot` (3), `product`, `rename` (3), `rolling` (3), `unique`, `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (2)
+`clear`, `concat`, `describe`, `drop` (3), `explode` (3), `fill_null` (2), `group_by_cube`, `group_by_dynamic` (3), `group_by_grouping_sets`, `group_by_rollup`, `insert_column`, `join`, `map_batches` (2), `merge_sorted` (2), `pivot` (3), `product`, `rename` (3), `rolling` (3), `unique`, `unnest`, `unpivot` (2), `update` (3), `upsample` (2), `with_row_index` (2)
 
 
 ## `LazyGroupBy`
@@ -632,6 +650,10 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `ListNamespace`
 
+**ListSlice**
+
+`gather_every`, `head`, `slice`, `tail`
+
 **ChildReverse**
 
 `reverse`
@@ -658,7 +680,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`agg`, `concat` (2), `contains` (3), `count_matches`, `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `gather`, `gather_every`, `head`, `item`, `join`, `median`, `n_unique`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `slice`, `sort`, `tail`, `to_array`, `to_struct`, `unique`
+`agg`, `concat` (2), `contains` (3), `count_matches`, `diff`, `drop_nulls`, `eval`, `explode`, `filter`, `gather`, `item`, `join`, `median`, `n_unique`, `sample`, `set_difference`, `set_intersection`, `set_symmetric_difference`, `set_union`, `shift`, `sort`, `to_array`, `to_struct`, `unique`
 
 
 ## `NamedRowIterator`
@@ -782,6 +804,14 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 ## `StrNamespace`
 
+**ParseDate**
+
+`strptime` (2), `to_date`
+
+**ParseInt**
+
+`to_integer`
+
 **Pad**
 
 `pad_end`, `pad_start`, `zfill`
@@ -812,7 +842,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 
 **Unmatched**
 
-`escape_regex`, `extract`, `extract_all`, `extract_groups`, `join`, `json_decode`, `json_path_match`, `like`, `normalize`, `replace_many` (2), `split`, `split_exact`, `splitn`, `strptime` (2), `to_date`, `to_datetime`, `to_decimal`, `to_integer`, `to_time`, `to_titlecase`
+`escape_regex`, `extract`, `extract_all`, `extract_groups`, `join`, `json_decode`, `json_path_match`, `like`, `normalize`, `replace_many` (2), `split`, `split_exact`, `splitn`, `to_datetime`, `to_decimal`, `to_time`, `to_titlecase`
 
 
 ## `StructColumn`
