@@ -2208,7 +2208,26 @@ def check_partitions() raises -> Int:
         [Series("x", Column[Int32](ax^)), Series("y", Column[Int32](ay^))]
     )
     fails += check(
-        "order_limit_cpu", times.lazy().select(x.rolling_median(256, 1)), False
+        "indexed_median", offsets.lazy().select(x.rolling_median(256, 1))
+    )
+    fails += check(
+        "indexed_quantile",
+        offsets.lazy().select(
+            x.rolling_quantile(0.375, "linear", 769, 2, center=True)
+        ),
+    )
+    fails += check(
+        "indexed_rank",
+        offsets.lazy().select(x.rolling_rank(769, "average", min_samples=2)),
+    )
+    fails += check("indexed_min", offsets.lazy().select(x.rolling_min(129, 1)))
+    fails += check(
+        "indexed_max", offsets.lazy().select(x.rolling_max(511, 1, center=True))
+    )
+    fails += check(
+        "dense_rank_limit_cpu",
+        offsets.lazy().select(x.rolling_rank(256, "dense", min_samples=1)),
+        False,
     )
     var samples = List[Int32]()
     var observed = List[Bool]()

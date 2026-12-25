@@ -208,12 +208,10 @@ def test_metal_rolling_order_nullable_ties_and_median() raises:
         ]
     )
     assert_true(execute_rolling_extrema(dense)[0].equals(ranks))
-    assert_false(
-        Bool(
-            plan_rolling_extrema(
-                frame.lazy().select(col("x").rolling_median(256))
-            )
-        )
+    var longer = frame.lazy().select(col("x").rolling_median(256))
+    assert_true(Bool(plan_rolling_extrema(longer)))
+    assert_true(
+        execute_rolling_extrema(longer)[0].equals(longer.collect(engine="cpu"))
     )
     assert_false(
         Bool(
@@ -381,10 +379,10 @@ def test_metal_rolling_order_shared_tile_parity_and_profile() raises:
                         query.collect(engine="cpu")
                     )
                 )
-    assert_false(
+    assert_true(
         Bool(plan_rolling_extrema(source.lazy().select(x.rolling_min(129))))
     )
-    assert_false(
+    assert_true(
         Bool(plan_rolling_extrema(source.lazy().select(x.rolling_max(129))))
     )
     assert_false(
@@ -394,3 +392,63 @@ def test_metal_rolling_order_shared_tile_parity_and_profile() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_indexed_rolling_order_spans_words_and_blocks() raises:
+    from std.testing import assert_equal, assert_raises
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(1064):
+        var value = Int32(i * 7919 % 173 - 86)
+        if i % 41 == 7:
+            value = Int32.max
+        if i % 17 == 8:
+            value = Int32.min
+        values.append(value)
+        valid.append(i % 5 != 0 and (i < 30 or i >= 370))
+    var frame = DataFrame([Series("x", Column[Int32](values^, valid))])
+    var x = col("x")
+    for size in [1024, 1059]:
+        var source = frame.slice(5, size)
+        for center in [False, True]:
+            for expr in [
+                x.rolling_min(129, 2, center=center),
+                x.rolling_max(2000, 2, center=center),
+                x.rolling_median(256, 0, center=center),
+                x.rolling_quantile(0.375, "linear", 769, 2, center=center),
+                x.rolling_quantile(1.0, "nearest", 769, 2, center=center),
+                x.rolling_quantile(0.0, "lower", 769, 2, center=center),
+                x.rolling_quantile(0.4, "higher", 769, 2, center=center),
+                x.rolling_quantile(0.7, "midpoint", 769, 2, center=center),
+                x.rolling_quantile(0.85, "equiprobable", 769, 2, center=center),
+                x.rolling_rank(769, "min", min_samples=2, center=center),
+                x.rolling_rank(769, "max", min_samples=2, center=center),
+                x.rolling_rank(769, "average", min_samples=2, center=center),
+            ]:
+                var query = source.lazy().select(expr.alias("y"))
+                var answer = execute_rolling_extrema(query, center)
+                assert_true(answer[0].equals(query.collect(engine="cpu")))
+    var query = frame.lazy().select(x.rolling_median(512, 256).alias("mid"))
+    var expected = query.collect(engine="cpu")
+    var profile = query.profile(accelerator=runtime)
+    assert_true(profile[0].equals(expected))
+    var last = profile[1].height() - 1
+    assert_true(profile[1].item(last, "result_used").bool())
+    assert_equal(profile[1].item(last, "result_device").string(), "metal")
+    assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 0)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    assert_true(execute_rolling_extrema(query, False)[0].equals(expected))
+    var peak = Int(obs[].peak_reserved_bytes.load())
+    assert_true(peak > 12 * frame.height())
+    query._plan._device_memory_limit = peak - 1
+    with assert_raises(contains="memory budget"):
+        _ = execute_rolling_extrema(query, False)
+    query._plan._device_memory_limit = peak
+    assert_true(execute_rolling_extrema(query, False)[0].equals(expected))

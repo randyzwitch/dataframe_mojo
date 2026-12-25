@@ -19,6 +19,7 @@ from dataframe.window_quantile import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .rolling_extrema_plan import RollingExtremaPlan, plan_rolling_extrema
+from .window_index import indexed_window
 from .row_rolling_plan import ROW_INTEGER_TYPES
 from .row_selection_layout import row_scan_frame
 
@@ -234,6 +235,10 @@ def execute_rolling_extrema(
             return (DataFrame([source.rename(plan.output)]), times^)
         var ctx = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
+        if plan.uses_index():
+            var field = indexed_window(scope, source, plan, zero_copy, times)
+            scope.mark_success()
+            return (DataFrame([field^]), times^)
         var result = Optional[Series]()
         comptime for i in range(len(ROW_INTEGER_TYPES)):
             comptime D = ROW_INTEGER_TYPES[i]

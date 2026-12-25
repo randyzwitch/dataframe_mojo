@@ -1,4 +1,5 @@
 """Restricted standalone fixed-row integer rolling extrema and order statistics."""
+from max.gpu.globals import WARP_SIZE
 from dataframe import DataType, LazyFrame
 from .row_rolling_plan import ROW_INTEGER_TYPES, _native_input
 from dataframe.expr import (
@@ -24,6 +25,9 @@ struct RollingExtremaPlan(Copyable, Movable):
     var quantile: Float64
     var method: String
     var rank: String
+
+    def uses_index(self) -> Bool:
+        return self.width > (255 if self.method or self.rank else 128)
 
 
 def plan_rolling_extrema(
@@ -52,10 +56,9 @@ def plan_rolling_extrema(
         or window.op
         not in [ROLLING_MIN, ROLLING_MAX, ROLLING_QUANTILE, ROLLING_RANK]
         or window.integer < 1
-        or window.integer > 255
-        or (window.op in [ROLLING_MIN, ROLLING_MAX] and window.integer > 128)
+        or window.integer > Int64(Int32.max)
         or window.floating < -1
-        or window.floating > 255
+        or window.floating > Float64(Int32.max)
         or Float64(Int(window.floating)) != window.floating
     ):
         return None
@@ -72,8 +75,16 @@ def plan_rolling_extrema(
     var options = rolling_options(window)
     if options.weights:
         return None
+    if window.op in [ROLLING_MIN, ROLLING_MAX] and window.integer > 128:
+        if series.dtype() != DataType.INT32 or WARP_SIZE != 32:
+            return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
         if series.dtype() != DataType.INT32:
+            return None
+        if window.integer > 255 and (
+            WARP_SIZE != 32
+            or (window.op == ROLLING_RANK and options.rank_method == "dense")
+        ):
             return None
         if window.op == ROLLING_QUANTILE:
             if not (

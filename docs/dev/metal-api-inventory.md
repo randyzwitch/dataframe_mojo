@@ -42,12 +42,12 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Join | 13 | Direct frame equality joins, restricted single-key semi/anti joins, or an as-of search over sorted non-null right keys with at most two shared Int32 grouping columns without right-side nulls. See the shape matrix. |
 | GroupEdges | 2 | Stable Metal ticket sort followed by host selection in group encounter order for direct group head and tail. |
 | Partition | 6 | Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows. |
-| Window | 20 | Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema, prefixes and differences, numeric shifts with an optional scalar literal, nonzero null-skipping shifts on Int32, Int64 or Float32, frame mean fill on a selected Int32 column, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks. |
+| Window | 20 | Eligible integer rolling sums, means, short Int32 variances and standard deviations, extrema (Int32 for widths above 128), prefixes and differences, numeric shifts with an optional scalar literal, nonzero null-skipping shifts on Int32, Int64 or Float32, frame mean fill on a selected Int32 column, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks. |
 | Mask | 6 | Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key. |
 | Buckets | 2 | Fixed periods and positive calendar month truncation on Date or zone-free Datetime. Truncation floors, rounding moves ties forward and whole weeks align to Monday. |
 | Epoch | 2 | Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant. |
 | Duration | 8 | One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero. |
-| LocalOrder | 5 | Direct Int32 peak comparisons or unweighted fixed windows of up to 255 Int32 rows for quantiles, medians and deterministic ranks. Float64 interpolation runs on the CPU. |
+| LocalOrder | 5 | Direct Int32 peak comparisons or unweighted fixed Int32 windows for quantiles, medians and average, min or max ranks. Dense rank is limited to 255 rows. Float64 interpolation runs on the CPU. |
 | Calendar | 22 | One calendar field or month boundary on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp. |
 | BitMask | 9 | One integer projection. Shifts require a nonnegative literal on the right. Masks accept a matching-width literal or Int64 on either side when the common width is at most 64 bits. |
 | BitReduction | 3 | One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes. |
