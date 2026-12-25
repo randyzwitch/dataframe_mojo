@@ -7,7 +7,7 @@ from dataframe import (
     Series,
     StringColumn,
 )
-from dataframe.expr import COL, STR_LEN_CHARS, STR_LEN_BYTES, BIN_SIZE
+from dataframe.expr import CAST, COL, STR_LEN_CHARS, STR_LEN_BYTES, BIN_SIZE
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -17,7 +17,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .accelerator.gpu.text_lengths import text_lengths
+from .accelerator.gpu.text_lengths import text_lengths, category_lengths
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from std.time import perf_counter_ns
 from dataframe.storage.column import _copy_validity
@@ -29,6 +29,113 @@ struct TextLengthPlan(Copyable, Movable):
     var source: String
     var output: String
     var op: Int
+    var categorical: Bool
+
+
+comptime _CODE_DTYPES: Array[DType, 3] = [
+    DType.uint8,
+    DType.uint16,
+    DType.uint32,
+]
+
+
+def _eligible_codes(series: Series) -> Bool:
+    var dtype = series.dtype()
+    if not dtype.is_categorical() or not dtype.has_dictionary():
+        return False
+    var labels = dtype.dictionary()
+    if labels[].grows or len(labels[]) > 4096 or len(labels[].bytes) > 1048576:
+        return False
+    comptime for i in range(len(_CODE_DTYPES)):
+        comptime D = _CODE_DTYPES[i]
+        if dtype.code_type() == DataType.of(D):
+            if not len(series):
+                return True
+            if not series._data.isa[Column[Scalar[D]]]():
+                return False
+            ref codes = series._data[Column[Scalar[D]]]
+            return not codes._data.repeats() and not codes._bits.repeats()
+    return False
+
+
+def _category_lengths[
+    D: DType
+](
+    scope: Scope,
+    source: Series,
+    plan: TextLengthPlan,
+    mut times: HandoffTimings,
+) raises -> Series:
+    comptime if not METAL_TARGET:
+        raise Error("Category lengths require Metal")
+    else:
+        var started = Int(perf_counter_ns())
+        ref codes = source._data[Column[Scalar[D]]]
+        var labels = source.dtype().dictionary()
+        var count = len(labels[])
+        var rows = len(source)
+        var table_bytes = 8 * max(count, 1)
+        var owned = table_bytes + rows * (
+            8 + source.dtype().code_type().bit_width() // 8
+        )
+        var staging = table_bytes + rows * 8
+        var reservation = _NativeReservation(
+            scope, owned + staging, owned=owned, staging=staging
+        )
+        var lengths = List[Int64](length=max(1, count), fill=0)
+        # Count UTF-8 scalar values once per label. No row strings are
+        # materialized, even when a long label occurs many times.
+        for i in range(count):
+            var label = labels[].get(i).as_bytes()
+            if plan.op == STR_LEN_BYTES:
+                lengths[i] = Int64(len(label))
+            else:
+                for byte in label:
+                    if (byte & 0xC0) != 0x80:
+                        lengths[i] += 1
+        var ctx = scope.context()
+        var ids = ctx.enqueue_create_buffer[D](rows)
+        var table = ctx.enqueue_create_buffer[DType.int64](len(lengths))
+        var output = ctx.enqueue_create_buffer[DType.int64](rows)
+        var host = List[Int64](unsafe_uninit_length=rows)
+        try:
+            scope.enqueue_upload(ctx, ids, codes.unsafe_values())
+            scope.enqueue_upload(ctx, table, lengths.unsafe_ptr())
+            times.upload_ns += Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            ctx.enqueue_function[category_lengths[D]](
+                ids,
+                table,
+                output,
+                UInt32(rows),
+                UInt32(count),
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, host.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (lengths^, ids^, table^, output^, host^, reservation^)
+            raise error^
+        _ = (lengths^, ids^, table^, output^, reservation^)
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        # Null codes carry unspecified values and must never be dereferenced
+        # without bounds checks, even for an empty dictionary.
+        for i in range(rows):
+            if host[i] < 0 and codes.is_valid(i):
+                raise Error("Invalid category code")
+        var bits = _copy_validity(codes._bits[], codes._offset, rows)
+        var result = Series(
+            plan.output.copy(), Column[Int64](values=host^, bits=bits^)
+        )
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return result^
 
 
 def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
@@ -45,6 +152,36 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     ):
         return None
     ref expr = select.exprs[0]
+    if len(expr._nodes) == 3:
+        ref source = expr._nodes[0]
+        ref cast = expr._nodes[1]
+        ref root = expr._nodes[2]
+        if (
+            source.op != COL
+            or cast.op != CAST
+            or cast.left != 0
+            or len(cast.dtypes) != 1
+            or not cast.dtypes[0]
+            or cast.dtypes[0].value() != DataType.STRING
+            or root.left != 1
+            or root.right >= 0
+            or root.op not in [STR_LEN_CHARS, STR_LEN_BYTES]
+        ):
+            return None
+        var frame = row_scan_frame(region, 0)
+        if source.text not in frame.columns() or frame.height() >= Int(
+            Int32.max
+        ):
+            return None
+        var column = frame.column(source.text)
+        if not column.dtype().is_categorical():
+            return None
+        for part in column.chunks():
+            if not _eligible_codes(part):
+                return None
+        return TextLengthPlan(
+            source.text.copy(), expr._name.copy(), root.op, True
+        )
     if len(expr._nodes) != 2:
         return None
     ref source = expr._nodes[0]
@@ -74,7 +211,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             or text._bits.repeats()
         ):
             return None
-    return TextLengthPlan(source.text.copy(), expr._name.copy(), root.op)
+    return TextLengthPlan(source.text.copy(), expr._name.copy(), root.op, False)
 
 
 def _lengths(
@@ -182,6 +319,17 @@ def execute_text_length(
     _ = scope.context()
     times.context_ns = Int(perf_counter_ns()) - started
     var parts = List[Series]()
+    if plan.categorical:
+        for part in source.chunks():
+            if not len(part):
+                continue
+            comptime for i in range(len(_CODE_DTYPES)):
+                comptime D = _CODE_DTYPES[i]
+                if part.dtype().code_type() == DataType.of(D):
+                    parts.append(_category_lengths[D](scope, part, plan, times))
+        var answer = DataFrame([Series._from_chunks(parts)])
+        scope.mark_success()
+        return (answer^, times^)
     for part in source.chunks():
         if len(part):
             parts.append(_lengths(scope, part._data[StringColumn], plan, times))
