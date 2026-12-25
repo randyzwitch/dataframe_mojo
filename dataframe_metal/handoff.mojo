@@ -321,7 +321,11 @@ def region_key(region: LazyFrame) raises -> String:
     if gather:
         return (
             String("gather_values:v1:")
-            + ("literal:" if gather.value().literal else "column:")
+            + (
+                "sample:" if gather.value()
+                .sampled else "literal:" if gather.value()
+                .literal else "column:"
+            )
             + gather.value().value_dtype.name()
             + ":"
             + gather.value().index_dtype.name()
