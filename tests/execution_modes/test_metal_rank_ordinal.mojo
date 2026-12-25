@@ -413,3 +413,78 @@ def test_metal_ordered_payloads_ties_limits_and_missing() raises:
             answer[0].height(),
             0 if expr._nodes[len(expr._nodes) - 1].op == EXPR_TOP_K else 1,
         )
+
+
+# requires: metal
+def test_metal_stable_unique_rows_counts_modes() raises:
+    from dataframe import StringColumn
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var key = Series(
+        "k",
+        Column[Int32](
+            [3, 1, 3, 0, 1, 2, 0, 2],
+            [True, True, True, False, True, True, False, True],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            key.copy(),
+            Series("b", Column[Int16]([0, 0, 0, 1, 0, 1, 1, 0])),
+            Series("v", StringColumn(["a", "b", "c", "d", "e", "f", "g", "h"])),
+        ]
+    )
+    var modes: List[String] = ["any", "first", "last", "none"]
+    var picks: List[List[Int]] = [
+        [0, 1, 3, 5, 7],
+        [0, 1, 3, 5, 7],
+        [2, 4, 5, 6, 7],
+        [5, 7],
+    ]
+    for i in range(len(modes)):
+        var q = frame.lazy().unique(
+            ["k", "b"], keep=modes[i], maintain_order=True
+        )
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        var expected = frame.take(picks[i])
+        var answer = execute_rank_ordinal(q)
+        assert_true(answer[0].equals(expected))
+        assert_true(q.collect(engine="cpu").equals(expected))
+        assert_true(obs[].completed_launches.load() > 0)
+    var queries = [
+        col("k").unique(),
+        col("k").unique(True),
+        col("k").unique_counts(),
+        col("k").mode(),
+    ]
+    for i in range(len(queries)):
+        var q = frame.lazy().select(queries[i].alias("result"))
+        var expected = key.take([0, 1, 3, 5]).rename("result")
+        if i == 2:
+            expected = Series("result", Column[Int64]([2, 2, 2, 2]))
+        if i == 3:
+            expected = key.take([1, 5, 0, 3]).rename("result")
+        var actual = execute_rank_ordinal(q, False)
+        assert_true(actual[0].equals(DataFrame([expected^])))
+        assert_true(actual[0].equals(q.collect(engine="cpu")))
+    var other = DataFrame([Series("k", Column[Int32]([2, 5, 2, 2, 7, 5]))])
+    var counts = other.lazy().select(col("k").unique_counts())
+    assert_true(
+        execute_rank_ordinal(counts)[0].equals(
+            DataFrame([Series("k", Column[Int64]([3, 2, 1]))])
+        )
+    )
+    var one = other.lazy().select(col("k").mode())
+    assert_true(execute_rank_ordinal(one)[0].equals(other.slice(0, 1)))
+    var empty = frame.clear()
+    var q = empty.lazy().unique(["k"], maintain_order=True)
+    assert_true(execute_rank_ordinal(q)[0].equals(empty))
+    assert_false(
+        Bool(plan_rank_ordinal(frame.lazy().unique(["k"], keep="bogus")))
+    )
+    assert_false(Bool(plan_rank_ordinal(frame.lazy().unique(["v"]))))
+    assert_false(
+        Bool(plan_rank_ordinal(frame.lazy().select((col("k") + 1).unique())))
+    )
