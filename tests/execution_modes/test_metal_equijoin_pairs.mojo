@@ -98,6 +98,7 @@ def test_metal_equijoin_pair_kernels() raises:
         counts,
         order,
         UInt32(5),
+        UInt32(0),
         UInt32(10),
         a,
         z,
@@ -146,3 +147,56 @@ def test_metal_equijoin_emitter_rejects_null_ticket_in_an_inner_join() raises:
         _ = _emit(ctx, scope, starts, ends, order, 1, 1, 1, False, False)
     assert_equal(scope.info()[0], 0)
     scope.mark_success()
+
+
+# requires: metal
+def test_metal_equijoin_output_windows_split_duplicate_ranges() raises:
+    from std.testing import assert_raises
+    from dataframe_metal.equijoin import _emit
+
+    for budget in [7, 8, 24, 39]:
+        var scope = Scope(budget=budget)
+        var ctx = scope.context()
+        var starts = ctx.enqueue_create_buffer[DType.uint32](4)
+        var ends = ctx.enqueue_create_buffer[DType.uint32](4)
+        var order = ctx.enqueue_create_buffer[DType.uint32](6)
+        var offsets: List[UInt32] = [0, UInt32.max, UInt32.max, 0]
+        var ranks: List[UInt32] = [0, 1, 2, 3, 4, 5]
+        ctx.enqueue_copy(starts, offsets.unsafe_ptr())
+        ctx.enqueue_copy(order, ranks.unsafe_ptr())
+        for outer in [True, False]:
+            var counts: List[UInt32] = [6, 7, 8, 14] if outer else [6, 6, 6, 12]
+            var total = Int(counts[3])
+            ctx.enqueue_copy(ends, counts.unsafe_ptr())
+            scope.synchronize()
+            if budget < 8:
+                with assert_raises(contains="memory budget"):
+                    _ = _emit(
+                        ctx,
+                        scope,
+                        starts,
+                        ends,
+                        order,
+                        4,
+                        6,
+                        total,
+                        outer,
+                        False,
+                    )
+            else:
+                var tickets = _emit(
+                    ctx, scope, starts, ends, order, 4, 6, total, outer, False
+                )
+                for i in range(total):
+                    var gap = outer and i >= 6 and i < 8
+                    var a = i - 5 if gap else (0 if i < 6 else 3)
+                    var b = UInt32.max if gap else UInt32(
+                        i if i < 6 else i - (total - 6)
+                    )
+                    assert_equal(tickets[0].span()[i], UInt32(a))
+                    assert_equal(tickets[1].span()[i], b)
+                assert_equal(scope.info()[1], budget // 8 * 8)
+            assert_equal(scope.info()[0], 0)
+            _ = counts^
+        _ = (offsets^, ranks^)
+        scope.mark_success()

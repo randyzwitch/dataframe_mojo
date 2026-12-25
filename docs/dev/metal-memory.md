@@ -89,6 +89,25 @@ row propagates the budget refusal to the caller. Other execution errors are
 propagated immediately. Explicit mask-format probes keep a single window so
 their reported allocation remains comparable.
 
+## Duplicate-key joins
+
+A sorted equijoin can have a small input and a large result. For example,
+128 rows on each side with the same key produce 16,384 matches. Their two
+UInt32 row-index arrays occupy 131,072 bytes before gathering any columns.
+
+With a finite device budget, the sorted path can divide these arrays into
+batches when the remaining reservation cannot fit both at once. Each pair
+needs eight bytes. A batch can start partway through one key's matches.
+It writes to the corresponding positions in the host arrays, preserving
+the same probe order, duplicate order and unmatched rows as a single launch.
+
+The input keys, sort buffers, prefix data and at least one output pair must
+fit on the device. Both host index arrays must fit in the available process
+headroom at allocation time. The final columns and any unmatched rows of a
+full join still need host memory. There is no disk spill. See the
+[batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
+and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
+
 ## Diagnosing a rejected readback
 
 A live input mapping and a private copy can coexist with the original CPU
