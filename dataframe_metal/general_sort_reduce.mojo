@@ -326,13 +326,14 @@ def _merge_runs[
 ) -> List[UInt32]:
     # The earlier source run wins ties. Null placement is independent
     # of direction, and _less orders NaNs after all other valid values.
+    var constant = keys.is_constant()
     var count = min(limit, len(left) + len(right))
     var output = List[UInt32](capacity=count)
     var i = 0
     var j = 0
     while len(output) < count:
         var take_right = i == len(left)
-        if not take_right and j < len(right):
+        if not constant and not take_right and j < len(right):
             var a = Int(left[i])
             var b = Int(right[j])
             var va = keys._valid(a)
@@ -372,27 +373,31 @@ def _compare_storage(
     if a.isa[BoolColumn]():
         ref x = a[BoolColumn]
         ref y = b[BoolColumn]
-        var vx = x._valid(i)
-        var vy = y._valid(j)
+        var vx = x.constant_valid() if x.is_constant() else x._valid(i)
+        var vy = y.constant_valid() if y.is_constant() else y._valid(j)
         if vx != vy:
             return -1 if vx == field.nulls_last else 1
-        if not vx or x._get(i) == y._get(j):
+        if not vx:
             return 0
-        return -1 if x._get(i) == field.descending else 1
+        var lhs = x.constant_value() if x.is_constant() else x._get(i)
+        var rhs = y.constant_value() if y.is_constant() else y._get(j)
+        if lhs == rhs:
+            return 0
+        return -1 if lhs == field.descending else 1
     comptime for t in range(len(SORT_DTYPES)):
         comptime D = SORT_DTYPES[t]
         if a.isa[Column[Scalar[D]]]():
             ref x = a[Column[Scalar[D]]]
             ref y = b[Column[Scalar[D]]]
-            var vx = x._valid(i)
-            var vy = y._valid(j)
+            var vx = x.constant_valid() if x.is_constant() else x._valid(i)
+            var vy = y.constant_valid() if y.is_constant() else y._valid(j)
             if vx != vy:
                 return -1 if vx == field.nulls_last else 1
             if not vx:
                 return 0
-            var order = Int(_less[D](y._get(j), x._get(i))) - Int(
-                _less[D](x._get(i), y._get(j))
-            )
+            var lhs = x.constant_value() if x.is_constant() else x._get(i)
+            var rhs = y.constant_value() if y.is_constant() else y._get(j)
+            var order = Int(_less[D](rhs, lhs)) - Int(_less[D](lhs, rhs))
             return -order if field.descending else order
     raise Error("Unsupported physical storage in Metal sort merge")
 

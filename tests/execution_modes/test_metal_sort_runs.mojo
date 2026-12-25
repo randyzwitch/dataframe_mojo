@@ -182,7 +182,10 @@ def _check_limited_order(query: LazyFrame, budget: Int) raises:
     var actual = query.profile(
         accelerator=MetalRuntime(memory_limit_bytes=budget)
     )
-    assert_true(actual[0].equals(expected))
+    assert_true(
+        actual[0].equals(expected),
+        actual[1].item(actual[1].height() - 1, "operator").string(),
+    )
     var used = False
     for row in range(actual[1].height()):
         if (
@@ -261,16 +264,17 @@ def test_metal_sort_runs_global_ranks_and_group_consumers() raises:
     )
     var x = col("v")
     # Quantile ranks and the last ordered row must refer to the global order.
-    _check_limited_order(
-        frame.lazy().select_exprs(
-            [
-                x.quantile(0.87, "linear").alias("q"),
-                x.quantile(0.07, "midpoint").alias("p"),
-                x.median().alias("med"),
-            ]
-        ),
-        1024,
+    # 241 present rows place q between 8 and 9. Both the one-run
+    # and merged results must reproduce CPU interpolation bit for bit.
+    var quantiles = frame.lazy().select_exprs(
+        [
+            x.quantile(0.87, "linear").alias("q"),
+            x.quantile(0.07, "midpoint").alias("p"),
+            x.median().alias("med"),
+        ]
     )
+    _check_limited_order(quantiles, 1024)
+    _check_limited_order(quantiles, 16384)
     _check_limited_order(frame.lazy().select(x.rank("ordinal")), 1024)
     _check_limited_order(frame.lazy().select(x.last("g")), 1024)
     _check_limited_order(frame.lazy().select(x.value_counts(sort=True)), 1024)
