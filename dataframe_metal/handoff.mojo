@@ -58,6 +58,7 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .general_sort_reduce import execute_general_sort
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .group_edges import plan_group_edges, execute_group_edges
@@ -184,6 +185,7 @@ def supports(
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_time_bucket(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
@@ -303,6 +305,9 @@ def region_key(region: LazyFrame) raises -> String:
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
+    var bucket = plan_time_bucket(region)
+    if bucket:
+        return time_bucket_key(bucket.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
@@ -591,7 +596,7 @@ def _derive_layout_keys(
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
-    if plan_date_part(region):
+    if plan_date_part(region) or plan_time_bucket(region):
         return (String(), String())
     var general_sort = plan_general_sort(region)
     if general_sort:
@@ -1076,6 +1081,8 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        if plan_time_bucket(region):
+            return execute_time_bucket(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
         var quantile = plan_quantile(region)
