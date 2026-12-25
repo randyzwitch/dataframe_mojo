@@ -40,7 +40,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Ordered | 11 | First/last and positions, including supported drop-null compositions and direct column ordering. Includes binary64 comparison. |
 | Distinct | 7 | Exact distinct counts or a stable sort of eligible key columns for frame deduplication, unique values, first-appearance frequencies and all modes. One UTF-8 subset key supports first-occurrence frame deduplication in input order. |
 | Moments | 4 | Native variance and standard deviation with CPU adjudication when required. |
-| Order | 34 | Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties. Constrained device budgets support single numeric or temporal keys and multiple contiguous Int32 keys through host merging. |
+| Order | 34 | Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties. With a device limit, general sorts can merge runs of mixed, fragmented keys on the host. |
 | Join | 13 | Direct frame equality joins including same-width Int8 and Int16 keys, restricted single-key semi/anti joins, or an as-of search over sorted non-null right keys with at most two shared Int32 grouping columns without right-side nulls. See the shape matrix. |
 | GroupEdges | 2 | Stable Metal ticket sort followed by host selection in group encounter order for direct group head and tail. |
 | Partition | 6 | Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows. |
