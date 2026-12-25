@@ -80,6 +80,40 @@ The tests linked below are representative contracts for each family.
 | Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single Int32 or Int64 field with an unweighted width of 1–128 rows. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
+## Run the public routing checks
+
+The [profile example](../../examples/metal_api_profile.mojo) runs 30 small
+queries. It compares the CPU result with both automatic and forced placement
+and prints the final operator's device, status, submitted launches, completed
+launches and fallback reason. Read the device and status together. A filter
+can launch on Metal while its parent reduction finishes on CPU.
+
+From the repository root on an Apple silicon Mac, build once and run the
+example with your normal calibration settings.
+
+```sh
+mkdir -p build
+pixi run --locked python scripts/native_build.py build -I . examples/metal_api_profile.mojo -o build/metal_api_profile
+pixi run --locked build/metal_api_profile
+```
+
+The default run permits CPU fallback and fails on a result mismatch, errors,
+or inconsistent execution evidence. To check the candidate routes together
+after integrating the companion changes, run the same binary without a
+calibration file.
+
+```sh
+DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --strict
+```
+
+Strict mode requires a used Metal result with a positive, matching number of
+submitted and completed launches for each candidate. The Float64 logarithm
+is a negative control and must stay on CPU. Automatic execution must submit
+no GPU work without calibration. A checkout with only some of the companion
+changes can fail strict mode even when it returns correct answers.
+These fixtures check routing and correctness. Use the benchmark suite to
+estimate runtime on representative data.
+
 ## How to verify a change
 
 1. Compare the same query against `collect(engine="cpu")`. Check dtype,
