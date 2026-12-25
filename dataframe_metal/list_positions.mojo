@@ -219,7 +219,10 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         or op.op == LIST_VAR
     )
     var distinct = op.op in [LIST_N_UNIQUE, LIST_UNIQUE]
-    var width_limit = UNIQUE_WIDTH if distinct else LIST_SORT_LIMIT if op.op == LIST_MEDIAN else 65536
+    var width_limit = (
+        UNIQUE_WIDTH if distinct else LIST_SORT_LIMIT if op.op
+        == LIST_MEDIAN else 65536
+    )
     if distinct and dtype.is_array() and dtype.width() > width_limit:
         return None
     if reduction and dtype.inner() != DataType.INT32:
@@ -979,7 +982,12 @@ def execute_list_position(
                 LIST_ARG_MAX,
             ] else DataType.INT64 if plan.reduction
             in [LIST_SUM, LIST_N_UNIQUE] else DataType.FLOAT64 if plan.reduction
-            in [LIST_MEAN, LIST_MEDIAN, LIST_STD, LIST_VAR] else source.dtype().inner()
+            in [
+                LIST_MEAN,
+                LIST_MEDIAN,
+                LIST_STD,
+                LIST_VAR,
+            ] else source.dtype().inner()
         )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
     var scope = Scope(

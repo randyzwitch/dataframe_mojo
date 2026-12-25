@@ -613,6 +613,7 @@ def region_key(region: LazyFrame) raises -> String:
     if duration:
         return (
             String("duration_build:v1:int32:") + duration.value().dtype.name()
+        )
     var interpolate_by = plan_interpolate_by(region)
     if interpolate_by:
         return (
