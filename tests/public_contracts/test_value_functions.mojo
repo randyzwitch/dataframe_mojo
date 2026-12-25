@@ -167,6 +167,71 @@ def test_is_close_tolerances_infinities_and_nans() raises:
         _ = frame.select(col("a").is_close(lit("x")))
 
 
+def test_is_close_mixed_types_across_chunks() raises:
+    # Float32 against Int64 and UInt8 against Float64, over more rows than
+    # one block of the kernel, with nulls on both sides: the same answers
+    # whole, cut into chunks at different rows per column, and as a window
+    # that starts inside a bitmap byte.
+    var n = 2600
+    var f = List[Float32]()
+    var i = List[Int64]()
+    var u = List[UInt8]()
+    var d = List[Float64]()
+    var f_valid = List[Bool]()
+    var d_valid = List[Bool]()
+    var near = List[Float64]()
+    var small = List[Float64]()
+    var lit3 = List[Float64]()
+    for row in range(n):
+        var whole = row % 50
+        # Float32 a quarter above the whole number on every third row.
+        f.append(
+            Float32(whole) + (Float32(0.25) if row % 3 == 0 else Float32(0))
+        )
+        i.append(Int64(whole))
+        u.append(UInt8(whole))
+        d.append(Float64(whole) + (1e-12 if row % 4 == 0 else 0.5))
+        f_valid.append(row % 7 != 2)
+        d_valid.append(row % 11 != 5)
+        near.append(-1e300 if row % 7 == 2 else (0.0 if row % 3 == 0 else 1.0))
+        # 1e-12 is inside the default relative tolerance except at 0.
+        small.append(
+            -1e300 if row % 11
+            == 5 else (1.0 if row % 4 == 0 and whole != 0 else 0.0)
+        )
+        lit3.append(1.0 if abs(whole - 3) <= 1 else 0.0)
+    var frame = DataFrame(
+        [
+            Series("f", Column[Float32](f^, f_valid)),
+            Series("i", Column[Int64](i^)),
+            Series("u", Column[UInt8](u^)),
+            Series("d", Column[Float64](d^, d_valid)),
+        ]
+    )
+    var exprs: List[Expr] = [
+        col("f").is_close(col("i")).alias("near"),
+        col("u").is_close(col("d")).alias("small"),
+        col("u").is_close(3, abs_tol=1.0).alias("lit3"),
+    ]
+    for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
+        for result in [
+            source.select_exprs(exprs),
+            source.select_exprs(exprs, batch_size=n),
+            source.lazy().select_exprs(exprs).collect(),
+            source.lazy().select_exprs(exprs).collect(batch_size=1000),
+        ]:
+            _check_floats(result, "near", DataType.BOOL, near)
+            _check_floats(result, "small", DataType.BOOL, small)
+            _check_floats(result, "lit3", DataType.BOOL, lit3)
+            assert_equal(result.column("lit3").null_count(), 0)
+    for result in [
+        frame.clear().select_exprs(exprs),
+        frame.clear().lazy().select_exprs(exprs).collect(),
+    ]:
+        assert_equal(result.height(), 0)
+        assert_equal(result.column("near").dtype(), DataType.BOOL)
+
+
 def _grouped_frame() raises -> DataFrame:
     var nan = Float64(0) / Float64(0)
     return DataFrame(
