@@ -16,6 +16,11 @@ from dataframe.expr import (
     ARCCOS,
     ARCTAN,
     TANH,
+    SINH,
+    COSH,
+    ARCSINH,
+    ARCCOSH,
+    ARCTANH,
     LOG1P,
     SQRT,
     EXP,
@@ -177,6 +182,11 @@ def typed_expression_value(
             or op == UInt32(ARCCOS)
             or op == UInt32(ARCTAN)
             or op == UInt32(TANH)
+            or op == UInt32(SINH)
+            or op == UInt32(COSH)
+            or op == UInt32(ARCSINH)
+            or op == UInt32(ARCCOSH)
+            or op == UInt32(ARCTANH)
             or op == UInt32(LOG1P)
             or op == UInt32(LOG_BASE)
             or op == UInt32(DEGREES)
