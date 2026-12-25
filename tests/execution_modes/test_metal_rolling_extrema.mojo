@@ -385,12 +385,10 @@ def test_metal_rolling_order_shared_tile_parity_and_profile() raises:
     assert_true(
         Bool(plan_rolling_extrema(source.lazy().select(x.rolling_max(129))))
     )
-    assert_false(
-        Bool(
-            plan_rolling_extrema(
-                source.lazy().select(x.rolling_rank(256, "dense"))
-            )
-        )
+    var dense = source.lazy().select(x.rolling_rank(256, "dense"))
+    assert_true(Bool(plan_rolling_extrema(dense)))
+    assert_true(
+        execute_rolling_extrema(dense)[0].equals(dense.collect(engine="cpu"))
     )
 
 
@@ -430,6 +428,7 @@ def test_metal_indexed_rolling_order_spans_words_and_blocks() raises:
                 x.rolling_rank(769, "min", min_samples=2, center=center),
                 x.rolling_rank(769, "max", min_samples=2, center=center),
                 x.rolling_rank(769, "average", min_samples=2, center=center),
+                x.rolling_rank(769, "dense", min_samples=2, center=center),
             ]:
                 var query = source.lazy().select(expr.alias("y"))
                 var answer = execute_rolling_extrema(query, center)
@@ -452,3 +451,52 @@ def test_metal_indexed_rolling_order_spans_words_and_blocks() raises:
         _ = execute_rolling_extrema(query, False)
     query._plan._device_memory_limit = peak
     assert_true(execute_rolling_extrema(query, False)[0].equals(expected))
+
+
+# requires: metal
+def test_metal_rolling_dense_rank_entry_expiry_and_memory() raises:
+    from std.memory import ArcPointer
+    from std.testing import assert_raises
+    from dataframe.execution_observation import DeviceObservation
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    # Values recur one row before, exactly at and one row after expiry.
+    # Also test a null at a would-be connection between two equal keys.
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    for row in range(1539):
+        var value = Int32(row)
+        if row % 255 == 0:
+            value = Int32.min
+        elif row % 256 == 1:
+            value = -1
+        elif row % 257 == 2:
+            value = -2
+        elif row % 3 == 0:
+            value = Int32.max
+        keys.append(value)
+        valid.append(row != 257 and row % 37 != 4)
+    var frame = DataFrame([Series("x", Column[Int32](keys^, valid))])
+    for center in [False, True]:
+        for width in [256, 257, 513, 4096]:
+            var query = frame.lazy().select(
+                col("x").rolling_rank(
+                    width, "dense", min_samples=73, center=center
+                )
+            )
+            var expected = query.collect(engine="cpu")
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            assert_true(
+                execute_rolling_extrema(query, center)[0].equals(expected)
+            )
+            var peak = Int(obs[].peak_reserved_bytes.load())
+            assert_true(peak > 48 * frame.height())
+            query._plan._device_memory_limit = peak - 1
+            with assert_raises(contains="memory budget"):
+                _ = execute_rolling_extrema(query, center)
+            query._plan._device_memory_limit = peak
+            assert_true(
+                execute_rolling_extrema(query, center)[0].equals(expected)
+            )

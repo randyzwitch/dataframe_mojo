@@ -83,7 +83,11 @@ def plan_rolling_extrema(
             return None
         if window.integer > 255 and (
             WARP_SIZE != 32
-            or (window.op == ROLLING_RANK and options.rank_method == "dense")
+            or (
+                window.op == ROLLING_RANK
+                and options.rank_method == "dense"
+                and frame.height() > Int(Int32.max) // 3
+            )
         ):
             return None
         if window.op == ROLLING_QUANTILE:
