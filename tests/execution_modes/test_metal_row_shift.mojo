@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
-from dataframe import Column, DataFrame, Series, col, lit
+from dataframe import Column, DataFrame, Series, col, lit, null
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.row_shift_plan import plan_row_shift
 from dataframe_metal.row_shift_reduce import execute_row_shift
@@ -73,10 +73,74 @@ def test_metal_row_shift_matches_slices_and_nulls() raises:
 
 
 # requires: metal
-def test_metal_row_shift_rejects_fill_and_non_numeric_columns() raises:
+def test_metal_row_shift_literal_fill_preserves_source_nulls() raises:
+    var x = Series(
+        "x",
+        Column[Int32](
+            [90, 1, 2, -3, 4, 99], [True, True, False, True, True, True]
+        ),
+    ).slice(1, 4)
+    var frame = DataFrame(
+        [
+            x^,
+            Series("i", Column[Int64]([0, 1, 2, 3])),
+            Series("s", Column[Float32]([0, 1, 2, 3])),
+        ]
+    )
+    for n in [1, -1, 2, -2, 7, -7]:
+        var query = frame.lazy().shift(n, fill_value=lit(Int64(-7)))
+        assert_true(Bool(plan_row_shift(query)))
+        var cpu = query.collect(engine="cpu")
+        for mapped in [True, False]:
+            var actual = execute_row_shift(query, mapped)
+            assert_true(actual[0].equals(cpu))
+        for expr in [
+            col("x").shift(n, lit(Int32(-7))),
+            col("x").shift(n, lit(Int64(4294967296))),
+            col("x").shift(n, null("int32")),
+            col("s").shift(n, lit(Float32(1.25))),
+            col("i").shift(n, -19),
+        ]:
+            var projected = frame.lazy().select(expr.alias("moved"))
+            assert_true(Bool(plan_row_shift(projected)))
+            var expected = projected.collect(engine="cpu")
+            var shifted = execute_row_shift(projected)
+            assert_true(shifted[0].equals(expected))
+    var short_form = frame.lazy().select(
+        col("x").shift(fill_value=lit(Int32(-5))).alias("lag")
+    )
+    var result = execute_row_shift(short_form)
+    assert_true(result[0].equals(short_form.collect(engine="cpu")))
+    assert_true(
+        result[0]
+        .column("lag")
+        .equals(
+            Series(
+                "lag", Column[Int32]([-5, 1, 0, -3], [True, True, False, True])
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_row_shift_rejects_nonliteral_fills_and_non_numeric_columns() raises:
     var numeric = DataFrame([Series("x", Column[Int32]([1, 2, 3]))])
     assert_false(
-        Bool(plan_row_shift(numeric.lazy().shift(1, fill_value=lit(0))))
+        Bool(plan_row_shift(numeric.lazy().shift(1, fill_value=col("x").max())))
+    )
+    assert_false(
+        Bool(
+            plan_row_shift(numeric.lazy().select(col("x").shift(-1, col("x"))))
+        )
+    )
+    assert_false(
+        Bool(
+            plan_row_shift(
+                numeric.lazy().select(
+                    col("x").shift(1, lit(0), ignore_nulls=True)
+                )
+            )
+        )
     )
     var mixed = DataFrame(
         [

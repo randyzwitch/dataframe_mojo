@@ -7,11 +7,11 @@ comptime WriteValidity = Pointer[UInt8, MutUntrackedOrigin]
 
 
 def shift_native[
-    dtype: DType
+    dtype: DType, result: DType
 ](
     values: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
     input_validity: ReadValidity,
-    output_values: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    output_values: Pointer[Scalar[result], MutUntrackedOrigin],
     output_validity: WriteValidity,
     rows: UInt32,
     period: Int32,
@@ -19,12 +19,18 @@ def shift_native[
     bit_offset: Int64,
     nullable: UInt32,
     difference: UInt32,
+    fill: Scalar[result],
+    fill_valid: UInt32,
 ):
     var output = global_idx.x
     if output < Int(rows):
         var source = Int64(output) - Int64(period)
-        var valid = source >= 0 and source < Int64(rows)
-        if valid and nullable != 0:
+        if source < 0 or source >= Int64(rows):
+            output_values[unsafe_offset=output] = fill
+            output_validity[unsafe_offset=output] = UInt8(fill_valid)
+            return
+        var valid = True
+        if nullable != 0:
             var bit = Int(bit_offset + source)
             valid = (
                 input_validity[unsafe_offset=bit // 8]
@@ -36,11 +42,11 @@ def shift_native[
                 input_validity[unsafe_offset=current_bit // 8]
                 & (UInt8(1) << UInt8(current_bit % 8))
             ) != 0
-        var result = Scalar[dtype](0)
+        var value = Scalar[dtype](0)
         var state = UInt8(valid)
         if valid:
             var previous = values[unsafe_offset=Int(value_offset + source)]
-            result = previous
+            value = previous
             comptime if dtype == DType.int32 or dtype == DType.int64:
                 if difference != 0:
                     var current = values[
@@ -53,6 +59,6 @@ def shift_native[
                     ):
                         state = 2
                     else:
-                        result = current - previous
+                        value = current - previous
         output_validity[unsafe_offset=output] = state
-        output_values[unsafe_offset=output] = result
+        output_values[unsafe_offset=output] = value.cast[result]()
