@@ -54,13 +54,18 @@ RULES = {
         ),
         "Projection": "sqrt exp log sin cos tanh log1p",
         "Reduction": "sum count mean min max",
-        "Logical": "len any all null_count",
+        "Logical": "len any all null_count has_nulls",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
         "Distinct": "n_unique unique unique_counts mode",
         "Moments": "std var",
         "Window": "rolling_mean rolling_sum rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
         "LocalOrder": "rolling_median rolling_quantile rolling_rank peak_max peak_min",
+        "BitMask": (
+            "__lshift__ __rshift__ shift_left shift_right "
+            "__xor__ __rxor__ xor __rand__ __ror__"
+        ),
+        "BitReduction": "bitwise_and bitwise_or bitwise_xor",
         "BitCount": (
             "bitwise_count_ones bitwise_count_zeros bitwise_leading_zeros "
             "bitwise_trailing_zeros bitwise_leading_ones bitwise_trailing_ones"
@@ -76,7 +81,7 @@ RULES = {
         "Calendar": (
             "year month day quarter weekday hour minute second week iso_year "
             "ordinal_day century millennium days_in_month is_leap_year date time "
-            "millisecond microsecond nanosecond"
+            "millisecond microsecond nanosecond month_start month_end"
         ),
     },
     "ListNamespace": {"Positions": "len get first last"},
@@ -101,7 +106,7 @@ RULES = {
         ),
         "Reduction": "min max mean sum",
         "Quantile": "median",
-        "Horizontal": "sum_horizontal min_horizontal max_horizontal any_horizontal all_horizontal",
+        "Horizontal": "sum_horizontal mean_horizontal min_horizontal max_horizontal any_horizontal all_horizontal",
         "Vector": (
             "array_inner_product array_distance array_cosine_similarity "
             "list_inner_product list_distance list_cosine_similarity"
@@ -140,7 +145,7 @@ ROUTES = {
     "Dispatch": "Can request the provider. Actual execution is per region, including under forced execution.",
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host.",
-    "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter.",
+    "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections with a fitting literal for binary masks.",
     "Projection": "Float32 sqrt, exp, natural log, log1p, tanh and range-checked sin or cos in an eligible materialized projection. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
@@ -154,9 +159,11 @@ ROUTES = {
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
     "Duration": "One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero.",
     "LocalOrder": "Direct Int32 peak comparisons or unweighted fixed windows of up to 16 Int32 rows for quantiles, medians and deterministic ranks. Float64 interpolation runs on the CPU.",
-    "Calendar": "One calendar field on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp.",
+    "Calendar": "One calendar field or month boundary on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp.",
+    "BitMask": "One integer projection. Shifts require a nonnegative literal on the right. Masks accept a fitting literal on either side.",
+    "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
-    "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
     "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
     "Text": "Bounded direct UTF-8 length projections and byte-exact literal filters and Boolean projections including ordering and set membership. String character/byte lengths return Int64. Binary size in bytes returns UInt32. Binary literals and bounded categorical label lengths have separate paths. ASCII case changes require a host check. No general regex or Unicode transformation coverage.",
