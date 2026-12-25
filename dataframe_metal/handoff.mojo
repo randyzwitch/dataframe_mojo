@@ -91,6 +91,8 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .run_projection_plan import plan_run_projection
+from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
@@ -193,6 +195,7 @@ def supports(
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
             or Bool(plan_peak(region))
+            or Bool(plan_run_projection(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
         ):
@@ -327,6 +330,8 @@ def region_key(region: LazyFrame) raises -> String:
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
+    if plan_run_projection(region):
+        return String("integer_run_projection:v1")
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -592,7 +597,11 @@ def _derive_layout_keys(
         return equijoin_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
-    if plan_row_shift(region) or plan_peak(region):
+    if (
+        plan_row_shift(region)
+        or plan_peak(region)
+        or plan_run_projection(region)
+    ):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1114,6 +1123,8 @@ def _impl_execute_timed(
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
+        if plan_run_projection(region):
+            return execute_run_projection(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):
