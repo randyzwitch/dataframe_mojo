@@ -24,6 +24,7 @@ from dataframe.expr import (
     LIST_ARG_MAX,
     LIST_SUM,
     LIST_MEAN,
+    LIST_MEDIAN,
     LIST_STD,
     LIST_VAR,
     LIST_HAS,
@@ -46,10 +47,12 @@ from .accelerator.gpu.list_positions import (
     list_positions,
     list_bool_reduce,
     list_int32_reduction,
+    list_int32_median,
     list_int32_membership,
 )
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
+from .list_reverse_plan import LIST_SORT_LIMIT
 from .row_selection_layout import row_scan_frame
 
 
@@ -139,6 +142,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             LIST_ARG_MAX,
             LIST_SUM,
             LIST_MEAN,
+            LIST_MEDIAN,
             LIST_STD,
             LIST_VAR,
         ]
@@ -184,12 +188,20 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         or op.op == LIST_ARG_MAX
         or op.op == LIST_SUM
         or op.op == LIST_MEAN
+        or op.op == LIST_MEDIAN
         or op.op == LIST_STD
         or op.op == LIST_VAR
     )
     if reduction and dtype.inner() != DataType.INT32:
         return None
     if truth and dtype.inner() != DataType.BOOL:
+        return None
+    var width_limit = LIST_SORT_LIMIT if op.op == LIST_MEDIAN else 65536
+    if (
+        op.op == LIST_MEDIAN
+        and dtype.is_array()
+        and dtype.width() > width_limit
+    ):
         return None
     for part in source.chunks():
         if not len(part):
@@ -207,7 +219,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
                 if child.dtype() != DataType.INT32:
                     return None
                 for row in range(len(lists)):
-                    if lists._end(row) - lists._start(row) > 65536:
+                    if lists._end(row) - lists._start(row) > width_limit:
                         return None
                 for child_part in child.chunks():
                     if not child_part._data.isa[Column[Int32]]():
@@ -408,26 +420,43 @@ def _int32_reduction_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_int32_reduction](
-            offsets,
-            input.values(),
-            bits,
-            UInt32(rows),
-            UInt32(child_count),
-            Int64(first),
-            UInt64(input.value_offset),
-            UInt64(input.validity_bit_offset),
-            UInt32(input.has_validity()),
-            UInt32(largest),
-            UInt32(argument),
-            UInt32(sum_mode),
-            UInt32(mean_mode),
-            UInt32(moments_mode),
-            output,
-            result_valid,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if plan.reduction == LIST_MEDIAN:
+            ctx.enqueue_function[list_int32_median[LIST_SORT_LIMIT]](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                output,
+                result_valid,
+                grid_dim=rows,
+                block_dim=LIST_SORT_LIMIT,
+            )
+        else:
+            ctx.enqueue_function[list_int32_reduction](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(largest),
+                UInt32(argument),
+                UInt32(sum_mode),
+                UInt32(mean_mode),
+                UInt32(moments_mode),
+                output,
+                result_valid,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, host.unsafe_ptr())
         scope.enqueue_download(ctx, result_valid, host_valid.unsafe_ptr())
@@ -468,7 +497,11 @@ def _int32_reduction_window(
         elif plan.reduction == LIST_SUM:
             valid[row] = lists._valid(start + row)
             values_i64[row] = host[row]
-        elif plan.reduction == LIST_MEAN:
+        elif plan.reduction in [LIST_MEAN, LIST_MEDIAN]:
+            # Metal returns the exact sum and count of the selected middle
+            # values. Finish in Float64 on the host, as for list.mean.
+            if plan.reduction == LIST_MEDIAN and host_valid[row] > 2:
+                raise Error("Invalid Metal list median count")
             valid[row] = host_valid[row] > 0 and lists._valid(start + row)
             if valid[row]:
                 values_f64[row] = Float64(host[row]) / Float64(host_valid[row])
@@ -762,7 +795,12 @@ def execute_list_position(
                 LIST_ARG_MAX,
             ] else DataType.INT64 if plan.reduction
             == LIST_SUM else DataType.FLOAT64 if plan.reduction
-            in [LIST_MEAN, LIST_STD, LIST_VAR] else source.dtype().inner()
+            in [
+                LIST_MEAN,
+                LIST_MEDIAN,
+                LIST_STD,
+                LIST_VAR,
+            ] else source.dtype().inner()
         )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
     var scope = Scope(
