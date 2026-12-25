@@ -27,3 +27,21 @@ def text_lengths(
             if (data[unsafe_offset=at] & 0xC0) != 0x80:
                 count += 1
     output[unsafe_offset=row] = count
+
+
+def category_lengths[
+    D: DType
+](
+    codes: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
+    table: Pointer[Int64, UntrackedOrigin[mut=False]],
+    output: Pointer[Int64, MutUntrackedOrigin],
+    rows: UInt32,
+    count: UInt32,
+):
+    var row = global_idx.x
+    if row < Int(rows):
+        var code = UInt32(codes[unsafe_offset=row])
+        if code < count:
+            output[unsafe_offset=row] = table[unsafe_offset=Int(code)]
+        else:
+            output[unsafe_offset=row] = -1

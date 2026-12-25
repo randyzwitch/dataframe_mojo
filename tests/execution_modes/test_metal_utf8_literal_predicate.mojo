@@ -261,3 +261,67 @@ def test_metal_utf8_compare_membership_and_missing_values() raises:
             frame.lazy().select(col("s").is_in(List[String]([too_long.copy()])))
         )
     )
+
+
+# requires: metal
+def test_metal_binary_literal_bytes_and_nulls() raises:
+    from dataframe import DataType
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = StringColumn.from_bytes(
+        [[1], [0, 255, 65], [0, 255], [255, 65], [], [0, 255], [65, 0, 255]],
+        [True, True, True, True, True, False, True],
+    )
+    var frame = DataFrame(
+        [Series("v", values^).with_dtype(DataType.BINARY).slice(1, 6)]
+    )
+    var binary = col("v").bin()
+    var pattern: List[UInt8] = [0, 255]
+    var exprs = [
+        binary.starts_with(pattern),
+        binary.ends_with(pattern),
+        binary.contains(pattern),
+        ~binary.contains(pattern),
+        binary.contains("A"),
+        binary.starts_with(List[UInt8]()),
+    ]
+    var matches: List[List[Int]] = [
+        [0, 1],
+        [1, 5],
+        [0, 1, 5],
+        [2, 3],
+        [0, 2, 5],
+        [0, 1, 2, 3, 5],
+    ]
+    for i in range(len(exprs)):
+        var query = frame.lazy().filter(exprs[i])
+        var accepted = plan_utf8_filter(query)
+        assert_true(Bool(accepted))
+        var actual = execute_utf8_filter(query, accepted.value())[0].copy()
+        assert_true(actual.equals(frame.take(matches[i])))
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        var flags = frame.lazy().select(exprs[i].alias("flag"))
+        var plan = plan_utf8_filter(flags)
+        var projected = execute_utf8_filter(flags, plan.value())[0].copy()
+        assert_true(projected.equals(flags.collect(engine="cpu")))
+        for row in range(frame.height()):
+            if row == 4:
+                assert_true(projected.item(row, "flag").is_null())
+            else:
+                assert_equal(
+                    projected.item(row, "flag").bool(), row in matches[i]
+                )
+    var exact = List[UInt8](length=256, fill=255)
+    assert_true(
+        Bool(plan_utf8_filter(frame.lazy().filter(binary.contains(exact))))
+    )
+    exact.append(0)
+    assert_true(
+        not plan_utf8_filter(frame.lazy().filter(binary.contains(exact)))
+    )
+    assert_true(
+        not plan_utf8_filter(
+            frame.lazy().filter(col("v").str().starts_with("A"))
+        )
+    )
