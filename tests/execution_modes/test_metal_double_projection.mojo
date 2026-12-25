@@ -112,6 +112,74 @@ def test_metal_binary64_projection_values_and_chunk_alignment() raises:
         assert_equal(result[1].item(last, "result_device").string(), "metal")
         assert_true(result[1].item(last, "gpu_completed_launches").int64() > 0)
 
+    for op in [
+        (x + 0.0) == y,
+        (x + 0.0) != y,
+        (x + 0.0) > y,
+        (x + 0.0) >= y,
+        (x + 0.0) < y,
+        (x + 0.0) <= y,
+        (x - y).abs() <= 0.5,
+        (x / y) > 1.0,
+        x.abs() < y.abs(),
+    ]:
+        var q = frame.lazy().select(op.alias("answer"))
+        var cpu = q.collect(engine="cpu")
+        assert_true(plan_double_projection(q))
+        for mapped in [False, True]:
+            assert_true(execute_double_projection(q, mapped)[0].equals(cpu))
+
+
+# requires: metal
+def test_metal_binary64_comparison_placement_and_budget() raises:
+    var runtime = require_metal()
+    var n = 65539
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64](List[Float64](length=n, fill=1.5))),
+            Series("y", Column[Float64](List[Float64](length=n, fill=1.375))),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    var op = ((x - y).abs() <= 0.125).alias("near")
+    var q = frame.lazy().select(op)
+    var cpu = q.collect(engine="cpu")
+    var result = q.profile(accelerator=runtime)
+    assert_true(result[0].equals(cpu))
+    assert_true(result[0].item(0, "near").bool())
+    var last = result[1].height() - 1
+    assert_equal(result[1].item(last, "result_device").string(), "metal")
+    assert_equal(
+        result[1].item(last, "gpu_completed_launches").int64(), Int64(2)
+    )
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    # Six instructions of two words each, reserved on both sides.
+    q._plan._device_memory_limit = 192 + 20 * 4096
+    assert_true(execute_double_projection(q)[0].equals(cpu))
+    assert_equal(obs[].completed_launches.load(), Int64(17))
+    assert_equal(obs[].download_bytes.load(), Int64(n))
+    assert_true(obs[].peak_reserved_bytes.load() <= 192 + 20 * 4096)
+    q._plan._device_memory_limit = 192
+    with assert_raises(contains="budget"):
+        _ = execute_double_projection(q)
+    assert_true(q.collect(accelerator=runtime).equals(cpu))
+    q._plan._device_memory_limit = -1
+    assert_true(execute_double_projection(q)[0].equals(cpu))
+    var empty = frame.slice(0, 0).lazy().select(op)
+    assert_true(
+        execute_double_projection(empty)[0].equals(empty.collect(engine="cpu"))
+    )
+    assert_true(not plan_double_projection(frame.lazy().select(x < y)))
+    assert_true(
+        not plan_double_projection(frame.lazy().select((x < y) == (x > y)))
+    )
+    assert_true(
+        double_projection_key(q)
+        != double_projection_key(frame.lazy().select((x - y).abs() < 0.125))
+    )
+
 
 # requires: metal
 def test_metal_binary64_projection_memory_and_limits() raises:

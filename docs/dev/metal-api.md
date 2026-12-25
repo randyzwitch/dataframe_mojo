@@ -410,7 +410,11 @@ For standardization with known training statistics, use
 `frame.lazy().select(((col("x") - 1.25) / 0.5).alias("z"))`.
 The validated program combines arithmetic and unary operations in one
 launch per tile. Each intermediate is rounded at its own operation.
-Only the final value crosses back to the host. Each node must bind to
-Float64, with at most two distinct columns, 31 nodes and eight live
-values. A direct unary or column pair needs no program upload. General
+A projection can end in a comparison, for example
+`frame.lazy().select(((col("x") - col("y")).abs() <= 0.125).alias("near"))`.
+The device returns a byte per row for comparisons, or eight bytes for a
+numeric result. Nulls propagate from both columns. Signed zeros compare
+equal and all NaNs tie above positive infinity. All nodes except an
+optional final comparison must bind to Float64. The limits are two
+distinct columns, 31 nodes and eight live values. A direct unary or column pair needs no program upload. General
 Float64 logarithms, reductions and larger expressions can stay on CPU.

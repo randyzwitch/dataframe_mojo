@@ -281,6 +281,14 @@ def check_features() raises -> Int:
         "double_distance",
         doubles.lazy().select((da * 2.0 + db * 0.25).abs().alias("dist")),
     )
+    fails += check(
+        "double_near",
+        doubles.lazy().select(((da - db).abs() <= 3.0).alias("near")),
+    )
+    fails += check("double_threshold", doubles.lazy().select((da / db) > 1.0))
+    fails += check(
+        "double_compare", doubles.lazy().select(da.abs() == db.abs())
+    )
     fails += check("double_multiply", doubles.lazy().select(da * db))
     fails += check("double_divide", doubles.lazy().select(da / db))
     fails += check("double_neg", doubles.lazy().select(-da))
