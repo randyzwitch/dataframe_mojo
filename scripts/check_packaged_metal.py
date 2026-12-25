@@ -1,4 +1,4 @@
-"""Run automatic placement contracts against generated package identities on macOS.
+"""Check public Metal profiles and automatic placement against macOS packages.
 
 The source checkout deliberately disables calibration. Build the same modules
 as a release and require the running provider to report the package identity
@@ -58,6 +58,7 @@ def contracts():
 def build_driver(cases):
     lines = [
         "from std.sys import argv",
+        "from metal_api_profile import run_audit",
         "from dataframe_metal.accelerator.gpu.identity import runtime_build_id",
     ]
     lines.extend(f"from {module} import {name}" for name, module in cases.items())
@@ -66,7 +67,12 @@ def build_driver(cases):
         "def main() raises:",
         "    var args = argv()",
         "    var actual = runtime_build_id()",
-        '    if not actual.startswith("dataframe-mojo-metal-v2;cpu=") or actual != String(args[1]):',
+        '    if not actual.startswith("dataframe-mojo-metal-v2;cpu="):',
+        '        raise Error("Missing Metal package identity")',
+        '    if len(args) == 2 and String(args[1]) == "--strict":',
+        "        run_audit()",
+        "        return",
+        '    if len(args) != 3 or actual != String(args[1]):',
         '        raise Error("Expected the built Metal package, found ", actual)',
         "    var name = String(args[2])",
     ])
@@ -80,6 +86,9 @@ def build_driver(cases):
     with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
         harness = Path(directory)
         shutil.copytree(ROOT / "tests", harness / "tests")
+        # The public example imports the same isolated release modules.
+        # Do not put the checkout on the compiler search path.
+        shutil.copyfile(ROOT / "examples/metal_api_profile.mojo", harness / "metal_api_profile.mojo")
         subprocess.run(
             ["mojo", "build", "-O2", "-j", "1", "--target-accelerator=metal:1",
              "-I", OUTPUT, "-I", harness, driver, "-o", BINARY],
@@ -105,7 +114,17 @@ def verify(cases):
             print(f"Passed {name}", flush=True)
     if failed:
         raise SystemExit(f"Failed packaged Metal contracts: {failed}")
-    print(f"Passed all {len(cases)} packaged Metal placement contracts")
+    print(f"Passed all {len(cases)} packaged Metal placement contracts", flush=True)
+    # The identical binary just checked its identity against provider.json
+    # in each process. The example requires exactly one --strict argument.
+    log = OUTPUT / "metal-api.log"
+    print(f"Running strict public profiles. Output goes to {log}", flush=True)
+    with log.open("w", encoding="utf-8") as stream:
+        subprocess.run([BINARY, "--strict"], env=env, cwd=ROOT, stdout=stream, check=True)
+    subprocess.run(
+        [sys.executable, ROOT / "scripts/metal_profile_report.py", log],
+        cwd=ROOT, check=True,
+    )
 
 
 def main():

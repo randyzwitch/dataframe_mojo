@@ -343,6 +343,10 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
     pixi run --locked python scripts/metal_profile_report.py build/metal-api.log
 ```
 
+The [packaged check](apple-metal.md) also runs the strict example and
+reporter with the same compiled provider used for calibration tests.
+It writes `build/placement-package/metal-api.log`.
+
 The strict executable checks each expected device. After it succeeds, the
 report checks that the log contains every named example exactly once, that
 each result matched the CPU, that each device matches the expectation in
