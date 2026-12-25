@@ -2,6 +2,7 @@
 from std.memory import bitcast
 from std.random.philox import Random
 from dataframe import (
+    col,
     Column,
     DataFrame,
     DataType,
@@ -14,6 +15,10 @@ from dataframe.storage.buffer import _Buffer
 from dataframe.storage.boolean import BoolColumn
 from dataframe.expr import (
     COL,
+    DROP_NANS,
+    DROP_NULLS,
+    EXPR_FILTER,
+    subtree,
     LIT_BOOL,
     CAST,
     NOT,
@@ -246,7 +251,27 @@ def plan_row_filter(
     # Predicate consumers such as Top-K and paired reductions cannot
     # discard a row limit when borrowing only the predicate program.
     var paged = allow_page and root.kind in [SLICE, TAIL, GATHER_EVERY]
-    var end = terminal if project or paged else n
+    # A single sequence projection may change height. Its predicate
+    # uses the same input coordinates as any preceding row filters.
+    var sequence = Optional[Expr]()
+    if project and allow_page and len(root.exprs) == 1:
+        ref expr = root.exprs[0]
+        ref tree = expr._nodes
+        if len(tree) >= 2 and tree[0].op == COL:
+            ref last = tree[len(tree) - 1]
+            if last.left == 0:
+                if (
+                    last.op == EXPR_FILTER
+                    and last.right == len(tree) - 2
+                    and last.right > 0
+                ):
+                    sequence = subtree(expr, last.right)
+                elif len(tree) == 2 and last.op == DROP_NULLS:
+                    sequence = col(tree[0].text).is_not_null()
+                elif len(tree) == 2 and last.op == DROP_NANS:
+                    var field = col(tree[0].text)
+                    sequence = field.is_not_nan() | field.is_null()
+    var end = terminal if (project and not sequence) or paged else n
     if end < 2 or ((project or paged) and root.left != terminal - 1):
         return None
     var frame = row_scan_frame(region, 0)
@@ -297,9 +322,25 @@ def plan_row_filter(
     var always_empty = False
     for i in range(1, end):
         ref node = plan._nodes[i]
-        if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
+        var projected = i == terminal and Bool(sequence)
+        if (
+            (not projected and node.kind != FILTER)
+            or node.left != i - 1
+            or len(node.exprs) != 1
+        ):
             return None
-        ref expr = node.exprs[0]
+        var expr = (
+            sequence.value().copy() if projected else node.exprs[0].copy()
+        )
+        if projected:
+            ref field = root.exprs[0]._nodes[0]
+            if field.text not in names:
+                return None
+            if (
+                root.exprs[0]._nodes[1].op == DROP_NANS
+                and frame.column(field.text).dtype() != DataType.FLOAT32
+            ):
+                return None
         if not expr._nodes:
             return None
         var at = len(expr._nodes) - 1
@@ -342,7 +383,7 @@ def plan_row_filter(
     if project:
         for expr in root.exprs:
             if (
-                len(expr._nodes) != 1
+                (len(expr._nodes) != 1 and not sequence)
                 or expr._nodes[0].op != COL
                 or expr._name in outputs
             ):
