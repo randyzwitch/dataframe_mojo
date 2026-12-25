@@ -1,11 +1,15 @@
 """Bounded direct execution for sorted Int32 temporal rolling windows."""
 from std.time import perf_counter_ns
+from std.math import sqrt
+from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import (
     ROLLING_SUM_BY,
     ROLLING_MEAN_BY,
     ROLLING_MIN_BY,
     ROLLING_MAX_BY,
+    ROLLING_STD_BY,
+    ROLLING_VAR_BY,
 )
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
@@ -36,8 +40,13 @@ def execute_rolling_by(
         var min_mode = plan.op == ROLLING_MIN_BY
         var max_mode = plan.op == ROLLING_MAX_BY
         var extrema_mode = min_mode or max_mode
+        var moments_mode = (
+            plan.op == ROLLING_STD_BY or plan.op == ROLLING_VAR_BY
+        )
         var output_dtype = (
-            DataType.INT32 if extrema_mode else DataType.FLOAT64 if mean_mode else DataType.INT64
+            DataType.INT32 if extrema_mode else DataType.FLOAT64 if (
+                mean_mode or moments_mode
+            ) else DataType.INT64
         )
         var times = HandoffTimings()
         if not rows:
@@ -50,7 +59,10 @@ def execute_rolling_by(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var bytes = checked_mul(rows, 12)
+        # Variance and standard deviation add two square-sum limbs to
+        # the same result allocation. Other reductions retain 12 bytes/row.
+        var words = rows * (3 if moments_mode else 1)
+        var bytes = checked_mul(rows, 28 if moments_mode else 12)
         var reservation = _NativeReservation(
             scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
         )
@@ -60,9 +72,9 @@ def execute_rolling_by(
         started = Int(perf_counter_ns())
         var input = _place[DType.int32](scope, source, zero_copy)
         var ticks = _place[DType.int64](scope, index, zero_copy)
-        var sums = ctx.enqueue_create_buffer[DType.int64](rows)
+        var sums = ctx.enqueue_create_buffer[DType.int64](words)
         var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
-        var totals = List[Int64](length=rows, fill=0)
+        var totals = List[Int64](length=words, fill=0)
         var sizes = List[UInt32](length=rows, fill=0)
         var input_bits = input.validity()
         var bitmap = (
@@ -87,6 +99,7 @@ def execute_rolling_by(
                 UInt32(rows),
                 UInt32(extrema_mode),
                 UInt32(max_mode),
+                UInt32(moments_mode),
                 sums,
                 counts,
                 grid_dim=(rows + 255) // 256,
@@ -116,13 +129,12 @@ def execute_rolling_by(
         started = Int(perf_counter_ns())
         var valid = List[Bool](capacity=rows)
         for count in sizes:
-            valid.append(
-                Int(count) >= plan.min_samples
-                and (count != 0 or plan.op == ROLLING_SUM_BY)
-            )
+            var enough = Int(count) >= plan.min_samples
+            var nonempty = count != 0 or plan.op == ROLLING_SUM_BY
+            var degrees = Int(count) > plan.ddof if moments_mode else True
+            valid.append(enough and nonempty and degrees)
         var result: Series
         if mean_mode:
-            # The window cap keeps every Int32 sum exact in Float64.
             var means = List[Float64](length=rows, fill=0)
             for row in range(rows):
                 if valid[row]:
@@ -130,12 +142,43 @@ def execute_rolling_by(
             result = Series(plan.output, Column[Float64](means^, valid))
         elif extrema_mode:
             var extreme_values = List[Int32](capacity=rows)
-            for value in totals:
-                extreme_values.append(Int32(value))
+            for v in totals:
+                extreme_values.append(Int32(v))
             result = Series(plan.output, Column[Int32](extreme_values^, valid))
+        elif moments_mode:
+            var moments = List[Float64](length=rows, fill=0)
+            for row in range(rows):
+                if valid[row]:
+                    var count = Int128(sizes[row])
+                    # With at most 4096 Int32 inputs, even n*sum(x*x)
+                    # is bounded by 2^86. Cancel in Int128 before conversion.
+                    var squares = (
+                        Int128(totals[2 * rows + row]) << 64
+                    ) | Int128(bitcast[DType.uint64](totals[rows + row]))
+                    var centered = count * squares - Int128(
+                        totals[row]
+                    ) * Int128(totals[row])
+                    var denominator = count * (count - Int128(plan.ddof))
+                    var variance = (
+                        centered.cast[DType.float64]()
+                        / denominator.cast[DType.float64]()
+                    )
+                    moments[row] = (
+                        sqrt(variance) if plan.op
+                        == ROLLING_STD_BY else variance
+                    )
+            result = Series(plan.output, Column[Float64](moments^, valid))
         else:
             result = Series(plan.output, Column[Int64](totals^, valid))
-        _ = (input^, ticks^, sums^, counts^, bitmap^, sizes^, reservation^)
+        _ = (
+            input^,
+            ticks^,
+            sums^,
+            counts^,
+            bitmap^,
+            sizes^,
+            reservation^,
+        )
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return (DataFrame([result^], height=rows), times^)
