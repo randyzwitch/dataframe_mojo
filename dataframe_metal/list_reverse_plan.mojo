@@ -1,4 +1,4 @@
-"""Direct Int32 list slices, strides, null compaction and List/Array reversal."""
+"""Direct Int32 list shifts, slices, strides, null compaction and List/Array reversal."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
 from dataframe.expr import (
     ARR_FROM_LIST,
@@ -7,6 +7,7 @@ from dataframe.expr import (
     LIST_DROP_NULLS,
     LIST_GATHER_EVERY,
     LIST_REVERSE,
+    LIST_SHIFT,
     LIST_SLICE,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -20,6 +21,7 @@ struct ListReversePlan(Copyable, Movable):
     var dtype: DataType
     var rows: Int
     var compact: Bool
+    var shifted: Bool
     var sliced: Bool
     var offset: Int
     var length: Int
@@ -41,6 +43,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref tree = expr._nodes
     var array = False
     var compact = False
+    var shifted = False
     var sliced = False
     var offset = 0
     var length = -1
@@ -55,6 +58,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
                 LIST_SLICE,
                 LIST_GATHER_EVERY,
                 LIST_DROP_NULLS,
+                LIST_SHIFT,
             ]
             or root_op.left != 0
             or root_op.right >= 0
@@ -62,6 +66,11 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
             return None
         if root_op.op == LIST_DROP_NULLS:
             compact = True
+        elif root_op.op == LIST_SHIFT:
+            # Unlike slices, shifts retain the entire width of each valid
+            # parent. The signed offset is the number of positions moved.
+            shifted = True
+            offset = Int(root_op.integer)
         elif root_op.op == LIST_SLICE:
             # head and tail are lowered to literal LIST_SLICE expressions.
             sliced = True
@@ -133,6 +142,7 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         dtype,
         len(source),
         compact,
+        shifted,
         sliced,
         offset,
         length,
@@ -143,6 +153,8 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
 def list_reverse_key(plan: ListReversePlan) -> String:
     if plan.compact:
         return String("list_drop_nulls_int32:v1")
+    if plan.shifted:
+        return String("list_shift_int32:v1:period=") + String(plan.offset)
     if plan.sliced:
         return (
             String("list_slice_int32:v1:offset=")

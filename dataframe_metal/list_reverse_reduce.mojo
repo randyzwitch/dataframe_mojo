@@ -1,4 +1,4 @@
-"""Metal binary parent lookup and child gather for Int32 slices and reversals."""
+"""Metal binary parent lookup and child gather for Int32 list transforms."""
 from std.time import perf_counter_ns
 from std.sys import size_of
 from dataframe import (
@@ -91,6 +91,7 @@ def _gather_child(
             UInt32(len(offsets) - 1),
             UInt32(child_rows),
             UInt32(plan.step),
+            UInt32(plan.shifted),
             Int64(plan.offset),
             output_values,
             output_validity,
