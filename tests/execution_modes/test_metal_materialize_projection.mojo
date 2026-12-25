@@ -114,6 +114,7 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
             col("x").sqrt().alias("out"),
             col("x").exp().alias("out"),
             col("x").log().alias("out"),
+            col("x").log(2.0).alias("out"),
             col("x").sin().alias("out"),
             col("x").cos().alias("out"),
             col("x").tan().alias("out"),
@@ -164,7 +165,19 @@ def test_metal_float32_math_projection_matches_cpu_with_ieee_edges() raises:
     assert_true(not plan_projection(frame.lazy().select(col("x").tan().abs())))
 
     assert_true(Bool(plan_projection(frame.lazy().select(col("x").log10()))))
-    assert_true(not plan_projection(frame.lazy().select(col("x").log(2.0))))
+    for base in [0.0, -2.0, 1.0, 1.000000001, 3.0]:
+        assert_true(
+            not plan_projection(frame.lazy().select(col("x").log(base)))
+        )
+    var powers = DataFrame([Series("x", Column[Float32]([0.25, 1, 2, 1024]))])
+    var binary_log = powers.lazy().select(col("x").log(2.0))
+    var routed = binary_log.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(binary_log.collect(engine="cpu")))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     var ten = DataFrame([Series("x", Column[Float32]([10]))])
     var decimal = ten.lazy().select(col("x").log10())
     assert_true(
