@@ -513,12 +513,12 @@ struct _PositionsJob(Job):
                         k += 1
             elif self.op == LIST_SHIFT:
                 for j in range(count):
-                    var source = j - self.a
-                    if source < 0 or source >= count:
+                    # Check the bounds before subtracting an extreme period.
+                    if self.a > j or self.a <= j - count:
                         out[unsafe_offset=at + j] = -1
                         self.nulls = True
                     else:
-                        out[unsafe_offset=at + j] = start + source
+                        out[unsafe_offset=at + j] = start + (j - self.a)
             else:
                 for j in range(count):
                     out[unsafe_offset=at + j] = start + j
