@@ -104,11 +104,20 @@ output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /
     mkdir -p bin
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        mojo build "$example" -o "bin/$name" >&2
+        # The DLPack example exports a C entry point for NumPy consumers.
+        if [[ "$name" == dlpack ]]; then
+            library="bin/dlpack.${native##*.}"
+            mojo build --emit shared-lib "$example" -o "$library" >&2
+            test -s "$library"
+        else
+            mojo build "$example" -o "bin/$name" >&2
+        fi
     done
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        if [[ "$name" == sales ]]; then
+        if [[ "$name" == dlpack ]]; then
+            continue
+        elif [[ "$name" == sales ]]; then
             bin/sales
         else
             bin/"$name" >&2
