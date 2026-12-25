@@ -28,7 +28,7 @@ from .accelerator.gpu.typed_storage import (
     NativeColumn,
     NativeColumnAny,
     _NativeReservation,
-    upload_native,
+    _upload_native_unpacked,
     wrap_native,
 )
 from .filter_plan import plan_sum, supported_dtype, _predicate
@@ -69,8 +69,11 @@ def _store[
                 mapped = None
             if mapped:
                 backing.append(source.copy())
-                return NativeColumnAny(mapped.take())
-    return NativeColumnAny(upload_native[D](scope, source))
+                return NativeColumnAny(mapped.take(), resident_payload=True)
+    return NativeColumnAny(
+        _upload_native_unpacked[D](scope, source, resident_payload=True),
+        resident_payload=True,
+    )
 
 
 struct ResidentFrame(Movable):
@@ -118,7 +121,18 @@ struct ResidentFrame(Movable):
                 DType.float32,
                 DType.float64,
             ]
-            var physical = dtype.physical() if dtype.is_temporal() else dtype
+            # Preserve the logical tag in both the typed owner and schema.
+            # Arithmetic must never infer that dictionary codes or decimal
+            # coefficients are plain numeric operands.
+            if dtype.is_categorical() and not dtype.has_dictionary():
+                raise Error(
+                    "Resident categorical requires a dictionary for " + name
+                )
+            var physical = dtype.physical() if (
+                dtype.is_temporal()
+                or dtype.is_categorical()
+                or dtype.is_decimal()
+            ) else dtype
             comptime for i in range(len(types)):
                 comptime D = types[i]
                 if physical == DataType.of(D):

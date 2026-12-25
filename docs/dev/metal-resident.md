@@ -9,7 +9,7 @@ positions to gather other columns.
 
 Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
 eligible owned, contiguous
-numeric and temporal buffers on Apple silicon. Mapping retains the backing
+numeric, temporal, decimal and dictionary-code buffers on Apple silicon. Mapping retains the backing
 allocation, including through filtered views of a slice. It charges whole
 pages against the memory limit. Chunked, foreign-backed or repeated buffers
 use the upload path, as do mappings that cannot fit the budget. A copy can
@@ -82,7 +82,13 @@ build/resident_example
 
 `ResidentFrame` can store and return nullable signed and unsigned integers
 through 64 bits, Float16, Float32, Float64, Date, Datetime, Duration and
-Time. A filtered collection can compare a temporal column with a literal
+Time. It also preserves categorical and enum codes with their dictionaries
+and Decimal32 and Decimal64 coefficients with their precision and scale.
+The dictionary stays on the host. These columns are payloads for collection.
+Ranking and arithmetic cannot treat their stored integers as measurements.
+Decimal128 is unsupported.
+
+A filtered collection can compare a temporal column with a literal
 of exactly the same type, including unit and time zone. Float64 payloads
 retain their original bits. Summaries and Top-K keys still use Int32, Int64
 or Float32. Project just the columns you need before constructing it. Pass one expression or
