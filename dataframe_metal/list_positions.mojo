@@ -23,6 +23,7 @@ from dataframe.expr import (
     LIST_ARG_MIN,
     LIST_ARG_MAX,
     LIST_SUM,
+    LIST_N_UNIQUE,
     LIST_MEAN,
     LIST_STD,
     LIST_VAR,
@@ -45,6 +46,8 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.list_positions import (
     list_positions,
     list_bool_reduce,
+    UNIQUE_WIDTH,
+    list_int32_n_unique,
     list_int32_reduction,
     list_int32_membership,
 )
@@ -138,6 +141,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             LIST_ARG_MIN,
             LIST_ARG_MAX,
             LIST_SUM,
+            LIST_N_UNIQUE,
             LIST_MEAN,
             LIST_STD,
             LIST_VAR,
@@ -183,10 +187,18 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         or op.op == LIST_ARG_MIN
         or op.op == LIST_ARG_MAX
         or op.op == LIST_SUM
+        or op.op == LIST_N_UNIQUE
         or op.op == LIST_MEAN
         or op.op == LIST_STD
         or op.op == LIST_VAR
     )
+    var width_limit = UNIQUE_WIDTH if op.op == LIST_N_UNIQUE else 65536
+    if (
+        op.op == LIST_N_UNIQUE
+        and dtype.is_array()
+        and dtype.width() > width_limit
+    ):
+        return None
     if reduction and dtype.inner() != DataType.INT32:
         return None
     if truth and dtype.inner() != DataType.BOOL:
@@ -207,7 +219,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
                 if child.dtype() != DataType.INT32:
                     return None
                 for row in range(len(lists)):
-                    if lists._end(row) - lists._start(row) > 65536:
+                    if lists._end(row) - lists._start(row) > width_limit:
                         return None
                 for child_part in child.chunks():
                     if not child_part._data.isa[Column[Int32]]():
@@ -356,7 +368,7 @@ def _int32_reduction_window(
     var values_f64 = List[Float64](length=rows, fill=0)
     var valid = List[Bool](length=rows, fill=False)
     if child_count == 0:
-        if plan.reduction == LIST_SUM:
+        if plan.reduction in [LIST_SUM, LIST_N_UNIQUE]:
             for row in range(rows):
                 valid[row] = lists._valid(start + row)
             return Series(plan.output.copy(), Column[Int64](values_i64^, valid))
@@ -408,26 +420,43 @@ def _int32_reduction_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_int32_reduction](
-            offsets,
-            input.values(),
-            bits,
-            UInt32(rows),
-            UInt32(child_count),
-            Int64(first),
-            UInt64(input.value_offset),
-            UInt64(input.validity_bit_offset),
-            UInt32(input.has_validity()),
-            UInt32(largest),
-            UInt32(argument),
-            UInt32(sum_mode),
-            UInt32(mean_mode),
-            UInt32(moments_mode),
-            output,
-            result_valid,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if plan.reduction == LIST_N_UNIQUE:
+            ctx.enqueue_function[list_int32_n_unique](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                output,
+                result_valid,
+                grid_dim=rows,
+                block_dim=UNIQUE_WIDTH,
+            )
+        else:
+            ctx.enqueue_function[list_int32_reduction](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(largest),
+                UInt32(argument),
+                UInt32(sum_mode),
+                UInt32(mean_mode),
+                UInt32(moments_mode),
+                output,
+                result_valid,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, host.unsafe_ptr())
         scope.enqueue_download(ctx, result_valid, host_valid.unsafe_ptr())
@@ -465,7 +494,7 @@ def _int32_reduction_window(
                     values_i32[row] = Int32(host[row])
                 else:
                     values_u32[row] = UInt32(host[row])
-        elif plan.reduction == LIST_SUM:
+        elif plan.reduction in [LIST_SUM, LIST_N_UNIQUE]:
             valid[row] = lists._valid(start + row)
             values_i64[row] = host[row]
         elif plan.reduction == LIST_MEAN:
@@ -495,7 +524,7 @@ def _int32_reduction_window(
         result = Series(plan.output.copy(), Column[Int32](values_i32^, valid))
     elif plan.reduction in [LIST_ARG_MIN, LIST_ARG_MAX]:
         result = Series(plan.output.copy(), Column[UInt32](values_u32^, valid))
-    elif plan.reduction == LIST_SUM:
+    elif plan.reduction in [LIST_SUM, LIST_N_UNIQUE]:
         result = Series(plan.output.copy(), Column[Int64](values_i64^, valid))
     else:
         result = Series(plan.output.copy(), Column[Float64](values_f64^, valid))
@@ -761,7 +790,7 @@ def execute_list_position(
                 LIST_ARG_MIN,
                 LIST_ARG_MAX,
             ] else DataType.INT64 if plan.reduction
-            == LIST_SUM else DataType.FLOAT64 if plan.reduction
+            in [LIST_SUM, LIST_N_UNIQUE] else DataType.FLOAT64 if plan.reduction
             in [LIST_MEAN, LIST_STD, LIST_VAR] else source.dtype().inner()
         )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
