@@ -78,6 +78,8 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_unicode_class_repeats_and_properties":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_ascii_class_regex_groups_anchors_and_suffixes":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_sort_runs_fragmented_boolean_and_float_keys":

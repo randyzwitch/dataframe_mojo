@@ -173,6 +173,17 @@ inputs must fit. This route charges the translation table separately.
 A single Int32 or Int64 key keeps the existing hash path, including
 its capacity checks. No membership path spills to disk.
 
+## Regex class storage
+
+The [class matcher](metal-api.md#unicode-character-classes) charges
+the compiled pattern in every text window. A plain ASCII class or
+greedy ASCII run uses 19 bytes plus the prefix and suffix. Extended
+classes add six bytes for repetition bounds and interval count,
+then six bytes per interval containing non-ASCII values. A property
+such as `\w` can require considerably more space than its pattern
+text. The complete table and one input row must fit the budget.
+Text summaries retain the flags on Metal and download partials.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)

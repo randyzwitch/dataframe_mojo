@@ -65,6 +65,7 @@ def test_metal_text_summary_reuses_device_flags_for_all_fields() raises:
     var s = col("s").str()
     for predicate in [
         s.contains("^é[0-9]+$"),
+        s.contains("^[éa]+"),
         col("s") == "é42",
         ~s.starts_with("skip"),
         s.ends_with("absent"),
@@ -126,7 +127,7 @@ def test_metal_text_summary_preflight_and_fallback() raises:
     assert_true(
         not plan_text_summary(
             frame.lazy()
-            .filter(col("s").str().contains("[é]+"))
+            .filter(col("s").str().contains("[é]*"))
             .select(col("v").sum())
         )
     )

@@ -108,8 +108,13 @@ def _terminal_group(
     return 3
 
 
-def _ascii_class(pattern: String, mut needle: List[UInt8]) -> Int:
-    """Compile one ASCII class between literals using the CPU regex parser."""
+def _put_pair(mut encoded: List[UInt8], value: Int):
+    encoded.append(UInt8(value))
+    encoded.append(UInt8(value >> 8))
+
+
+def _character_class(pattern: String, mut needle: List[UInt8]) -> Int:
+    """Compile one scalar class between literals with the CPU regex parser."""
     from regex_mojo.syntax import (
         parse,
         NODE_CLASS,
@@ -131,6 +136,9 @@ def _ascii_class(pattern: String, mut needle: List[UInt8]) -> Int:
         var flags = UInt8(0)
         var prefix = -1
         var bitmap = List[UInt8](length=16, fill=0)
+        var intervals = List[UInt8]()
+        var lower = 1
+        var upper = 1
         for i in range(nodes):
             var node = tree.kid(root, i) if concat else root
             var kind = tree.kind[node]
@@ -148,31 +156,51 @@ def _ascii_class(pattern: String, mut needle: List[UInt8]) -> Int:
             if prefix >= 0:
                 return -1
             if kind == NODE_REPEAT:
-                if (
-                    tree.a[node] != 1
-                    or tree.b[node] != -1
-                    or not tree.greedy[node]
-                ):
+                lower = tree.a[node]
+                upper = tree.b[node]
+                # Every match must advance. Bound finite repeats to cap
+                # the work of retrying a suffix from overlapping starts.
+                if lower < 1 or lower > 256 or upper > 256:
                     return -1
-                flags |= 1
+                if upper < 0:
+                    upper = 0
+                if upper != 1:
+                    flags |= 1
+                if not tree.greedy[node]:
+                    flags |= 16
                 node = tree.kid(node, 0)
             if tree.kind[node] != NODE_CLASS:
                 return -1
             prefix = len(literals)
             ref ranges = tree.classes[tree.a[node]]
-            if not ranges or ranges[len(ranges) - 1] > 127:
+            if not ranges or len(ranges) > 2 * 4096:
                 return -1
+            # The parser supplies sorted, disjoint inclusive intervals.
+            # Never expand a Unicode property into individual scalars.
             for j in range(0, len(ranges), 2):
-                for cp in range(Int(ranges[j]), Int(ranges[j + 1]) + 1):
+                var begin = Int(ranges[j])
+                var last = Int(ranges[j + 1])
+                for cp in range(begin, min(128, last + 1)):
                     bitmap[cp >> 3] |= UInt8(1) << UInt8(cp & 7)
+                if last >= 128:
+                    for limit in [max(begin, 128), last]:
+                        _put_pair(intervals, limit)
+                        intervals.append(UInt8(limit >> 16))
         if prefix < 0 or prefix > 255:
             return -1
         # Mode 3 with zero atom width is distinct from a nonempty group.
-        # A 16-byte bitmap covers exactly the ASCII scalar values.
+        # Leave the 19-byte header unchanged for plain ASCII and +.
+        if intervals or lower != 1 or upper > 1 or flags & 16:
+            flags |= 8
         needle.append(UInt8(prefix))
         needle.append(0)
         needle.append(flags)
         needle.extend(bitmap^)
+        if flags & 8:
+            _put_pair(needle, lower)
+            _put_pair(needle, upper)
+            _put_pair(needle, len(intervals) // 6)
+            needle.extend(intervals^)
         needle.extend(literals^)
         return 3
     except:
@@ -184,8 +212,8 @@ def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
     """Literal (0), dot (1), scalar run (2), group run or class (3) or unsupported (-1)."""
     if pattern.byte_length() > 256:
         return -1
-    if "[" in pattern:
-        return _ascii_class(pattern, needle)
+    if "[" in pattern or "\\" in pattern:
+        return _character_class(pattern, needle)
     var raw = pattern.as_bytes()
     var kind = 0
     var cut = 0
@@ -464,6 +492,24 @@ def literal_key(plan: LiteralFilter) -> String:
     var op = Int(plan.options >> 8)
     if op in [STR_CONTAINS, STR_FIND, STR_COUNT_MATCHES] and (plan.options & 3):
         if (plan.options & 3) == 3 and plan.literal[1] == 0:
+            if plan.literal[2] & 8:
+                var key = String("utf8_scalar_class:v1:") + String(plan.options)
+                # Include the repeat bounds and range count separately
+                # from the total size of the encoded pattern.
+                for i in range(19, 25, 2):
+                    key += ":" + String(
+                        Int(plan.literal[i]) + (Int(plan.literal[i + 1]) << 8)
+                    )
+                return (
+                    key
+                    + ":flags="
+                    + String(Int(plan.literal[2]))
+                    + ":prefix="
+                    + String(Int(plan.literal[0]))
+                    + ":width="
+                    + String(len(plan.literal))
+                    + (":select" if plan.project else ":filter")
+                )
             return (
                 String("utf8_class:v1:")
                 + String(plan.options)
