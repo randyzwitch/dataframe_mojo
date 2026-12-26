@@ -173,6 +173,37 @@ inputs must fit. This route charges the translation table separately.
 A single Int32 or Int64 key keeps the existing hash path, including
 its capacity checks. No membership path spills to disk.
 
+## As-of joins
+
+For example, find the last quote for each trade on the same venue.
+
+```mojo
+var matched = trades.lazy().join_asof(
+    quotes.lazy(), on="time", by=["symbol", "venue"], strategy="backward"
+)
+```
+
+Ordered, non-null right keys without groups use the direct Metal search.
+For groups, unsorted keys or missing right timestamps, the host prepares
+a [stable index](../../dataframe_metal/asof_search_plan.mojo) with the
+CPU library's bucket builder. Group columns can mix matching numeric,
+Boolean, temporal and string dtypes. Categorical and string labels are
+unified before grouping. Any null group component prevents a match.
+For nearest searches, missing right timestamps can interrupt a run of
+duplicates or prevent an exact match. Metal reads the same per-row
+limits that the CPU library uses for those cases.
+
+The device searches for each left row and returns one ticket per row.
+The host maps tickets to original right positions and gathers payloads.
+Indexed searches upload one Int32 ID per left row, two Int32 bounds
+per group and, for nearest with missing right keys, one extra Int32
+per retained right key. The budget includes staging for these arrays.
+The host index, key permutation and result also need memory proportional
+to input or output size. This path has no disk spill or automatic timing
+estimate. A nonempty right input with no valid timestamps stays on CPU.
+Each input must have fewer than 2³¹ − 1 rows. Grouped inputs must also
+fit that limit together.
+
 ## Duplicate-key joins
 
 A sorted equijoin can have a small input and a large result. For example,

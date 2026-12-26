@@ -37,6 +37,12 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "test_metal_asof_mixed_group_index_and_stable_duplicates":
+            "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_nullable_clock_and_group_boundaries":
+            "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_nearest_nulls_interrupt_duplicates":
+            "tests.execution_modes.test_metal_asof_search",
         "run_walkthrough": "apple_metal",
         "test_metal_membership_tuple_preserves_positions_and_bounds":
             "tests.execution_modes.test_metal_semijoin",

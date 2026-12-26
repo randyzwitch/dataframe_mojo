@@ -173,7 +173,8 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
                 ):
                     return None
             elif a != b or not (
-                a.is_numeric() or a.is_temporal()
+                a.is_numeric()
+                or a.is_temporal()
                 or a in [DataType.STRING, DataType.BOOL]
             ):
                 return None

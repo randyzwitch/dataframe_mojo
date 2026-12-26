@@ -65,9 +65,12 @@ def _match[
             # A missing key directly after the equal run prevents an
             # exact match. Search strictly below and above in that case.
             if exact == 0 or (
-                marker_base != 0 and Int(stops[unsafe_offset=marker_base + chosen]) == chosen
+                marker_base != 0
+                and Int(stops[unsafe_offset=marker_base + chosen]) == chosen
             ):
-                chosen = _bound[dtype](right, offset, start, low, key, False) - 1
+                chosen = (
+                    _bound[dtype](right, offset, start, low, key, False) - 1
+                )
         if low < stop:
             var higher = right[unsafe_offset=offset + low]
             var use_higher = chosen < start
@@ -85,7 +88,9 @@ def _match[
                     - 1
                 )
                 if marker_base:
-                    chosen = min(chosen, Int(stops[unsafe_offset=marker_base + low]))
+                    chosen = min(
+                        chosen, Int(stops[unsafe_offset=marker_base + low])
+                    )
     if chosen >= start and chosen < stop:
         if has_tolerance != 0:
             var ordered_key = _ordered[dtype](key)
