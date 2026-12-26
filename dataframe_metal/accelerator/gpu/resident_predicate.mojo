@@ -92,6 +92,7 @@ def resident_validity_flags[
     present: UInt32,
     flags: Pointer[UInt32, MutUntrackedOrigin],
 ):
+    comptime assert dtype == DType.uint8 or dtype == DType.uint32
     # A text offset carries its own null bit. A fixed-width field can
     # omit the bitmap entirely. Never dereference its placeholder then.
     var i = global_idx.x
@@ -99,12 +100,13 @@ def resident_validity_flags[
     if i < Int(rows):
         var valid = True
         comptime if dtype == DType.uint32:
+            var directory = source.unsafe_bitcast[UInt32]()
             valid = (
-                source[unsafe_offset=Int(offset) + i] & MISSING_BYTE_RANGE
+                directory[unsafe_offset=Int(offset) + i] & MISSING_BYTE_RANGE
             ) == 0
         else:
             if nullable:
-                valid = _valid(source, offset, i)
+                valid = _valid(source.unsafe_bitcast[UInt8](), offset, i)
         keep = valid == Bool(present)
     comptime if packed:
         var mask = warp.vote[DType.uint32](keep)
