@@ -713,7 +713,8 @@ the CPU, in the same query.
   for each correctly rounded addition in input order. A single Float64
   projection can combine addition, subtraction, multiplication, division
   and selected unary operations. It uses up to two native inputs, 31
-  expression nodes and eight live values. Explicit-base Float64 logarithms and
+  expression nodes and eight live values. Direct logarithms have separate
+  approximate kernels. Computations that use a logarithm as an input and
   order-sensitive totals can still use the CPU.
 - **Kernels.** The backend uses typed column buffers, fused kernels and
   parallel reductions. Each operator first checks MAX's GPU kernel libraries (warp and block

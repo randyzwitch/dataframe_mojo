@@ -630,7 +630,7 @@ def test_metal_handoff_float32_nan_and_explain_and_profile() raises:
             completed = True
     assert_true(completed)
     # Keep a negative control for unsupported Float64 arithmetic.
-    var declined = _frame().lazy().select(col("d").log(10.0))
+    var declined = _frame().lazy().select(col("d").log(10.0).abs())
     assert_true("supports no node" in declined.explain(accelerator=runtime))
     assert_true(
         declined.collect(accelerator=runtime).equals(

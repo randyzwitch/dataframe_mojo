@@ -37,6 +37,7 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "run_walkthrough": "apple_metal",
         "test_metal_double_summary_extrema_special_values_and_ties":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
@@ -81,6 +82,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_binary64_reductions_replay_sensitive_totals":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_binary64_logarithm_bases_and_small_increments":
+            "tests.execution_modes.test_metal_double_projection",
+        "test_metal_binary64_logarithm_exact_powers_and_domains":
+            "tests.execution_modes.test_metal_double_projection",
         "test_metal_binary64_projection_values_and_chunk_alignment":
             "tests.execution_modes.test_metal_double_projection",
         "test_metal_binary64_close_tolerance_neighbors":
@@ -126,11 +131,10 @@ def build_driver(cases):
     with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
         harness = Path(directory)
         shutil.copytree(ROOT / "tests", harness / "tests")
-        # The public example imports the same isolated release modules.
+        # Both examples import the same isolated release modules.
         # Do not put the checkout on the compiler search path.
-        shutil.copyfile(
-            ROOT / "examples/metal_api_profile.mojo", harness / "metal_api_profile.mojo"
-        )
+        for example in ("metal_api_profile.mojo", "apple_metal.mojo"):
+            shutil.copyfile(ROOT / "examples" / example, harness / example)
         subprocess.run(
             ["mojo", "build", "-O2", "-j", "1", "--target-accelerator=metal:1",
              "-I", OUTPUT, "-I", harness, driver, "-o", BINARY],

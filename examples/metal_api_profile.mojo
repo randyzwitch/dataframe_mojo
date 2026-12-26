@@ -109,7 +109,13 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                         <= Float32(3e-6) * max(Float32(1), abs(want))
                         and abs(want) <= Float32.max_finite
                     )
-        if label == "double_log":
+        if label in [
+            "double_log",
+            "double_log2",
+            "double_log10",
+            "double_log_base",
+            "double_log1p",
+        ]:
             var want = expected.column("d").float64()
             var got = result[0].column("d").float64()
             same = expected.equals(automatic[0]) and len(want) == len(got)
@@ -432,8 +438,14 @@ def check_features() raises -> Int:
     fails += check("double_round", doubles.lazy().select(da.round()))
     fails += check("double_truncate", doubles.lazy().select(da.truncate()))
     fails += check("double_log", dbl.lazy().select(col("d").log()))
+    fails += check("double_log2", dbl.lazy().select(col("d").log(2.0)))
+    fails += check("double_log10", dbl.lazy().select(col("d").log10()))
+    fails += check("double_log_base", dbl.lazy().select(col("d").log(3.0)))
+    fails += check("double_log1p", dbl.lazy().select(col("d").log1p()))
     fails += check(
-        "double_log_base_cpu", dbl.lazy().select(col("d").log(10.0)), False
+        "double_log_composed_cpu",
+        dbl.lazy().select(col("d").log(10.0).abs()),
+        False,
     )
     return fails
 

@@ -282,7 +282,8 @@ def test_metal_binary64_projection_memory_and_limits() raises:
     for op in [
         x.round(2),
         x.sum(),
-        x.log(10.0),
+        x.log(10.0).abs(),
+        x.log1p() > 0.0,
         (x + y).log(),
         x.log().abs(),
         x.log() > 0,
@@ -783,3 +784,145 @@ def test_metal_binary64_log_near_one_and_all_exponents() raises:
     assert_true(
         not plan_double_projection(frame.lazy().filter(col("x").log() > 0))
     )
+
+
+# requires: metal
+def test_metal_binary64_logarithm_bases_and_small_increments() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from std.math import isinf
+
+    _ = require_metal()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    var special: List[UInt64] = [
+        0,
+        0x8000000000000000,
+        1,
+        0x8000000000000001,
+        0x000FFFFFFFFFFFFF,
+        0x7FEFFFFFFFFFFFFF,
+        0x7FF0000000000000,
+        0xFFF0000000000000,
+        0x7FF8000000000001,
+        0xBFF0000000000000,
+        0xBFEFFFFFFFFFFFFF,
+        0xBFF0000000000001,
+    ]
+    for raw in special:
+        values.append(bitcast[DType.float64](raw))
+        valid.append(True)
+    for e in range(2047):
+        for tail in [0, 1, 0x6A09E667F3BCC, 0x6A09E667F3BCD, 0xFFFFFFFFFFFFF]:
+            var raw = (UInt64(e) << 52) | UInt64(tail)
+            values.append(bitcast[DType.float64](raw))
+            valid.append(e % 47 != 7)
+            if e < 1024:
+                values.append(bitcast[DType.float64](raw | (UInt64(1) << 63)))
+                valid.append(e % 59 != 11)
+    for offset in range(-512, 513):
+        for start in [0x3FF0000000000000, 0x3CA0000000000000]:
+            values.append(bitcast[DType.float64](UInt64(start + offset)))
+            valid.append(True)
+    var source = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [source.slice(0, 19), source.slice(19, len(source) - 19)]
+            )
+        ]
+    )
+    var x = col("x")
+    var near_one = bitcast[DType.float64](UInt64(0x3FF0000000000001))
+    var runtime = MetalRuntime(memory_limit_bytes=25600)
+    for op in [
+        x.log(2.0),
+        x.log10(),
+        x.log(3.0),
+        x.log(0.5),
+        x.log(near_one),
+        x.log1p(),
+    ]:
+        var q = frame.lazy().select(op.alias("result"))
+        assert_true(plan_double_projection(q))
+        var expected = q.collect(engine="cpu").column("result").float64()
+        var observed = q.profile(accelerator=runtime)
+        var last = observed[1].height() - 1
+        assert_equal(observed[1].item(last, "result_device").string(), "metal")
+        assert_true(
+            observed[1].item(last, "gpu_completed_launches").int64() > 2
+        )
+        assert_true(
+            observed[1].item(last, "peak_reserved_bytes").int64() <= 25600
+        )
+        var actual = observed[0].column("result").float64()
+        assert_equal(len(actual), len(expected))
+        for i in range(len(expected)):
+            assert_equal(actual.is_valid(i), expected.is_valid(i))
+            if not expected.is_valid(i):
+                continue
+            var want = expected.value(i)
+            var got = actual.value(i)
+            if isnan(want):
+                assert_true(isnan(got))
+                continue
+            var a = bitcast[DType.uint64](want)
+            var b = bitcast[DType.uint64](got)
+            if isinf(want) or want == 0:
+                assert_equal(a, b)
+            elif max(a, b) - min(a, b) > 2:
+                raise Error(
+                    "Logarithm mismatch at ",
+                    i,
+                    " in ",
+                    double_projection_key(q),
+                    " expected ",
+                    a,
+                    " got ",
+                    b,
+                )
+
+
+# requires: metal
+def test_metal_binary64_logarithm_exact_powers_and_domains() raises:
+    var runtime = require_metal()
+    var binary = List[Float64]()
+    for shift in range(52):
+        binary.append(bitcast[DType.float64](UInt64(1) << UInt64(shift)))
+    for e in range(1, 2047):
+        binary.append(bitcast[DType.float64](UInt64(e) << 52))
+    var x = col("x")
+    var frame = DataFrame([Series("x", Column[Float64](binary^))])
+    var q = frame.lazy().select(x.log(2.0))
+    var powers = q.collect(accelerator=runtime).column("x").float64()
+    for i in range(len(powers)):
+        assert_equal(powers.value(i), Float64(i - 1074))
+    var decimal = List[Float64]()
+    var v = Float64(1)
+    for _ in range(23):
+        decimal.append(v)
+        v *= 10.0
+    var d = DataFrame([Series("x", Column[Float64](decimal^))])
+    var decimal_query = d.lazy().select(x.log10())
+    var tens = decimal_query.collect(accelerator=runtime).column("x").float64()
+    for i in range(len(tens)):
+        assert_equal(tens.value(i), Float64(i))
+    assert_true(
+        double_projection_key(q) != double_projection_key(decimal_query)
+    )
+    var domain = DataFrame([Series("x", Column[Float64]([0, 1, 2, -1]))])
+    for base in [Float64(0), 1.0, -2.0, Float64("inf"), Float64("nan")]:
+        var query = domain.lazy().select(x.log(base))
+        var expected = query.collect(engine="cpu")
+        var result = query.profile(accelerator=runtime)
+        assert_true(result[0].equals(expected))
+        assert_equal(
+            result[1].item(result[1].height() - 1, "result_device").string(),
+            "metal",
+        )
+    for expr in [x.log1p(), x.log10(), x.log(3.0)]:
+        var empty = domain.slice(0, 0).lazy().select(expr)
+        assert_true(
+            execute_double_projection(empty)[0].equals(
+                empty.collect(engine="cpu")
+            )
+        )
