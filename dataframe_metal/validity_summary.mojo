@@ -1,6 +1,11 @@
-"""Count missing and present rows from Arrow validity alone."""
+"""Count missing and present rows from validity words and optional device selections."""
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
+from max.gpu.globals import WARP_SIZE
+from .row_filter_plan import RowFilterPlan, plan_row_filter, row_filter_key
+from .row_filter_reduce import FilterMask, enqueue_filter_mask
+from .value_program_metadata import predicate_words
+from .accelerator.gpu.erased_input import numeric_views, NumericView
 from dataframe import (
     col,
     Column,
@@ -33,13 +38,14 @@ from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
-from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .accelerator.gpu.validity_summary import (
     MAX_INPUTS,
     INTERSECTION,
     UNION,
     INVERT,
     MATCH_FLAGS,
+    PACKED_FLAGS,
     validity_partials,
 )
 from .logical_plan import _is_has_nulls, HAS_NULLS_OUTPUT
@@ -51,6 +57,24 @@ from .utf8_literal_predicate import (
     _enqueue_flags,
 )
 from .text_windows import TextWindow, text_windows, TEXT_SUMMARY_WINDOW
+
+
+def _numeric_filter(
+    frame: DataFrame, predicates: List[Expr]
+) raises -> Optional[RowFilterPlan]:
+    # Ask the existing matcher to validate comparisons, logical literal
+    # types and physical inputs. A projection here avoids inspecting the
+    # gather layout of unrelated nested columns. No gather is executed.
+    var region = frame.lazy()
+    for predicate in predicates:
+        region = region.filter(predicate)
+    for name in frame.columns():
+        if not frame.column(name).dtype().is_nested():
+            var numeric = plan_row_filter(region.select(col(name)))
+            if numeric and numeric.value().inputs:
+                return numeric^
+            break
+    return None
 
 
 @fieldwise_init
@@ -66,6 +90,7 @@ struct ValiditySummary(Copyable, Movable):
     var measures: List[UInt32]
     var outputs: List[_Output]
     var text: Optional[LiteralFilter]
+    var numeric: Optional[RowFilterPlan]
 
     def __init__(out self):
         self.inputs = List[String]()
@@ -73,6 +98,7 @@ struct ValiditySummary(Copyable, Movable):
         self.measures = List[UInt32]()
         self.outputs = List[_Output]()
         self.text = None
+        self.numeric = None
 
     def slot(mut self, name: String) -> Int:
         for i in range(len(self.inputs)):
@@ -104,7 +130,7 @@ struct ValiditySummary(Copyable, Movable):
                 depth -= 1
                 continue
             ref node = nodes[at]
-            if node.left < 0 or node.left >= at:
+            if node.op != COL and (node.left < 0 or node.left >= at):
                 return False
             if node.op == AND or node.op == OR:
                 if node.right < 0 or node.right >= at:
@@ -132,25 +158,27 @@ struct ValiditySummary(Copyable, Movable):
                 if (node.op == IS_NULL) != inverted:
                     self.code.append(UInt32(INVERT))
             else:
-                if self.text:
+                if self.text or self.numeric:
                     return False
                 var term = subtree(expr, at)
-                if not term._nodes or term._nodes[0].op != COL:
-                    return False
-                var name = term._nodes[0].text.copy()
-                if name not in names or frame.column(name).dtype() not in [
-                    DataType.STRING,
-                    DataType.BINARY,
-                ]:
-                    return False
                 if inverted:
                     term = ~term
-                self.text = plan_utf8_filter(
-                    frame.lazy().filter(term).select(col(name))
-                )
-                if not self.text:
-                    return False
-                self.code.append(UInt32(MATCH_FLAGS))
+                if term._nodes and term._nodes[0].op == COL:
+                    ref name = term._nodes[0].text
+                    if name in names and frame.column(name).dtype() in [
+                        DataType.STRING,
+                        DataType.BINARY,
+                    ]:
+                        self.text = plan_utf8_filter(
+                            frame.lazy().filter(term).select(col(name))
+                        )
+                if self.text:
+                    self.code.append(UInt32(MATCH_FLAGS))
+                else:
+                    self.numeric = _numeric_filter(frame, [term^])
+                    if not self.numeric:
+                        return False
+                    self.code.append(UInt32(PACKED_FLAGS))
             depth += 1
         return depth == prior + 1
 
@@ -158,6 +186,10 @@ struct ValiditySummary(Copyable, Movable):
         var value = String("validity_summary:v1")
         if self.text:
             value = String("text_validity:v1:") + literal_key(self.text.value())
+        if self.numeric:
+            value = String("predicate_validity:v1:") + row_filter_key(
+                self.numeric.value()
+            )
         for name in self.inputs:
             value += ":" + frame.column(name).dtype().name()
         value += ":where"
@@ -192,14 +224,27 @@ def plan_validity_summary(
     var frame = row_scan_frame(region, 0)
     var names = frame.columns()
     var plan = ValiditySummary()
+    var predicates = List[Expr]()
     for i in range(1, last):
         ref node = nodes[i]
         if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
             return None
-        if not plan.condition(node.exprs[0], names, frame):
-            return None
-        if i > 1:
+        predicates.append(node.exprs[0].copy())
+    for i in range(len(predicates)):
+        if not plan.condition(predicates[i], names, frame):
+            # A compound numeric expression can have several leaves.
+            # Bind it as a single selection instead of using a partial
+            # program left over from the mixed validity matcher.
+            plan = ValiditySummary()
+            plan.numeric = _numeric_filter(frame, predicates)
+            if not plan.numeric:
+                return None
+            plan.code.append(UInt32(PACKED_FLAGS))
+            break
+        if i:
             plan.code.append(UInt32(INTERSECTION))
+    if plan.numeric and WARP_SIZE != 32:
+        return None
     if len(plan.code) > 64:
         return None
     var seen = Dict[String, Bool]()
@@ -311,8 +356,11 @@ def _run_window(
     flags: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises:
     var begin = Int(perf_counter_ns())
-    if Bool(flags) != Bool(plan.text) or (flags and len(flags.value()) != rows):
-        raise Error("Invalid text validity selection")
+    var expected = (rows + 31) // 32 if plan.numeric else rows
+    if Bool(flags) != (Bool(plan.text) or Bool(plan.numeric)) or (
+        flags and len(flags.value()) != expected
+    ):
+        raise Error("Invalid validity selection")
     var words = (rows + 31) // 32
     var blocks = (words + BLOCK_SIZE - 1) // BLOCK_SIZE
     var fields = len(plan.measures)
@@ -373,6 +421,90 @@ def _run_window(
             totals[i] += Int(host[block * (fields + 1) + i])
     _ = (data^, packed^, result^, host^, charge^)
     times.finish_ns += Int(perf_counter_ns()) - begin
+
+
+def _numeric_counts(
+    scope: Scope,
+    frame: DataFrame,
+    plan: ValiditySummary,
+    mut totals: List[Int],
+    mut times: HandoffTimings,
+) raises:
+    ref spec = plan.numeric.value()
+    var input = spec.predicate_frame(frame).select(spec.inputs)
+    # Copied input windows pack chunks into one segment. Allow up to
+    # eight bytes of values and two for device and host validity per
+    # row per input. Reserve both copies of the predicate descriptor.
+    var descriptor = 8 * (2 + predicate_words(spec.predicate))
+    var fixed = 1 + 2 * descriptor
+    var live, _, budget = scope.info()
+    var window = min(1048576, frame.height())
+    if budget >= 0:
+        while window > 1:
+            var width = (window + 31) // 32
+            var need = (
+                fixed
+                + 10 * window * len(spec.inputs)
+                + 4 * width
+                + _size(plan, width)
+            )
+            if need <= budget - live:
+                break
+            window = (window + 1) // 2
+        var width = (window + 31) // 32
+        _ = scope.check(
+            fixed
+            + 10 * window * len(spec.inputs)
+            + 4 * width
+            + _size(plan, width)
+        )
+    var start_time = Int(perf_counter_ns())
+    var hold = _NativeReservation(
+        scope, 1 + descriptor, owned=1, staging=descriptor
+    )
+    var ctx = scope.context()
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    times.context_ns = Int(perf_counter_ns()) - start_time
+    for start in range(0, frame.height(), window):
+        var rows = min(window, frame.height() - start)
+        var begin = Int(perf_counter_ns())
+        var source = input.slice(start, rows)
+        var owners = List[NativeColumnAny]()
+        var views = List[NumericView]()
+        var mask = Optional[FilterMask]()
+        try:
+            for name in spec.inputs:
+                var parts = numeric_views(
+                    source, name, scope, False, empty, owners
+                )
+                if len(parts) != 1 or parts[0].rows != rows:
+                    raise Error("Invalid predicate count window")
+                views.append(parts[0].copy())
+            times.upload_ns += Int(perf_counter_ns()) - begin
+            begin = Int(perf_counter_ns())
+            mask = enqueue_filter_mask[True](
+                ctx, scope, spec, [views.copy()], empty, rows
+            )
+            times.kernel_ns += Int(perf_counter_ns()) - begin
+            _run_window(
+                scope,
+                frame,
+                plan,
+                start,
+                rows,
+                totals,
+                times,
+                Optional(mask.value().flags.copy()),
+            )
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (mask^, views^, owners^, source^, empty^, hold^)
+            raise error^
+        _ = (mask^, views^, owners^, source^)
+    _ = (empty^, hold^)
 
 
 def _text_counts(
@@ -456,7 +588,9 @@ def execute_validity_summary(
             observation=region._plan._device_observation,
         )
         var totals = List[Int](length=len(plan.measures) + 1, fill=0)
-        if frame.height() and plan.text:
+        if frame.height() and plan.numeric:
+            _numeric_counts(scope, frame, plan, totals, times)
+        elif frame.height() and plan.text:
             _text_counts(scope, frame, plan, totals, times)
         elif frame.height():
             var words = min(32768, (frame.height() - 1) // 32 + 1)

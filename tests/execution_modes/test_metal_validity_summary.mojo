@@ -315,3 +315,123 @@ def test_metal_binary_validity_windows() raises:
         empty, plan_validity_summary(empty).value()
     )
     assert_true(zero[0].equals(empty.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_predicate_validity_counts() raises:
+    var runtime = require_metal()
+    var base = _mixed()
+    var n = base.height()
+    var scores = List[Int32]()
+    var valid = List[Bool]()
+    var enabled = List[Bool]()
+    for i in range(n + 5):
+        scores.append(Int32(i % 31 - 15))
+        valid.append(i % 13 != 0)
+        enabled.append(i % 7 < 4)
+    var values = Series("score", Column[Int32](scores^, valid))
+    var frame = base.with_column(
+        Series._from_chunks(
+            [
+                values.slice(5, 1961),
+                values.slice(1966, n - 1961),
+            ]
+        )
+    ).with_column(Series("enabled", BoolColumn(enabled, valid)).slice(3, n))
+    var a = col("score") >= 2
+    var b = col("enabled")
+    var missing = col("s").is_null()
+    for predicate in [
+        a.copy(),
+        b.copy(),
+        a & ~b,
+        ~a | b,
+        (a | b) & (col("score") <= 9),
+        a | missing,
+        ~(b & missing),
+        missing & ~a,
+    ]:
+        var query = frame.lazy().filter(predicate).select_exprs(_counts())
+        assert_true(Bool(plan_validity_summary(query)))
+        assert_true(region_key(query).startswith("predicate_validity:v1"))
+        var expected = query.collect(engine="cpu")
+        for optimize in [False, True]:
+            var actual = query.profile(accelerator=runtime, optimize=optimize)
+            assert_true(actual[0].equals(expected))
+            ref report = actual[1]
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "result_used").bool())
+            assert_equal(
+                report.item(last, "gpu_completed_launches").int64(), Int64(2)
+            )
+            assert_equal(report.item(last, "download_bytes").int64(), Int64(36))
+            # The counted UInt64 values and 1 MiB text payload stay on the host.
+            assert_true(report.item(last, "upload_bytes").int64() < 100000)
+    var chain = frame.lazy().filter(a).filter(~b).select_exprs(_counts())
+    var expected = chain.collect(engine="cpu")
+    var result = chain.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=32768)
+    )
+    assert_true(result[0].equals(expected))
+    var last = result[1].height() - 1
+    assert_equal(result[1].item(last, "result_device").string(), "metal")
+    assert_true(result[1].item(last, "gpu_completed_launches").int64() > 2)
+    assert_true(result[1].item(last, "peak_reserved_bytes").int64() <= 32768)
+    var stats = ArcPointer(DeviceObservation())
+    chain._plan._device_observation = stats
+    chain._plan._device_memory_limit = 16
+    with assert_raises(contains="budget"):
+        _ = execute_validity_summary(
+            chain, plan_validity_summary(chain).value()
+        )
+    assert_equal(stats[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_predicate_validity_nested_and_temporal() raises:
+    from dataframe import lit
+
+    var runtime = require_metal()
+    var child = Series("item", Column[Int32]([0, 1, 2, 3, 4, 5]))
+    var items = Series("items", ListColumn([0, 1, 2, 3, 4, 5, 6], child^, [45]))
+    var clock = DataType.datetime("ms", "UTC")
+    var ts = Series(
+        "t",
+        Column[Int64](
+            [0, 1, 2, 3, 4, 5], [True, False, True, True, True, True]
+        ),
+    ).with_dtype(clock)
+    var score = Series("y", Column[Float32]([1, 2, 3, 4, 5, 6]))
+    var frame = DataFrame([items^, ts^, score^])
+    var counts: List[Expr] = [
+        col("items").len().alias("rows"),
+        col("items").count().alias("valid"),
+        col("items").null_count().alias("nulls"),
+        col("items").has_nulls().alias("has"),
+    ]
+    var since = col("t") >= lit(Int64(2), clock)
+    for predicate in [
+        since.copy(),
+        col("y") > 3.0,
+        col("y") > 10.0,
+        since | col("items").is_null(),
+    ]:
+        var query = frame.lazy().filter(predicate).select_exprs(counts)
+        var actual = query.profile(accelerator=runtime)
+        assert_true(actual[0].equals(query.collect(engine="cpu")))
+        assert_equal(
+            actual[1].item(actual[1].height() - 1, "result_device").string(),
+            "metal",
+        )
+    var wrong = col("t") >= lit(Int64(2), DataType.datetime("us", "UTC"))
+    assert_true(
+        not plan_validity_summary(
+            frame.lazy().filter(wrong).select_exprs(counts)
+        )
+    )
+    var empty = frame.clear().lazy().filter(since).select_exprs(counts)
+    var zero = execute_validity_summary(
+        empty, plan_validity_summary(empty).value()
+    )
+    assert_true(zero[0].equals(empty.collect(engine="cpu")))

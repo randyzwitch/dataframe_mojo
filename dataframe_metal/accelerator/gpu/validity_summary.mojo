@@ -10,6 +10,7 @@ comptime INTERSECTION = 16
 comptime UNION = 17
 comptime INVERT = 18
 comptime MATCH_FLAGS = 19
+comptime PACKED_FLAGS = 20
 
 
 def validity_partials(
@@ -35,6 +36,9 @@ def validity_partials(
                 stack[depth] = data[
                     unsafe_offset=offset + Int(instruction) * Int(words)
                 ]
+                depth += 1
+            elif instruction == PACKED_FLAGS:
+                stack[depth] = matches[unsafe_offset=i]
                 depth += 1
             elif instruction == MATCH_FLAGS:
                 # Text kernels emit one word per row. Fold the local
