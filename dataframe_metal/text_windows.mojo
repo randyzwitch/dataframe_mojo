@@ -14,6 +14,7 @@ comptime TEXT_FILL_NULL_WINDOW = 7
 comptime BASE64_WINDOW = 8
 comptime UNICODE_UPPER_WINDOW = 9
 comptime TEXT_SUMMARY_WINDOW = 10
+comptime REGEX_MATCHES_WINDOW = 11
 
 
 def summary_blocks(rows: Int) -> Int:
@@ -52,7 +53,7 @@ def _window_bytes(
     result_words: Int = 1,
 ) raises -> Int:
     var offsets = checked_mul(checked_add(rows, 1), 8)
-    if mode == UTF8_FILTER_WINDOW or mode == TEXT_SUMMARY_WINDOW:
+    if mode in [UTF8_FILTER_WINDOW, TEXT_SUMMARY_WINDOW, REGEX_MATCHES_WINDOW]:
         var bitmap = (
             checked_add(checked_add(bit_offset, rows), 7)
             // 8 if has_bitmap else 1
@@ -70,10 +71,16 @@ def _window_bytes(
             return checked_add(input_bytes, 96 + 320 * summary_blocks(rows))
         # A projection needs a staging word per output word. Filters
         # need one flag and at most one ticket plus block counts.
-        var base = checked_add(offsets, checked_mul(rows, 8 * result_words))
+        # Match lists reserve one additional boundary per input byte.
+        var units = (
+            checked_add(rows, bytes) if mode == REGEX_MATCHES_WINDOW else rows
+        )
+        var base = checked_add(offsets, checked_mul(units, 8 * result_words))
         base = checked_add(base, max(1, bytes))
         base = checked_add(base, max(1, bitmap))
         base = checked_add(base, max(1, literal_bytes))
+        if mode == REGEX_MATCHES_WINDOW:
+            return base
         var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
         return checked_add(base, checked_mul(blocks, 4))
     if mode == TEXT_FILL_NULL_WINDOW:
@@ -150,7 +157,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > TEXT_SUMMARY_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > REGEX_MATCHES_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()
@@ -166,6 +173,7 @@ def text_windows(
         mode
         in [
             UTF8_FILTER_WINDOW,
+            REGEX_MATCHES_WINDOW,
             TEXT_SUMMARY_WINDOW,
             TEXT_INTEGER_WINDOW,
             TEXT_FILL_NULL_WINDOW,

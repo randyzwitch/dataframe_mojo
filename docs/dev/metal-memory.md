@@ -204,6 +204,15 @@ planner checks all chunks before submission and shortens windows to
 fit the compiled table, native bytes, offsets, validity and every
 requested field. The host allocates the final strings and validity.
 
+For [match lists and splits](metal-api.md#match-lists-and-splits), a
+window of B bytes over R rows needs B + R UInt32 words on the device
+and the same number in staging. The extra word per row keeps the final
+boundary separate from the next row, even for consecutive empty strings.
+A zero word means no match starts at that byte. Other words give a
+one-based end offset relative to the row. Each window is consumed before
+reading the next one. The final host list and child bytes are separate
+from this device budget.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)

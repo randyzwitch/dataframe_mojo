@@ -499,10 +499,8 @@ def test_metal_literal_extraction() raises:
             assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     for unsupported in [
         s.extract("aa"),
-        s.extract_all(""),
         s.extract_groups("(aa"),
         s.extract_groups("aa"),
-        s.extract_all("a+"),
     ]:
         assert_true(not plan_utf8_filter(frame.lazy().select(unsupported)))
 
@@ -1343,3 +1341,151 @@ def test_metal_regex_capture_budget_and_parent_validity() raises:
         s.extract_groups("(a?)*"),
     ]:
         assert_true(not plan_utf8_filter(data.lazy().select(unsupported)))
+
+
+# requires: metal
+def test_metal_regex_match_lists() raises:
+    from dataframe_metal.utf8_literal_predicate import literal_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var labels: List[String] = [
+        "skip",
+        "",
+        ",",
+        ",é,,🙂,",
+        "aaaa",
+        "aa",
+        "a\nb",
+        "éé",
+        "abé",
+        "null",
+        "b",
+        "\x00",
+        "猫",
+        "a.*.*",
+        "a--b--",
+        "🍊🍊",
+    ]
+    for v in range(256):
+        var code = v
+        var text = String()
+        for _ in range(4):
+            text += ["a", "b", "é", "!"][code % 4]
+            code //= 4
+        labels.append(text^)
+    var valid = List[Bool](length=len(labels), fill=True)
+    valid[9] = False
+    var n = len(labels)
+    var source = Series("s", StringColumn(labels^, valid))
+    var data = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    source.slice(1, 5),
+                    source.slice(6, 9),
+                    source.slice(15, n - 15),
+                ]
+            )
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "",
+        "a+",
+        "a*",
+        "a*?",
+        "(?:ab|a)",
+        "(a|ab)",
+        "(aa)",
+        "a|",
+        "|a",
+        "(?s).",
+        "[é🍊]+",
+        "(?m)^|$",
+        "\\b",
+        "a?b?",
+        "(?:é|!)+?",
+        "a{1,2}",
+        "(,)",
+        "(?:)",
+        "a.*b",
+        "!!|a+",
+        "([ab]+)(é?)",
+    ]:
+        for expr in [
+            s.extract_all(pattern),
+            s.split(pattern, literal=False),
+            s.split(pattern, inclusive=True, literal=False, strict=False),
+        ]:
+            var query = data.lazy().select(expr.alias("parts"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan), pattern)
+            assert_true(
+                literal_key(plan.value()).startswith("utf8_matches:v1:"),
+                pattern,
+            )
+            var report = query.profile(accelerator=runtime)
+            assert_true(report[0].equals(query.collect(engine="cpu")), pattern)
+            var last = report[1].height() - 1
+            assert_true(report[1].item(last, "result_used").bool())
+            assert_true(
+                report[1].item(last, "result_device").string() == "metal"
+            )
+            assert_true(
+                report[1].item(last, "gpu_completed_launches").int64() > 0
+            )
+    for expr in [
+        s.split(",", inclusive=True),
+        s.split("é"),
+        s.split(".*", inclusive=True),
+        s.split("--"),
+        s.split("🍊", inclusive=True),
+    ]:
+        var q = data.lazy().select(expr)
+        var report = q.profile(accelerator=runtime)
+        assert_true(report[0].equals(q.collect(engine="cpu")))
+        assert_true(
+            report[1].item(report[1].height() - 1, "result_device").string()
+            == "metal"
+        )
+    for expr in [
+        s.split("(", literal=False, strict=False),
+        s.split("(", literal=False),
+        s.extract_all("(a?)*"),
+        s.split("(ab){60}", literal=False),
+    ]:
+        assert_true(not plan_utf8_filter(data.lazy().select(expr)))
+
+
+# requires: metal
+def test_metal_regex_match_window_budget() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var labels = List[String](length=258, fill="éaa")
+    var input = Series("s", StringColumn(labels^))
+    var data = DataFrame([input.slice(3, 253)])
+    var expr = col("s").str().extract_all("a*")
+    var q = data.lazy().select(expr)
+    var report = q.profile(accelerator=MetalRuntime(memory_limit_bytes=1024))
+    assert_true(report[0].equals(q.collect(engine="cpu")))
+    var last = report[1].height() - 1
+    assert_true(report[1].item(last, "peak_reserved_bytes").int64() <= 1024)
+    assert_true(report[1].item(last, "gpu_completed_launches").int64() > 10)
+    assert_equal(
+        report[1].item(last, "download_bytes").int64(),
+        Int64(20 * data.height()),
+    )
+    var huge = Series("s", StringColumn([String("a") * 120]))
+    var uneven = DataFrame([Series._from_chunks([data.column("s"), huge^])])
+    var query = uneven.lazy().select(expr)
+    var stats = ArcPointer(DeviceObservation())
+    query._plan._device_observation = stats
+    query._plan._device_memory_limit = 1024
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(query, plan_utf8_filter(query).value())
+    assert_equal(stats[].launches.load(), Int64(0))

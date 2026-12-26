@@ -493,12 +493,33 @@ field for one row, returning its start and end byte positions. The host
 validates those positions, assembles the selected strings and restores
 the parent validity. The literal path still handles identical matches
 directly. Missing group indices, patterns with no fields requested
-through `extract_groups` and general `extract_all` use CPU. See the
+through `extract_groups` and programs outside the limits use CPU. See the
 [device budget](metal-memory.md#regex-program-storage).
+
+### Match lists and splits
+
+`str.extract_all` returns every non-overlapping whole match in input order.
+For example, `"aaa"` with `"a*"` gives `["aaa"]`. An empty match at
+the end of the preceding match is suppressed. With an empty pattern,
+`extract_all` includes the boundaries before and after each code point,
+while `split("", literal=False)` returns the code points themselves.
+
+`str.split` can also use compiled separators, including Unicode literals
+and regular expressions. Splitting `"a,"` on `","` with `inclusive=True`
+returns `["a,", ""]` in literal mode and `["a,"]` in regex mode. A null
+input gives a null list. Invalid patterns, empty literal separators and
+patterns outside the program limits retain CPU error and fallback behavior.
+
+The [kernel](../../dataframe_metal/accelerator/gpu/regex_program.mojo)
+finds the preferred end at each scalar boundary, then drops overlaps
+in a forward scan. The [host](../../dataframe_metal/utf8_literal_predicate.mojo)
+checks endpoints and builds the child strings and list offsets from each
+[bounded window](metal-memory.md#regex-program-storage). The existing
+literal extraction and single-byte delimiter paths remain available.
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 523 small
+The [profile example](../../examples/metal_api_profile.mojo) runs small public
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter

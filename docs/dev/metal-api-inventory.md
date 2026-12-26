@@ -134,7 +134,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | SplitFields | 2 | One ASCII delimiter. Metal marks matching bytes and the host builds up to 16 struct fields, including inclusive splits and final unsplit suffixes. |
 | TitleText | 1 | Raw ASCII strings with a case boundary at every nonletter. Other inputs require Unicode handling on the host. |
 | JoinText | 1 | Aggregate a single UTF-8 chunk with a delimiter and skip nulls. Up to 65,536 rows and 8 MiB of output. Host sizes, device fills. |
-| ExtractLiteral | 2 | Literal whole matches and literal extract_all. First-match extract and extract_groups also support compiled regex programs through 64 instructions. The device selects byte spans and the host assembles String or Struct output. |
+| ExtractLiteral | 2 | Literal whole matches and compiled regex programs through 64 instructions. Metal finds the first selected capture or every non-overlapping whole match. The host assembles String or List output. |
 | FormatPair | 2 | Two raw UTF-8 columns and a template with two placeholders. Includes fixed prefix, separator and suffix. |
 | Weighted | 4 | Unpartitioned Float32 exponential mean, sum, variance or standard deviation. One serial device recurrence across at most 16,384 rows, including null gaps. |
 | BuildStamp | 1 | One Date and one Time column, producing naive timestamps in milliseconds, microseconds or nanoseconds with host range checks. |
@@ -148,7 +148,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | FixedOffset | 1 | Single physical Date or naive Datetime column with a fixed offset. Host range checks precede device tick arithmetic. |
 | StructField | 3 | Select one or more physical Int32 fields from a nullable struct or expand all its Int32 fields. Metal intersects parent and child validity. Host copies values. |
 | MultiPattern | 2 | Up to 32 case-sensitive UTF-8 literal patterns with either priority. Device finds matches and host assembles at most 1 MiB per window. |
-| SplitText | 1 | One ASCII separator without inclusion or regex. Device flags delimiter positions for host assembly, through 4 MiB of backing storage. |
+| SplitText | 1 | Direct UTF-8 split. The ASCII fast path marks one-byte delimiters. Bounded regex programs cover inclusive, multibyte and regex separators, including empty regex code point splits. The host builds lists. |
 | ListConcat | 3 | Two direct Int32 lists or scalar columns, up to 1,048,576 parents and 4,194,304 source children. Host prepares offsets and tickets. |
 | NestedJoin | 2 | Join raw UTF-8 children with a literal separator of up to 256 bytes. Metal computes lengths and null status. Host packs at most 64 MiB. |
 | NestedSets | 4 | Paired Int32 lists with at most 64 combined items per row. Device flags membership and duplicates. Host gathers ordered results. |

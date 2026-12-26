@@ -43,9 +43,16 @@ def _symbol(pattern: Bytes, table: Int, intervals: Int, cp: Int) -> Int:
 
 @always_inline
 def _run[
-    capture: Bool
+    capture: Bool, all_matches: Bool = False
 ](
-    text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int, slot: UInt32
+    text: Bytes,
+    start: Int,
+    end: Int,
+    pattern: Bytes,
+    op: Int,
+    slot: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+    row: Int,
 ) -> UInt64:
     # Failure is zero and a split takes its first successful branch.
     # Normal states hold the non-overlapping count or max for an empty
@@ -126,7 +133,11 @@ def _run[
                             )
             states[unsafe_offset=cur + pc] = result
         var answer = states[unsafe_offset=cur + entry]
-        comptime if capture:
+        comptime if all_matches:
+            # Row i starts at byte offset + i so it owns a final boundary
+            # even when the next row starts at the same byte offset.
+            output[unsafe_offset=pos + row] = UInt32(UInt64(answer) >> 32)
+        elif capture:
             if answer:
                 selected = UInt64(answer)
         else:
@@ -180,7 +191,16 @@ def regex_flags(
         return
     var op = Int(options >> 8)
     var value = UInt32(
-        _run[False](data, Int(left - base), Int(right - base), pattern, op, 0)
+        _run[False](
+            data,
+            Int(left - base),
+            Int(right - base),
+            pattern,
+            op,
+            0,
+            output,
+            row,
+        )
     )
     if op == STR_CONTAINS and (options & 4):
         value ^= 1
@@ -216,7 +236,55 @@ def regex_captures(
         return
     var group = first_group + UInt32(i % Int(fields))
     var selected = _run[True](
-        data, Int(left - base), Int(right - base), pattern, 0, 2 * group + 1
+        data,
+        Int(left - base),
+        Int(right - base),
+        pattern,
+        0,
+        2 * group + 1,
+        output,
+        row,
     )
     output[unsafe_offset=2 * i] = UInt32(selected)
     output[unsafe_offset=2 * i + 1] = UInt32(selected >> 32)
+
+
+def regex_matches(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Bytes,
+    valid: Bytes,
+    pattern: Bytes,
+    rows: UInt32,
+    options: UInt32,
+    size: Int64,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var base = offsets[unsafe_offset=0]
+    var left = offsets[unsafe_offset=row]
+    var right = offsets[unsafe_offset=row + 1]
+    if left < base or right < left or right - base > size:
+        return
+    var start = Int(left - base)
+    var end = Int(right - base)
+    var at = start + row
+    # Zero continuation bytes and null rows as well as failed starts.
+    for i in range(end - start + 1):
+        output[unsafe_offset=at + i] = 0
+    if options & 8 and not _valid(valid, (options >> 4) & 7, row):
+        return
+    _ = _run[True, True](data, start, end, pattern, 0, 1, output, row)
+    # The reverse pass picks the highest-priority match at each start.
+    # Walk forward once to consume non-overlapping matches. Suppress an
+    # empty match immediately following a previous match at that boundary.
+    var last = -1
+    for i in range(end - start + 1):
+        var stop = Int(output[unsafe_offset=at + i]) - 1
+        if stop < 0:
+            continue
+        if i < last or stop == last:
+            output[unsafe_offset=at + i] = 0
+        else:
+            last = stop
