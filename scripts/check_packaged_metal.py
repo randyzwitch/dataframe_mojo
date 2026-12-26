@@ -38,6 +38,10 @@ def contracts():
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
         "run_walkthrough": "apple_metal",
+        "test_metal_membership_tuple_preserves_positions_and_bounds":
+            "tests.execution_modes.test_metal_semijoin",
+        "test_metal_membership_labels_nan_signed_zero_and_null_components":
+            "tests.execution_modes.test_metal_semijoin",
         "test_metal_double_summary_extrema_special_values_and_ties":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":

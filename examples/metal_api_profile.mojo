@@ -127,7 +127,14 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
                 same &= got.is_valid(i) and (
                     a == b if a == 0 else max(a, b) - min(a, b) <= 2
                 )
-        if label in ["level_rollup", "level_cube", "level_sets"]:
+        if label in [
+            "level_rollup",
+            "level_cube",
+            "level_sets",
+            "tuple_semi",
+            "tuple_anti",
+            "signed_short_semi",
+        ]:
             var by = expected.columns()
             var ordered = expected.sort(by)
             same = ordered.equals(automatic[0].sort(by)) and ordered.equals(
@@ -529,6 +536,18 @@ def check_analytics() raises -> Int:
     fails += check(
         "signed_tuple_join",
         small_left.lazy().join(small_right.lazy(), on=["k", "b"], how="inner"),
+    )
+    fails += check(
+        "tuple_semi",
+        small_left.lazy().join(small_right.lazy(), on=["k", "b"], how="semi"),
+    )
+    fails += check(
+        "tuple_anti",
+        small_left.lazy().join(small_right.lazy(), on=["k", "b"], how="anti"),
+    )
+    fails += check(
+        "signed_short_semi",
+        small_left.lazy().join(small_right.lazy(), on=["b"], how="semi"),
     )
     fails += check(
         "signed_tuple_group",

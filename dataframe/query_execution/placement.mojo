@@ -141,7 +141,13 @@ def _whole_selection(self: QueryContext) -> Bool:
     # Offer group edges, ordered unique and cardinality as linear plans
     # before splitting off a sort or unique producer. The provider
     # checks the exact expressions and key types.
-    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [2, 3, 4, 6, 9]:
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [
+        2,
+        3,
+        4,
+        6,
+        9,
+    ]:
         return False
     # Collection initializes the memo before executing the root. A populated
     # memo can represent an already evaluated stage that must not be repeated.

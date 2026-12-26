@@ -150,6 +150,29 @@ positions. There is no disk spill. The separate filtered Top-K path has
 its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
 and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
 
+## Semi and anti joins
+
+The sorted [membership path](../../dataframe_metal/semijoin.mojo)
+encodes each key as validity and value planes. It sorts build tickets
+once and searches for the first equality encountered by each probe.
+Duplicate keys do not create a list of matching pairs. The GPU compacts
+the flags into tickets for a host gather. The result retains the input
+order of the preserved side on this path.
+
+For native keys, the probe uses windows of at most 262,144 rows.
+A device limit reduces that width and disables page mappings. The bound
+allows 26 bytes per field per row for two UInt64 planes, the native value
+and its validity, plus eight bytes per build row for two sort buffers
+and twelve per probe row for flags, scan counts and output tickets.
+The build must fit along with one probe row and control storage.
+An explicit Metal request raises a budget error if this cannot fit.
+Host tickets and gathered columns still scale with the kept row count.
+
+Dictionary-backed keys require a joint label domain and both encoded
+inputs must fit. This route charges the translation table separately.
+A single Int32 or Int64 key keeps the existing hash path, including
+its capacity checks. No membership path spills to disk.
+
 ## Duplicate-key joins
 
 A sorted equijoin can have a small input and a large result. For example,
