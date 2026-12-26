@@ -4,6 +4,7 @@ from dataframe.binding import bind
 from dataframe.expr import (
     COL,
     SUB,
+    DIV,
     EXPR_REVERSE,
     SHIFT as EXPR_SHIFT,
     IS_NULL,
@@ -60,6 +61,7 @@ struct RowShiftPlan(Copyable, Movable):
     var reverse: Bool
     var fill: Optional[Expr]
     var widen: Bool
+    var relative: Bool
 
 
 def _literal_shift(expr: Expr) -> Bool:
@@ -114,6 +116,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     var outputs = List[String]()
     var n: Int
     var difference = False
+    var relative = False
     var fill = Optional[Expr]()
     var widen = False
     var reverse = node.kind == REVERSE
@@ -158,7 +161,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
         ref expr = node.exprs[0]
         if not expr._nodes or expr._nodes[0].op != COL:
             return None
-        if len(expr._nodes) == 4:
+        if len(expr._nodes) in [4, 7]:
             ref current = expr._nodes[0]
             ref previous = expr._nodes[1]
             ref shift = expr._nodes[2]
@@ -177,6 +180,25 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
                 return None
             n = Int(shift.integer)
             difference = True
+            if len(expr._nodes) == 7:
+                # pct_change is (x - shift(x, n)) / shift(x, n). Check the
+                # denominator independently, including null-skipping flags.
+                ref base = expr._nodes[4]
+                ref lag = expr._nodes[5]
+                ref ratio = expr._nodes[6]
+                if (
+                    base.op != COL
+                    or base.text != current.text
+                    or lag.op != EXPR_SHIFT
+                    or lag.left != 4
+                    or lag.min_count != 0
+                    or lag.integer != shift.integer
+                    or ratio.op != DIV
+                    or ratio.left != 3
+                    or ratio.right != 5
+                ):
+                    return None
+                relative = True
         elif len(expr._nodes) == 2:
             ref shift = expr._nodes[1]
             if (
@@ -221,13 +243,23 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             return None
         if difference and column.dtype() == DataType.FLOAT32:
             return None
+        if relative and column.is_chunked():
+            return None
         if not _native_rows(column):
             return None
     if n == 0 and not difference and not reverse:
         return None
     var period = Int32(rows if n >= rows else (-rows if n <= -rows else n))
     return RowShiftPlan(
-        rows, period, columns^, outputs^, difference, reverse, fill^, widen
+        rows,
+        period,
+        columns^,
+        outputs^,
+        difference,
+        reverse,
+        fill^,
+        widen,
+        relative,
     )
 
 
@@ -249,6 +281,8 @@ def row_shift_key(plan: RowShiftPlan) -> String:
         + ":columns="
         + String(len(plan.columns))
     )
+    if plan.relative:
+        key += ":relative"
     if plan.fill:
         key += ":literal:widen=" + String(Int(plan.widen))
     return key^
