@@ -278,6 +278,7 @@ from .predicate_reduce import execute_predicates
 from .moment_plan import plan_moments, moment_key
 from .logical_reduce import plan_packed_logical, execute_packed_logical
 from .predicate_logical_plan import plan_predicate_logical
+from .validity_summary import plan_validity_summary, execute_validity_summary
 from .predicate_logical_reduce import (
     execute_predicate_logical,
     merge_predicate_logical,
@@ -332,6 +333,7 @@ def supports(
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
             or Bool(plan_text_summary(region))
+            or Bool(plan_validity_summary(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -1216,6 +1218,9 @@ def region_key(region: LazyFrame) raises -> String:
     var selected_dictionary = plan_dictionary_selection(region)
     if selected_dictionary:
         return selected_dictionary.value().identity()
+    var validity = plan_validity_summary(region)
+    if validity:
+        return validity.value().key(row_scan_frame(region, 0))
     var logical = plan_logical(region)
     if logical:
         var underlying = region_key(logical.value().region)
@@ -1388,6 +1393,9 @@ def _derive_layout_keys(
         or plan_text_split(region)
         or plan_text_multiple(region)
     ):
+        return (String(), String())
+    if plan_validity_summary(region):
+        # No automatic crossover for this bitmap-only route yet.
         return (String(), String())
     if plan_utf8_filter(region) or plan_text_summary(region):
         # Payload bytes and match density determine the crossover. Avoid
@@ -2277,6 +2285,9 @@ def _impl_execute_timed(
             return execute_dictionary_selection(
                 region, selected_dictionary.value(), zero_copy
             )
+        var validity = plan_validity_summary(region)
+        if validity:
+            return execute_validity_summary(region, validity.value())
         var logical = plan_logical(region)
         if logical:
             var packed = plan_packed_logical(region)
