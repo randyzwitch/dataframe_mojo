@@ -499,6 +499,20 @@ def region_key(region: LazyFrame) raises -> String:
         return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
     if window:
+        if window.value().uses_tree():
+            ref tree = window.value()
+            return (
+                String("rolling_tree:v1:")
+                + tree.dtype.name()
+                + ":width="
+                + String(tree.width)
+                + ":min="
+                + String(Int(tree.minimum))
+                + ":center="
+                + String(Int(tree.center))
+                + ":needed="
+                + String(tree.needed)
+            )
         if window.value().uses_index() or window.value().uses_edges():
             return (
                 (
@@ -970,6 +984,20 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling_by = plan_rolling_by(region)
     if rolling_by:
         ref plan = rolling_by.value()
+        if plan.tree_width:
+            return (
+                String("rolling_by_tree:v1:")
+                + row_scan_frame(region, 0).column(plan.source).dtype().name()
+                + ":op="
+                + String(plan.op)
+                + ":offset="
+                + String(plan.offset)
+                + ":min="
+                + String(plan.min_samples)
+                + ":closed="
+                + String(Int(plan.closed_left))
+                + String(Int(plan.closed_right))
+            )
         return (
             (
                 String("rolling_by_index:v1:width=")

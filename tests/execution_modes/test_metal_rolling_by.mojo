@@ -647,3 +647,78 @@ def test_metal_window_order_sorted_clock_mixed_values() raises:
         assert_true(
             execute_rolling_by(empty)[0].equals(empty.collect(engine="cpu"))
         )
+
+
+# requires: metal
+def test_metal_tree_clock_extrema_edges_ties_and_tiles() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+    from std.memory import bitcast
+    from .test_metal_double_projection import _check_binary64
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var vals = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(545):
+        ticks.append(Int64(i // 7 + (i // 100) * 9 - 25))
+        var v = Float64((13 * i) % 91)
+        if i % 85 == 3:
+            v = bitcast[DType.float64](UInt64(0x7FF8000000000002))
+        vals.append(v)
+        valid.append(i % 17 != 5 and (i < 101 or i >= 130))
+    var raw = Series("x", Column[Float64](vals^, valid))
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^))
+            .with_dtype(DataType.DATE)
+            .slice(3, 533),
+            raw.slice(3, 205).append(raw.slice(208, 328)),
+        ]
+    )
+    var x = col("x")
+    for closed in ["right", "left", "both", "none"]:
+        for expr in [
+            x.rolling_min_by("t", "3d", closed, 1),
+            x.rolling_max_by("t", "3d", closed, 2),
+        ]:
+            var q = data.lazy().select(expr.alias("answer"))
+            var expected = q.collect(engine="cpu")
+            _check_binary64(execute_rolling_by(q)[0], expected)
+            var report = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=4096)
+            )
+            _check_binary64(report[0], expected)
+            var last = report[1].height() - 1
+            assert_true(
+                report[1].item(last, "result_device").string() == "metal"
+            )
+            assert_true(
+                report[1].item(last, "gpu_completed_launches").int64() > 30
+            )
+            assert_true(
+                report[1].item(last, "peak_reserved_bytes").int64() <= 4096
+            )
+            assert_true(
+                report[1].item(last, "download_bytes").int64()
+                == Int64(4 * data.height())
+            )
+    var x32 = List[Int32]()
+    for i in range(4211):
+        x32.append(Int32(i - 2019))
+    var crowded = DataFrame(
+        [
+            Series(
+                "t", Column[Int64](List[Int64](length=4211, fill=0))
+            ).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](x32^)),
+        ]
+    )
+    var wide = crowded.lazy().select(x.rolling_max_by("t", "1d").alias("v"))
+    assert_true(plan_rolling_by(wide).value().tree_width == 4211)
+    var actual = wide.profile(accelerator=runtime)
+    assert_true(actual[0].equals(wide.collect(engine="cpu")))
+    assert_true(
+        actual[1].item(actual[1].height() - 1, "result_device").string()
+        == "metal"
+    )

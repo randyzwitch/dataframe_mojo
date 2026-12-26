@@ -49,6 +49,12 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_sorted_clock_mixed_values":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_tree_fixed_extrema_nan_ties_and_memory":
+            "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_tree_extrema_exact_wide_and_narrow_values":
+            "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_tree_clock_extrema_edges_ties_and_tiles":
+            "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
         "test_metal_membership_tuple_preserves_positions_and_bounds":
             "tests.execution_modes.test_metal_semijoin",

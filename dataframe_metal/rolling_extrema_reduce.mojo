@@ -25,6 +25,7 @@ from .rolling_extrema_plan import (
 )
 from .window_index import indexed_window
 from .extrema_scan import scan_extrema
+from .extrema_tree import tree_extrema
 from .row_rolling_plan import ROW_INTEGER_TYPES
 from .row_selection_layout import row_scan_frame
 
@@ -253,6 +254,23 @@ def execute_rolling_extrema(
             return (DataFrame([source.rename(plan.output)]), times^)
         var ctx = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
+        if plan.uses_tree():
+            var after = (plan.width + 1) // 2 if plan.center else 1
+            var result = tree_extrema(
+                scope,
+                source,
+                plan.output,
+                plan.minimum,
+                plan.needed,
+                plan.width,
+                plan.width - after,
+                after - 1,
+                zero_copy,
+                times,
+                center=plan.center,
+            )
+            scope.mark_success()
+            return (DataFrame([result^]), times^)
         if plan.uses_index():
             var field = indexed_window(scope, source, plan, zero_copy, times)
             scope.mark_success()

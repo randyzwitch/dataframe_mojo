@@ -1581,6 +1581,21 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check(
+        "double_window_min", quotes_window.lazy().select(x.rolling_min(3, 1))
+    )
+    fails += check(
+        "float_window_max",
+        quotes_window.lazy().select(col("z").rolling_max(4, 1, center=True)),
+    )
+    fails += check(
+        "double_clock_min",
+        quotes_window.lazy().select(x.rolling_min_by("t", "2d", "both", 1)),
+    )
+    fails += check(
+        "wide_clock_max",
+        quotes_window.lazy().select(col("y").rolling_max_by("t", "3d")),
+    )
+    fails += check(
         "double_window_median",
         quotes_window.lazy().select(x.rolling_median(3, 1)),
     )

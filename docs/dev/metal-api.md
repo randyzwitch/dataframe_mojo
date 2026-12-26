@@ -78,7 +78,7 @@ The tests linked below are representative contracts for each family.
 | Cardinality | Exact distinct counts with bounded group/value tables and explicit null policy | Unsupported duplicate keys, other sketch types and excess capacity | [Distinct](../../dataframe_metal/distinct_plan.mojo) · [tests](../../tests/execution_modes/test_metal_distinct.mojo) |
 | Ordering | Native integer, floating, temporal and Boolean sort keys. Filtered Top-K has narrower limits than general sorting | Raw text keys, unsupported comparators or ticket limits | [Sort](../../dataframe_metal/general_sort_plan.mojo) · [tests](../../tests/execution_modes/test_metal_general_sort.mojo) |
 | Joins | Matching supported equality keys on two frame scans for inner, left, right, full and [membership joins](metal-memory.md#semi-and-anti-joins) | Nested as-of grouping keys, oversized cross joins and unsupported expression keys. Output size can dominate memory | [Equijoin](../../dataframe_metal/equijoin_plan.mojo) · [tests](../../tests/execution_modes/test_metal_equijoin.mojo) |
-| Sequential features | Integer fixed-row sums, means and extrema. [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
+| Sequential features | Integer fixed-row sums and means. [Native rolling extrema](#rolling-minimum-and-maximum). [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8 or binary filters can feed [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
 | Text, temporal and nested data | Dictionary-backed grouping and key paths, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned datetime extraction, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
 | Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers and bounded device allocations | Device tensor exchange, spilling sort or join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
@@ -204,7 +204,7 @@ key buffers remain on the CPU.
 | Missing values | Nearest and linear interpolation [#2102](https://github.com/randyzwitch/dataframe_mojo/pull/2102). | Int32 input. Two position scans must fit. Linear interpolation finishes in Float64 on the CPU. |
 | Scalar math | Float32 cube roots and cotangents [#2103](https://github.com/randyzwitch/dataframe_mojo/pull/2103). | Subnormals and angles outside the guarded range can require CPU replay. |
 | Numeric casts | Independent conversions between Int32, Int64, Float32 and Float64 [#2104](https://github.com/randyzwitch/dataframe_mojo/pull/2104). | Up to 65,536 rows per tile. Float64 conversions use integer encodings and round to nearest with ties to even when reducing floating-point precision. Integer conversions truncate before checking bounds. Strict faults return to CPU error handling. |
-| Duration extrema | Rolling minimum and maximum [#2105](https://github.com/randyzwitch/dataframe_mojo/pull/2105). | Same sorted clocks, Int32 values and visit limits as the duration sums. |
+| Duration extrema | Rolling minimum and maximum [#2105](https://github.com/randyzwitch/dataframe_mojo/pull/2105). | Numeric values, sorted clocks and fixed durations. A [segment tree](#rolling-minimum-and-maximum) covers additional dtypes and wider ranges. |
 | String padding | Count characters and place the sign for zero filling [#2106](https://github.com/randyzwitch/dataframe_mojo/pull/2106). | Host assembly. Width at most 65,536 and projected growth at most 64 MiB. |
 | Indexed selection | Gather by an index column [#2107](https://github.com/randyzwitch/dataframe_mojo/pull/2107). | Int32 or Int64 values, Int32, Int64 or UInt32 indices. The full source and one output window must fit. |
 | Resident Boolean data | Retain packed values and validity [#2108](https://github.com/randyzwitch/dataframe_mojo/pull/2108). | Boolean inputs are always copied. Page reads rebase both bitmaps on the host. |
@@ -309,7 +309,7 @@ The padding is one day for naive inputs and two for zoned inputs.
 Inputs near either Int64 limit, metadata-only changes and other calendar
 operations on named zones can still use the CPU.
 
-### Wide integer rolling windows
+### Rolling minimum and maximum
 
 For unweighted integer minima and maxima wider than 128 rows, Metal
 computes a prefix and a suffix for each aligned group of window width.
@@ -319,6 +319,24 @@ one value and one validity byte per row. The provider reserves both
 directions of every level, output storage and readback staging.
 The path uses two to six launches, depending on the effective width.
 It has a separate calibration key from the earlier Int32 index.
+
+For Float16, Float32, Float64, decimals and 128-bit integers the
+[segment tree](../../dataframe_metal/extrema_tree.mojo) compares the
+original values through their integer sort keys. A node records a valid
+count and a winning row position. Equal keys keep the earlier position.
+Any valid NaN in a window makes both minimum and maximum NaN, subject to
+the minimum number of samples. An empty window yields null. The host
+gathers the selected rows at the original precision.
+
+Use a fixed width or a fixed duration on a sorted, non-null Date or naive
+Datetime clock. For example, to include every observation at the current
+time and at the left boundary, use
+`col("price").rolling_max_by("time", "3d", "both", 1)`.
+All four closure modes are supported. Large or fragmented Int32 time
+windows can use the same tree when the direct kernel cannot cover them.
+See [device limits](metal-memory.md#rolling-extrema) and the
+[clock tests](../../tests/execution_modes/test_metal_rolling_by.mojo).
+Weights and calendar-month extrema remain on CPU.
 
 ### Rolling medians, quantiles and ranks
 

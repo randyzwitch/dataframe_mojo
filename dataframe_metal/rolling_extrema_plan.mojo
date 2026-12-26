@@ -1,8 +1,8 @@
-"""Standalone fixed-row integer extrema and native rolling order statistics."""
+"""Standalone fixed-row numeric extrema and native rolling order statistics."""
 from max.gpu.globals import WARP_SIZE
 from dataframe import BoolColumn, DataType, LazyFrame, Series
 from .general_sort_plan import SORT_DTYPES
-from .row_rolling_plan import ROW_INTEGER_TYPES, _native_input
+from .row_rolling_plan import _native_input
 from dataframe.expr import (
     COL,
     ROLLING_MIN,
@@ -36,8 +36,20 @@ struct RollingExtremaPlan(Copyable, Movable):
             or self.rank == "random"
         )
 
+    def uses_tree(self) -> Bool:
+        return (
+            not self.method
+            and not self.rank
+            and (not self.dtype.is_integer() or self.dtype.bit_width() > 64)
+        )
+
     def uses_edges(self) -> Bool:
-        return self.width > 128 and not self.method and not self.rank
+        return (
+            self.width > 128
+            and not self.method
+            and not self.rank
+            and not self.uses_tree()
+        )
 
 
 def order_values_supported(source: Series, rank: Bool) raises -> Bool:
@@ -102,21 +114,12 @@ def plan_rolling_extrema(
     if frame.height() >= Int(Int32.max) or source.text not in frame.columns():
         return None
     var series = frame.column(source.text)
-    if window.op in [ROLLING_MIN, ROLLING_MAX]:
-        if not series.dtype().is_integer() or series.dtype().bit_width() > 64:
-            return None
-        comptime for i in range(len(ROW_INTEGER_TYPES)):
-            comptime D = ROW_INTEGER_TYPES[i]
-            if series.dtype() == DataType.of(D) and not _native_input[D](
-                series
-            ):
-                return None
+    if not order_values_supported(series, window.op == ROLLING_RANK):
+        return None
     var options = rolling_options(window)
     if options.weights:
         return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
-        if not order_values_supported(series, window.op == ROLLING_RANK):
-            return None
         if (
             window.integer > 255
             or series.dtype() != DataType.INT32
