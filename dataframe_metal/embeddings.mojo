@@ -2,9 +2,20 @@
 
 from std.math import isfinite
 from std.memory import bitcast
-from dataframe import Column, DataFrame, DataType, Series
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    FeatureMatrix,
+    Series,
+)
 from .accelerator.gpu.embedding import COSINE, DISTANCE, DOT, score_rows
-from .accelerator.gpu.query_scope import ScopeMemory, checked_add, checked_mul
+from .accelerator.gpu.query_scope import (
+    Scope,
+    ScopeMemory,
+    checked_add,
+    checked_mul,
+)
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.topk import NO_TICKET, TOPK_LANES
 from .accelerator.gpu.typed_storage import (
@@ -89,7 +100,25 @@ struct ResidentEmbeddings(Movable):
         _ = scope.check(len(vectors) * width * 4)
         var lists = vectors.rechunk().list_column()
         var child = lists.child().slice(lists._start(0), len(vectors) * width)
-        if len(child) != len(vectors) * width or child.null_count():
+        self = Self(
+            _child=child^,
+            rows=len(vectors),
+            width=width,
+            scope=scope,
+            zero_copy=zero_copy,
+        )
+
+    def __init__(
+        out self,
+        *,
+        var _child: Series,
+        rows: Int,
+        width: Int,
+        scope: Scope,
+        zero_copy: Bool,
+    ) raises:
+        var child = _child^
+        if len(child) != rows * width or child.null_count():
             raise Error("Expected dense non-null embedding elements")
         var values = child.float32()
         _check_matrix(values)
@@ -110,6 +139,37 @@ struct ResidentEmbeddings(Movable):
         else:
             self._source = None
             self._matrix = upload_float32(scope, child)
+
+    @staticmethod
+    def from_matrix(
+        matrix: FeatureMatrix[DType.float32],
+        *,
+        memory_limit_bytes: Int = -1,
+        zero_copy: Bool = True,
+    ) raises -> Self:
+        """Build from a row-major Float32 FeatureMatrix.
+
+        The matrix values stay shared when zero_copy is true and their storage
+        permits mapping. Column-major matrices are rejected because embedding
+        rows must be contiguous.
+        """
+        var shape = matrix.shape()
+        var rows = shape[0]
+        var width = shape[1]
+        var strides = matrix.strides()
+        if width < 1 or width > 4096 or rows * width >= Int(Int32.max):
+            raise Error("Invalid embedding matrix dimensions")
+        if width > 1 and rows > 1 and strides[1] != 1:
+            raise Error("Expected row-major Float32 feature matrix")
+        var scope = _new_scope(memory_limit_bytes)
+        _ = scope.check(rows * width * 4)
+        return Self(
+            _child=Series("value", matrix.values()),
+            rows=rows,
+            width=width,
+            scope=scope,
+            zero_copy=zero_copy,
+        )
 
     def __deinit__(deinit self):
         _ = self._matrix^

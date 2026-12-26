@@ -1,0 +1,123 @@
+"""Linear preflight for byte-bounded windows over Arrow string offsets."""
+from dataframe import StringColumn
+from .accelerator.gpu.row_selection import TICKET_BLOCK
+from .accelerator.gpu.query_scope import checked_add, checked_mul
+
+comptime UTF8_FILTER_WINDOW = 0
+comptime TEXT_CHAR_LENGTH_WINDOW = 1
+comptime TEXT_BYTE_LENGTH_WINDOW = 2
+comptime TEXT_CASE_WINDOW = 3
+
+
+@fieldwise_init
+struct TextWindow(Copyable):
+    var start: Int
+    var rows: Int
+
+
+def _window_bytes(
+    rows: Int,
+    bytes: Int,
+    bit_offset: Int,
+    has_bitmap: Bool,
+    mode: Int,
+    literal_bytes: Int,
+) raises -> Int:
+    var offsets = checked_mul(checked_add(rows, 1), 8)
+    if mode == UTF8_FILTER_WINDOW:
+        var bitmap = (
+            checked_add(checked_add(bit_offset, rows), 7)
+            // 8 if has_bitmap else 1
+        )
+        # One flag and at most one ticket per row, plus one count per block.
+        var base = checked_add(offsets, checked_mul(rows, 8))
+        base = checked_add(base, max(1, bytes))
+        base = checked_add(base, max(1, bitmap))
+        base = checked_add(base, max(1, literal_bytes))
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        return checked_add(base, checked_mul(blocks, 4))
+    if mode == TEXT_CASE_WINDOW:
+        # Source and result byte buffers plus the download staging copy.
+        return checked_add(
+            offsets, checked_add(checked_mul(max(1, bytes), 2), bytes)
+        )
+    if mode == TEXT_CHAR_LENGTH_WINDOW:
+        return checked_add(
+            checked_add(offsets, max(1, bytes)), checked_mul(rows, 16)
+        )
+    return checked_add(offsets + 1, checked_mul(rows, 16))
+
+
+def text_windows(
+    column: StringColumn,
+    available: Int,
+    mode: Int,
+    literal_bytes: Int = 0,
+) raises -> List[TextWindow]:
+    """Greedily size contiguous windows from exact row byte spans.
+
+    A complete span takes two offset reads. A row that cannot fit fails
+    during preflight, before callers submit any device work.
+    """
+    var rows = len(column)
+    var result = List[TextWindow]()
+    if rows == 0:
+        return result^
+    if mode < UTF8_FILTER_WINDOW or mode > TEXT_CASE_WINDOW:
+        raise Error("Invalid bounded text window mode")
+    var offsets = column.unsafe_offsets()
+    var base_row = column.validity_offset()
+    var span_first = Int(offsets[unsafe_offset=base_row])
+    var span_last = Int(offsets[unsafe_offset=base_row + rows])
+    if (
+        span_first < 0
+        or span_last < span_first
+        or span_last > len(column._bytes)
+    ):
+        raise Error("Invalid string offsets")
+    var bitmap = mode == UTF8_FILTER_WINDOW and len(column._bits) > 0
+    if (
+        available < 0
+        or _window_bytes(
+            rows,
+            span_last - span_first,
+            base_row % 8,
+            bitmap,
+            mode,
+            literal_bytes,
+        )
+        <= available
+    ):
+        result.append(TextWindow(0, rows))
+        return result^
+    var start = 0
+    while start < rows:
+        var first = Int(offsets[unsafe_offset=base_row + start])
+        if first < 0 or first > len(column._bytes):
+            raise Error("Invalid string offsets")
+        var end = start
+        var previous = first
+        while end < rows:
+            var next = Int(offsets[unsafe_offset=base_row + end + 1])
+            if next < previous or next > len(column._bytes):
+                raise Error("Invalid string offsets")
+            var count = end - start + 1
+            var bytes = next - first
+            var bit_offset = (base_row + start) % 8
+            var required = _window_bytes(
+                count,
+                bytes,
+                bit_offset,
+                bitmap,
+                mode,
+                literal_bytes,
+            )
+            if required > available:
+                break
+            end += 1
+            previous = next
+        if end == start:
+            raise Error("Metal device memory budget cannot fit one text row")
+        result.append(TextWindow(start, end - start))
+        start = end
+    return result^

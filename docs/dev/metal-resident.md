@@ -7,6 +7,14 @@ uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
 
+Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
+eligible owned, contiguous
+Int32, Int64 and Float32 buffers on Apple silicon. Mapping retains the backing
+allocation, including through filtered views of a slice. It charges whole
+pages against the memory limit. Chunked, foreign-backed or repeated buffers
+use the upload path, as do mappings that cannot fit the budget. A copy can
+still fail if the budget is too small.
+
 These experimental types belong to the Apple Metal provider. They are
 explicit, synchronous and intended for one caller at a time. The ordinary
 `LazyFrame.collect(engine="auto")` API still chooses placement independently.
@@ -70,10 +78,11 @@ General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
 
-`topk_indices` accepts an Int32 or Int64 key and a limit
+`topk_indices` accepts an Int32, Int64 or Float32 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
-their original order. The indices refer to the complete snapshot.
+their original order. Float32 NaNs rank above numbers, while positive and
+negative zero tie. The indices refer to the complete snapshot.
 
 ## Chain filters before summaries or Top-K
 
@@ -81,6 +90,7 @@ their original order. The indices refer to the complete snapshot.
     var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
     print(eligible.select(col("score").mean()))
     print(frame.take(eligible.topk_indices("score", 2)))
+    print(frame.take(eligible.selected_indices()))
 ```
 
 Each `filter` returns a view sharing the original device buffers, budget
@@ -94,11 +104,23 @@ the bounded row positions. Positions still refer to the original frame.
 The view reruns its predicates on each call. It never materializes the
 filtered table. Unsupported combinations raise at the terminal call.
 
+Use `selected_indices()` when a host frame has text or other payloads
+that you left out of the snapshot. Keep the same row order on both sides.
+The device compacts matching positions in input order. The host receives
+block counts and the selected positions. The mask and ticket array require
+temporary space, and a dense selection can return one index per source row.
+Calling this method without predicates returns all positions on the host.
+
 ## Correlation and covariance
 
-For two resident Int32 columns, request Pearson correlation and covariance
-together to share one scan. Only rows passing the filters with two valid
-values contribute. Each expression must use the same ordered pair.
+For resident Int32 columns, request Pearson correlation and covariance
+together for each ordered pair. Each compatible pair group shares one scan.
+A single select list may mix different pairs with ordinary numeric summaries.
+The result columns stay in the requested alias order. The ordinary summaries
+use the existing resident summary path, and every path reuses resident buffers
+and the same deferred filters. Only rows passing the filters with both pair
+values valid contribute. Repeated expressions over the same ordered pair are
+grouped together. Reversing a pair creates a separate group.
 
 ```mojo
 from dataframe import col, corr, cov
@@ -108,11 +130,21 @@ from dataframe_metal.resident import ResidentFrame
 def association(data: ResidentFrame) raises:
     var x = col("visits")
     var y = col("orders")
+    var a = col("discounts")
+    var b = col("returns")
     print(data.filter(x > 0).select([
-        corr(x, y).alias("pearson"),
-        cov(x, y, ddof=0).alias("population_covariance"),
+        col("revenue").sum().alias("revenue_sum"),
+        corr(x, y).alias("visit_order_r"),
+        cov(x, y, ddof=0).alias("visit_order_cov"),
+        corr(a, b).alias("discount_return_r"),
+        col("revenue").count().alias("revenue_count"),
     ]))
 ```
+
+All output aliases must be distinct, including names shared between paired
+statistics and ordinary summaries. Duplicate names raise before any pair work
+is submitted. A pair group still requires Pearson correlation or covariance
+with nonnegative ddof over the same ordered pair of resident Int32 columns.
 
 Centering uses exact integer arithmetic before Float64 finishing.
 Correlation is NaN for fewer than two pairs or a constant column.
@@ -126,7 +158,12 @@ does not use this path.
 
 Pass a Float32 array series directly, for example
 `ResidentEmbeddings(frame.column("embedding"))`. Construction validates the
-coordinates once. By default Metal maps the pages of an eligible immutable
+coordinates once. For numeric feature columns, use
+`ResidentEmbeddings.from_matrix(FeatureMatrix[DType.float32](frame))`.
+The index reads the dense buffer directly without constructing per-row
+lists or offsets. Each row must be contiguous. A column-major matrix with
+multiple rows and columns raises. Make an explicit row-major matrix first.
+By default Metal maps the pages of an eligible immutable
 child column, and the index holds that storage until the index is released.
 A slice can keep its entire backing allocation alive. Chunked arrays may
 need an initial rechunk. The index copies foreign buffers and falls back

@@ -1,0 +1,216 @@
+"""One or two sorted tickets determine an exact ungrouped order statistic."""
+# contract-group: execution.backends
+from std.math import nan, isnan
+from std.memory import ArcPointer
+from std.testing import assert_true, assert_equal, assert_raises
+from dataframe import Column, DataFrame, Series, DataType, col
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.quantile import plan_quantile, execute_quantile
+
+
+# requires: metal
+def test_metal_quantile_interpolates_selected_ranks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var x = Series._from_chunks(
+        [
+            Series(
+                "x", Column[Int64]([0, 11, 4, 2], [True, True, False, True])
+            ).slice(1, 3),
+            Series("x", Column[Int64]([5, 7, -1, 9])),
+        ]
+    )
+    var frame = DataFrame([x^])
+    var methods = List[String](
+        ["linear", "lower", "higher", "midpoint", "nearest"]
+    )
+    var expected = List[Float64]([8.5, 7, 9, 8, 9])
+    for i in range(len(methods)):
+        var q = frame.lazy().select(
+            col("x").quantile(0.75, methods[i]).alias("p")
+        )
+        var plan = plan_quantile(q)
+        assert_true(Bool(plan))
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        var answer = execute_quantile(q, plan.value(), i % 2 == 0)[0].copy()
+        assert_equal(answer.column("p").float64().value(0), expected[i])
+        assert_equal(
+            obs[].download_bytes.load(), Int64(8 if i == 0 or i == 3 else 4)
+        )
+    var med = frame.lazy().select(col("x").median())
+    assert_equal(
+        execute_quantile(med, plan_quantile(med).value(), True)[0]
+        .copy()
+        .column("x")
+        .float64()
+        .value(0),
+        Float64(6),
+    )
+    med._plan._device_memory_limit = 1
+    with assert_raises(contains="budget"):
+        _ = execute_quantile(med, plan_quantile(med).value(), False)
+    assert_true(not plan_quantile(frame.lazy().select(col("x").quantile(1.1))))
+    assert_true(
+        not plan_quantile(frame.lazy().select(col("x").quantile(0.5, "bad")))
+    )
+
+
+# requires: metal
+def test_metal_quantile_nan_endpoints_empty_and_multi_tile() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [Series("f", Column[Float32]([nan[DType.float32](), 1, 9, 1]))]
+    )
+    for q in [Float64(0), 0.5, 1]:
+        var query = frame.lazy().select(col("f").quantile(q))
+        var answer = (
+            execute_quantile(query, plan_quantile(query).value(), True)[0]
+            .copy()
+            .column("f")
+            .float32()
+            .value(0)
+        )
+        if q == 1:
+            assert_true(isnan(answer))
+        else:
+            assert_equal(answer, Float32(1 if q == 0 else 5))
+    for size in [0, 3]:
+        var missing = DataFrame([Series.full_null("x", DataType.FLOAT64, size)])
+        var median = missing.lazy().select(col("x").median())
+        var result = execute_quantile(
+            median, plan_quantile(median).value(), True
+        )[0].copy()
+        assert_equal(result.column("x").null_count(), 1)
+    var values = List[Int32]()
+    for i in range(2051):
+        values.append(Int32((i * 17) % 2051))
+    var data = DataFrame([Series("x", Column[Int32](values^))])
+    for q in [Float64(0), 0.125, 0.5, 0.875, 1]:
+        var query = data.lazy().select(col("x").quantile(q))
+        var answer = execute_quantile(
+            query, plan_quantile(query).value(), False
+        )[0].copy()
+        assert_equal(answer.column("x").float64().value(0), q * 2050)
+
+
+# requires: metal
+def test_metal_quantile_all_sort_widths_and_multiple_columns() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.general_sort_plan import SORT_DTYPES
+    from dataframe import Expr
+
+    _ = require_metal()
+    var columns = List[Series]()
+    var exprs = List[Expr]()
+    comptime for i in range(len(SORT_DTYPES)):
+        comptime D = SORT_DTYPES[i]
+        var name = DataType.of(D).name()
+        columns.append(
+            Series(
+                name,
+                Column[Scalar[D]](
+                    [7, 3, 4, 5, 1], [True, True, False, True, True]
+                ),
+            )
+        )
+        var expr = col(name).median()
+        comptime if D == DType.float32:
+            expr = expr.cast(DataType.FLOAT32)
+        exprs.append(expr^)
+    var frame = DataFrame(columns^)
+    var query = frame.lazy().select_exprs(exprs)
+    var plan = plan_quantile(query)
+    assert_true(Bool(plan))
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var result = execute_quantile(query, plan.value(), True)[0].copy()
+    assert_equal(obs[].download_bytes.load(), Int64(8 * frame.width()))
+    for name in frame.columns():
+        var dtype = frame.column(name).dtype()
+        var expected = (
+            dtype if dtype
+            in [DataType.FLOAT16, DataType.FLOAT32] else DataType.FLOAT64
+        )
+        assert_true(result.column(name).dtype() == expected)
+        assert_equal(
+            result.column(name).cast(DataType.FLOAT64).float64().value(0),
+            Float64(4),
+        )
+    assert_true(query.collect(engine="cpu").equals(result))
+    var high = UInt128(1) << 80
+    var wide = DataFrame(
+        [Series("w", Column[UInt128]([high + 2, 1, high, high - 1, 5]))]
+    )
+    var q = wide.lazy().select(col("w").quantile(0.75, "nearest"))
+    assert_equal(
+        execute_quantile(q, plan_quantile(q).value(), False)[0]
+        .item()
+        .float64(),
+        high.cast[DType.float64](),
+    )
+    var missing = DataFrame([Series.full_null("x", DataType.FLOAT16, 3)])
+    var m = missing.lazy().select(col("x").median())
+    var blank = execute_quantile(m, plan_quantile(m).value(), True)[0].copy()
+    assert_true(blank.column("x").dtype() == DataType.FLOAT16)
+    assert_equal(blank.column("x").null_count(), 1)
+    assert_true(
+        not plan_quantile(
+            frame.lazy().select_exprs([exprs[0].copy(), exprs[0].copy()])
+        )
+    )
+
+
+# requires: metal
+def test_metal_quantile_shares_sorts_for_sparse_interleaved_ranks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Int32]()
+    for i in range(4097):
+        values.append(Int32(4096 - i))
+    var x = Series("x", Column[Int32](values^))
+    var frame = DataFrame([x.copy(), x.rename("y")])
+    var query = frame.lazy().select_exprs(
+        [
+            col("x").quantile(1.0).alias("high"),
+            col("y").quantile(0.0).alias("other"),
+            col("x").quantile(0.0).alias("low"),
+            col("x").median().alias("median"),
+            col("x").quantile(0.5, "higher").alias("again"),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series("high", Column[Float64]([4096])),
+            Series("other", Column[Float64]([0])),
+            Series("low", Column[Float64]([0])),
+            Series("median", Column[Float64]([2048])),
+            Series("again", Column[Float64]([2048])),
+        ]
+    )
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var actual = execute_quantile(query, plan_quantile(query).value(), True)[
+        0
+    ].copy()
+    assert_true(actual.equals(expected))
+    assert_true(actual.equals(query.collect(engine="cpu")))
+    assert_equal(obs[].download_bytes.load(), Int64(16))
+    var tail = frame.lazy().select_exprs(
+        [
+            col("x").quantile(0.999, "linear").alias("a"),
+            col("x").quantile(0.999, "higher").alias("b"),
+        ]
+    )
+    var tail_obs = ArcPointer(DeviceObservation())
+    tail._plan._device_observation = tail_obs
+    var selected = execute_quantile(tail, plan_quantile(tail).value(), False)[
+        0
+    ].copy()
+    assert_equal(selected.item(0, "b").float64(), Float64(4092))
+    assert_true(selected.equals(tail.collect(engine="cpu")))
+    assert_equal(tail_obs[].download_bytes.load(), Int64(8))

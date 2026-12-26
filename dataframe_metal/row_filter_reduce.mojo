@@ -4,6 +4,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu.globals import WARP_SIZE
 from .accelerator.gpu.row_selection import TICKET_BLOCK
 from dataframe import DataFrame, LazyFrame, Series
+from dataframe.execution_settings import is_device_memory_budget_error
 from .accelerator.gpu.erased_input import numeric_views
 from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.query_scope import (
@@ -178,6 +179,71 @@ def _filter_tickets[
         raise error^
 
 
+def _filter_window(
+    ctx: DeviceContext,
+    scope: Scope,
+    plan: RowFilterPlan,
+    frame: DataFrame,
+    zero_copy: Bool,
+    packed: Optional[Bool],
+    empty: DeviceBuffer[DType.uint8],
+    mut timings: HandoffTimings,
+) raises -> Optional[List[UInt32]]:
+    var started = Int(perf_counter_ns())
+    var owners = List[NativeColumnAny]()
+    var views = List[List[NumericView]]()
+    var tickets: List[UInt32]
+    try:
+        for name in plan.inputs:
+            views.append(
+                numeric_views(
+                    frame,
+                    name,
+                    scope,
+                    zero_copy,
+                    empty,
+                    owners,
+                    coalesce=True,
+                )
+            )
+        var segments = intersect_numeric_views(views, frame.height())
+        timings.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var rows = frame.height()
+        var memory = scope.info()
+        # Packing reduces memory at a latency cost. Prefer word flags
+        # whenever they fit even if all rows require output tickets.
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var descriptor = (
+            len(segments) * (2 + predicate_words(plan.predicate)) * 8
+        )
+        var tight = (
+            memory[2] >= 0
+            and memory[2] - memory[0] < descriptor + 4 * blocks + 8 * rows
+        )
+        if WARP_SIZE == 32 and packed.or_else(tight):
+            tickets = _filter_tickets[True](
+                ctx, scope, plan, segments, empty, rows
+            )
+        else:
+            tickets = _filter_tickets[False](
+                ctx, scope, plan, segments, empty, rows
+            )
+        timings.kernel_ns += Int(perf_counter_ns()) - started
+    except error:
+        scope.synchronize()
+        _ = (owners^, views^)
+        if (
+            not Bool(packed)
+            and is_device_memory_budget_error(error)
+            and (zero_copy or frame.height() > 1)
+        ):
+            return None
+        raise error^
+    _ = (owners^, views^)
+    return tickets^
+
+
 def execute_row_filter(
     region: LazyFrame, zero_copy: Bool = True, *, packed: Optional[Bool] = None
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -215,54 +281,39 @@ def execute_row_filter(
         started = Int(perf_counter_ns())
         var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-        var owners = List[NativeColumnAny]()
-        var views = List[List[NumericView]]()
-        var tickets: List[UInt32]
-        try:
-            for name in plan.inputs:
-                views.append(
-                    numeric_views(
-                        frame,
-                        name,
-                        scope,
-                        zero_copy,
-                        empty,
-                        owners,
-                        coalesce=True,
-                    )
-                )
-            var segments = intersect_numeric_views(views, frame.height())
-            timings.upload_ns = Int(perf_counter_ns()) - started
-            started = Int(perf_counter_ns())
-            var rows = frame.height()
-            var memory = scope.info()
-            # Packing reduces memory at a latency cost. Prefer word flags
-            # whenever they fit even if all rows require output tickets.
-            var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
-            var descriptor = (
-                len(segments) * (2 + predicate_words(plan.predicate)) * 8
+        var tickets = List[UInt32]()
+        var base = 0
+        var size = frame.height()
+        var mapped = zero_copy
+        var predicate_frame = plan.predicate_frame(frame)
+        timings.upload_ns = Int(perf_counter_ns()) - started
+        while base < frame.height():
+            size = min(size, frame.height() - base)
+            # Keep the normal one-shot path, including the packed-mask choice.
+            # Retry only a checked budget refusal. Forced mask modes are used
+            # to measure a single allocation and must not change shape.
+            var window = (
+                predicate_frame.copy() if size
+                == frame.height() else predicate_frame.slice(base, size)
             )
-            var tight = (
-                memory[2] >= 0
-                and memory[2] - memory[0] < descriptor + 4 * blocks + 8 * rows
+            var attempt = _filter_window(
+                ctx, scope, plan, window, mapped, packed, empty, timings
             )
-            if WARP_SIZE == 32 and packed.or_else(tight):
-                tickets = _filter_tickets[True](
-                    ctx, scope, plan, segments, empty, rows
-                )
+            if not attempt:
+                if mapped:
+                    # A mapped slice can still cost multiple whole pages.
+                    mapped = False
+                else:
+                    size = size // 2
+                continue
+            var local = attempt.take()
+            if not base:
+                tickets = local^
             else:
-                tickets = _filter_tickets[False](
-                    ctx, scope, plan, segments, empty, rows
-                )
-            timings.kernel_ns = Int(perf_counter_ns()) - started
-        except error:
-            try:
-                scope.synchronize()
-            except:
-                pass
-            _ = (owners^, views^, empty^, dummy^)
-            raise error^
-        _ = (owners^, views^, empty^, dummy^)
+                for ticket in local:
+                    tickets.append(UInt32(base) + ticket)
+            base += size
+        _ = (empty^, dummy^)
         started = Int(perf_counter_ns())
         var result = gather_row_tickets(projected, tickets, True)
         timings.finish_ns += Int(perf_counter_ns()) - started

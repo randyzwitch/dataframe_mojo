@@ -5,7 +5,7 @@ the leaves without a per-row expression interpreter or GPU stack. For filter
 selection, SQL AND and OR compose the leaves' is-true bits even with nulls.
 """
 from std.memory import bitcast
-from dataframe import DataFrame, DataType, Expr
+from dataframe import DataFrame, DataType, Expr, col
 from dataframe.expr import (
     AND,
     LIT_BOOL,
@@ -13,6 +13,10 @@ from dataframe.expr import (
     COL,
     IS_NULL,
     IS_NOT_NULL,
+    IS_NAN,
+    IS_NOT_NAN,
+    IS_INFINITE,
+    FILL_NULL,
     NOT,
     NE,
     EQ,
@@ -75,7 +79,7 @@ struct PredicateProgram(Copyable, Movable):
 
 
 def _range(
-    expression: Expr, at: Int, frame: DataFrame
+    expression: Expr, at: Int, frame: DataFrame, allow_temporal: Bool = False
 ) raises -> Optional[FilterSum]:
     var first = at
     while (
@@ -86,8 +90,11 @@ def _range(
     if left < 0 or expression._nodes[left].op != COL:
         return None
     var name = expression._nodes[left].text.copy()
-    if name not in frame.columns() or not supported_dtype(
-        frame.column(name).dtype()
+    if name not in frame.columns():
+        return None
+    var dtype = frame.column(name).dtype()
+    if not supported_dtype(dtype) and not (
+        allow_temporal and dtype.is_temporal()
     ):
         return None
     var plan = FilterSum(name, name, frame.column(name).dtype())
@@ -168,10 +175,39 @@ def _emit(
     mut clauses: List[PredicateClause],
     mut code: List[Int],
     inverted: Bool = False,
+    allow_temporal: Bool = False,
 ) raises -> Bool:
     ref root = expression._nodes[at]
     if root.op == NOT:
-        return _emit(expression, root.left, frame, clauses, code, not inverted)
+        return _emit(
+            expression,
+            root.left,
+            frame,
+            clauses,
+            code,
+            not inverted,
+            allow_temporal,
+        )
+    if (
+        root.op == FILL_NULL
+        and root.left >= 0
+        and root.right >= 0
+        and expression._nodes[root.right].op == LIT_BOOL
+        and expression._nodes[root.right].integer != 0
+        and expression._nodes[root.left].op == IS_NOT_NAN
+    ):
+        var index = expression._nodes[root.left].left
+        if (
+            index < 0
+            or index >= root.left
+            or expression._nodes[index].op != COL
+        ):
+            return False
+        # drop_nans retains nulls. Reuse the standard clause limits and
+        # inversion rules for the equivalent three-valued predicate.
+        var field = col(expression._nodes[index].text)
+        var keep = field.is_not_nan() | field.is_null()
+        return _emit(keep, len(keep._nodes) - 1, frame, clauses, code, inverted, allow_temporal)
     var missing = root.op == EQ_MISSING or root.op == NE_MISSING
     var unequal = root.op == NE or root.op == NE_MISSING
     var equal = expression.copy()
@@ -187,7 +223,9 @@ def _emit(
         equal._nodes[at].left = root.right
         equal._nodes[at].right = root.left
     var membership = compile_membership(expression, at, frame)
-    var bounds = _range(equal if unequal or missing else expression, at, frame)
+    var bounds = _range(
+        equal if unequal or missing else expression, at, frame, allow_temporal
+    )
     var leaf = _missing_literal(
         expression, at, frame, inverted != unequal
     ) if missing else Optional[PredicateClause]()
@@ -232,6 +270,24 @@ def _emit(
                 FilterSum(input.text.copy(), input.text.copy(), dtype),
                 NULL_CLAUSE,
                 (node.op == IS_NOT_NULL) != inverted,
+            )
+        elif IS_NAN <= node.op <= IS_INFINITE:
+            if node.left < 0 or node.left >= at:
+                return False
+            ref input = expression._nodes[node.left]
+            if (
+                input.op != COL
+                or input.text not in frame.columns()
+                or frame.column(input.text).dtype() != DataType.FLOAT32
+            ):
+                return False
+            leaf = PredicateClause(
+                FilterSum(
+                    input.text.copy(), input.text.copy(), DataType.FLOAT32
+                ),
+                NULL_CLAUSE,
+                inverted,
+                comparison=node.op,
             )
     if not leaf and (
         root.op == GT
@@ -278,8 +334,10 @@ def _emit(
     if node.op != AND and node.op != OR:
         return False
     if not _emit(
-        expression, node.left, frame, clauses, code, inverted
-    ) or not _emit(expression, node.right, frame, clauses, code, inverted):
+        expression, node.left, frame, clauses, code, inverted, allow_temporal
+    ) or not _emit(
+        expression, node.right, frame, clauses, code, inverted, allow_temporal
+    ):
         return False
     # Push NOT to leaves. Ordinary comparisons retain UNKNOWN; total missing
     # comparisons remain valid, including their null cases.

@@ -2,8 +2,12 @@
 from max.gpu.host import DeviceBuffer
 from std.memory import bitcast
 from std.time import perf_counter_ns
+from std.math import sqrt
 from std.sys import size_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.kernels.binary import _validity_bytes
+from .row_selection import gather_row_tickets
+from dataframe.window import _narrow_sum
 from .accelerator.faults import data_fault
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -11,14 +15,27 @@ from .accelerator.gpu.query_scope import (
     checked_mul,
     shared_service,
 )
-from .accelerator.gpu.reduction_inputs import HandoffTimings, _place_chunks
+from .accelerator.gpu.reduction_inputs import (
+    HandoffTimings,
+    _place,
+    _place_chunks,
+)
+from .accelerator.gpu.cumulative_extrema import (
+    load_extreme_rows,
+    load_valid_positions,
+    finish_fill_positions,
+    scan_extreme_tiles,
+    apply_extreme_carries,
+)
 from .accelerator.gpu.row_rolling import (
     COUNT_MASK,
     HIGH_INPUT,
     ROW_BLOCK,
     carry_row_tiles,
+    cumulative_rows,
     load_row_integer,
     rolling_ranges,
+    rolling_moments,
     scan_row_tiles,
 )
 from .accelerator.gpu.target import METAL_TARGET
@@ -130,20 +147,34 @@ def _rolling_batch[
         for slot in range(len(indices)):
             ref o = plan.outputs[indices[slot]]
             var after = (o.size + 1) // 2 if o.center else 1
-            ctx.enqueue_function[rolling_ranges](
-                prefix,
-                output.create_sub_buffer[DType.uint32](
-                    slot * length * 4, length * 4
-                ),
-                UInt32(rows),
-                UInt32(first),
-                UInt32(length),
-                UInt32(o.size - after),
-                UInt32(after),
-                UInt32(o.needed),
-                grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
-                block_dim=ROW_BLOCK,
+            var destination = output.create_sub_buffer[DType.uint32](
+                slot * length * 4, length * 4
             )
+            if o.cumulative:
+                ctx.enqueue_function[cumulative_rows](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.reverse),
+                    UInt32(o.count),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
+            else:
+                ctx.enqueue_function[rolling_ranges](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.size - after),
+                    UInt32(after),
+                    UInt32(o.needed),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
             scope.record_launches(1)
         # Disjoint packed ranges stay live through the fence and CPU decode.
         var count = length * len(indices)
@@ -186,7 +217,23 @@ def _rolling_batch[
         if o.mean:
             results[i] = means.pop(0).finish(o.name)
         else:
-            results[i] = sums.pop(0).finish(o.name)
+            var values = sums.pop(0).finish(o.name)
+            if o.count and values.dtype() != DataType.INT64:
+                # The count is bounded by Int32.max for this plan.
+                values = values.cast(DataType.INT64)
+            elif (
+                o.cumulative
+                and not o.count
+                and plan.types[o.field].bit_width() == 32
+            ):
+                # Unlike a rolling sum, a running sum retains 32-bit width.
+                try:
+                    values = _narrow_sum(values, plan.types[o.field]).rename(
+                        o.name.copy()
+                    )
+                except error:
+                    raise data_fault(String(error))
+            results[i] = values^
 
 
 def _scan_field[
@@ -327,6 +374,122 @@ def _scan_field[
     _ = (host^, levels^, chunks^, output^, empty^, src^, reservation^, staging^)
 
 
+def _execute_row_moment(
+    region: LazyFrame, plan: RowRolling, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    ref o = plan.outputs[0]
+    var frame = row_rolling_frame(region)
+    var source = frame.column(o.source)
+    var rows = len(source)
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var times = HandoffTimings()
+    if rows == 0:
+        return (
+            DataFrame([Series.full_null(o.name.copy(), DataType.FLOAT64, 0)]),
+            times^,
+        )
+    var started = Int(perf_counter_ns())
+    var ctx = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var input = _place[DType.int32](scope, source, zero_copy)
+    var bits = input.validity()
+    var dummy = _NativeReservation(scope, 1, owned=1)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var validity = bits.take() if bits else empty.copy()
+    times.upload_ns = Int(perf_counter_ns()) - started
+    var memory = scope.info()
+    # Six words per lane on the device and in the download buffer.
+    var tile = min(rows, (1024 * 1024) // 24)
+    if memory[2] >= 0:
+        _ = scope.check(48)
+        tile = min(tile, (memory[2] - memory[0]) // 48)
+    var values = List[Float64](length=rows, fill=0)
+    var valid = List[Bool](length=rows, fill=False)
+    var after = (o.size + 1) // 2 if o.center else 1
+    for first in range(0, rows, tile):
+        var size = min(rows - first, tile)
+        var bytes = size * 24
+        var reservation = _NativeReservation(
+            scope, bytes * 2, owned=bytes, staging=bytes
+        )
+        var output = ctx.enqueue_create_buffer[DType.uint32](size * 6)
+        var words = List[UInt32](unsafe_uninit_length=size * 6)
+        started = Int(perf_counter_ns())
+        try:
+            ctx.enqueue_function[rolling_moments](
+                input.values(),
+                validity,
+                UInt32(rows),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                UInt32(o.size - after),
+                UInt32(after),
+                UInt32(o.needed),
+                UInt32(o.ddof),
+                UInt32(first),
+                UInt32(size),
+                output,
+                grid_dim=(size + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, words.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                input^,
+                output^,
+                words^,
+                validity^,
+                empty^,
+                dummy^,
+                reservation^,
+            )
+            raise error^
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        for lane in range(size):
+            var at = lane * 6
+            var count = Int128(words[at + 5])
+            if count > 0:
+                var total_bits = UInt64(words[at]) | (
+                    UInt64(words[at + 1]) << 32
+                )
+                var total = Int128(bitcast[DType.int64](total_bits))
+                var squares_low = UInt64(words[at + 2]) | (
+                    UInt64(words[at + 3]) << 32
+                )
+                var squares = (Int128(words[at + 4]) << 64) | Int128(
+                    squares_low
+                )
+                var numerator = count * squares - total * total
+                var denominator = count * (count - Int128(o.ddof))
+                var variance = (
+                    numerator.cast[DType.float64]()
+                    / denominator.cast[DType.float64]()
+                )
+                values[first + lane] = sqrt(variance) if o.std else variance
+                valid[first + lane] = True
+        _ = (output^, words^, reservation^)
+        times.finish_ns += Int(perf_counter_ns()) - started
+    _ = (input^, validity^, dummy^, empty^)
+    var result = DataFrame(
+        [Series(o.name.copy(), Column[Float64](values^, valid))]
+    )
+    scope.mark_success()
+    return (result^, times^)
+
+
 def execute_row_rolling(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -339,6 +502,8 @@ def execute_row_rolling(
                 "Metal unsupported [handoff]: expected native integer row rolling"
             )
         var plan = matched.take()
+        if len(plan.outputs) == 1 and plan.outputs[0].moment:
+            return _execute_row_moment(region, plan, zero_copy)
         var src = row_rolling_frame(region)
         var started = Int(perf_counter_ns())
         var scope = Scope(
@@ -353,21 +518,53 @@ def execute_row_rolling(
         var results = List[Optional[Series]]()
         for _ in plan.outputs:
             results.append(None)
-        if not src.height():
+        if plan.fill:
+            for i in range(len(plan.outputs)):
+                ref o = plan.outputs[i]
+                results[i] = _fill_series(
+                    scope,
+                    src.column(o.source),
+                    o.name,
+                    o.reverse,
+                    o.size,
+                    times,
+                )
+        elif not src.height():
             for i in range(len(plan.outputs)):
                 ref output = plan.outputs[i]
                 if output.field >= 0:
                     var dtype = DataType.FLOAT64 if output.mean else plan.types[
                         output.field
                     ].sum_type()
+                    if output.cumulative:
+                        dtype = DataType.INT64 if output.count else plan.types[
+                            output.field
+                        ].cum_sum_type()
+                    if output.extreme:
+                        dtype = plan.types[output.field]
                     results[i] = Series.full_null(output.name.copy(), dtype, 0)
-        for field in range(len(plan.fields) if src.height() else 0):
+        for field in range(
+            len(plan.fields) if src.height() and not plan.fill else 0
+        ):
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if plan.types[field] == DataType.of(D):
-                    _scan_field[D](
-                        src, plan, field, scope, zero_copy, results, times
-                    )
+                    if plan.outputs[0].extreme:
+                        comptime if D == DType.int32 or D == DType.int64:
+                            ref spec = plan.outputs[0]
+                            results[0] = _scan_cumulative_extreme[D](
+                                scope,
+                                src.column(spec.source),
+                                spec.name,
+                                spec.reverse,
+                                spec.extreme == 1,
+                                zero_copy,
+                                times,
+                            )
+                    else:
+                        _scan_field[D](
+                            src, plan, field, scope, zero_copy, results, times
+                        )
         started = Int(perf_counter_ns())
         var cols = src._columns.copy() if plan.with_columns else List[Series]()
         var names = src.columns()
@@ -385,3 +582,203 @@ def execute_row_rolling(
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return (out^, times^)
+
+
+def _level_sizes(rows: Int) raises -> Tuple[List[Int], Int]:
+    var sizes: List[Int] = [rows]
+    var words = rows
+    while True:
+        var count = (sizes[len(sizes) - 1] + ROW_BLOCK - 1) // ROW_BLOCK
+        sizes.append(count)
+        words = checked_add(words, count)
+        if count == 1:
+            break
+    return (sizes^, words)
+
+
+def _scan_levels[
+    D: DType
+](
+    scope: Scope, levels: List[DeviceBuffer[D]], sizes: List[Int], minimum: Bool
+) raises:
+    var ctx = scope.context()
+    # Recursively scan tile totals, then distribute the previous
+    # tile's inclusive result. Work across levels is linear in rows.
+    for level in range(len(levels) - 1):
+        ctx.enqueue_function[scan_extreme_tiles[D]](
+            levels[level],
+            levels[level + 1],
+            UInt32(sizes[level]),
+            UInt32(minimum),
+            grid_dim=sizes[level + 1],
+            block_dim=ROW_BLOCK,
+        )
+        scope.record_launches(1)
+    for step in range(len(levels) - 2):
+        var level = len(levels) - 3 - step
+        ctx.enqueue_function[apply_extreme_carries[D]](
+            levels[level],
+            levels[level + 1],
+            UInt32(sizes[level]),
+            UInt32(minimum),
+            grid_dim=sizes[level + 1],
+            block_dim=ROW_BLOCK,
+        )
+        scope.record_launches(1)
+
+
+def _fill_series(
+    scope: Scope,
+    source: Series,
+    name: String,
+    reverse: Bool,
+    limit: Int,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var rows = len(source)
+    if not rows:
+        return source.rename(name)
+    var started = Int(perf_counter_ns())
+    var sizes, words = _level_sizes(rows)
+    var count = (rows + 7) // 8
+    var owned = checked_add(count, checked_mul(words, 4))
+    var staging = checked_add(count, checked_mul(rows, 4))
+    var reservation = _NativeReservation(
+        scope, checked_add(owned, staging), owned=owned, staging=staging
+    )
+    var ctx = scope.context()
+    var levels = List[DeviceBuffer[DType.uint32]]()
+    for length in sizes:
+        levels.append(ctx.enqueue_create_buffer[DType.uint32](length))
+    # Only transfer the packed validity. Values (including UTF-8 buffers
+    # and binary64 payloads) stay on the host through the final gather.
+    var bitmap = _validity_bytes(source, rows)
+    var bits = ctx.enqueue_create_buffer[DType.uint8](count)
+    var tickets = List[UInt32](unsafe_uninit_length=rows)
+    try:
+        ctx.enqueue_copy(bits, bitmap.unsafe_ptr())
+        scope.record_upload(count)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[load_valid_positions](
+            bits,
+            levels[0],
+            UInt32(rows),
+            UInt32(reverse),
+            grid_dim=sizes[1],
+            block_dim=ROW_BLOCK,
+        )
+        scope.record_launches(1)
+        _scan_levels[DType.uint32](scope, levels, sizes, False)
+        var bound = rows if limit < 0 else min(limit, rows)
+        ctx.enqueue_function[finish_fill_positions](
+            levels[0],
+            UInt32(rows),
+            UInt32(reverse),
+            UInt32(bound),
+            grid_dim=sizes[1],
+            block_dim=ROW_BLOCK,
+        )
+        scope.record_launches(1)
+        ctx.enqueue_copy(tickets.unsafe_ptr(), levels[0])
+        scope.synchronize()
+        scope.record_download(rows * 4)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (bitmap^, bits^, tickets^, levels^, reservation^)
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    if reverse:
+        tickets.reverse()
+    var result = gather_row_tickets(
+        DataFrame([source.rename(name)]), tickets, False
+    )
+    _ = (bitmap^, bits^, levels^, reservation^)
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result.column(name)
+
+
+def _scan_cumulative_extreme[
+    D: DType
+](
+    scope: Scope,
+    source: Series,
+    output_name: String,
+    reverse: Bool,
+    minimum: Bool,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var rows = len(source)
+    var started = Int(perf_counter_ns())
+    var sizes, words = _level_sizes(rows)
+    var owned = checked_add(checked_mul(words, size_of[Scalar[D]]()), 1)
+    var staging = checked_mul(rows, size_of[Scalar[D]]())
+    var reservation = _NativeReservation(
+        scope, checked_add(owned, staging), owned=owned, staging=staging
+    )
+    var ctx = scope.context()
+    var chunks = _place_chunks[D](scope, source, zero_copy, coalesce=True)
+    var levels = List[DeviceBuffer[D]]()
+    for count in sizes:
+        levels.append(ctx.enqueue_create_buffer[D](count))
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var host = List[Scalar[D]](unsafe_uninit_length=rows)
+    times.upload_ns += Int(perf_counter_ns()) - started
+    try:
+        started = Int(perf_counter_ns())
+        var base = 0
+        for chunk in chunks:
+            if not chunk.length:
+                continue
+            var bits = chunk.validity()
+            var bitmap = bits.value().copy() if bits else empty.copy()
+            ctx.enqueue_function[load_extreme_rows[D]](
+                chunk.values(),
+                bitmap,
+                levels[0],
+                UInt32(chunk.length),
+                UInt32(base),
+                UInt64(chunk.value_offset),
+                UInt64(chunk.validity_bit_offset),
+                UInt32(chunk.has_validity()),
+                UInt32(rows),
+                UInt32(reverse),
+                UInt32(minimum),
+                grid_dim=(chunk.length + ROW_BLOCK - 1) // ROW_BLOCK,
+                block_dim=ROW_BLOCK,
+            )
+            scope.record_launches(1)
+            base += chunk.length
+        if base != rows:
+            raise Error("Metal extrema spans do not cover the frame")
+        _scan_levels[D](scope, levels, sizes, minimum)
+        ctx.enqueue_copy(host.unsafe_ptr(), levels[0])
+        scope.synchronize()
+        scope.record_download(staging)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (host^, levels^, chunks^, empty^, reservation^)
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    if reverse:
+        host.reverse()
+    var valid = List[Bool](capacity=rows)
+    for part in source.chunks():
+        if not len(part):
+            continue
+        ref column = part._data[Column[Scalar[D]]]
+        for row in range(len(part)):
+            valid.append(column.is_valid(row))
+    var result = Series(output_name.copy(), Column[Scalar[D]](host^, valid))
+    _ = (levels^, chunks^, empty^, reservation^)
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^

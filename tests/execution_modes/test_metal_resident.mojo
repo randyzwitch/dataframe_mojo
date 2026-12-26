@@ -1,7 +1,7 @@
 """Resident snapshots have independent lifetimes and charge one upload."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col
+from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe_metal.resident import ResidentFrame
 
 
@@ -60,6 +60,52 @@ def test_metal_resident_reuses_owned_columns() raises:
     )
 
 
+def _mapped_snapshot() raises -> ResidentFrame:
+    var source = DataFrame(
+        [
+            Series(
+                "i32", Column[Int32]([9, 2, 7, 4], [True, False, True, True])
+            ).slice(1, 3),
+            Series("other", Column[Int32]([22, 16, 9, 4, 10])).slice(2, 3),
+            Series("i64", Column[Int64]([0, 2, 3, 4])).slice(1, 3),
+            Series("f32", Column[Float32]([0, 2, 3, 4])).slice(1, 3),
+        ]
+    )
+    return ResidentFrame(source, map_input=True)
+
+
+# requires: metal
+def test_metal_resident_maps_owned_native_columns_and_keeps_backing() raises:
+    from dataframe import cov
+
+    var mapped = _mapped_snapshot()
+    assert_equal(mapped.transfers()[0], 0)
+    assert_true(mapped.memory_info().mapped_input > 0)
+    assert_equal(len(mapped._backing), 4)
+    var subtotal = mapped.select(col("i32").sum())
+    assert_equal(subtotal.column("i32").dtype(), DataType.INT32.sum_type())
+    assert_equal(
+        subtotal.column("i32").cast(DataType.INT64).int64().value(0), Int64(11)
+    )
+    assert_equal(
+        mapped.topk_indices("i32", 3, nulls_last=True), List[Int]([1, 2, 0])
+    )
+    var stats = mapped.select([cov(col("i32"), col("other")).alias("v")])
+    assert_equal(stats.column("v").float64().value(0), Float64(-9))
+    var filtered = _mapped_snapshot().filter(col("i64") >= 3)
+    var result = filtered.select(col("f32").sum())
+    assert_equal(result.column("f32").float32().value(0), Float32(7))
+    assert_equal(filtered.topk_indices("i64", 3), List[Int]([2, 1]))
+
+    var small_source = DataFrame([Series("x", Column[Int32]([3, 4]))])
+    var small = ResidentFrame(
+        small_source, memory_limit_bytes=8, map_input=True
+    )
+    assert_equal(small.transfers()[0], 8)
+    assert_equal(small.memory_info().live_reserved, 8)
+    assert_equal(len(small._backing), 0)
+
+
 # requires: metal
 def test_metal_resident_empty_pressure_and_overflow() raises:
     var empty = ResidentFrame(
@@ -107,8 +153,8 @@ def test_metal_resident_rank_after_sum() raises:
     )
     assert_equal(snapshot.transfers()[0], uploads)
     assert_equal(snapshot.memory_info().live_reserved, 65)
-    with assert_raises():
-        _ = snapshot.topk_indices("y", 2)
+    assert_equal(snapshot.topk_indices("y", 2), List[Int]([3, 2]))
+    assert_equal(snapshot.transfers()[0], uploads)
     with assert_raises():
         _ = snapshot.topk_indices("missing", 2)
     with assert_raises():
@@ -348,3 +394,116 @@ def test_metal_resident_pair_rejects_floating_inputs() raises:
         _ = ResidentFrame(original)
     assert_equal(original.column("x").float64().value(2), Float64(1e300))
     assert_equal(original.column("y").float64().value(2), Float64(-1e-300))
+
+
+# requires: metal
+def test_metal_resident_selected_indices_preserve_original_payload_order() raises:
+    var keys = List[Int32]()
+    var scores = List[Float32]()
+    var valid = List[Bool]()
+    var expected = List[Int]()
+    for i in range(1031):
+        keys.append(Int32(i % 7))
+        scores.append(Float32(i % 11))
+        valid.append(i % 17 != 0)
+        if i >= 3 and i % 7 > 2 and i % 11 <= 6 and i % 17 != 0:
+            expected.append(i - 3)
+    var frame = DataFrame(
+        [
+            Series("id", Column[Int32](keys^, valid)),
+            Series("x", Column[Float32](scores^)),
+        ]
+    ).slice(3, 1028)
+    for mapped in [True, False]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var live = base.memory_info().live_reserved
+        var before = base.transfers()
+        var all = base.selected_indices()
+        assert_equal(len(all), frame.height())
+        assert_equal(all[1027], 1027)
+        assert_equal(base.transfers()[2], before[2])
+        var view = base.filter(col("x") <= 6.0).filter(col("id") > 2)
+        for _ in range(2):
+            var rows = view.selected_indices()
+            assert_equal(rows, expected)
+            assert_true(frame.take(rows).equals(frame.take(expected)))
+            assert_equal(base.memory_info().live_reserved, live)
+        assert_true(base.transfers()[2] > before[2])
+        assert_true(base.transfers()[0] - before[0] < frame.height() * 4)
+        assert_equal(len(view.filter(col("id") > 9).selected_indices()), 0)
+        with assert_raises(contains="Unsupported"):
+            _ = base.filter(col("unknown") > 0).selected_indices()
+    var empty = ResidentFrame(frame.slice(0, 0))
+    assert_equal(len(empty.filter(col("id") > 0).selected_indices()), 0)
+    var limited = ResidentFrame(frame, memory_limit_bytes=8500)
+    var live = limited.memory_info().live_reserved
+    with assert_raises(contains="budget"):
+        _ = limited.filter(col("id") > 2).selected_indices()
+    assert_equal(limited.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_mixed_pairs_and_summaries_keep_requested_order() raises:
+    from dataframe import Expr, corr, cov
+
+    var frame = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 2, 3, 4, 5, 6])),
+                Series(
+                    "y",
+                    Column[Int32](
+                        [2, 4, 6, 8, 10, 12],
+                        [True, True, False, True, True, True],
+                    ),
+                ),
+                Series("a", Column[Int32]([10, 20, 30, 40, 50, 60])),
+                Series("b", Column[Int32]([3, 6, 9, 12, 15, 18])),
+                Series(
+                    "z",
+                    Column[Int64](
+                        [10, 20, 0, 40, 50, 60],
+                        [True, True, False, True, True, True],
+                    ),
+                ),
+            ]
+        )
+    )
+    var expressions: List[Expr] = [
+        col("z").sum().alias("total"),
+        corr(col("x"), col("y")).alias("xy_corr"),
+        cov(col("a"), col("b"), ddof=0).alias("ab_population"),
+        cov(col("x"), col("y")).alias("xy_sample"),
+        corr(col("a"), col("b")).alias("ab_corr"),
+        col("z").null_count().alias("__resident_selected"),
+        col("z").count().alias("z_count"),
+    ]
+    var live_bytes = frame.memory_info().live_reserved
+    var selected = frame.filter(col("x") > 1).select(
+        expressions, predicate=col("x") < 5
+    )
+    assert_equal(frame.memory_info().live_reserved, live_bytes)
+    var names: List[String] = [
+        "total",
+        "xy_corr",
+        "ab_population",
+        "xy_sample",
+        "ab_corr",
+        "__resident_selected",
+        "z_count",
+    ]
+    assert_equal(selected.columns(), names)
+    assert_equal(selected.item(0, "total").int64(), Int64(60))
+    assert_equal(selected.item(0, "xy_corr").float64(), Float64(1))
+    assert_equal(selected.item(0, "xy_sample").float64(), Float64(4))
+    assert_equal(selected.item(0, "ab_population").float64(), Float64(20))
+    assert_equal(selected.item(0, "ab_corr").float64(), Float64(1))
+    assert_equal(selected.item(0, "__resident_selected").int64(), Int64(1))
+    assert_equal(selected.item(0, "z_count").int64(), Int64(2))
+    with assert_raises():
+        _ = frame.select(
+            [
+                corr(col("x"), col("a")).alias("duplicate"),
+                col("z").sum().alias("duplicate"),
+            ]
+        )

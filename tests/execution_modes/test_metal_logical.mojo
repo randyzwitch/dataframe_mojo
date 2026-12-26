@@ -203,6 +203,81 @@ def test_metal_logical_plans_native_predicates_mixed_values_and_grouped_keys() r
 
 
 # requires: metal
+def test_metal_has_nulls_shares_null_count_reduction_and_keeps_bool_type() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "n",
+                Column[Int32]([4, 5, 6], [True, False, True]),
+            ),
+            Series("b", Column[Bool]([True, False, True])),
+        ]
+    )
+    var outputs: List[Expr] = [
+        col("n").has_nulls().alias("n_has"),
+        col("n").null_count().alias("n_nulls"),
+        col("b").has_nulls().alias("b_has"),
+        col("b").any().alias("b_any"),
+        col("n").len().alias("n_rows"),
+    ]
+    var query = frame.lazy().select_exprs(outputs)
+    assert_true(Bool(plan_packed_logical(query)))
+    assert_true(Bool(plan_logical(query)))
+    var expected = DataFrame(
+        [
+            Series("n_has", Column[Bool]([True])),
+            Series("n_nulls", Column[Int64]([1])),
+            Series("b_has", Column[Bool]([False])),
+            Series("b_any", Column[Bool]([True])),
+            Series("n_rows", Column[Int64]([3])),
+        ]
+    )
+    assert_true(query.collect(engine="cpu").equals(expected))
+    assert_true(query.collect(accelerator=runtime).equals(expected))
+    var observed = query.profile(accelerator=runtime)
+    assert_true(observed[0].equals(expected))
+    ref report = observed[1]
+    var handed = False
+    for row in range(report.height()):
+        if report.item(row, "executor").string() == "accel":
+            assert_equal(report.item(row, "algorithm").string(), "handoff")
+            assert_true(report.item(row, "result_used").bool())
+            assert_equal(report.item(row, "result_device").string(), "metal")
+            assert_equal(
+                report.item(row, "device_status").string(), "completed"
+            )
+            assert_true(report.item(row, "gpu_completed_launches").int64() > 0)
+            handed = True
+    assert_true(handed)
+
+    var empty = frame.clear()
+    var empty_query = empty.lazy().select_exprs(outputs)
+    var empty_expected = DataFrame(
+        [
+            Series("n_has", Column[Bool]([False])),
+            Series("n_nulls", Column[Int64]([0])),
+            Series("b_has", Column[Bool]([False])),
+            Series("b_any", Column[Bool]([False])),
+            Series("n_rows", Column[Int64]([0])),
+        ]
+    )
+    assert_true(empty_query.collect(engine="cpu").equals(empty_expected))
+    assert_true(empty_query.collect(accelerator=runtime).equals(empty_expected))
+
+    assert_false(
+        Bool(
+            plan_packed_logical(frame.lazy().select(col("n").null_count() > 1))
+        )
+    )
+    assert_false(
+        Bool(plan_logical(frame.lazy().select(col("n").null_count() > 1)))
+    )
+
+
+# requires: metal
 def test_metal_packed_logical_public_empty_offsets_chunks_and_kleene() raises:
     from tests.support.metal_outcomes import require_metal
     from dataframe_metal.logical_reduce import execute_packed_logical

@@ -1,0 +1,364 @@
+"""Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
+from std.time import perf_counter_ns
+from dataframe import (
+    BoolColumn,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    StringColumn,
+)
+from dataframe.text.binary_ops import _pattern
+from dataframe.expr import (
+    BIN_CONTAINS,
+    BIN_STARTS_WITH,
+    BIN_ENDS_WITH,
+    COL,
+    NOT,
+    LIT_STRING,
+    EQ,
+    NE,
+    LT,
+    LE,
+    GT,
+    GE,
+    EQ_MISSING,
+    NE_MISSING,
+    STR_IS_IN,
+    STR_CONTAINS,
+    STR_STARTS_WITH,
+    STR_ENDS_WITH,
+)
+from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
+from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.utf8_literal_predicate import utf8_literal_flags
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .row_selection import compact_row_flags, gather_row_tickets
+from .row_selection_layout import row_scan_frame, gather_supported
+from .text_windows import TextWindow, UTF8_FILTER_WINDOW, text_windows
+
+
+@fieldwise_init
+struct LiteralFilter(Copyable, Movable):
+    var column: String
+    var literal: List[UInt8]
+    var binary: Bool
+    var options: UInt32
+    var project: Bool
+    var sources: List[String]
+    var outputs: List[String]
+
+
+def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) not in [2, 3]
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+    ):
+        return None
+    ref selection = nodes[1]
+    var project = len(nodes) == 2 and selection.kind == SELECT
+    if (
+        (not project and selection.kind != FILTER)
+        or selection.left != 0
+        or len(selection.exprs) != 1
+    ):
+        return None
+    ref expr = selection.exprs[0]._nodes
+    if len(expr) < 2 or len(expr) > 4 or expr[0].op != COL:
+        return None
+    var at = len(expr) - 1
+    var invert = expr[at].op == NOT
+    if invert:
+        if expr[at].left != at - 1:
+            return None
+        at -= 1
+    ref op = expr[at]
+    if op.left != 0:
+        return None
+    var mode: Int
+    var missing = False
+    var literal = op.text.copy()
+    var binary = False
+    if at == 2:
+        if (
+            op.right != 1
+            or expr[1].op != LIT_STRING
+            or op.op not in [EQ, NE, LT, LE, GT, GE, EQ_MISSING, NE_MISSING]
+        ):
+            return None
+        literal = expr[1].text.copy()
+        missing = op.op == EQ_MISSING or op.op == NE_MISSING
+        invert = invert != (op.op == NE or op.op == NE_MISSING)
+        mode = (op.op if op.op in [LT, LE, GT, GE] else EQ) << 8
+    elif at == 1 and op.op in [BIN_STARTS_WITH, BIN_ENDS_WITH, BIN_CONTAINS]:
+        binary = True
+        mode = (
+            0 if op.op
+            == BIN_STARTS_WITH else 1 if op.op
+            == BIN_ENDS_WITH else 2
+        )
+    elif at == 1 and op.op == STR_IS_IN:
+        # The CPU stores membership literals as repeated byte lengths
+        # and payloads. Bound the complete encoded set, including prefixes.
+        mode = STR_IS_IN << 8
+    elif (
+        at == 1
+        and op.op in [STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS]
+        and (op.op != STR_CONTAINS or op.integer == 0)
+    ):
+        mode = 0 if op.op == STR_STARTS_WITH else (
+            1 if op.op == STR_ENDS_WITH else 2
+        )
+    else:
+        return None
+    # Binary nodes store two hex characters per byte. Bound before
+    # decoding and keep the needle as bytes, even for invalid UTF-8.
+    if len(literal.as_bytes()) > (512 if binary else 256):
+        return None
+    var frame = row_scan_frame(region, 0)
+    ref name = expr[0].text
+    if frame.height() >= Int(Int32.max) or name not in frame.columns():
+        return None
+    var source = frame.column(name)
+    if source.dtype() != (DataType.BINARY if binary else DataType.STRING):
+        return None
+    for part in source.chunks():
+        if not part._data.isa[StringColumn]():
+            return None
+        ref text = part._data[StringColumn]
+        if (
+            text._is_view_storage()
+            or text._codes
+            or text._offsets.repeats()
+            or text._bits.repeats()
+            or text._bytes.repeats()
+        ):
+            return None
+    var sources = List[String]()
+    var outputs = List[String]()
+    if project:
+        outputs.append(selection.exprs[0]._name.copy())
+    elif len(nodes) == 3:
+        ref root = nodes[2]
+        if root.kind != SELECT or root.left != 1 or not root.exprs:
+            return None
+        for item in root.exprs:
+            if (
+                len(item._nodes) != 1
+                or item._nodes[0].op != COL
+                or item._name in outputs
+            ):
+                return None
+            sources.append(item._nodes[0].text.copy())
+            outputs.append(item._name.copy())
+    else:
+        sources = frame.columns()
+        outputs = sources.copy()
+    if not project and not gather_supported(frame, sources):
+        return None
+    var needle = List[UInt8]()
+    if binary:
+        needle = _pattern(literal)
+    else:
+        needle.extend(literal.as_bytes())
+    return LiteralFilter(
+        name.copy(),
+        needle^,
+        binary,
+        UInt32(mode + 4 * Int(invert) + 128 * Int(missing)),
+        project,
+        sources^,
+        outputs^,
+    )
+
+
+def literal_key(plan: LiteralFilter) -> String:
+    if plan.binary:
+        return (
+            (
+                "binary_literal_bool:v1:" if plan.project else "binary_literal:v1:"
+            )
+            + String(plan.options)
+            + ":width="
+            + String(len(plan.literal))
+        )
+    return (
+        ("utf8_literal_bool:v1:" if plan.project else "utf8_literal:v1:")
+        + String(plan.options)
+        + ":width="
+        + String(len(plan.literal))
+    )
+
+
+def _select(
+    scope: Scope,
+    column: StringColumn,
+    plan: LiteralFilter,
+    mut times: HandoffTimings,
+    row_start: Int,
+    row_count: Int,
+) raises -> List[UInt32]:
+    comptime if not METAL_TARGET:
+        raise Error("UTF-8 filtering requires Metal")
+    else:
+        var rows = row_count
+        if not rows:
+            return List[UInt32]()
+        var started = Int(perf_counter_ns())
+        var offset = column.validity_offset() + row_start
+        var offsets = column.unsafe_offsets().unsafe_offset(offset)
+        var first = Int(offsets[])
+        var last = Int(offsets[unsafe_offset=rows])
+        if first < 0 or last < first or last > len(column._bytes):
+            raise Error("Invalid UTF-8 offset range")
+        var count = last - first
+        var bit = offset % 8
+        var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
+        var literal = Span(plan.literal)
+        var total = checked_add(checked_mul(rows + 1, 8), checked_mul(rows, 4))
+        total = checked_add(
+            total,
+            checked_add(
+                max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
+            ),
+        )
+        var staging = checked_mul(rows, 4) if plan.project else 0
+        var reservation = _NativeReservation(
+            scope, checked_add(total, staging), owned=total, staging=staging
+        )
+        var ctx = scope.context()
+        var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+        var data = ctx.enqueue_create_buffer[DType.uint8](max(1, count))
+        var valid = ctx.enqueue_create_buffer[DType.uint8](max(1, bitmap))
+        var needle = ctx.enqueue_create_buffer[DType.uint8](
+            max(1, len(literal))
+        )
+        var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
+        var ids = List[UInt32]()
+        try:
+            ctx.enqueue_copy(starts, offsets)
+            if count:
+                ctx.enqueue_copy(
+                    data, column.unsafe_bytes().unsafe_offset(first)
+                )
+            if bitmap:
+                ctx.enqueue_copy(
+                    valid, column.unsafe_validity().unsafe_offset(offset // 8)
+                )
+            if len(literal):
+                ctx.enqueue_copy(needle, literal.unsafe_ptr())
+            scope.record_upload((rows + 1) * 8 + count + bitmap + len(literal))
+            times.upload_ns += Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            var options = plan.options | UInt32(8 + bit * 16 if bitmap else 0)
+            ctx.enqueue_function[utf8_literal_flags](
+                starts,
+                data,
+                valid,
+                needle,
+                UInt32(len(literal)),
+                UInt32(rows),
+                options,
+                Int64(count),
+                flags,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            if plan.project:
+                # Keep null rows in place. The original bitmap is applied
+                # when packing the observed flags into a Boolean column.
+                ids = List[UInt32](length=rows, fill=0)
+                scope.enqueue_download(ctx, flags, ids.unsafe_ptr())
+                scope.synchronize()
+            else:
+                ids = compact_row_flags(ctx, scope, flags, rows)
+            times.kernel_ns += Int(perf_counter_ns()) - started
+        except error:
+            scope.synchronize()
+            _ = (starts^, data^, valid^, needle^, flags^, ids^, reservation^)
+            raise error^
+        _ = (starts^, data^, valid^, needle^, flags^, reservation^)
+        return ids^
+
+
+def execute_utf8_filter(
+    region: LazyFrame, plan: LiteralFilter
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
+    var times = HandoffTimings()
+    var frame = row_scan_frame(region, 0)
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var tickets = List[UInt32]()
+    var values = List[Bool]()
+    var validity = List[Bool]()
+    var source = frame.column(plan.column)
+    var windows = List[List[TextWindow]]()
+    var memory = scope.info()
+    var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
+    var literal_bytes = len(plan.literal)
+    # Preflight every source chunk before any launch so one impossible row
+    # cannot fail after earlier chunks have already submitted work.
+    for part in source.chunks():
+        windows.append(
+            text_windows(
+                part._data[StringColumn],
+                available,
+                UTF8_FILTER_WINDOW,
+                literal_bytes,
+            )
+        )
+    var base = 0
+    var chunk = 0
+    for part in source.chunks():
+        for window in windows[chunk]:
+            var local = _select(
+                scope,
+                part._data[StringColumn],
+                plan,
+                times,
+                window.start,
+                window.rows,
+            )
+            if plan.project:
+                ref text = part._data[StringColumn]
+                for i in range(window.rows):
+                    values.append(local[i] != 0)
+                    validity.append(
+                        Bool(plan.options & 128)
+                        or text.is_valid(window.start + i)
+                    )
+            else:
+                for id in local:
+                    tickets.append(UInt32(base + window.start) + id)
+        base += len(part)
+        chunk += 1
+    var start = Int(perf_counter_ns())
+    if plan.project:
+        var feature = Series(plan.outputs[0], BoolColumn(values, validity))
+        times.finish_ns = Int(perf_counter_ns()) - start
+        scope.mark_success()
+        return (DataFrame([feature^]), times^)
+    var columns = List[Series]()
+    for i in range(len(plan.sources)):
+        columns.append(frame.column(plan.sources[i]).rename(plan.outputs[i]))
+    var result = gather_row_tickets(
+        DataFrame(columns^, height=frame.height()), tickets, True
+    )
+    times.finish_ns = Int(perf_counter_ns()) - start
+    scope.mark_success()
+    return (result^, times^)

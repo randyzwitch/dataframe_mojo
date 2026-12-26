@@ -79,6 +79,246 @@ def _frames() raises -> Tuple[DataFrame, DataFrame]:
 
 
 # requires: metal
+def test_metal_full_join_uncoalesced_matches_public_cpu_join() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            Series("lk", Column[Int32]([1, 2])),
+            Series("lid", Column[Int32]([10, 20])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("rk", Column[Int32]([2, 3])),
+            Series("rid", Column[Int32]([200, 300])),
+        ]
+    )
+    var query = left.lazy().join(
+        right.lazy(),
+        left_on=["lk"],
+        right_on=["rk"],
+        how="full",
+        coalesce=False,
+        suffix="_build",
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var actual = execute_equijoin(query)[0].copy()
+    var expected = left.join(
+        right,
+        left_on=["lk"],
+        right_on=["rk"],
+        how="full",
+        coalesce=False,
+        suffix="_build",
+    )
+    assert_true(
+        actual.sort(["lid", "rid"], nulls_last=True).equals(
+            expected.sort(["lid", "rid"], nulls_last=True)
+        )
+    )
+
+
+# requires: metal
+def test_metal_full_join_coalesces_numeric_keys_and_matches_cpu() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 2, 0], [True, True, False])),
+            Series("lid", Column[Int32]([10, 20, 30])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("rk", Column[Int32]([2, 3, 0], [True, True, False])),
+            Series("rid", Column[Int32]([200, 300, 400])),
+        ]
+    )
+    var query = left.lazy().join(
+        right.lazy(),
+        left_on=["k"],
+        right_on=["rk"],
+        how="full",
+        coalesce=True,
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var actual = execute_equijoin(query)[0].copy()
+    assert_true(obs[].completed_launches.load() > 0)
+    var keys = Series(
+        "k", Column[Int32]([1, 2, 0, 3, 0], [True, True, False, True, False])
+    )
+    assert_true(actual.column("k").equals(keys))
+    var expected = left.join(
+        right, left_on=["k"], right_on=["rk"], how="full", coalesce=True
+    )
+    var order: List[String] = ["lid", "rid"]
+    assert_true(
+        actual.sort(order, nulls_last=True).equals(
+            expected.sort(order, nulls_last=True)
+        )
+    )
+
+
+# requires: metal
+def test_metal_full_join_coalesces_when_one_side_is_empty() raises:
+    _ = require_metal()
+    var left = DataFrame([Series("k", Column[Int32]([1, 2]))])
+    var right = DataFrame([Series("rk", Column[Int32]([2, 3]))])
+    var empty_left = (
+        left.clear()
+        .lazy()
+        .join(
+            right.lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="full",
+            coalesce=True,
+        )
+    )
+    var empty_right = left.lazy().join(
+        right.clear().lazy(),
+        left_on=["k"],
+        right_on=["rk"],
+        how="full",
+        coalesce=True,
+    )
+    assert_true(
+        execute_equijoin(empty_left)[0]
+        .column("k")
+        .equals(right.column("rk").rename("k"))
+    )
+    assert_true(execute_equijoin(empty_right)[0].equals(left))
+    for query in [empty_left^, empty_right^]:
+        assert_true(Bool(plan_equijoin(query)))
+        assert_true(
+            execute_equijoin(query)[0].equals(
+                query.collect(engine="cpu", optimize=False, streaming=False)
+            )
+        )
+
+
+# requires: metal
+def test_metal_full_join_coalesces_local_dictionary_and_float_keys() raises:
+    from .test_metal_dictionary_group import _coded_key
+
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            _coded_key("s", ["β", "γ"], [0, 1], [True, True]),
+            Series("x", Column[Float64]([0, 1])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _coded_key("s", ["η", "β"], [1, 0], [True, True]),
+            Series("x", Column[Float64]([-0.0, 3])),
+        ]
+    )
+    var query = left.lazy().join(
+        right.lazy(), on=["s", "x"], how="full", coalesce=True
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var expected = DataFrame(
+        [
+            Series("s", StringColumn(["β", "γ", "η"])),
+            Series("x", Column[Float64]([0, 1, 3])),
+        ]
+    )
+    for mapped in [True, False]:
+        var actual = execute_equijoin(query, mapped)[0].copy()
+        assert_true(actual.equals(expected))
+        assert_equal(
+            bitcast[DType.uint64](actual.item(0, "x").float64()), UInt64(0)
+        )
+
+
+# requires: metal
+def test_metal_full_join_sliced_null_duplicate_and_unmatched_rows() raises:
+    var runtime = require_metal()
+    var frames = _frames()
+    var query = (
+        frames[0]
+        .lazy()
+        .join(
+            frames[1].lazy(),
+            left_on=["k", "tag"],
+            right_on=["rk", "rt"],
+            how="full",
+            coalesce=False,
+            suffix="_build",
+        )
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var expected = query.collect(engine="cpu")
+    assert_equal(expected.height(), 13)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var actual = execute_equijoin(query)[0].copy()
+    var order: List[String] = ["id", "id_build"]
+    assert_true(
+        actual.sort(order, nulls_last=True).equals(
+            expected.sort(order, nulls_last=True)
+        )
+    )
+    assert_true(execute_equijoin(query, False)[0].equals(actual))
+    assert_true(obs[].completed_launches.load() > 0)
+    var profile = query.profile(accelerator=runtime)
+    assert_true(
+        profile[0]
+        .sort(order, nulls_last=True)
+        .equals(expected.sort(order, nulls_last=True))
+    )
+    var used = False
+    for row in range(profile[1].height()):
+        if (
+            profile[1].item(row, "result_used").bool()
+            and profile[1].item(row, "result_device").string() == "metal"
+        ):
+            used = True
+            assert_true(
+                profile[1].item(row, "gpu_completed_launches").int64() > 0
+            )
+    assert_true(used)
+
+
+# requires: metal
+def test_metal_full_join_empty_inputs_matches_public_cpu_join() raises:
+    _ = require_metal()
+    var frames = _frames()
+    var empty_left = (
+        frames[0]
+        .clear()
+        .lazy()
+        .join(
+            frames[1].lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="full",
+            coalesce=False,
+        )
+    )
+    var empty_right = (
+        frames[0]
+        .lazy()
+        .join(
+            frames[1].clear().lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="full",
+            coalesce=False,
+        )
+    )
+    for query in [empty_left^, empty_right^]:
+        var actual = execute_equijoin(query)[0].copy()
+        assert_true(
+            actual.equals(
+                query.collect(engine="cpu", optimize=False, streaming=False)
+            )
+        )
+
+
+# requires: metal
 def test_metal_multi_key_join_materializes_all_pairs_and_outer_nulls() raises:
     var runtime = require_metal()
     var frames = _frames()

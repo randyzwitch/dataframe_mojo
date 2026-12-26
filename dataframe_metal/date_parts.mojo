@@ -1,0 +1,298 @@
+"""One-column direct date component projection on Metal."""
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from std.time import perf_counter_ns
+from dataframe.expr import (
+    COL,
+    DT_EPOCH,
+    DT_DAY,
+    DT_MONTH,
+    DT_MONTH_START,
+    DT_MONTH_END,
+    DT_YEAR,
+    DT_QUARTER,
+    DT_WEEKDAY,
+    DT_HOUR,
+    DT_MINUTE,
+    DT_SECOND,
+    DT_ISO_YEAR,
+    DT_WEEK,
+    DT_CENTURY,
+    DT_MILLENNIUM,
+    DT_DAYS_IN_MONTH,
+    DT_IS_LEAP_YEAR,
+    DT_ORDINAL_DAY,
+    DT_MILLISECOND,
+    DT_MICROSECOND,
+    DT_NANOSECOND,
+    DT_DATE,
+    DT_TIME,
+    DT_TOTAL,
+)
+from dataframe.storage.column import _copy_validity
+from dataframe.kernels.temporal import TotalUnits
+from dataframe.storage.boolean import BoolColumn
+from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
+from .row_filter_plan import _physical_predicate_buffers
+from dataframe.lazy import SCAN_FRAME, SELECT
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.faults import data_fault
+from .accelerator.gpu.date_parts import date_part, duration_total, epoch_ticks
+from .row_selection_layout import row_scan_frame
+
+
+@fieldwise_init
+struct DatePartPlan(Copyable, Movable):
+    var source: String
+    var output: String
+    var part: Int
+    var unit: String
+
+
+def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref select = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or select.kind != SELECT
+        or select.left != 0
+        or len(select.exprs) != 1
+    ):
+        return None
+    ref expr = select.exprs[0]
+    if len(expr._nodes) != 2:
+        return None
+    ref root = expr._nodes[1]
+    ref input = expr._nodes[0]
+    if root.left != 0 or root.right >= 0 or input.op != COL:
+        return None
+    var calendar = root.op in [
+        DT_YEAR,
+        DT_MONTH,
+        DT_MONTH_START,
+        DT_MONTH_END,
+        DT_DAY,
+        DT_QUARTER,
+        DT_WEEKDAY,
+        DT_ISO_YEAR,
+        DT_WEEK,
+        DT_CENTURY,
+        DT_MILLENNIUM,
+        DT_DAYS_IN_MONTH,
+        DT_IS_LEAP_YEAR,
+        DT_ORDINAL_DAY,
+    ]
+    if not calendar and root.op not in [
+        DT_HOUR,
+        DT_MINUTE,
+        DT_SECOND,
+        DT_MILLISECOND,
+        DT_MICROSECOND,
+        DT_NANOSECOND,
+        DT_DATE,
+        DT_TIME,
+        DT_TOTAL,
+        DT_EPOCH,
+    ]:
+        return None
+    var frame = row_scan_frame(region, 0)
+    if input.text not in frame.columns() or frame.height() > Int(Int32.max):
+        return None
+    var source = frame.column(input.text)
+    var dtype = source.dtype()
+    var unit = root.text.copy() if root.op in [DT_TOTAL, DT_EPOCH] else String()
+    if root.op == DT_EPOCH:
+        if not (dtype.is_date() or dtype.is_datetime()):
+            return None
+        if root.text2 == "timestamp":
+            if unit not in ["ms", "us", "ns"]:
+                return None
+        elif unit not in ["d", "s", "ms", "us", "ns"]:
+            return None
+    elif dtype.is_duration():
+        if root.op != DT_TOTAL or unit not in [
+            "days",
+            "hours",
+            "minutes",
+            "seconds",
+            "milliseconds",
+            "microseconds",
+            "nanoseconds",
+        ]:
+            return None
+    elif root.op == DT_TOTAL:
+        return None
+    elif dtype.is_date():
+        if not calendar:
+            return None
+    elif dtype.is_time():
+        if calendar or root.op in [DT_DATE, DT_TIME]:
+            return None
+    elif not dtype.is_datetime() or dtype.time_zone().byte_length():
+        return None
+    if len(source) and (
+        source.n_chunks() != 1 or not _physical_predicate_buffers(source)
+    ):
+        return None
+    return DatePartPlan(input.text.copy(), expr._name.copy(), root.op, unit)
+
+
+def execute_date_part(
+    region: LazyFrame, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal date part requires an Apple compilation target")
+    else:
+        var matched = plan_date_part(region)
+        if not matched:
+            raise Error("Metal date part did not accept this region")
+        var plan = matched.take()
+        var source = row_scan_frame(region, 0).column(plan.source)
+        var dtype = DataType.INT64
+        if plan.part in [DT_MONTH_START, DT_MONTH_END]:
+            dtype = source.dtype()
+        elif plan.part == DT_DATE:
+            dtype = DataType.DATE
+        elif plan.part == DT_TIME:
+            dtype = DataType.TIME
+        elif plan.part == DT_IS_LEAP_YEAR:
+            dtype = DataType.BOOL
+        if not len(source):
+            return (
+                DataFrame([Series.full_null(plan.output, dtype, 0)]),
+                HandoffTimings(),
+            )
+        var rate = (
+            Int64(0) if source.dtype()
+            .is_date() else source.dtype()
+            .per_second()
+        )
+        var ticks = source.with_dtype(DataType.INT64)
+        var rows = len(ticks)
+        var divisor = Int64(1)
+        var overflow_factor = Int64(0)
+        if plan.part == DT_EPOCH:
+            var target_per = Int64(1)
+            if plan.unit == "ms":
+                target_per = 1000
+            elif plan.unit == "us":
+                target_per = 1000000
+            elif plan.unit == "ns":
+                target_per = 1000000000
+            if source.dtype().is_date():
+                if plan.unit != "d":
+                    overflow_factor = target_per * 86400
+            elif plan.unit == "d":
+                divisor = rate * 86400
+            elif target_per > rate:
+                overflow_factor = target_per // rate
+            else:
+                divisor = rate // target_per
+        var times = HandoffTimings()
+        var started = Int(perf_counter_ns())
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        var bytes = checked_mul(rows, 8)
+        var reservation = _NativeReservation(
+            scope, checked_mul(bytes, 2), owned=bytes, staging=bytes
+        )
+        var ctx = scope.context()
+        times.context_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        var input = _place[DType.int64](scope, ticks, zero_copy)
+        var output = ctx.enqueue_create_buffer[DType.int64](rows)
+        var values = List[Int64](length=rows, fill=0)
+        times.upload_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        try:
+            if plan.part == DT_EPOCH:
+                ctx.enqueue_function[epoch_ticks](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    divisor,
+                    overflow_factor,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.part == DT_TOTAL:
+                var total = TotalUnits(source.dtype(), plan.unit)
+                ctx.enqueue_function[duration_total](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    total.divide,
+                    total.multiply,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            else:
+                ctx.enqueue_function[date_part](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    Int32(plan.part),
+                    rate,
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, values.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (input^, output^, reservation^, values^)
+            raise error^
+        times.kernel_ns = Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ref c = ticks._data[Column[Int64]]
+        if plan.part == DT_EPOCH and overflow_factor > 0:
+            for i in range(rows):
+                if c._valid(i):
+                    var exact = Int128(c._get(i)) * Int128(overflow_factor)
+                    if exact < Int128(Int64.min) or exact > Int128(Int64.max):
+                        raise data_fault("temporal value overflows Int64")
+        elif plan.part in [DT_MONTH_START, DT_MONTH_END]:
+            for i in range(rows):
+                if not c._valid(i):
+                    continue
+                var before = c._get(i)
+                if (plan.part == DT_MONTH_START and values[i] > before) or (
+                    plan.part == DT_MONTH_END and values[i] < before
+                ):
+                    raise data_fault("temporal value overflows Int64")
+        var bits = _copy_validity(c._bits[], c._offset, rows)
+        var field: Series
+        if plan.part == DT_IS_LEAP_YEAR:
+            var packed = List[UInt8](length=(rows + 7) // 8, fill=0)
+            for row in range(rows):
+                if values[row] != 0:
+                    packed[row // 8] |= UInt8(1) << UInt8(row % 8)
+            field = Series(
+                plan.output, BoolColumn(values=packed^, bits=bits^, length=rows)
+            )
+        else:
+            field = Series(
+                plan.output, Column[Int64](values=values^, bits=bits^)
+            ).with_dtype(dtype)
+        var result = DataFrame([field^])
+        _ = (input^, output^, reservation^)
+        times.finish_ns = Int(perf_counter_ns()) - started
+        scope.mark_success()
+        return (result^, times^)

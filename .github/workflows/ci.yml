@@ -47,7 +47,7 @@ jobs:
       - name: Check public docstrings and API reference
         run: |
           pixi run docs
-          git diff --exit-code docs/api.md
+          git diff --exit-code docs/api.md docs/dev/metal-api-inventory.md
       - name: Check test reachability
         run: python3 scripts/check_test_reachability.py
       - name: Check accelerator boundary

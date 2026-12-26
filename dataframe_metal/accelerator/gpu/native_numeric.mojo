@@ -1,5 +1,6 @@
 """Native numeric value operations without device Float64 arithmetic."""
 from std.memory import bitcast
+from std.math import sqrt, exp, log, sin, cos, tanh, log1p
 from std.bit import count_trailing_zeros
 from dataframe.expr import (
     NEG,
@@ -14,6 +15,16 @@ from dataframe.expr import (
     DIV,
     FLOORDIV,
     MOD,
+    SIN,
+    COS,
+    TANH,
+    LOG1P,
+    SQRT,
+    EXP,
+    LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 
 
@@ -271,3 +282,105 @@ def native_numeric_binary(
         residual = residual + bitcast[DType.float32](right)
     var result = bitcast[DType.uint32](residual)
     return (UInt64(0 if result & 0x7FFF_FFFF == 0 else result), True, UInt32(0))
+
+
+@always_inline
+def float32_math_bits(
+    raw: UInt32, op: Int, parameter: UInt32 = 0
+) -> Tuple[UInt32, Bool]:
+    """Use IEEE identities at the boundaries and request CPU evaluation for
+    subnormals or exponential values near underflow and overflow."""
+    var magnitude = raw & 0x7FFF_FFFF
+    var sign = raw >> 31
+    if magnitude > 0x7F80_0000:
+        return (raw, False)
+    if op == DEGREES or op == RADIANS:
+        if magnitude == 0 or magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000 or (
+            op == RADIANS and magnitude < 0x0380_0000
+        ):
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        var scale = Float32(57.29577951308232) if op == DEGREES else Float32(
+            0.017453292519943295
+        )
+        return (bitcast[DType.uint32](x * scale), False)
+    if op == LOG_BASE:
+        if magnitude == 0:
+            return (UInt32(0xFF80_0000), False)
+        if sign != 0:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        var base = bitcast[DType.float32](parameter)
+        return (bitcast[DType.uint32](log(x) / log(base)), False)
+    if op == SIN or op == COS or op == TANH or op == LOG1P:
+        if magnitude == 0:
+            return (UInt32(0x3F80_0000) if op == COS else raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        if op == SIN or op == COS:
+            if magnitude == 0x7F80_0000:
+                return (UInt32(0x7FC0_0000), False)
+            # Keep periodic features within the checked reduction range.
+            if abs(x) > 8:
+                return (UInt32(0), True)
+            return (
+                bitcast[DType.uint32](sin(x) if op == SIN else cos(x)),
+                False,
+            )
+        if op == TANH:
+            if magnitude == 0x7F80_0000:
+                return (UInt32(0x3F80_0000) | (raw & 0x8000_0000), False)
+            return (bitcast[DType.uint32](tanh(x)), False)
+        if x == -1:
+            return (UInt32(0xFF80_0000), False)
+        if x < -1:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (raw, False)
+        return (bitcast[DType.uint32](log1p(x)), False)
+    if op == SQRT:
+        if magnitude == 0:
+            return (raw, False)
+        if sign != 0:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        return (
+            bitcast[DType.uint32](sqrt(bitcast[DType.float32](raw))),
+            False,
+        )
+    if op == EXP:
+        if magnitude == 0:
+            return (UInt32(0x3F80_0000), False)
+        if magnitude == 0x7F80_0000:
+            return (UInt32(0) if sign != 0 else raw, False)
+        if magnitude < 0x0080_0000 or magnitude > 0x42A0_0000:
+            return (UInt32(0), True)
+        return (
+            bitcast[DType.uint32](exp(bitcast[DType.float32](raw))),
+            False,
+        )
+    if magnitude == 0:
+        return (UInt32(0xFF80_0000), False)
+    if magnitude == 0x7F80_0000:
+        return (
+            UInt32(0x7FC0_0000) if sign != 0 else raw,
+            False,
+        )
+    if sign != 0:
+        return (UInt32(0x7FC0_0000), False)
+    if magnitude < 0x0080_0000:
+        return (UInt32(0), True)
+    return (
+        bitcast[DType.uint32](log(bitcast[DType.float32](raw))),
+        False,
+    )

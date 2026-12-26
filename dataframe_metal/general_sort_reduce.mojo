@@ -224,7 +224,12 @@ def _sorted_rows[
     limit: Int,
     zero_copy: Bool,
     mut times: HandoffTimings,
+    *,
+    ranks: List[Int] = List[Int](),
 ) raises -> List[UInt32]:
+    for rank in ranks:
+        if rank < 0 or rank >= limit:
+            raise Error("Metal sort rank outside selected prefix")
     var n = frame.height()
     var count = checked_mul(n, plan.planes)
     var capacity = ticket_capacity(n, limit)
@@ -241,7 +246,9 @@ def _sorted_rows[
     var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
     var owners = _SortInputs()
-    var tickets = List[UInt32](length=limit, fill=UInt32.max)
+    var tickets = List[UInt32](
+        length=len(ranks) if ranks else limit, fill=UInt32.max
+    )
     try:
         for field in plan.fields:
             if field.dtype == DataType.BOOL:
@@ -256,10 +263,13 @@ def _sorted_rows[
                     times,
                 )
                 continue
+            var encoding = (
+                field.dtype.physical() if field.dtype.is_temporal() else field.dtype
+            )
             comptime for t in range(len(SORT_DTYPES)):
                 comptime D = SORT_DTYPES[t]
                 comptime if C == DType.uint64 or size_of[Scalar[D]]() <= 4:
-                    if field.dtype == DataType.of(D):
+                    if encoding == DataType.of(D):
                         _encode_field[D, C](
                             scope,
                             ctx,
@@ -275,12 +285,25 @@ def _sorted_rows[
         var result = sort_tickets[C](
             ctx, scope, codes, n, plan.planes, limit, first, second
         )
-        ctx.enqueue_copy(
-            tickets.unsafe_ptr(),
-            result.create_sub_buffer[DType.uint32](0, limit),
-        )
+        if ranks:
+            # Coalesce consecutive ranks but never transfer an unrequested gap.
+            var i = 0
+            while i < len(ranks):
+                var end = i + 1
+                while end < len(ranks) and ranks[end] == ranks[end - 1] + 1:
+                    end += 1
+                ctx.enqueue_copy(
+                    tickets.unsafe_ptr().unsafe_offset(i),
+                    result.create_sub_buffer[DType.uint32](ranks[i], end - i),
+                )
+                i = end
+        else:
+            ctx.enqueue_copy(
+                tickets.unsafe_ptr(),
+                result.create_sub_buffer[DType.uint32](0, limit),
+            )
         scope.synchronize()
-        scope.record_download(4 * limit)
+        scope.record_download(4 * len(tickets))
         times.kernel_ns += Int(perf_counter_ns()) - started
     except error:
         try:

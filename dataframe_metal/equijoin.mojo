@@ -7,7 +7,7 @@ from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
 from dataframe.kernels.gather import take_parallel, take_sorted_chunked
 from dataframe.parallel import configured_workers, worker_count
-from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
+from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.planning.model import AGG
 from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
 from dataframe.joins.validate import check_side_unique, key_columns
@@ -983,6 +983,41 @@ def _join_rows(
             b = _JoinTickets(
                 List[UInt32](length=left.height(), fill=UInt32.max)
             )
+    if plan.how == JOIN_FULL:
+        t = Int(perf_counter_ns())
+        # The left-outer pass preserves every left row. Append only right
+        # rows absent from its emitted build tickets, keeping right input
+        # order among the unmatched rows.
+        var matched = List[Bool](length=right.height(), fill=False)
+        for ticket in b.span():
+            if ticket != UInt32.max:
+                if Int(ticket) >= right.height():
+                    raise Error("Invalid full equijoin build ticket")
+                matched[Int(ticket)] = True
+        var unmatched = 0
+        for row in range(right.height()):
+            unmatched += Int(not matched[row])
+        var left_count = len(b.span()) if identity else len(a.span())
+        if left_count + unmatched >= Int(UInt32.max):
+            raise Error("equijoin output exceeds UInt32 ticket capacity")
+        var left_tickets = List[UInt32](capacity=left_count + unmatched)
+        var right_tickets = List[UInt32](capacity=len(b.span()) + unmatched)
+        if identity:
+            for row in range(len(b.span())):
+                left_tickets.append(UInt32(row))
+        else:
+            for ticket in a.span():
+                left_tickets.append(ticket)
+        for ticket in b.span():
+            right_tickets.append(ticket)
+        for row in range(right.height()):
+            if not matched[row]:
+                left_tickets.append(UInt32.max)
+                right_tickets.append(UInt32(row))
+        a = _JoinTickets(left_tickets^)
+        b = _JoinTickets(right_tickets^)
+        identity = False
+        timings.finish_ns += Int(perf_counter_ns()) - t
     if scope.initialized():
         scope.mark_success()
     return (a^, b^, identity)
@@ -1016,17 +1051,37 @@ def execute_equijoin(
         var columns = left.select(plan.left_output)._columns.copy() if pairs[
             2
         ] and plan.how == JOIN_LEFT else _gather(
-            left, plan.left_output, a, probe_order=plan.how != JOIN_RIGHT
+            left,
+            plan.left_output,
+            a,
+            probe_order=plan.how not in [JOIN_RIGHT, JOIN_FULL],
         )
         var extra = right.select(plan.right_output)._columns.copy() if pairs[
             2
         ] and plan.how == JOIN_RIGHT else _gather(
             right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
         )
+        if plan.how == JOIN_FULL and plan.coalesce:
+            # _join_rows appends right-only rows after all left tickets.
+            # Preserve the matched key's left payload (including NaN bits).
+            # Only gather the missing tail from the right and keep the left
+            # field metadata even when every result came from the right.
+            var split = len(a)
+            while split and a[split - 1] == UInt32.max:
+                split -= 1
+            if split < len(a):
+                var tail = List[Int](capacity=len(a) - split)
+                for i in range(split, len(a)):
+                    tail.append(Int(b[i]))
+                for k in range(len(plan.left_keys)):
+                    var c = left._index(plan.left_keys[k])
+                    var suffix = right.column(plan.right_keys[k]).take(tail)
+                    suffix._field_metadata = left._columns[c]._field_metadata
+                    columns[c] = columns[c].slice(0, split).append(suffix)
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=max(len(a), len(b)))
-        timings.finish_ns = Int(perf_counter_ns()) - t
+        timings.finish_ns += Int(perf_counter_ns()) - t
         return (result^, timings^)
 
 

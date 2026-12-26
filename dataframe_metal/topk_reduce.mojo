@@ -81,10 +81,11 @@ def _tickets[
             if plan.selection:
                 var start = Int(perf_counter_ns())
                 ref selection = plan.selection.value()
+                var predicate_frame = selection.predicate_frame(frame)
                 for name in selection.inputs:
                     views.append(
                         numeric_views(
-                            frame,
+                            predicate_frame,
                             name,
                             scope,
                             zero_copy,
@@ -260,6 +261,10 @@ def execute_topk(
     var tickets: List[UInt32]
     if plan.dtype == DataType.INT32:
         tickets = _tickets[DType.int32](frame, plan, scope, zero_copy, timings)
+    elif plan.dtype == DataType.FLOAT32:
+        tickets = _tickets[DType.float32](
+            frame, plan, scope, zero_copy, timings
+        )
     else:
         tickets = _tickets[DType.int64](frame, plan, scope, zero_copy, timings)
     started = Int(perf_counter_ns())

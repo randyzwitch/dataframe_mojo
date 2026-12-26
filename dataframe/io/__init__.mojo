@@ -35,3 +35,6 @@ from .shapefile import read_shapefile
 
 from .json import read_json, read_ndjson
 from .json_write import write_json, write_ndjson
+
+from .dlpack import export_dlpack
+from .matrix import FeatureMatrix
