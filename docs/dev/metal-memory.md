@@ -134,9 +134,9 @@ number of bitmap inputs, M the number of distinct counted fields and
 P the number of filter instructions. The combined input, partials and
 host staging reserve `8 * (P + M + W * F + B * (M + 1))` bytes.
 The planner reduces the window under a memory limit. If one word per
-field cannot fit, the provider declines before launching and the public
-query can replay on CPU. Calibration does not select this route
-automatically. Check the last operator's device and completed launches
+field cannot fit, forced Metal raises a budget error before launching.
+Automatic placement can replay a budget failure on CPU. This route has
+no automatic calibration entry yet. Check the last operator's device and completed launches
 in the [routing example](../../examples/metal_api_profile.mojo).
 
 ## Text-filtered summaries

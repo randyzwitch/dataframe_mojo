@@ -162,7 +162,7 @@ def test_metal_validity_summary_parent_bits_and_constants() raises:
 
 
 # requires: metal
-def test_metal_validity_summary_declines_and_replay() raises:
+def test_metal_validity_summary_budget_and_placement() raises:
     _ = require_metal()
     var frame = _mixed()
     var a = col("s").is_null()
@@ -196,13 +196,12 @@ def test_metal_validity_summary_declines_and_replay() raises:
         )
     )
     var expected = query.collect(engine="cpu")
-    var replayed = query.profile(
-        accelerator=MetalRuntime(memory_limit_bytes=16)
-    )
-    assert_true(replayed[0].equals(expected))
-    var last = replayed[1].height() - 1
-    assert_equal(replayed[1].item(last, "result_device").string(), "cpu")
-    assert_equal(replayed[1].item(last, "gpu_launches").int64(), Int64(0))
+    var automatic = query.profile(engine="auto")
+    assert_true(automatic[0].equals(expected))
+    var last = automatic[1].height() - 1
+    assert_equal(automatic[1].item(last, "gpu_launches").int64(), Int64(0))
+    with assert_raises(contains="budget"):
+        _ = query.profile(accelerator=MetalRuntime(memory_limit_bytes=16))
     var stats = ArcPointer(DeviceObservation())
     query._plan._device_observation = stats
     query._plan._device_memory_limit = 16
