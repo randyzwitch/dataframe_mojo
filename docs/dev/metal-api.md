@@ -517,6 +517,25 @@ checks endpoints and builds the child strings and list offsets from each
 [bounded window](metal-memory.md#regex-program-storage). The existing
 literal extraction and single-byte delimiter paths remain available.
 
+### Regex replacement
+
+`str.replace` and `str.replace_all` use the same bounded match selection.
+For example, `s.replace_all("(?P<key>[a-z]+)=([0-9]+)", "$2:$key")` turns
+`"a=3 b=10"` into `"3:a 10:b"`. Metal selects each match and the last
+participating value of each requested capture. The
+[host adapter](../../dataframe_metal/regex_replacement.mojo) uses
+`regex_mojo` to parse and expand the template, including `$$` for a
+literal dollar, `$0` for the whole match and empty text for a missing
+group. It then copies the unmatched bytes and preserves nulls.
+
+Patterns without ASCII punctuation follow CPU literal semantics, including
+literal dollars. The nonempty literal kernel remains available. An empty
+pattern inserts literal text at scalar boundaries. For regex replacement,
+`n=0` replaces the first match and `n>1` retains the CPU binding error.
+Patterns and replacements are limited to 256 bytes each. Compiled
+program limits and the [window budget](metal-memory.md#regex-program-storage)
+also apply.
+
 ## Run the public routing checks
 
 The [profile example](../../examples/metal_api_profile.mojo) runs small public

@@ -1,9 +1,16 @@
 """Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
 from regex_mojo import escape
+from dataframe.text.regex_adapter import is_literal_pattern
+from .regex_replacement import (
+    RegexReplacement,
+    ReplacedStrings,
+    replacement_template,
+)
 from dataframe.storage.string import StringBuilder
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.expr import (
     STR_SPLIT,
+    STR_REPLACE,
     STR_EXTRACT,
     STR_EXTRACT_ALL,
     STR_EXTRACT_GROUPS,
@@ -84,14 +91,18 @@ struct LiteralFilter(Copyable, Movable):
     var regex_program: Bool
     var first_group: Int
     var capture_names: List[String]
+    var replacement: Optional[RegexReplacement]
 
     def all_matches(self) -> Bool:
         return self.regex_program and self.extraction in [
             STR_EXTRACT_ALL,
             STR_SPLIT,
+            STR_REPLACE,
         ]
 
     def result_words(self) -> Int:
+        if self.replacement:
+            return 1 + 2 * len(self.replacement.value().groups)
         return 2 * len(self.capture_names) if self.capture_names else 1
 
 
@@ -366,6 +377,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var regex_program = False
     var first_group = 0
     var capture_names = List[String]()
+    var replacement = Optional[RegexReplacement]()
     var needle = List[UInt8]()
     if at == 2:
         if (
@@ -384,6 +396,30 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             == BIN_STARTS_WITH else 1 if op.op
             == BIN_ENDS_WITH else 2
         )
+    elif at == 1 and op.op == STR_REPLACE:
+        if (
+            not project
+            or invert
+            or literal.byte_length() > 256
+            or op.text2.byte_length() > 256
+        ):
+            return None
+        var plain = op.min_count == 1 or is_literal_pattern(literal)
+        if (plain and literal) or (not plain and op.integer > 1):
+            # Keep the existing nonempty literal path and CPU binding errors.
+            return None
+        needle = regex_program_bytes(literal)
+        if not needle:
+            return None
+        try:
+            replacement = replacement_template(
+                literal, op.text2, plain, Int(op.integer), needle
+            )
+        except:
+            return None
+        extraction = STR_REPLACE
+        mode = STR_REPLACE << 8
+        regex_program = True
     elif at == 1 and op.op == STR_SPLIT:
         if not project or invert or literal.byte_length() > 256:
             return None
@@ -492,6 +528,10 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         2 * len(capture_names)
     ):
         return None
+    if replacement and frame.height() > Int(Int32.max) // (
+        1 + len(replacement.value().groups)
+    ):
+        return None
     var source = frame.column(name)
     if source.dtype() != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -568,10 +608,22 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         regex_program,
         first_group,
         capture_names^,
+        replacement^,
     )
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    if plan.replacement:
+        return (
+            String("utf8_replace:v1:words=")
+            + String(plan.result_words())
+            + ":states="
+            + String(Int(plan.literal[0]))
+            + ":bytes="
+            + String(len(plan.literal))
+            + ":limit="
+            + String(plan.replacement.value().limit)
+        )
     if plan.capture_names:
         return (
             String("utf8_captures:v1:op=")
@@ -713,9 +765,8 @@ def _enqueue_flags(
         var bit = offset % 8
         var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
         var literal = Span(plan.literal)
-        var words = checked_add(
-            rows, count
-        ) if plan.all_matches() else checked_mul(rows, plan.result_words())
+        var units = checked_add(rows, count) if plan.all_matches() else rows
+        var words = checked_mul(units, plan.result_words())
         var total = checked_add(checked_mul(rows + 1, 8), checked_mul(words, 4))
         total = checked_add(
             total,
@@ -768,6 +819,7 @@ def _enqueue_flags(
                     block_dim=64,
                 )
             elif plan.all_matches():
+                var groups = plan.result_words() // 2
                 ctx.enqueue_function[regex_matches](
                     starts,
                     data,
@@ -776,8 +828,10 @@ def _enqueue_flags(
                     UInt32(rows),
                     options,
                     Int64(count),
+                    UInt32(len(literal) - groups),
+                    UInt32(1 + groups),
                     flags,
-                    grid_dim=(rows + 63) // 64,
+                    grid_dim=(rows * (1 + groups) + 63) // 64,
                     block_dim=64,
                 )
             elif plan.regex_program:
@@ -874,8 +928,8 @@ struct _MatchLists(Movable):
         var literal = Bool(plan.options & 2)
         var at = 0
         for row in range(window.start, window.start + window.rows):
-            var data = text._row_bytes(row)
             if text.is_valid(row):
+                var data = text._row_bytes(row)
                 var absolute = len(self.offsets) - 1
                 self.validity[absolute // 8] |= UInt8(1) << UInt8(absolute % 8)
                 var last = 0
@@ -906,7 +960,7 @@ struct _MatchLists(Movable):
                 ):
                     self.items.append(StringSpan(unsafe_from_utf8=data[last:]))
             self.offsets.append(Int64(self.items.__len__()))
-            at += len(data) + 1
+            at += text._byte_length(row) + 1
 
     def finish(deinit self, name: String) raises -> Series:
         var child = Series("item", self.items^.finish())
@@ -984,7 +1038,12 @@ def execute_utf8_filter(
                 plan.result_words(),
             )
         )
-    var matches = _MatchLists(len(source) if plan.all_matches() else 0)
+    var replaced = Optional[ReplacedStrings]()
+    if plan.replacement:
+        replaced = ReplacedStrings(plan.replacement.value(), len(source))
+    var matches = _MatchLists(
+        len(source) if plan.all_matches() and not plan.replacement else 0
+    )
     var captures = List[StringBuilder]()
     var parents = List[UInt8]()
     for _ in range(len(plan.capture_names)):
@@ -1003,7 +1062,16 @@ def execute_utf8_filter(
                 window.start,
                 window.rows,
             )
-            if plan.all_matches():
+            if replaced:
+                var begin = Int(perf_counter_ns())
+                replaced.value().append(
+                    part._data[StringColumn],
+                    window,
+                    plan.replacement.value(),
+                    local,
+                )
+                times.finish_ns += Int(perf_counter_ns()) - begin
+            elif plan.all_matches():
                 var begin = Int(perf_counter_ns())
                 matches.append(part._data[StringColumn], window, plan, local)
                 times.finish_ns += Int(perf_counter_ns()) - begin
@@ -1043,7 +1111,10 @@ def execute_utf8_filter(
     var start = Int(perf_counter_ns())
     if plan.project:
         var feature: Series
-        if plan.all_matches():
+        if replaced:
+            var output = replaced.take()
+            feature = output^.finish(plan.outputs[0])
+        elif plan.all_matches():
             feature = matches^.finish(plan.outputs[0])
         elif captures:
             if plan.extraction == STR_EXTRACT:

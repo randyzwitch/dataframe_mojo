@@ -155,7 +155,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | NestedGather | 1 | Int32 list, up to 1,024 literal indices and 4,194,304 source and result children. Host checks strict bounds before device gather. |
 | Business | 2 | Weekday flags for Date or naive Datetime and signed business day counts for aligned Date columns. The CPU corrects for holidays. |
 | TextReverse | 1 | Reverse Unicode scalar order per UTF-8 row in bounded byte windows, preserving the original byte counts. |
-| LiteralReplace | 2 | Direct literal substitution with a nonempty match and up to 256 UTF-8 bytes per argument. Device match positions and host variable-width assembly. |
+| LiteralReplace | 2 | Direct replacement with up to 256 bytes per argument. The nonempty literal path marks match starts. Bounded regex programs select whole matches and referenced groups on Metal. The host expands templates and assembles strings. |
 | Cardinality | 1 | Count distinct rows on direct sortable keys. A host pass counts adjacent groups in the sorted Metal tickets, including null keys. |
 | GroupedQuantile | 2 | One direct Int32 grouping column and one Int32 median or quantile. Stable device sort followed by host interpolation in encounter order. |
 | Runs | 2 | Consecutive Int32 or Int64 runs. Metal finds the starts in overlapping windows. The host produces labels or length and first-value structs. |

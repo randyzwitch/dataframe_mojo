@@ -213,6 +213,13 @@ one-based end offset relative to the row. Each window is consumed before
 reading the next one. The final host list and child bytes are separate
 from this device budget.
 
+For [regex replacement](metal-api.md#regex-replacement), G distinct
+referenced capture groups require (1 + 2G) × (B + R) UInt32 words on
+each side. A repeated reference reuses the same span, and group zero
+already has a start and end in the match table. Each group adds one byte
+to the uploaded program. The host expands templates into the final string
+column. A replacement can increase that column beyond the input size.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)
