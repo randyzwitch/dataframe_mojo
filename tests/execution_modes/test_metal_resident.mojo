@@ -1539,3 +1539,182 @@ def test_metal_resident_predicate_chain_windows_and_preflight() raises:
     assert_equal(tight.transfers()[2], before[2])
     assert_equal(tight.memory_info().live_reserved, 14)
     assert_equal(tight.filter(keep).selected_indices(), List[Int]([1]))
+
+
+# requires: metal
+def test_metal_resident_filtered_summary_reuses_selection() raises:
+    from dataframe import StringColumn, Expr, corr, cov
+
+    var labels = List[String]()
+    var valid = List[Bool]()
+    var numbers = List[Int32]()
+    var scaled = List[Int32]()
+    var wide = List[Int64]()
+    var missing = List[Bool]()
+    for i in range(4101):
+        labels.append(["a", "aba", "é", "ab", "", "other"][i % 6])
+        valid.append(i % 17 != 3)
+        numbers.append(Int32(i % 19))
+        scaled.append(2 * Int32(i % 19))
+        wide.append(Int64(i % 11))
+        missing.append(i % 13 != 2)
+    var words = Series("label", StringColumn(labels^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([words.slice(3, 97), words.slice(100, 3999)]),
+            Series("x", Column[Int32](numbers^, missing)).slice(3, 4096),
+            Series("y", Column[Int32](scaled^)).slice(3, 4096),
+            Series("__resident_mask", Column[Int64](wide^, missing)).slice(
+                3, 4096
+            ),
+        ]
+    )
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var text = col("label").str().contains("^(a+|é|ab)$")
+    var keep = col("y") > 6
+    var z = col("__resident_mask")
+    var ordinary: List[Expr] = [
+        z.sum().alias("total"),
+        z.count().alias("n"),
+        z.null_count().alias("__resident_selected"),
+        col("x").min().alias("lo"),
+        col("y").max().alias("hi"),
+    ]
+    var expected = (
+        frame.lazy()
+        .filter(text & keep)
+        .select_exprs(ordinary)
+        .collect(engine="cpu")
+    )
+    var view = snapshot.filter(text)
+    var before = snapshot.transfers()
+    var simple = view.select(ordinary, predicate=keep.copy())
+    assert_true(simple.equals(expected))
+    var after = snapshot.transfers()
+    # One numeric predicate, one regex stage, one reduction.
+    assert_equal(after[2] - before[2], 3)
+    assert_true(after[1] - before[1] < 4 * frame.height())
+    var mixed = ordinary.copy()
+    mixed.append(corr(col("x"), col("y")).alias("xy"))
+    mixed.append(cov(col("x"), col("y"), ddof=0).alias("population"))
+    mixed.append(corr(col("y"), col("x")).alias("yx"))
+    var stats = snapshot.filter(keep & text).select(mixed)
+    var final = snapshot.transfers()
+    for name in expected.columns():
+        assert_true(stats.column(name).equals(expected.column(name)))
+    assert_true(abs(stats.item(0, "xy").float64() - 1) < 1e-12)
+    assert_true(abs(stats.item(0, "yx").float64() - 1) < 1e-12)
+    var reference = (
+        frame.lazy()
+        .filter(text & keep)
+        .select(cov(col("x"), col("y"), ddof=0))
+        .collect(engine="cpu")
+    )
+    assert_true(
+        abs(
+            stats.item(0, "population").float64()
+            - reference.column(reference.columns()[0]).float64().value(0)
+        )
+        < 1e-8
+    )
+    # Each distinct ordered pair consumes the existing flags, requiring
+    # only one further launch and nine Int64 partials per 256 rows.
+    assert_equal(final[2] - after[2], 5)
+    assert_equal(final[0] - after[0], after[0] - before[0])
+    assert_equal(final[1] - after[1], after[1] - before[1] + 2 * 16 * 9 * 8)
+    assert_equal(snapshot.memory_info().live_reserved, live)
+    var selected = snapshot.select(
+        z.sum().alias("total"), predicate=text.copy()
+    )
+    assert_true(
+        selected.equals(
+            frame.lazy()
+            .filter(text)
+            .select(z.sum().alias("total"))
+            .collect(engine="cpu")
+        )
+    )
+
+
+# requires: metal
+def test_metal_resident_filtered_summary_moments_nulls_and_budget() raises:
+    from dataframe import StringColumn, Expr, corr, cov
+
+    var binary: List[List[UInt8]] = [
+        [255, 0],
+        [255, 0],
+        [2],
+        [255, 0],
+        [255, 0],
+        [255, 0],
+    ]
+    var frame = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    ["a", "a", "a", "b", "a", "a"],
+                    [True, True, True, True, False, True],
+                ),
+            ),
+            Series(
+                "b",
+                StringColumn.from_bytes(
+                    binary, [True, True, True, True, True, True]
+                ),
+            ).with_dtype(DataType.BINARY),
+            Series("x", Column[Int32]([1, 3, 5, 7, 9, 11])),
+            Series(
+                "f",
+                Column[Float32](
+                    [1, 3, 5, 7, 9, 11], [True, True, True, True, True, False]
+                ),
+            ),
+        ]
+    )
+    var s = col("s").str()
+    var blob = col("b").bin().starts_with(List[UInt8]([UInt8(255)]))
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var subset = snapshot.filter(blob).filter(s.starts_with("a"))
+    var exprs: List[Expr] = [
+        col("f").var(ddof=0).alias("v"),
+        col("f").std(ddof=0).alias("sd"),
+        col("f").mean().alias("avg"),
+        col("f").null_count().alias("missing"),
+        col("x").sum().alias("total"),
+    ]
+    var result = subset.select(exprs)
+    assert_equal(result.item(0, "v").float64(), Float64(1))
+    assert_equal(result.item(0, "sd").float64(), Float64(1))
+    assert_equal(result.item(0, "avg").float64(), Float64(2))
+    assert_equal(result.item(0, "missing").int64(), Int64(1))
+    assert_equal(result.item(0, "total").int64(), Int64(15))
+    var pair = subset.select(cov(col("x"), col("x"), ddof=0).alias("v"))
+    assert_true(abs(pair.item(0, "v").float64() - Float64(56) / 3) < 1e-12)
+    var none = snapshot.filter(s.starts_with("none")).select(exprs)
+    assert_equal(none.column("v").null_count(), 1)
+    assert_equal(none.item(0, "missing").int64(), Int64(0))
+    var empty = ResidentFrame(frame.slice(0, 0), memory_limit_bytes=0)
+    var empty_stats = empty.filter(blob).select(exprs)
+    assert_equal(empty_stats.column("avg").null_count(), 1)
+    assert_equal(empty_stats.item(0, "missing").int64(), Int64(0))
+    assert_equal(empty.transfers()[2], 0)
+    with assert_raises():
+        _ = subset.select(col("__resident_mask").sum())
+    with assert_raises():
+        _ = subset.select(col("f").median())
+    with assert_raises():
+        _ = subset.select(corr(col("x"), col("f")))
+    assert_equal(snapshot.memory_info().live_reserved, live)
+    assert_true(subset.select(exprs).equals(result))
+    var bounded = ResidentFrame(frame, memory_limit_bytes=512)
+    var held = bounded.memory_info().live_reserved
+    with assert_raises(contains="memory budget"):
+        _ = bounded.filter(s.starts_with("a")).select(exprs)
+    assert_equal(bounded.memory_info().live_reserved, held)
+    assert_equal(
+        bounded.filter(s.starts_with("a")).selected_indices(),
+        List[Int]([0, 1, 2, 5]),
+    )

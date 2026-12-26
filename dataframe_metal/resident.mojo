@@ -569,6 +569,7 @@ struct ResidentFrame(Movable):
         binding: PredicateComposition,
         mask: UInt32 = 0,
         proof: UInt32 = UInt32.max,
+        selection: Optional[DeviceBuffer[DType.uint32]] = None,
     ) raises -> ComposedScan:
         ref bundle = binding.bundle
         if needs_general_values(bundle):
@@ -607,25 +608,86 @@ struct ResidentFrame(Movable):
             floats,
             int32s,
             resident=self._columns,
+            selection=selection,
         )
 
     def select(
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
         """Compute one row of ordinary summaries and grouped pairs of measures."""
+        var filtered = Bool(self._filters) or Bool(predicate)
+        if filtered and (self._text or not self._rows):
+            var predicates = self._filters.copy()
+            if predicate:
+                predicates.append(predicate.value().copy())
+            var plan = resident_predicate(self._schema, predicates)
+            if plan and plan.value().text:
+                if not self._rows:
+                    return self._summaries(
+                        resident_region(self._schema), expressions, True, None
+                    )
+                return self._masked_summaries(plan.value(), expressions)
         var region = self._region()
         if predicate:
             region = region.filter(predicate.value())
-        var filtered = Bool(self._filters) or Bool(predicate)
+        return self._summaries(region^, expressions, filtered, None)
+
+    def _masked_summaries(
+        self, plan: ResidentPredicate, expressions: List[Expr]
+    ) raises -> DataFrame:
+        # One selection feeds every ordinary field and every ordered pair.
+        # Retain uploads through the first queue drain even on binding errors.
+        var dummy = _NativeReservation(self._scope, 1, owned=1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = List[NumericView]()
+        for name in plan.inputs:
+            inputs.append(resident_view(self._columns[name], bits))
+        var mask = enqueue_resident_mask(
+            ctx, self._scope, plan, inputs, bits, self._text, 0, self._rows
+        )
+        var result: DataFrame
+        try:
+            result = self._summaries(
+                resident_region(self._schema),
+                expressions,
+                True,
+                Optional(mask.flags.copy()),
+            )
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (mask^, inputs^, bits^, dummy^)
+            raise error^
+        _ = (mask^, inputs^, bits^, dummy^)
+        return result^
+
+    def _summaries(
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
+    ) raises -> DataFrame:
         for expression in expressions:
             if expression._nodes and expression._nodes[
                 len(expression._nodes) - 1
             ].op in [CORR, COV]:
-                return self._mixed_summaries(region, expressions, filtered)
-        return self._ordinary_summaries(region^, expressions, filtered)
+                return self._mixed_summaries(
+                    region, expressions, filtered, selection
+                )
+        return self._ordinary_summaries(
+            region^, expressions, filtered, selection
+        )
 
     def _mixed_summaries(
-        self, region: LazyFrame, expressions: List[Expr], filtered: Bool
+        self,
+        region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> DataFrame:
         # Preserve the requested output order while sharing a scan for each
         # ordered pair. All groups use the same snapshot and predicate chain.
@@ -658,18 +720,18 @@ struct ResidentFrame(Movable):
             groups[group].append(expression.copy())
         if not ordinary and len(groups) == 1:
             return resident_pairs(
-                self._scope, self._columns, region, expressions
+                self._scope, self._columns, region, expressions, selection
             )
         var outputs = Dict[String, Series]()
         if ordinary:
             var result = self._ordinary_summaries(
-                region.copy(), ordinary, filtered
+                region.copy(), ordinary, filtered, selection
             )
             for field in result._columns:
                 outputs[field.name()] = field.copy()
         for group in groups:
             var result = resident_pairs(
-                self._scope, self._columns, region, group
+                self._scope, self._columns, region, group, selection
             )
             for field in result._columns:
                 outputs[field.name()] = field.copy()
@@ -679,7 +741,11 @@ struct ResidentFrame(Movable):
         return DataFrame(columns^)
 
     def _ordinary_summaries(
-        self, var region: LazyFrame, expressions: List[Expr], filtered: Bool
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> DataFrame:
         var requested = expressions.copy()
         var nulls = List[String]()
@@ -719,6 +785,21 @@ struct ResidentFrame(Movable):
             elif self._columns[name].logical == DataType.INT32:
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
+        if selection:
+            # Bind a private schema-only predicate. Never let a missing
+            # user input accidentally bind to the internal mask.
+            var names = self._schema.columns()
+            for expr in requested:
+                for node in expr._nodes:
+                    if node.op == COL and node.text not in names:
+                        raise Error("Unknown resident summary input")
+            var name = String("__resident_mask")
+            while name in names:
+                name += "_"
+            var schema = self._schema.with_column(
+                Series.full_null(name, DataType.INT32, 0)
+            )
+            region = resident_region(schema).filter(col(name) == 1)
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame
@@ -726,7 +807,7 @@ struct ResidentFrame(Movable):
             ref plan = moments.value()
             var masks = moment_masks(plan)
             var scan = self._summary_scan[True](
-                plan.selected, masks[0], masks[1]
+                plan.selected, masks[0], masks[1], selection
             )
             result = finish_global_moments_math(plan, scan, cpu_compatible=True)
         else:
@@ -734,7 +815,7 @@ struct ResidentFrame(Movable):
             if not matched:
                 raise Error("Unsupported resident summary")
             ref plan = matched.value()
-            var scan = self._summary_scan[False](plan)
+            var scan = self._summary_scan[False](plan, selection=selection)
             result = finish_composition(
                 plan.bundle,
                 (
