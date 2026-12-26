@@ -353,7 +353,7 @@ def test_metal_rolling_by_int32_quantiles_interpolation_and_nulls() raises:
     var indexed = wide.lazy().select(
         col("x").rolling_median_by("t", "1d").alias("median")
     )
-    assert_true(plan_rolling_by(indexed).value().indexed_width == 33)
+    assert_true(plan_rolling_by(indexed).value().order_width == 33)
     assert_true(
         execute_rolling_by(indexed)[0].equals(indexed.collect(engine="cpu"))
     )
@@ -433,7 +433,7 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
         .lazy()
         .select(col("x").rolling_rank_by("t", "1d", "dense").alias("rank"))
     )
-    assert_true(plan_rolling_by(indexed).value().indexed_width == 33)
+    assert_true(plan_rolling_by(indexed).value().order_width == 33)
     assert_true(
         execute_rolling_by(indexed)[0].equals(indexed.collect(engine="cpu"))
     )
@@ -536,7 +536,7 @@ def test_metal_clock_index_duplicate_edges_and_tied_ranks() raises:
                 .rolling_quantile_by("t", "4ms", 0.375, method, closed, 2)
                 .alias("q")
             )
-            assert_true(plan_rolling_by(q).value().indexed_width > 32)
+            assert_true(plan_rolling_by(q).value().order_width > 32)
             assert_true(
                 execute_rolling_by(q, closed != "both")[0].equals(
                     q.collect(engine="cpu")
@@ -551,7 +551,7 @@ def test_metal_clock_index_duplicate_edges_and_tied_ranks() raises:
                     )
                     .alias("r")
                 )
-                assert_true(plan_rolling_by(rank).value().indexed_width > 32)
+                assert_true(plan_rolling_by(rank).value().order_width > 32)
                 assert_true(
                     execute_rolling_by(rank, closed != "both")[0].equals(
                         rank.collect(engine="cpu")
@@ -579,7 +579,7 @@ def test_metal_clock_index_large_span_budget_and_retry() raises:
     var expected = DataFrame(
         [Series("m", Column[Float64](List[Float64](length=n, fill=-1)))]
     )
-    assert_true(plan_rolling_by(q).value().indexed_width == n)
+    assert_true(plan_rolling_by(q).value().order_width == n)
     assert_true(execute_rolling_by(q, False)[0].equals(expected))
     q._plan._device_memory_limit = 16 * n
     with assert_raises(contains="budget"):
@@ -722,3 +722,59 @@ def test_metal_tree_clock_extrema_edges_ties_and_tiles() raises:
         actual[1].item(actual[1].height() - 1, "result_device").string()
         == "metal"
     )
+
+
+# requires: metal
+def test_metal_short_clock_order_tiles_and_duplicates() raises:
+    from std.testing import assert_equal
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var values = List[Float32]()
+    var valid = List[Bool]()
+    for i in range(399):
+        ticks.append(Int64(i // 4))
+        values.append(Float32((i * 3) % 7) / 16)
+        valid.append(i % 19 != 5)
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("x", Column[Float32](values^, valid)),
+        ]
+    )
+    var x = col("x")
+    from dataframe import Expr
+
+    var orders: List[Expr] = [
+        x.rolling_rank_by("t", "7d", "random", seed=13, closed="both"),
+        x.rolling_rank_by("t", "7d", "dense", closed="both"),
+    ]
+    for closed in ["left", "right", "both", "none"]:
+        orders.append(
+            x.rolling_quantile_by("t", "7d", 0.671, "linear", closed, 3)
+        )
+    for expr in orders:
+        var query = data.lazy().select(expr.alias("answer"))
+        assert_true(region_key(query).startswith("rolling_by_local:"))
+        var expected = query.collect(engine="cpu")
+        var direct = query.profile(accelerator=runtime)
+        assert_true(direct[0].equals(expected))
+        var end = direct[1].height() - 1
+        assert_equal(
+            direct[1].item(end, "gpu_completed_launches").int64(), Int64(3)
+        )
+        var tiled = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        assert_true(tiled[0].equals(expected))
+        end = tiled[1].height() - 1
+        assert_equal(tiled[1].item(end, "result_device").string(), "metal")
+        assert_true(tiled[1].item(end, "gpu_completed_launches").int64() > 15)
+        assert_true(tiled[1].item(end, "peak_reserved_bytes").int64() <= 4096)
+        assert_equal(
+            tiled[1].item(end, "download_bytes").int64(),
+            Int64(12 * data.height()),
+        )

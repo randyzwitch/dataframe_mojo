@@ -49,7 +49,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | Buckets | 2 | Fixed periods and positive calendar month truncation on Date or zone-free Datetime. Truncation floors, rounding moves ties forward and whole weeks align to Monday. |
 | Epoch | 2 | Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant. |
 | Duration | 8 | One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero. |
-| LocalOrder | 5 | Int32 peak comparisons. Unweighted fixed windows support native numeric medians, quantiles and ranks. Ranks also accept Boolean and temporal values. Metal selects the endpoints or tie interval. The host interpolates and resolves seeded random ties. Indexed dense ranks support at most 715,827,882 rows. |
+| LocalOrder | 5 | Int32 peak comparisons. Unweighted fixed windows support native numeric medians, quantiles and ranks. Ranks also accept Boolean and temporal values. Metal selects the endpoints or tie interval locally through 32 rows or with wider Int32 kernels and indexes. The host interpolates and resolves seeded random ties. Indexed dense ranks support at most 715,827,882 rows. |
 | Calendar | 22 | One calendar field or month boundary on Date or naive Datetime, clock components on Time or naive Datetime, or the date or time part of a naive timestamp. |
 | BitMask | 9 | One integer projection. Shifts require a nonnegative literal on the right. Masks accept a matching-width literal or Int64 on either side when the common width is at most 64 bits. |
 | BitReduction | 3 | One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes. |
@@ -103,7 +103,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | TextFill | 1 | Direct UTF-8 literal null fill. Up to 1 MiB per literal and 64 MiB worst-case added bytes. Native storage and bounded copy windows. |
 | TextMapping | 12 | Direct UTF-8 replacement with string output or strict Int64 codes, including literal defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly. |
 | FrameGather | 2 | Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit. |
-| TimeQuantile | 4 | Fixed-duration median and quantile on a sorted Date or naive Datetime clock with native numeric values. The index covers non-Int32 values, spans above 32 rows or inputs above 65,536 rows. Host interpolation follows the input precision. |
+| TimeQuantile | 4 | Fixed-duration median and quantile on a sorted Date or naive Datetime clock with native numeric values. Metal selects locally through 32 rows and uses the index for wider spans. Host interpolation follows the input precision. |
 | Power | 3 | Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics. |
 | ListSlice | 4 | Contiguous List(Int32) children. The host computes output offsets, Metal selects child positions, values and validity. Positive steps must fit UInt32. |
 | ParseDate | 3 | ISO Date with empty format. For strptime targeting Time or Datetime see ParseTime or ParseDatetime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row. |

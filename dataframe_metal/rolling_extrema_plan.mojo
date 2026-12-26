@@ -1,5 +1,6 @@
 """Standalone fixed-row numeric extrema and native rolling order statistics."""
 from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.short_window import SHORT_WINDOW
 from dataframe import BoolColumn, DataType, LazyFrame, Series
 from .general_sort_plan import SORT_DTYPES
 from .row_rolling_plan import _native_input
@@ -29,7 +30,7 @@ struct RollingExtremaPlan(Copyable, Movable):
     var dtype: DataType
     var seed: Optional[Int]
 
-    def uses_index(self) -> Bool:
+    def uses_order_keys(self) -> Bool:
         return (Bool(self.method) or Bool(self.rank)) and (
             self.width > 255
             or self.dtype != DataType.INT32
@@ -121,15 +122,19 @@ def plan_rolling_extrema(
         return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
         if (
-            window.integer > 255
-            or series.dtype() != DataType.INT32
-            or options.rank_method == "random"
-        ) and (
-            WARP_SIZE != 32
-            or (
-                window.op == ROLLING_RANK
-                and options.rank_method == "dense"
-                and frame.height() > Int(Int32.max) // 3
+            window.integer > SHORT_WINDOW
+            and (
+                window.integer > 255
+                or series.dtype() != DataType.INT32
+                or options.rank_method == "random"
+            )
+            and (
+                WARP_SIZE != 32
+                or (
+                    window.op == ROLLING_RANK
+                    and options.rank_method == "dense"
+                    and frame.height() > Int(Int32.max) // 3
+                )
             )
         ):
             return None

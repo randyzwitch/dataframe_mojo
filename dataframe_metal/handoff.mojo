@@ -195,6 +195,7 @@ from .row_rolling_plan import (
 )
 from .row_rolling_reduce import execute_row_rolling
 from .time_aggregate import plan_time_aggregate, execute_time_aggregate
+from .accelerator.gpu.short_window import SHORT_WINDOW
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
 from .clock_ewm import plan_clock_ewm, execute_clock_ewm
@@ -513,13 +514,14 @@ def region_key(region: LazyFrame) raises -> String:
                 + ":needed="
                 + String(tree.needed)
             )
-        if window.value().uses_index() or window.value().uses_edges():
+        if window.value().uses_order_keys() or window.value().uses_edges():
             return (
                 (
                     String(
                         "rolling_edges:v1:width="
                     ) if window.value().uses_edges() else String(
-                        "rolling_index:v1:width="
+                        "rolling_local:v1:width=" if window.value().width
+                        <= SHORT_WINDOW else "rolling_index:v1:width="
                     )
                 )
                 + String(window.value().width)
@@ -534,8 +536,13 @@ def region_key(region: LazyFrame) raises -> String:
                 + ":needed="
                 + String(window.value().needed)
                 + (
-                    ":ordinal="
-                    + window.value().dtype.name() if window.value().uses_index()
+                    (
+                        ":native=" if window.value().width
+                        <= SHORT_WINDOW else ":ordinal="
+                    )
+                    + window.value()
+                    .dtype.name() if window.value()
+                    .uses_order_keys()
                     and window.value().dtype != DataType.INT32 else String()
                 )
             )
@@ -1000,9 +1007,12 @@ def region_key(region: LazyFrame) raises -> String:
             )
         return (
             (
-                String("rolling_by_index:v1:width=")
-                + String(plan.indexed_width)
-                + ":op=" if plan.indexed_width else String("rolling_by:v1:op=")
+                String(
+                    "rolling_by_local:v1:width=" if plan.order_width
+                    <= SHORT_WINDOW else "rolling_by_index:v1:width="
+                )
+                + String(plan.order_width)
+                + ":op=" if plan.order_width else String("rolling_by:v1:op=")
             )
             + String(plan.op)
             + ":offset="
@@ -1019,11 +1029,14 @@ def region_key(region: LazyFrame) raises -> String:
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
             + (
-                ":ordinal="
+                (
+                    ":native=" if plan.order_width
+                    <= SHORT_WINDOW else ":ordinal="
+                )
                 + row_scan_frame(region, 0)
                 .column(plan.source)
                 .dtype()
-                .name() if plan.indexed_width
+                .name() if plan.order_width
                 and row_scan_frame(region, 0).column(plan.source).dtype()
                 != DataType.INT32 else String()
             )

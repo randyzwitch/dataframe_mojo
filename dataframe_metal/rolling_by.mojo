@@ -26,7 +26,8 @@ from .accelerator.gpu.rolling_by import (
 )
 from .rolling_extrema_plan import RollingExtremaPlan, order_output
 from .window_index import indexed_window
-from .extrema_tree import tree_extrema
+from .accelerator.gpu.short_window import SHORT_WINDOW
+from .window_tiles import short_window_order, tree_extrema
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -101,14 +102,14 @@ def execute_rolling_by(
             )
             scope.mark_success()
             return (DataFrame([result^]), times^)
-        if plan.indexed_width:
+        if plan.order_width:
             var options = rolling_options(
                 region._plan._nodes[1].exprs[0]._nodes[2]
             )
             var order = RollingExtremaPlan(
                 plan.source.copy(),
                 plan.output.copy(),
-                plan.indexed_width,
+                plan.order_width,
                 plan.min_samples,
                 False,
                 False,
@@ -121,6 +122,22 @@ def execute_rolling_by(
             var before = Int(perf_counter_ns())
             _ = scope.context()
             times.context_ns = Int(perf_counter_ns()) - before
+            if plan.order_width <= SHORT_WINDOW:
+                var local = short_window_order(
+                    scope,
+                    source,
+                    order,
+                    plan.preceding,
+                    plan.following,
+                    zero_copy,
+                    times,
+                    clock=index^,
+                    offset=plan.offset,
+                    closed_left=plan.closed_left,
+                    closed_right=plan.closed_right,
+                )
+                scope.mark_success()
+                return (DataFrame([local^]), times^)
             before = Int(perf_counter_ns())
             var clock = _place[DType.int64](scope, index, zero_copy)
             times.upload_ns = Int(perf_counter_ns()) - before
