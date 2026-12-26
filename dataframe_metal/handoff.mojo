@@ -86,6 +86,7 @@ from .general_sort_reduce import execute_general_sort
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
+from .cross_join import plan_cross_join, execute_cross_join
 from .equijoin import (
     plan_equijoin,
     equijoin_key,
@@ -237,6 +238,7 @@ def supports(
             or Bool(plan_group_edges(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
+            or Bool(plan_cross_join(region))
             or Bool(plan_equijoin(region))
             or Bool(plan_range_search(region))
             or Bool(plan_asof_search(region))
@@ -452,6 +454,8 @@ def region_key(region: LazyFrame) raises -> String:
         return semijoin_key(semijoin.value())
     if plan_pair_select(region):
         return String("paired_int32:v1")
+    if plan_cross_join(region):
+        return String("cross_join_int32:v1")
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
@@ -1326,6 +1330,8 @@ def _impl_execute_timed(
             return execute_projection(region, projection.value(), zero_copy)
         if supports_features(region):
             return execute_features(region, zero_copy)
+        if plan_cross_join(region):
+            return execute_cross_join(region, zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
         var paired = plan_pair_select(region)
