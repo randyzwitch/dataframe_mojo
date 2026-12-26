@@ -435,6 +435,22 @@ def test_metal_resident_selected_indices_preserve_original_payload_order() raise
             _ = base.filter(col("unknown") > 0).selected_indices()
     var empty = ResidentFrame(frame.slice(0, 0))
     assert_equal(len(empty.filter(col("id") > 0).selected_indices()), 0)
+    # A full selection mask alone exceeds the remaining space. Check
+    # source-relative tickets and shifted validity across many windows.
+    var bounded = ResidentFrame(frame, memory_limit_bytes=10240)
+    var held = bounded.memory_info().live_reserved
+    var selected = bounded.filter(col("x") <= 6.0).filter(col("id") > 2)
+    var starts = bounded.transfers()[2]
+    assert_equal(selected.selected_indices(), expected)
+    assert_true(bounded.transfers()[2] - starts > 3)
+    assert_equal(selected.selected_indices(), expected)
+    assert_equal(
+        bounded.filter(col("x") >= 0.0).selected_indices(),
+        bounded.selected_indices(),
+    )
+    assert_equal(len(bounded.filter(col("x") > 100.0).selected_indices()), 0)
+    assert_equal(bounded.memory_info().live_reserved, held)
+    assert_true(bounded.memory_info().peak_reserved <= 10240)
     var limited = ResidentFrame(frame, memory_limit_bytes=8500)
     var live = limited.memory_info().live_reserved
     with assert_raises(contains="budget"):

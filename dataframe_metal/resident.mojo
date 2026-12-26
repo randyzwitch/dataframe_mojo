@@ -163,7 +163,33 @@ struct ResidentFrame(Movable):
             raise Error("Unsupported resident filter")
         if not self._rows:
             return result^
-        return self._selected_window(plan.value(), 0, self._rows)
+        # Keep the single-launch sequence for small selections, and let
+        # full windows use the device prefix scan at 16,384 blocks.
+        var window = self._selection_window(plan, 4194304)
+        if window == self._rows:
+            return self._selected_window(plan.value(), 0, self._rows)
+        for start in range(0, self._rows, window):
+            var count = min(window, self._rows - start)
+            var local = self._selected_window(plan.value(), start, count)
+            for row in local:
+                result.append(start + row)
+        return result^
+
+    def _selection_window(
+        self, plan: Optional[RowFilterPlan], maximum: Int
+    ) -> Int:
+        var window = min(self._rows, maximum)
+        var memory = self._scope.info()
+        if memory[2] >= 0:
+            var overhead = 0
+            if plan:
+                overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
+            # One flag, one ticket and at most one block count per row.
+            # Payload reads occur separately and need at most eight value
+            # bytes, two source bitmap bytes and a repack per row.
+            var available = memory[2] - memory[0] - overhead
+            window = min(window, max(1, available // 12))
+        return window
 
     def _selected_window(
         self, plan: RowFilterPlan, start: Int, length: Int
@@ -217,22 +243,13 @@ struct ResidentFrame(Movable):
         rows after downloading each nonempty window.
         """
         var plan = Optional[RowFilterPlan]()
-        var overhead = 0
         if self._filters:
             plan = plan_row_filter(self._region())
             if not plan:
                 raise Error("Unsupported resident filter")
-            overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
         if not self._rows:
             return self._schema.copy()
-        var memory = self._scope.info()
-        var window = min(self._rows, 65536)
-        if memory[2] >= 0:
-            # Word flags, worst-case tickets and block counts use at most
-            # 12 bytes per row. Once released, a single typed readback needs
-            # at most eight value bytes, two source bitmap bytes and a repack.
-            var available = memory[2] - memory[0] - overhead
-            window = min(window, max(1, available // 12))
+        var window = self._selection_window(plan, 65536)
         var pieces = List[List[Series]]()
         for _ in range(self._schema.width()):
             pieces.append(List[Series]())
