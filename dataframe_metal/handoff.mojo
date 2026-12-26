@@ -61,6 +61,7 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .date_build import plan_date_build, execute_date_build
 from .value_counts import (
     plan_value_counts,
     execute_value_counts,
@@ -223,6 +224,7 @@ def supports(
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_date_build(region))
             or Bool(plan_value_counts(region))
             or Bool(plan_histogram(region))
             or Bool(plan_category_code_compare(region))
@@ -408,6 +410,9 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(gather.value().rows)
         )
+    var date_build = plan_date_build(region)
+    if date_build:
+        return String("date_build:v1:int32")
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -776,6 +781,7 @@ def _derive_layout_keys(
     if (
         plan_business_day(region)
         or plan_date_part(region)
+        or plan_date_build(region)
         or plan_value_counts(region)
         or plan_histogram(region)
         or plan_category_code_compare(region)
@@ -1297,6 +1303,8 @@ def _impl_execute_timed(
             return execute_gather_values(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        if plan_date_build(region):
+            return execute_date_build(region, zero_copy)
         var counts = plan_value_counts(region)
         if counts:
             return execute_value_counts(region, counts.value(), zero_copy)
