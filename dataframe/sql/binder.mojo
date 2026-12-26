@@ -292,6 +292,12 @@ def _parameters(values: List[AnyValue]) raises -> List[SqlParameter]:
     return out^
 
 
+def _float_value(bits: String) raises -> Float64:
+    """The float a FLOAT_LITERAL's text holds: its 64 bits as a signed whole
+    number."""
+    return bitcast[DType.float64](Int64(Int(bits)))
+
+
 @fieldwise_init
 struct _Bound(Copyable):
     """An expression, and for a literal its kind and text."""
@@ -2240,6 +2246,7 @@ struct _Binder(Movable):
             grouped.items.append(SelectItem(query.having, passes))
         if first_row:
             for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
                 ref order = self.tree.exprs[key.expr]
                 if order.kind == NUMBER_LITERAL:
                     if order.text != "1":
@@ -2474,7 +2481,10 @@ struct _Binder(Movable):
                     + String(len(query.items)),
                 )
             var item = query.items[0].expr
-            # DISTINCT changes none of the four.
+            # DISTINCT and ORDER BY change none of the four, but a parameter
+            # key is an error wherever ORDER BY is written.
+            for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
             query.distinct = False
             query.order_by = List[OrderKey]()
             var star = self.made(STAR, at, "", List[Int]())
@@ -2713,9 +2723,8 @@ struct _Binder(Movable):
             keys.append(scope.outputs[at].expr if at >= 0 else key)
         return keys^
 
-    def position(self, expr: Int, clause: String, scope: _Scope) raises -> Int:
-        """The SELECT item a whole number refers to, as in ORDER BY 2; -1 for
-        any other expression."""
+    def refuse_parameter_key(self, expr: Int, clause: String) raises:
+        """An error if a GROUP BY or ORDER BY key is a parameter."""
         ref node = self.tree.exprs[expr]
         if node.parameter > 0:
             # A whole number here names a SELECT column, and a value passed
@@ -2727,6 +2736,12 @@ struct _Binder(Movable):
                 + " cannot take a parameter as a key; write the column or"
                 + " its position in the query",
             )
+
+    def position(self, expr: Int, clause: String, scope: _Scope) raises -> Int:
+        """The SELECT item a whole number refers to, as in ORDER BY 2; -1 for
+        any other expression."""
+        self.refuse_parameter_key(expr, clause)
+        ref node = self.tree.exprs[expr]
         if node.kind != NUMBER_LITERAL:
             return -1
         var at = -1
@@ -3451,7 +3466,7 @@ struct _Binder(Movable):
         if kind == STRING_LITERAL:
             return _Bound(lit(node.text), _TEXT, node.text)
         if kind == FLOAT_LITERAL:
-            return _Bound(lit(bitcast[DType.float64](Int64(Int(node.text)))))
+            return _Bound(lit(_float_value(node.text)))
         if kind == BOOL_LITERAL:
             return _Bound(lit(node.flag))
         if kind == NULL_LITERAL:
@@ -4584,14 +4599,25 @@ struct _Binder(Movable):
             return value.median()
         if name == "quantile" or name == "quantile_cont":
             var at = self.bind(node.args[1], rows)
-            if at.kind != _INTEGER and at.kind != _DECIMAL:
+            var fraction = Float64(0)
+            ref written = self.tree.exprs[node.args[1]]
+            if at.kind == _INTEGER or at.kind == _DECIMAL:
+                fraction = Float64(at.text)
+            elif written.kind == FLOAT_LITERAL:
+                # A float passed as a parameter: the same number as the
+                # digits that write it.
+                fraction = _float_value(written.text)
+            if (
+                at.kind != _INTEGER
+                and at.kind != _DECIMAL
+                and written.kind != FLOAT_LITERAL
+            ) or not (fraction >= 0 and fraction <= 1):
                 raise self.error(
                     self.start(node.args[1]),
                     "the quantile must be a number from 0 to 1",
                 )
             return value.quantile(
-                Float64(at.text),
-                "linear" if name == "quantile_cont" else "nearest",
+                fraction, "linear" if name == "quantile_cont" else "nearest"
             )
         if name == "stddev" or name == "stddev_samp":
             return value.std()

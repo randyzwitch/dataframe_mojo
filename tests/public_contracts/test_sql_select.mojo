@@ -686,3 +686,52 @@ def test_parameter_errors_name_the_parameter() raises:
         0,
         "finer than a microsecond",
     )
+
+
+def test_float_parameters_stand_for_written_numbers() raises:
+    """A float passed where the query must write a number, as a quantile's
+    fraction, is read as the digits that write it would be."""
+    _given(
+        "SELECT quantile_cont(f, ?) a, quantile_cont(j, ?) b FROM t",
+        [AnyValue(Float64(0.5)), AnyValue(Float32(0.25))],
+        "a,b / 1.5,5.0",
+    )
+    _given(
+        "SELECT g, quantile_cont(j, ?) q FROM t GROUP BY g ORDER BY g",
+        [AnyValue(Float64(0.5))],
+        "g,q / x,-5.0 / y,30.0 / ,5.0",
+    )
+    _refused(
+        "SELECT quantile_cont(f, ?) q FROM t",
+        [AnyValue(Float64(1.5))],
+        25,
+        "the quantile must be a number from 0 to 1",
+    )
+    _refused(
+        "SELECT quantile_cont(f, ?) q FROM t",
+        [AnyValue(Float64(FloatLiteral.nan))],
+        25,
+        "the quantile must be a number from 0 to 1",
+    )
+    # A subquery that keeps its first row by ORDER BY refuses a parameter
+    # key as every ORDER BY does.
+    _refused(
+        "SELECT i, (SELECT u.j FROM t u WHERE u.i = t.i ORDER BY ? LIMIT 1) x"
+        " FROM t",
+        [_int(1)],
+        57,
+        "ORDER BY cannot take",
+    )
+    _refused(
+        "SELECT i FROM t WHERE i > ALL (SELECT u.i FROM t u WHERE u.j = t.j"
+        " ORDER BY ?)",
+        [_int(1)],
+        77,
+        "ORDER BY cannot take",
+    )
+    _refused(
+        "SELECT i FROM t WHERE i > ALL (SELECT u.i FROM t u ORDER BY ?)",
+        [_int(1)],
+        61,
+        "ORDER BY cannot take",
+    )
