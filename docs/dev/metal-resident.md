@@ -120,7 +120,7 @@ serve as numeric ranking keys or summary operands.
 ### Filtering resident text
 
 Deferred text predicates can feed `selected_indices()`, projected
-or paged `collect()`, `topk_indices()` and `topk()` on a numeric key.
+or paged `collect()`, `select()` summaries and both Top-K methods on a numeric key.
 For example, `snapshot.filter(col("label").str().starts_with("EU-")).topk("score", 10)`
 ranks the matching rows without downloading labels to test the prefix.
 The filter reads the snapshot's packed directory and payload on Metal.
@@ -150,10 +150,10 @@ var b = snapshot.filter(region & positive).selected_indices()
 A mixed plan accepts up to 16 terms after splitting top-level conjunctions.
 The existing numeric predicate limits also apply. Metal evaluates the numeric
 terms together and intersects each text condition with the same selection
-buffer. A paged device gather uses one bit per row. Index selection and
+buffer. A paged device gather uses one bit per row. Index selection, summaries and
 Top-K use one word per row. Preflight includes every descriptor and one
 mask before the first launch. An OR or negation spanning text and numeric
-terms and text-filtered resident summaries remain unsupported. An unsupported resident request raises an error
+terms remains unsupported. An unsupported resident request raises an error
 because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
@@ -168,7 +168,29 @@ field for the matching row count within the same four-field limit. Variance and 
 default to a sample estimate and accept `ddof=0` for a population estimate.
 An empty or insufficient sample yields a null estimate.
 
-Both forms accept a supported numeric `predicate` on a summary-compatible column. A single
+### Sharing a selection across summaries
+
+A text or binary condition can be passed to `filter` or as the `predicate`
+argument to `select`. A mixed example with Int32 `x` and `y` is
+
+```mojo
+var totals = snapshot.filter(col("label").str().starts_with("EU-")).select(
+    [col("x").sum().alias("total"), corr(col("x"), col("y")).alias("r")],
+    predicate=col("y") > 0,
+)
+```
+
+The [snapshot](../../dataframe_metal/resident.mojo) builds one device
+selection for the entire call. Ordinary reductions read it as a zero-or-one
+input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
+use the same buffer directly. Each distinct ordered pair adds one reduction
+launch. Only partial results are read back. The selection needs four bytes
+per snapshot row in addition to the predicate descriptors and reduction
+scratch. It must fit the budget for the whole call. There is no row gather
+or transfer of the mask. Text can filter the numeric fields but cannot be
+a numeric measure itself.
+
+Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.
 General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
