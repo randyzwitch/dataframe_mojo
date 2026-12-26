@@ -5622,36 +5622,99 @@ def _impl_evaluate[
             except:
                 # Rerun row by row, so that an error names its row.
                 pass
-    # Fused kernels read source buffers directly. Small chunked inputs are
-    # made contiguous once; large inputs use source chunk windows.
-    var prepared_columns = columns.copy()
-    for i in range(count):
-        if bound.expr._nodes[i].op == COL and bound.sources[i] >= 0:
-            var source = bound.sources[i]
-            if prepared_columns[source].dtype().is_categorical() and not (
-                _reads_codes_only(bound, i)
-            ):
-                prepared_columns[source] = decode(prepared_columns[source])
-
     var has_fused = False
     for i in range(count):
         if bound.fusible[i] and bound.expr._nodes[i].left >= 0:
             has_fused = True
             break
-    # Small frames repay one contiguous copy through lower per-batch overhead;
-    # larger ones keep source chunks and use bounded windows in fused().
-    if has_fused and height < FUSED_CONTIGUOUS_ROWS:
-        for i in range(count):
-            if bound.expr._nodes[i].op == COL:
-                var source = bound.sources[i]
-                if (
-                    source >= 0
-                    and prepared_columns[source].dtype() == DataType.FLOAT64
-                    and prepared_columns[source].is_chunked()
-                ):
-                    prepared_columns[source] = prepared_columns[
-                        source
-                    ].rechunk()
+    # The columns to prepare before the kernels read them, by position: a
+    # categorical the expression reads as strings is decoded, and since
+    # fused kernels read source buffers directly, a small chunked Float64
+    # column is made contiguous once (small frames repay one contiguous
+    # copy through lower per-batch overhead; larger ones keep source
+    # chunks and use bounded windows in fused()).
+    var changed = List[Int]()
+    var replacements = List[Series]()
+    for i in range(count):
+        if bound.expr._nodes[i].op != COL or bound.sources[i] < 0:
+            continue
+        var source = bound.sources[i]
+        if source in changed:
+            continue
+        ref column = columns[source]
+        if column.dtype().is_categorical():
+            if not _reads_codes_only(bound, i):
+                changed.append(source)
+                replacements.append(decode(column))
+        elif (
+            has_fused
+            and height < FUSED_CONTIGUOUS_ROWS
+            and column.dtype() == DataType.FLOAT64
+            and column.is_chunked()
+        ):
+            changed.append(source)
+            replacements.append(column.rechunk())
+    # An expression reads a few columns of a frame that may hold
+    # thousands, and a projection evaluates one expression per output
+    # column: a copy of the whole column list for each expression would
+    # cost the frame's width squared. The list is copied only when one of
+    # its columns is replaced; otherwise the caller's list is read as it
+    # is.
+    if len(changed) == 0:
+        return _evaluate_prepared[width](
+            bound,
+            columns,
+            columns,
+            height,
+            batch_size,
+            grouped,
+            groups,
+            group_count,
+            layouts,
+            group_rows,
+            reduced,
+            workers,
+        )
+    var prepared_columns = columns.copy()
+    for k in range(len(changed)):
+        prepared_columns[changed[k]] = replacements[k].copy()
+    return _evaluate_prepared[width](
+        bound,
+        columns,
+        prepared_columns,
+        height,
+        batch_size,
+        grouped,
+        groups,
+        group_count,
+        layouts,
+        group_rows,
+        reduced,
+        workers,
+    )
+
+
+def _evaluate_prepared[
+    width: Int = 8
+](
+    bound: BoundExpr,
+    columns: List[Series],
+    prepared_columns: List[Series],
+    height: Int,
+    batch_size: Int,
+    grouped: Bool,
+    groups: List[Int],
+    group_count: Int,
+    layouts: Int,
+    group_rows: Optional[ArcPointer[GroupRows]],
+    reduced: Dict[Int, Series],
+    workers: Int,
+) raises -> Series:
+    """`evaluate` of an expression that is not a sequence or a bare
+    column, over `prepared_columns`: `columns` with those the expression
+    reads made ready for its kernels (`_impl_evaluate`)."""
+    var count = len(bound.expr._nodes)
+    var root = count - 1
     var row_mode = grouped and bound.shape() == ROWS
     # Nodes under over() are evaluated by that over() in its own partitions.
     var inside_over = List[Bool](length=count, fill=False)
