@@ -9,7 +9,7 @@ positions to gather other columns.
 
 Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
 eligible owned, contiguous
-Int32, Int64 and Float32 buffers on Apple silicon. Mapping retains the backing
+numeric, temporal, decimal and dictionary-code buffers on Apple silicon. Mapping retains the backing
 allocation, including through filtered views of a slice. It charges whole
 pages against the memory limit. Chunked, foreign-backed or repeated buffers
 use the upload path, as do mappings that cannot fit the budget. A copy can
@@ -26,10 +26,18 @@ Use `snapshot.collect()` to return the stored columns as a host dataframe,
 including after one or more calls to `filter`. This works after the source
 frame goes out of scope. The snapshot reads up to 65,536 rows at a time,
 reducing that window to fit its remaining budget. Filters run on Metal.
-For each window with matches, the host downloads the column values and
-corresponding validity bytes and gathers matching rows in their original
-order. Empty windows skip the column downloads. Budget for the final host
+In each window with matches, the host downloads the requested columns and
+validity bytes between the first and last requested positions, then gathers
+the matching rows in input order. Empty windows skip column downloads. Budget for the final host
 dataframe separately. Use `select` for a summary to avoid reading back rows.
+
+For a preview use
+`snapshot.filter(col("score") > 3).collect(columns=["score"], offset=1, limit=5)`.
+This skips the first matching row and returns up to five more, stopping
+after the window that supplies the fifth row. A predicate may read a field
+omitted from the result. An empty column list requests every field.
+The offset must be nonnegative. Omit the limit or use `-1` for all
+remaining matches. A zero limit returns just the requested schema.
 
 ## Repeated summaries and ranking
 
@@ -72,8 +80,18 @@ pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I . build/re
 build/resident_example
 ```
 
-`ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
-just the columns you need before constructing it. Pass one expression or
+`ResidentFrame` can store and return nullable signed and unsigned integers
+through 64 bits, Float16, Float32, Float64, Date, Datetime, Duration and
+Time. It also preserves categorical and enum codes with their dictionaries
+and Decimal32 and Decimal64 coefficients with their precision and scale.
+The dictionary stays on the host. These columns are payloads for collection.
+Ranking and arithmetic cannot treat their stored integers as measurements.
+Decimal128 is unsupported.
+
+A filtered collection can compare a temporal column with a literal
+of exactly the same type, including unit and time zone. Float64 payloads
+retain their original bits. Summaries and Top-K keys still use Int32, Int64
+or Float32. Project just the columns you need before constructing it. Pass one expression or
 a list to `select` for a one-row result. Give each output a distinct name.
 A single scan can summarize up to four distinct numeric values using
 `sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Use `count` for valid
@@ -82,7 +100,7 @@ field for the matching row count within the same four-field limit. Variance and 
 default to a sample estimate and accept `ddof=0` for a population estimate.
 An empty or insufficient sample yields a null estimate.
 
-Both forms accept a numeric `predicate` on any resident column. A single
+Both forms accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.
 General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
@@ -117,8 +135,10 @@ filtered table. Unsupported combinations raise at the terminal call.
 Use `selected_indices()` when a host frame has text or other payloads
 that you left out of the snapshot. Keep the same row order on both sides.
 The device compacts matching positions in input order. The host receives
-block counts and the selected positions. The mask and ticket array require
-temporary space, and a dense selection can return one index per source row.
+counts and the selected positions. Filtering uses windows of up to
+4,194,304 rows, reduced to fit the snapshot's remaining device budget.
+Positions refer to the original snapshot, even after several windows or
+filters. The final host list can still contain one index per source row.
 Calling this method without predicates returns all positions on the host.
 
 ## Correlation and covariance

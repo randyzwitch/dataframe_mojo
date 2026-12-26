@@ -7,6 +7,17 @@ comptime UTF8_FILTER_WINDOW = 0
 comptime TEXT_CHAR_LENGTH_WINDOW = 1
 comptime TEXT_BYTE_LENGTH_WINDOW = 2
 comptime TEXT_CASE_WINDOW = 3
+comptime HEX_ENCODE_WINDOW = 4
+comptime HEX_DECODE_WINDOW = 5
+
+
+def text_output_bytes(rows: Int, bytes: Int, mode: Int) raises -> Int:
+    if mode == HEX_ENCODE_WINDOW:
+        return checked_mul(bytes, 2)
+    if mode == HEX_DECODE_WINDOW:
+        # One status byte per row and space for every complete pair.
+        return checked_add(rows, bytes // 2)
+    return bytes
 
 
 @fieldwise_init
@@ -36,15 +47,22 @@ def _window_bytes(
         base = checked_add(base, max(1, literal_bytes))
         var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
         return checked_add(base, checked_mul(blocks, 4))
-    if mode == TEXT_CASE_WINDOW:
-        # Source and result byte buffers plus the download staging copy.
-        return checked_add(
-            offsets, checked_add(checked_mul(max(1, bytes), 2), bytes)
-        )
+    if mode in [TEXT_CASE_WINDOW, HEX_ENCODE_WINDOW, HEX_DECODE_WINDOW]:
+        var result = text_output_bytes(rows, bytes, mode)
+        var device = checked_add(offsets, max(1, bytes))
+        return checked_add(checked_add(device, max(1, result)), result)
     if mode == TEXT_CHAR_LENGTH_WINDOW:
-        return checked_add(
+        var base = checked_add(
             checked_add(offsets, max(1, bytes)), checked_mul(rows, 16)
         )
+        if literal_bytes:
+            # Padding needs at most the source span and a full-width fill
+            # per row, plus the rebased offsets and validity bitmap.
+            var extra = checked_add(bytes, checked_mul(rows, literal_bytes))
+            return checked_add(
+                base, checked_add(extra, offsets + (rows + 7) // 8)
+            )
+        return base
     return checked_add(offsets + 1, checked_mul(rows, 16))
 
 
@@ -63,7 +81,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > TEXT_CASE_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > HEX_DECODE_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()

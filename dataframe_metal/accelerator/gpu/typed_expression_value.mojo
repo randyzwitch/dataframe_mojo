@@ -12,6 +12,8 @@ from dataframe.expr import (
     SIN,
     COS,
     TAN,
+    CBRT,
+    COT,
     ARCSIN,
     ARCCOS,
     ARCTAN,
@@ -178,6 +180,8 @@ def typed_expression_value(
             or op == UInt32(SIN)
             or op == UInt32(COS)
             or op == UInt32(TAN)
+            or op == UInt32(CBRT)
+            or op == UInt32(COT)
             or op == UInt32(ARCSIN)
             or op == UInt32(ARCCOS)
             or op == UInt32(ARCTAN)

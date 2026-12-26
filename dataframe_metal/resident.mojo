@@ -11,6 +11,7 @@ from dataframe import (
 )
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
+from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
@@ -28,7 +29,7 @@ from .accelerator.gpu.typed_storage import (
     NativeColumn,
     NativeColumnAny,
     _NativeReservation,
-    upload_native,
+    _upload_native_unpacked,
     wrap_native,
 )
 from .filter_plan import plan_sum, supported_dtype, _predicate
@@ -69,15 +70,19 @@ def _store[
                 mapped = None
             if mapped:
                 backing.append(source.copy())
-                return NativeColumnAny(mapped.take())
-    return NativeColumnAny(upload_native[D](scope, source))
+                return NativeColumnAny(mapped.take(), resident_payload=True)
+    return NativeColumnAny(
+        _upload_native_unpacked[D](scope, source, resident_payload=True),
+        resident_payload=True,
+    )
 
 
 struct ResidentFrame(Movable):
     """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
-    schema has no host rows. Destruction releases the buffers and context.
+    Packed Boolean values and validity are always copied, including when
+    map_input is requested. The schema has no host rows. Destruction releases the buffers and context.
     """
 
     var _scope: Scope
@@ -103,23 +108,44 @@ struct ResidentFrame(Movable):
         for name in frame.columns():
             var source = frame.column(name)
             var dtype = source.dtype()
-            if not supported_dtype(dtype):
+            # Selection and readback can preserve wider payloads than
+            # the individual arithmetic and ranking kernels accept.
+            comptime types: Array[DType, 11] = [
+                DType.int8,
+                DType.int16,
+                DType.int32,
+                DType.int64,
+                DType.uint8,
+                DType.uint16,
+                DType.uint32,
+                DType.uint64,
+                DType.float16,
+                DType.float32,
+                DType.float64,
+            ]
+            # Preserve the logical tag in both the typed owner and schema.
+            # Arithmetic must never infer that dictionary codes or decimal
+            # coefficients are plain numeric operands.
+            if dtype.is_categorical() and not dtype.has_dictionary():
                 raise Error(
-                    "ResidentFrame requires Int32, Int64 or Float32: " + name
+                    "Resident categorical requires a dictionary for " + name
                 )
-            schema.append(Series.full_null(name, dtype, 0))
-            if dtype == DataType.INT32:
-                owners[name] = _store[DType.int32](
-                    scope, source, map_input, backing
-                )
-            elif dtype == DataType.INT64:
-                owners[name] = _store[DType.int64](
-                    scope, source, map_input, backing
-                )
-            else:
-                owners[name] = _store[DType.float32](
-                    scope, source, map_input, backing
-                )
+            var physical = dtype.physical() if (
+                dtype.is_temporal()
+                or dtype.is_categorical()
+                or dtype.is_decimal()
+            ) else dtype
+            comptime for i in range(len(types)):
+                comptime D = types[i]
+                if physical == DataType.of(D):
+                    owners[name] = _store[D](scope, source, map_input, backing)
+            if dtype == DataType.BOOL:
+                owners[name] = upload_resident_bitmap(scope, source)
+            if name not in owners:
+                raise Error("Unsupported resident column type for " + name)
+            var field = Series.full_null(name, dtype, 0)
+            field._field_metadata = source._field_metadata.copy()
+            schema.append(field^)
         self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
@@ -163,7 +189,33 @@ struct ResidentFrame(Movable):
             raise Error("Unsupported resident filter")
         if not self._rows:
             return result^
-        return self._selected_window(plan.value(), 0, self._rows)
+        # Keep the single-launch sequence for small selections, and let
+        # full windows use the device prefix scan at 16,384 blocks.
+        var window = self._selection_window(plan, 4194304)
+        if window == self._rows:
+            return self._selected_window(plan.value(), 0, self._rows)
+        for start in range(0, self._rows, window):
+            var count = min(window, self._rows - start)
+            var local = self._selected_window(plan.value(), start, count)
+            for row in local:
+                result.append(start + row)
+        return result^
+
+    def _selection_window(
+        self, plan: Optional[RowFilterPlan], maximum: Int
+    ) -> Int:
+        var window = min(self._rows, maximum)
+        var memory = self._scope.info()
+        if memory[2] >= 0:
+            var overhead = 0
+            if plan:
+                overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
+            # One flag, one ticket and at most one block count per row.
+            # Payload reads occur separately and need at most eight value
+            # bytes, two source bitmap bytes and a repack per row.
+            var available = memory[2] - memory[0] - overhead
+            window = min(window, max(1, available // 12))
+        return window
 
     def _selected_window(
         self, plan: RowFilterPlan, start: Int, length: Int
@@ -209,51 +261,82 @@ struct ResidentFrame(Movable):
             previous = row
         return result^
 
-    def collect(self) raises -> DataFrame:
-        """Read snapshot rows in input order, applying deferred filters.
+    def collect(
+        self,
+        *,
+        columns: List[String] = List[String](),
+        offset: Int = 0,
+        limit: Int = -1,
+    ) raises -> DataFrame:
+        """Read a page in input order, counting the offset after filtering.
 
-        Each window borrows the original device buffers. Only predicate
-        metadata and block offsets are uploaded. The host gathers selected
-        rows after downloading each nonempty window.
+        Empty columns select all fields. A limit of -1 reads the remainder.
+        Filter fields stay available even if absent from the result. Only
+        the requested payload between the first and last matching position
+        of each window is read back.
         """
+        if offset < 0 or limit < -1:
+            raise Error("Resident collect requires offset >= 0 and limit >= -1")
+        var schema = self._schema.copy()
+        if columns:
+            var fields = List[Series]()
+            var seen = List[String]()
+            for name in columns:
+                if name in seen:
+                    raise Error("Duplicate resident column " + name)
+                fields.append(self._schema.column(name))
+                seen.append(name.copy())
+            schema = DataFrame(fields^)
         var plan = Optional[RowFilterPlan]()
-        var overhead = 0
         if self._filters:
             plan = plan_row_filter(self._region())
             if not plan:
                 raise Error("Unsupported resident filter")
-            overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
-        if not self._rows:
-            return self._schema.copy()
-        var memory = self._scope.info()
-        var window = min(self._rows, 65536)
-        if memory[2] >= 0:
-            # Word flags, worst-case tickets and block counts use at most
-            # 12 bytes per row. Once released, a single typed readback needs
-            # at most eight value bytes, two source bitmap bytes and a repack.
-            var available = memory[2] - memory[0] - overhead
-            window = min(window, max(1, available // 12))
+        if offset >= self._rows or limit == 0:
+            return schema^
+        var window = self._selection_window(plan, 65536)
         var pieces = List[List[Series]]()
-        for _ in range(self._schema.width()):
+        for _ in range(schema.width()):
             pieces.append(List[Series]())
         var height = 0
-        for start in range(0, self._rows, window):
-            var count = min(window, self._rows - start)
+        var skip = offset if plan else 0
+        var first = 0 if plan else offset
+        var end = self._rows
+        if not plan and limit >= 0:
+            end = first + min(limit, end - first)
+        for start in range(first, end, window):
+            var count = min(window, end - start)
             var selected = List[Int]()
+            var left = 0
+            var span = count
+            var taken = count
             if plan:
-                selected = self._selected_window(plan.value(), start, count)
-                if not selected:
+                var matches = self._selected_window(plan.value(), start, count)
+                if skip >= len(matches):
+                    skip -= len(matches)
                     continue
-            height += len(selected) if plan else count
-            for i in range(self._schema.width()):
-                ref field = self._schema._columns[i]
-                var view = self._columns[field.name()].view(start, count)
+                taken = len(matches) - skip
+                if limit >= 0:
+                    taken = min(taken, limit - height)
+                left = matches[skip]
+                span = matches[skip + taken - 1] + 1 - left
+                if taken != span:
+                    selected.reserve(taken)
+                    for j in range(skip, skip + taken):
+                        selected.append(matches[j] - left)
+                skip = 0
+            height += taken
+            for i in range(schema.width()):
+                ref field = schema._columns[i]
+                var view = self._columns[field.name()].view(start + left, span)
                 var part = view.readback_series(field)
-                if plan and len(selected) != count:
+                if selected:
                     part = part.take(selected)
                 pieces[i].append(part^)
+            if limit >= 0 and height == limit:
+                break
         if height == 0:
-            return self._schema.copy()
+            return schema^
         var output = List[Series]()
         for chunks in pieces:
             output.append(Series._from_chunks(chunks))
@@ -282,6 +365,8 @@ struct ResidentFrame(Movable):
         var floats = 0
         var int32s = 0
         for field in bundle.fields:
+            if not supported_dtype(field.dtype):
+                raise Error("Unsupported resident summary type")
             floats += Int(field.dtype == DataType.FLOAT32)
             int32s += Int(field.dtype == DataType.INT32)
         # The field grid handles mixed types with one workgroup per field
@@ -405,6 +490,12 @@ struct ResidentFrame(Movable):
             if not self._columns:
                 raise Error("Expected a resident column")
             var name = self._schema.columns()[0].copy()
+            for candidate in self._schema.columns():
+                if supported_dtype(self._columns[candidate].logical):
+                    name = candidate.copy()
+                    break
+            if not supported_dtype(self._columns[name].logical):
+                raise Error("Unsupported resident summary type")
             var zero = lit(Int64(0))
             if self._columns[name].logical == DataType.FLOAT32:
                 zero = lit(Float32(0))

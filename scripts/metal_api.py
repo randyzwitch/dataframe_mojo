@@ -23,11 +23,15 @@ RULES = {
         "Region": "select select_exprs with_columns group_by",
         "Filter": "filter drop_nulls drop_nans",
         "Preview": "head limit slice tail gather_every",
+        "Cardinality": "n_unique",
         "Reverse": "reverse",
         "Mask": "is_unique is_duplicated",
         "Distinct": "unique",
         "Order": "sort top_k bottom_k",
         "Join": "join join_asof",
+        "Inequality": "join_where",
+        "RowIndex": "with_row_index",
+        "FrameCast": "cast",
         "Reduction": "sum mean count min max",
         "Moments": "std var",
         "Logical": "null_count",
@@ -38,6 +42,7 @@ RULES = {
     },
     "LazyGroupBy": {
         "GroupEdges": "head tail",
+        "GroupedQuantile": "median quantile",
         "Region": "agg",
         "Reduction": "len sum mean min max",
         "Ordered": "first last",
@@ -55,7 +60,7 @@ RULES = {
             "__rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __neg__ "
             "abs cast sign ceil floor truncate round clip clip_min clip_max fill_nan fill_null"
         ),
-        "Projection": "sqrt exp log sin cos tan arcsin arccos arctan tanh sinh cosh arcsinh arccosh arctanh log1p log10 degrees radians",
+        "Projection": "sqrt cbrt cot exp log sin cos tan arcsin arccos arctan tanh sinh cosh arcsinh arccosh arctanh log1p log10 degrees radians",
         "Reduction": "sum count mean min max",
         "Logical": "len any all null_count has_nulls",
         "Ordered": "first last any_value arg_min arg_max drop_nulls",
@@ -63,6 +68,14 @@ RULES = {
         "Moments": "std var",
         "Partition": "over",
         "Replace": "replace replace_strict",
+        "Runs": "rle rle_id",
+        "Frequency": "value_counts",
+        "Insertion": "search_sorted",
+        "Gather": "gather",
+        "Interpolation": "interpolate",
+        "Histogram": "hist",
+        "Intervals": "cut bin_intervals",
+        "TimeWindow": "rolling_sum_by rolling_mean_by rolling_min_by rolling_max_by",
         "Reverse": "reverse",
         "Window": "rolling_mean rolling_sum rolling_var rolling_std rolling_min rolling_max cum_count cum_sum cum_min cum_max diff shift rank forward_fill backward_fill",
         "Quantile": "median quantile",
@@ -80,6 +93,7 @@ RULES = {
         "Mask": "is_duplicated is_unique is_first_distinct is_last_distinct",
     },
     "DtNamespace": {
+        "Business": "is_business_day",
         "Epoch": "epoch timestamp",
         "Buckets": "round truncate",
         "Host": "convert_time_zone with_time_unit",
@@ -93,14 +107,19 @@ RULES = {
             "millisecond microsecond nanosecond month_start month_end"
         ),
     },
-    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
-    "ArrNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var"},
+    "ListNamespace": {"Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
+    "ArrNamespace": {"Dot": "dot", "Positions": "len get first last", "NestedBool": "any all", "NestedInt": "min max arg_min arg_max sum mean", "NestedSearch": "contains count_matches", "NestedMoments": "std var", "ChildReverse": "reverse"},
     "StrNamespace": {
         "Slices": "slice head tail",
+        "Trim": "strip_prefix strip_suffix strip_chars strip_chars_start strip_chars_end",
+        "Hex": "encode decode",
+        "TextReverse": "reverse",
+        "LiteralReplace": "replace replace_all",
+        "Pad": "pad_start pad_end zfill",
         "Text": "len_chars len_bytes starts_with ends_with contains contains_any find count_matches to_uppercase to_lowercase"
     },
-    "BinNamespace": {"Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
-    "CatNamespace": {"Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
+    "BinNamespace": {"Hex": "encode decode", "Slices": "slice head tail", "Text": "size starts_with ends_with contains get"},
+    "CatNamespace": {"Codes": "physical", "Slices": "slice", "Text": "starts_with ends_with len_chars len_bytes"},
     "dataframe": {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
@@ -123,6 +142,7 @@ RULES = {
         ),
         "Paired": "corr cov",
         "RollingPair": "rolling_corr rolling_cov",
+        "Business": "business_day_count",
         "Fused": "when coalesce",
         "Logical": "len",
     },
@@ -157,8 +177,8 @@ ROUTES = {
     "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
     "Filter": "Native numeric predicates, supported Boolean forms and bounded Float32 NaN removal with nulls retained. Row gathering can finish on the host.",
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type.",
-    "Projection": "Float32 sqrt, exp, natural or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation.",
-    "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize.",
+    "Projection": "Float32 sqrt, cbrt, guarded cotangent, exp, natural or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. An explicit log base must equal 10. Exceptional inputs can require checked CPU evaluation.",
+    "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. Direct numeric casts between Int32, Int64 and Float32 have a separate projection route.",
     "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
     "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
     "Ordered": "First/last and positions, including supported drop-null compositions and direct column ordering. Includes binary64 comparison.",
@@ -179,6 +199,28 @@ ROUTES = {
     "BitReduction": "One native integer column. The host combines bounded GPU partials and returns null when no valid lane contributes.",
     "BitCount": "One direct projection of a bit-count expression on native signed or unsigned integer widths 8 through 64. Output is UInt32. Nulls and sliced validity are preserved.",
     "Horizontal": "Two matched Int32 or Int64 inputs for row-wise sum/min/max, two Int32 inputs for mean, or two Boolean inputs for any/all. Null policy follows the operator.",
+    "RowIndex": "Direct frame scan with a fresh name and representable Int64 offset and final index. Payloads are reused on the host.",
+    "FrameCast": "Direct non-identity casts between Int32, Int64 and Float32 in independent feature projections. Strict conversion faults trigger CPU error handling.",
+    "Gather": "Direct Int32 or Int64 source with an Int32, Int64 or UInt32 index column. The source must fit. Index lists and computed indices are excluded.",
+    "Interpolation": "Nearest or linear on one Int32 column. Device scans find valid neighbors. CPU finishes linear interpolation in Float64.",
+    "Pad": "Direct UTF-8 start, end and zero padding. The device counts code points and identifies a sign. Host assembly is limited to 64 MiB of projected growth.",
+    "Inequality": "A single inequality on matching Int32 or Int64 keys. The optimizer must produce a range join with ascending valid points. The host gathers matching payloads after the device finds boundaries.",
+    "Histogram": "Direct Int32 histogram with one to 256 bins. Bounds and breakpoints are computed on the host. Counting uses integer thresholds and shared counters across windows.",
+    "Intervals": "Direct Int32 input with up to 4,096 finite, increasing breaks. Device bin indices and CPU labels, ordered enums or breakpoint structs.",
+    "TimeWindow": "Trailing Int32 sums, means, minima and maxima over sorted, non-null Date or naive Datetime clocks. Fixed durations only. At most 65,536 rows and 4,096 rows in a window.",
+    "ChildReverse": "Reverse native contiguous Int32 list or array children, with rebased row boundaries and a device position search per output child.",
+    "Codes": "Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation.",
+    "Frequency": "One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization.",
+    "Insertion": "Sorted Int32 or Int64 input and a matching query column, null or representable integer literal. Binary search in lookup tiles. The source must fit.",
+    "Business": "Weekday flags for Date or naive Datetime and signed business day counts for aligned Date columns. The CPU corrects for holidays.",
+    "TextReverse": "Reverse Unicode scalar order per UTF-8 row in bounded byte windows, preserving the original byte counts.",
+    "LiteralReplace": "Direct literal substitution with a nonempty match and up to 256 UTF-8 bytes per argument. Device match positions and host variable-width assembly.",
+    "Cardinality": "Count distinct rows on direct sortable keys. A host pass counts adjacent groups in the sorted Metal tickets, including null keys.",
+    "GroupedQuantile": "One direct Int32 grouping column and one Int32 median or quantile. Stable device sort followed by host interpolation in encounter order.",
+    "Runs": "Consecutive Int32 or Int64 runs. Metal finds the starts in overlapping windows. The host produces labels or length and first-value structs.",
+    "Dot": "Two contiguous equal-width arrays of Int32 or Float32 elements with widths up to 4096. Checked product overflow or exceptional Float32 arithmetic can require CPU evaluation.",
+    "Trim": "Direct trim of one UTF-8 affix or a set of code points at either or both ends. Literals up to 256 bytes, device bounds and host string assembly.",
+    "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Base64 stays on CPU.",
     "Preview": "One head, limit, slice, tail or gather_every after supported row filters. Device selection is windowed. Host ranks select the requested positions before payload gathering.",
     "Reverse": "Direct frame or column reversal with chunked native integers through 64 bits or Float16 and Float32. The device reverses values and validity in bounded windows.",
     "Replace": "An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
@@ -199,6 +241,12 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if route == "RowIndex" and "order_by:" in signature:
+        return "Unmatched"
+    if route == "Gather" and "indices: List" in signature:
+        return "Unmatched"
+    if route == "Insertion" and "element: String" in signature:
+        return "Unmatched"
     if route == "Replace" and "String" in signature:
         return "Unmatched"
     if route == "NestedSearch" and any(

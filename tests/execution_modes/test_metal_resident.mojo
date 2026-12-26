@@ -2,6 +2,7 @@
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, DataFrame, DataType, Series, col
+from dataframe.storage.boolean import BoolColumn
 from dataframe_metal.resident import ResidentFrame
 
 
@@ -390,8 +391,14 @@ def test_metal_resident_pair_rejects_floating_inputs() raises:
             Series("y", Column[Float64]([1e-300, 0, -1e-300])),
         ]
     )
+    var retained = ResidentFrame(original)
+    assert_true(retained.collect().equals(original))
+    var launches = retained.transfers()[2]
     with assert_raises():
-        _ = ResidentFrame(original)
+        _ = retained.select(corr(col("x"), col("y")))
+    with assert_raises():
+        _ = retained.select(cov(col("x"), col("y")))
+    assert_equal(launches, retained.transfers()[2])
     assert_equal(original.column("x").float64().value(2), Float64(1e300))
     assert_equal(original.column("y").float64().value(2), Float64(-1e-300))
 
@@ -435,6 +442,22 @@ def test_metal_resident_selected_indices_preserve_original_payload_order() raise
             _ = base.filter(col("unknown") > 0).selected_indices()
     var empty = ResidentFrame(frame.slice(0, 0))
     assert_equal(len(empty.filter(col("id") > 0).selected_indices()), 0)
+    # A full selection mask alone exceeds the remaining space. Check
+    # source-relative tickets and shifted validity across many windows.
+    var bounded = ResidentFrame(frame, memory_limit_bytes=10240)
+    var held = bounded.memory_info().live_reserved
+    var selected = bounded.filter(col("x") <= 6.0).filter(col("id") > 2)
+    var starts = bounded.transfers()[2]
+    assert_equal(selected.selected_indices(), expected)
+    assert_true(bounded.transfers()[2] - starts > 3)
+    assert_equal(selected.selected_indices(), expected)
+    assert_equal(
+        bounded.filter(col("x") >= 0.0).selected_indices(),
+        bounded.selected_indices(),
+    )
+    assert_equal(len(bounded.filter(col("x") > 100.0).selected_indices()), 0)
+    assert_equal(bounded.memory_info().live_reserved, held)
+    assert_true(bounded.memory_info().peak_reserved <= 10240)
     var limited = ResidentFrame(frame, memory_limit_bytes=8500)
     var live = limited.memory_info().live_reserved
     with assert_raises(contains="budget"):
@@ -582,3 +605,251 @@ def test_metal_resident_collect_crosses_readback_windows() raises:
     assert_true(selected.collect().equals(source.take(wanted)))
     assert_true(selected.collect().equals(source.take(wanted)))
     assert_equal(snapshot.memory_info().live_reserved, initial)
+
+
+# requires: metal
+def test_metal_resident_collect_projected_pages_and_readback() raises:
+    var ids = List[Int32]()
+    var tags = List[Int32]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    var wanted = List[Int]()
+    for i in range(301):
+        ids.append(Int32(i))
+        tags.append(Int32(i % 3))
+        values.append(Int64(10 * i))
+        valid.append(i % 5 != 0)
+        if i > 0 and i % 3 == 1:
+            wanted.append(i - 1)
+    var source = DataFrame(
+        [
+            Series("id", Column[Int32](ids^)),
+            Series("g", Column[Int32](tags^)),
+            Series("v", Column[Int64](values^, valid)),
+        ]
+    ).slice(1, 300)
+    var projected = DataFrame([source.column("v"), source.column("id")])
+    var snapshot = ResidentFrame(source, memory_limit_bytes=5500)
+    var initial = snapshot.memory_info().live_reserved
+    var before = snapshot.transfers()
+    var order: List[String] = ["v", "id"]
+    assert_true(
+        snapshot.collect(columns=["id"], offset=71, limit=4).equals(
+            DataFrame([source.column("id").slice(71, 4)])
+        )
+    )
+    assert_equal(snapshot.transfers()[1] - before[1], 16)
+    var view = snapshot.filter(col("g") == 1)
+    var expected = projected.take(wanted)
+    var start = snapshot.transfers()
+    assert_true(
+        view.collect(columns=order, offset=14, limit=21).equals(
+            expected.slice(14, 21)
+        )
+    )
+    assert_true(snapshot.transfers()[1] - start[1] < 1500)
+    assert_true(
+        view.collect(columns=order, offset=98, limit=Int(Int64.max)).equals(
+            expected.slice(98)
+        )
+    )
+    assert_true(
+        view.collect(columns=order, offset=101).equals(projected.clear())
+    )
+    var downloads = snapshot.transfers()[1]
+    assert_true(view.collect(columns=order, limit=0).equals(projected.clear()))
+    assert_true(
+        snapshot.collect(columns=order, offset=301).equals(projected.clear())
+    )
+    assert_equal(downloads, snapshot.transfers()[1])
+    with assert_raises(contains="Duplicate"):
+        _ = snapshot.collect(columns=["id", "id"])
+    with assert_raises(contains="offset"):
+        _ = snapshot.collect(offset=-1)
+    with assert_raises(contains="limit"):
+        _ = snapshot.collect(limit=-2)
+    assert_true(snapshot.collect().equals(source))
+    assert_equal(snapshot.memory_info().live_reserved, initial)
+    assert_true(snapshot.memory_info().peak_reserved <= 5500)
+
+
+# requires: metal
+def test_metal_resident_collect_preserves_payload_width_and_temporal_metadata() raises:
+    from dataframe import lit
+
+    var right = Series("u64", Column[UInt64]([UInt64.max, 1, 0, 42]))
+    var frame = DataFrame(
+        [
+            Series(
+                "f64",
+                Column[Float64](
+                    [1e300, 0, -1e-300, 2], [True, False, True, True]
+                ),
+            ),
+            Series("i8", Column[Int8]([-128, -1, 0, 127])),
+            Series("i16", Column[Int16]([-32768, 1, 0, 32767])),
+            Series("u8", Column[UInt8]([0, 1, 2, 255])),
+            Series("u16", Column[UInt16]([0, 65535, 1, 3])),
+            Series("u32", Column[UInt32]([0, UInt32.max, 1, 3])),
+            Series._from_chunks([right.slice(0, 2), right.slice(2, 2)]),
+            Series("f16", Column[Float16]([0.5, -1, 2, 4])),
+            Series("x", Column[Int32]([1, 2, 3, 4])),
+            Series(
+                "t",
+                Column[Int64](
+                    [99, 0, 3, 2, 1], [True, True, False, True, True]
+                ),
+            )
+            .slice(1, 4)
+            .with_dtype(DataType.datetime("ms", "UTC")),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        assert_true(snapshot.collect().equals(frame))
+        var rows = snapshot.filter(col("x") >= 2)
+        assert_true(rows.collect().equals(frame.slice(1, 3)))
+        var time = snapshot.filter(
+            col("t") >= lit(Int64(1), DataType.datetime("ms", "UTC"))
+        )
+        assert_true(time.collect().equals(frame.slice(2, 2)))
+        var indices: List[Int] = [2, 3]
+        assert_equal(time.selected_indices(), indices)
+        with assert_raises(contains="Unsupported"):
+            _ = snapshot.filter(
+                col("t") >= lit(Int64(1), DataType.datetime("us", "UTC"))
+            ).collect()
+        with assert_raises():
+            _ = snapshot.topk_indices("u64", 2)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        assert_true(snapshot.collect().equals(frame))
+    var empty = ResidentFrame(frame.clear())
+    assert_true(empty.collect().equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_resident_collect_dictionary_and_decimal_payloads() raises:
+    from dataframe.dtype import CategoricalDictionary
+
+    var dictionary = CategoricalDictionary()
+    dictionary.append("snow")
+    dictionary.append("雪")
+    var labels = Series(
+        "cat",
+        Column[UInt32](
+            [0, 1, UInt32.max, 0, 1], [True, True, False, True, True]
+        ),
+    ).with_dtype(DataType.categorical(dictionary^))
+    var levels: List[String] = ["B", "A"]
+    for i in range(260):
+        levels.append(String(i))
+    var frame = DataFrame(
+        [
+            Series("key", Column[Int32]([4, 0, 2, 1])),
+            Series._from_chunks([labels.slice(1, 1), labels.slice(2, 3)]),
+            Series("small", Column[UInt8]([0, 1, 0, 1])).with_dtype(
+                DataType.enum(["B", "A"])
+            ),
+            Series("wide", Column[UInt16]([0, 1, 260, 257])).with_dtype(
+                DataType.enum(levels)
+            ),
+            Series(
+                "cost",
+                Column[Int32]([42, -1234, 0, 999], [True, True, False, True]),
+            ).with_dtype(DataType.decimal(8, 2, 32)),
+            Series(
+                "price", Column[Int64]([999999999999999999, -1, 12, 0])
+            ).with_dtype(DataType.decimal(18, 4, 64)),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        var copy = snapshot.collect()
+        assert_true(copy.equals(frame))
+        for name in frame.columns():
+            assert_true(copy.column(name).dtype() == frame.column(name).dtype())
+        var rows: List[Int] = [0, 2]
+        var page = snapshot.filter(col("key") >= 2).collect()
+        assert_true(page.equals(frame.take(rows)))
+        assert_true(
+            snapshot.collect(columns=["cat", "wide"], offset=1, limit=2).equals(
+                DataFrame(
+                    [
+                        frame.column("cat").slice(1, 2),
+                        frame.column("wide").slice(1, 2),
+                    ]
+                )
+            )
+        )
+        for name in ["cat", "small", "cost", "price"]:
+            with assert_raises():
+                _ = snapshot.topk_indices(name, 2)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var too_wide = DataFrame(
+        [Series("x", Column[Int128]([1])).with_dtype(DataType.decimal(30, 5))]
+    )
+    with assert_raises(contains="Unsupported"):
+        _ = ResidentFrame(too_wide)
+
+
+# requires: metal
+def test_metal_resident_bool_bitmap_roundtrip_slices_and_chunks() raises:
+    var first = Series(
+        "flag",
+        BoolColumn([True, False, True, True], [True, False, True, True]),
+    ).slice(1, 3)
+    var second = Series(
+        "flag", BoolColumn([False, True, True], [True, True, False])
+    ).slice(1, 2)
+    var flags = Series._from_chunks([first^, second^])
+    var frame = DataFrame(
+        [flags.copy(), Series("id", Column[Int32]([10, 11, 12, 13, 14]))]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        assert_equal(snapshot.transfers()[2], 0)
+        var roundtrip = snapshot.collect(columns=["flag"])
+        assert_true(roundtrip.column("flag").equals(flags))
+        assert_equal(snapshot.transfers()[2], 0)
+        assert_equal(snapshot.transfers()[1], 2)
+        var chosen = snapshot.filter(col("flag")).collect(columns=["id"])
+        assert_true(chosen.column("id").equals(frame.column("id").slice(1, 3)))
+        var filtered = snapshot.filter(col("id") > 10).collect(columns=["flag"])
+        assert_true(filtered.column("flag").equals(flags.slice(1, 4)))
+
+
+# requires: metal
+def test_metal_resident_bool_empty_and_budget_rejection() raises:
+    var empty = ResidentFrame(
+        DataFrame([Series("flag", BoolColumn(List[Bool]()))])
+    )
+    assert_equal(empty.collect().column("flag").dtype(), DataType.BOOL)
+    assert_equal(empty.transfers()[2], 0)
+    var frame = DataFrame([Series("flag", BoolColumn([True, False, True]))])
+    with assert_raises(contains="budget"):
+        _ = ResidentFrame(frame, memory_limit_bytes=1)
+
+
+# requires: metal
+def test_metal_resident_bool_window_crosses_bytes_and_constant_chunks() raises:
+    var part = Series("x", BoolColumn([True, False, True, True, False]))
+    var flags = Series._from_chunks(
+        [
+            part.copy(),
+            Series("x", BoolColumn._repeated(False, 9, True)),
+            Series("x", BoolColumn._repeated(True, 4, False)),
+            part.copy(),
+        ]
+    )
+    var snapshot = ResidentFrame(DataFrame([flags.copy()]))
+    assert_equal(snapshot.transfers()[0], 6)
+    for start in range(16):
+        var page = snapshot.collect(offset=start, limit=8)
+        assert_true(page.column("x").equals(flags.slice(start, 8)))
+
+    var small = ResidentFrame(DataFrame([flags.copy()]), memory_limit_bytes=175)
+    var hits = small.filter(col("x")).selected_indices()
+    assert_equal(hits, [0, 2, 3, 18, 20, 21])
+    assert_true(small.transfers()[2] > 1)

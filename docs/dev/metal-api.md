@@ -130,11 +130,40 @@ The tests linked below are representative contracts for each family.
 | Nested dispersion | Int32 list and array standard deviation and variance [#2072](https://github.com/randyzwitch/dataframe_mojo/pull/2072). | Bounded device sums and squared totals. The host centers them in Int128 before Float64 division. |
 | Value replacement | Replace Int32 values and nulls using at most 32 literal mappings [#2073](https://github.com/randyzwitch/dataframe_mojo/pull/2073). | Strict mode needs explicit Int32 output and a scalar literal default. Duplicate keys and nonliteral mappings decline. |
 | Rolling pairs | Int32 covariance and correlation [#2074](https://github.com/randyzwitch/dataframe_mojo/pull/2074). | Trailing windows of at most 128 rows. Both inputs must fit. Metal computes exact integer totals in tiles and the CPU finishes in Float64. |
+| Hex conversion | Hexadecimal encode and decode for strings and binary [#2076](https://github.com/randyzwitch/dataframe_mojo/pull/2076). | Lowercase output, strict or nullable malformed input. Base64 stays on CPU. |
+| Distinct rows | Count distinct row key tuples [#2078](https://github.com/randyzwitch/dataframe_mojo/pull/2078). | Direct key projection, default unique and row count. The CPU counts boundaries after the device sort. |
+| Grouped order statistics | Group median and quantile [#2079](https://github.com/randyzwitch/dataframe_mojo/pull/2079). | One direct Int32 key and one Int32 measure. Host interpolation reads at most two ranks per nonempty group. |
+| Resident selection | Return selected indices in input order [#2080](https://github.com/randyzwitch/dataframe_mojo/pull/2080). | At most 4,194,304 rows per device window. The full host list must fit. |
+| String stripping | Strip a prefix, suffix or set of characters [#2081](https://github.com/randyzwitch/dataframe_mojo/pull/2081). | Literal up to 256 UTF-8 bytes. Empty character sets use the CPU default of six ASCII whitespace characters. |
+| Run lengths | Run labels and run-length encoding [#2082](https://github.com/randyzwitch/dataframe_mojo/pull/2082). | One Int32 or Int64 field. Null runs can cross input chunk and device window boundaries. |
+| Array dot product | Same-width Array dot products [#2083](https://github.com/randyzwitch/dataframe_mojo/pull/2083). | Widths up to 4096. Contiguous child storage with one common Int32 or Float32 dtype. Null pairs contribute nothing. |
+| UTF-8 reversal | Reverse each string [#2084](https://github.com/randyzwitch/dataframe_mojo/pull/2084). | Reverses Unicode scalars. Combining marks move independently. |
+| Resident previews | Read selected columns and a page of matching rows [#2085](https://github.com/randyzwitch/dataframe_mojo/pull/2085). | Offset and limit apply after filtering. The underlying snapshot remains resident. |
+| Value counts | Integer counts and shares [#2086](https://github.com/randyzwitch/dataframe_mojo/pull/2086). | One integer input, including a null group. Shares are computed in Float64 on CPU. |
+| Resident payloads | Preserve integer widths, floating-point storage and temporal metadata [#2087](https://github.com/randyzwitch/dataframe_mojo/pull/2087). | Collection preserves Float64 bits. Individual computations have their own dtype constraints. |
+| Insertion points | Integer binary search [#2088](https://github.com/randyzwitch/dataframe_mojo/pull/2088). | Ascending or descending Int32 and Int64. The sorted source stays resident across lookup tiles. |
+| Working days | Calendar membership and signed counts [#2090](https://github.com/randyzwitch/dataframe_mojo/pull/2090). | Weekly masks on device and normalized holiday corrections on CPU. Timezone-aware inputs decline. |
+| Literal replacement | Replace one or more literal matches [#2092](https://github.com/randyzwitch/dataframe_mojo/pull/2092). | Nonempty patterns and replacement strings of at most 256 UTF-8 bytes each. Regex evaluation stays on CPU. |
+| Histogram | Count Int32 values in explicit or uniform bins [#2094](https://github.com/randyzwitch/dataframe_mojo/pull/2094). | Up to 256 bins. Automatic edges require a host range pass. |
+| Discretization | Int32 cut and interval labels or codes [#2095](https://github.com/randyzwitch/dataframe_mojo/pull/2095). | Up to 4,096 finite breaks. Host label construction and ordered enum casting. |
+| Nested reversal | Reverse each list or array [#2096](https://github.com/randyzwitch/dataframe_mojo/pull/2096). | Native contiguous Int32 children. Both offset buffers and the output must fit. |
+| Inequality joins | One ordered integer range comparison [#2097](https://github.com/randyzwitch/dataframe_mojo/pull/2097). | Int32 or Int64 on both sides. The point side must be ascending. Both output index arrays together are limited to 64 MiB. |
+| Resident codes | Categorical, enum, Decimal32 and Decimal64 payloads [#2098](https://github.com/randyzwitch/dataframe_mojo/pull/2098). | Dictionaries stay on the host. Rank and arithmetic cannot consume the underlying coefficients as plain integers. |
+| Code comparisons | Predicates over physical category codes [#2099](https://github.com/randyzwitch/dataframe_mojo/pull/2099). | Comparison with an Int64 literal. The declared code order can differ from lexical order. |
+| Duration windows | Rolling sum and mean by Date or naive Datetime [#2100](https://github.com/randyzwitch/dataframe_mojo/pull/2100). | Sorted, non-null clocks with fixed durations. At most 32 million input visits, 4,096 rows per window and 65,536 rows total. Int32 values, Float64 mean finishing on CPU. |
+| Row numbers | Prepend an Int64 index [#2101](https://github.com/randyzwitch/dataframe_mojo/pull/2101). | Fresh name, no ordering, no overflow. The original columns stay on the host. |
+| Missing values | Nearest and linear interpolation [#2102](https://github.com/randyzwitch/dataframe_mojo/pull/2102). | Int32 input. Two position scans must fit. Linear interpolation finishes in Float64 on the CPU. |
+| Scalar math | Float32 cube roots and cotangents [#2103](https://github.com/randyzwitch/dataframe_mojo/pull/2103). | Subnormals and angles outside the guarded range can require CPU replay. |
+| Numeric casts | Independent conversions between Int32, Int64 and Float32 [#2104](https://github.com/randyzwitch/dataframe_mojo/pull/2104). | Up to 65,536 rows per tile. Strict faults return to CPU error handling. |
+| Duration extrema | Rolling minimum and maximum [#2105](https://github.com/randyzwitch/dataframe_mojo/pull/2105). | Same sorted clocks, Int32 values and visit limits as the duration sums. |
+| String padding | Count characters and place the sign for zero filling [#2106](https://github.com/randyzwitch/dataframe_mojo/pull/2106). | Host assembly. Width at most 65,536 and projected growth at most 64 MiB. |
+| Indexed selection | Gather by an index column [#2107](https://github.com/randyzwitch/dataframe_mojo/pull/2107). | Int32 or Int64 values, Int32, Int64 or UInt32 indices. The full source and one output window must fit. |
+| Resident Boolean data | Retain packed values and validity [#2108](https://github.com/randyzwitch/dataframe_mojo/pull/2108). | Boolean inputs are always copied. Page reads rebase both bitmaps on the host. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ## Run the public routing checks
 
-The [profile example](../../examples/metal_api_profile.mojo) runs 227 small
+The [profile example](../../examples/metal_api_profile.mojo) runs 282 small
 queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
@@ -159,12 +188,12 @@ DATAFRAME_HANDOFF_CALIBRATION="" pixi run --locked build/metal_api_profile --str
 ```
 
 Strict mode requires a used Metal result with a positive, matching number of
-submitted and completed launches for each candidate. Eleven controls
-use the CPU on the combined branches through #2074. They cover Float64
+submitted and completed launches for each candidate. Thirteen controls
+use the CPU on the combined branches through #2108. They cover Float64
 natural log, Float32 log base 2, a shift that ignores nulls, frame mean
 fill, string-key deduplication, a 17-row rolling median, Unicode case
 conversion, a metadata-only change of time unit, calendar-month
-truncation, 129-row rolling covariance and regular expression search. Float32 log base 10 and
+truncation, Base64 encoding, 129-row rolling covariance, regular expression search and calendar-month rolling sums. Float32 log base 10 and
 supported shifts with literal fills use Metal. Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

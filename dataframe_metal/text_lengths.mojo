@@ -16,10 +16,22 @@ from dataframe.expr import (
     BIN_SLICE,
     BIN_SIZE,
     BIN_GET,
+    BIN_ENCODE,
+    BIN_DECODE,
+    STR_ENCODE,
+    STR_DECODE,
     STR_UPPER,
     STR_LOWER,
+    STR_PAD,
+    STR_REVERSE,
 )
 from dataframe.text.bytes import _Bytes
+from dataframe.storage.string import StringBuilder
+from dataframe.text.functions import _end_row
+from .text_trim import is_text_trim, trim_pattern
+from .accelerator.gpu.text_trim import text_trim_bounds
+from .accelerator.gpu.text_padding import padding_descriptors
+from .text_padding import assemble_padding
 from unicode_mojo.transform import codepoint_slice_bounds
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
@@ -31,10 +43,12 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.faults import data_fault
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.text_reverse import reverse_utf8
 from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
     ascii_case,
+    hex_rows,
     text_slice_bounds,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -44,6 +58,9 @@ from .row_selection_layout import row_scan_frame
 from .text_windows import (
     TEXT_BYTE_LENGTH_WINDOW,
     TEXT_CASE_WINDOW,
+    HEX_ENCODE_WINDOW,
+    HEX_DECODE_WINDOW,
+    text_output_bytes,
     TEXT_CHAR_LENGTH_WINDOW,
     TextWindow,
     text_windows,
@@ -59,6 +76,7 @@ struct TextLengthPlan(Copyable, Movable):
     var index: Int64
     var null_on_oob: Bool
     var length: Int
+    var fill: String
 
 
 comptime _CODE_DTYPES: Array[DType, 3] = [
@@ -268,6 +286,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             root.integer,
             False,
             root.min_count,
+            String(),
         )
     if len(expr._nodes) != 2:
         return None
@@ -277,20 +296,56 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         return None
     if root.op in [STR_SLICE, BIN_SLICE] and root.min_count < -1:
         return None
-    var binary = root.op in [BIN_SLICE, BIN_GET] or (
+    if root.op in [STR_ENCODE, STR_DECODE, BIN_ENCODE, BIN_DECODE] and (
+        root.text != "hex" or (root.integer != 0 and root.integer != 1)
+    ):
+        return None
+    var binary = root.op in [BIN_SLICE, BIN_GET, BIN_ENCODE, BIN_DECODE] or (
         root.op == BIN_SIZE and root.text == "b"
     )
-    if not binary and root.op not in [
-        STR_LEN_CHARS,
-        STR_LEN_BYTES,
-        STR_SLICE,
-        STR_UPPER,
-        STR_LOWER,
-    ]:
+    if root.op == STR_PAD:
+        # Let CPU binding diagnose invalid widths and multi-scalar fills.
+        # Zero width is an identity, so there is no device work to offer.
+        if (
+            root.min_count <= 0
+            or root.min_count > 65536
+            or root.integer < 0
+            or root.integer > 2
+            or root.text.byte_length() > 4
+            or len(root.text.codepoints()) != 1
+        ):
+            return None
+    var trim = is_text_trim(root.op)
+    if trim and (
+        root.text.byte_length() > 256 or root.integer < 0 or root.integer > 2
+    ):
+        return None
+    if (
+        not binary
+        and not trim
+        and root.op
+        not in [
+            STR_ENCODE,
+            STR_DECODE,
+            STR_LEN_CHARS,
+            STR_LEN_BYTES,
+            STR_SLICE,
+            STR_UPPER,
+            STR_LOWER,
+            STR_REVERSE,
+            STR_PAD,
+        ]
+    ):
         return None
     var frame = row_scan_frame(region, 0)
     if source.text not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
+    if root.op == STR_PAD:
+        # Bound worst-case extra host payload across every output chunk,
+        # including an input defined entirely by valid empty strings.
+        var extra = checked_mul(root.min_count, root.text.byte_length())
+        if checked_mul(frame.height(), extra) > 67108864:
+            return None
     var dtype = frame.column(source.text).dtype()
     var case_op = root.op == STR_UPPER or root.op == STR_LOWER
     if case_op:
@@ -300,7 +355,14 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
             if not _ascii_case_supported(part):
                 return None
         return TextLengthPlan(
-            source.text.copy(), expr._name.copy(), root.op, False, 0, False, 0
+            source.text.copy(),
+            expr._name.copy(),
+            root.op,
+            False,
+            0,
+            False,
+            0,
+            String(),
         )
     if dtype != (DataType.BINARY if binary else DataType.STRING):
         return None
@@ -313,9 +375,9 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         # Each endpoint occupies 32 bits in a device result. Binary
         # payloads stay on the host so the window budget alone does not
         # bound the length of an individual row.
-        if root.op in [BIN_SLICE, STR_SLICE] and len(text._bytes) >= Int(
-            Int32.max
-        ):
+        if (trim or root.op in [BIN_SLICE, STR_SLICE]) and len(
+            text._bytes
+        ) >= Int(Int32.max):
             return None
         if (
             text._is_view_storage()
@@ -333,10 +395,40 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         root.integer,
         root.min_count == 1,
         root.min_count,
+        root.text.copy() if root.op == STR_PAD else String(),
     )
 
 
-def _ascii_case(
+def _decoded_hex(
+    column: StringColumn, plan: TextLengthPlan, data: List[UInt8], size: Int
+) raises -> Series:
+    var rows = len(column)
+    var offsets = column.unsafe_offsets().unsafe_offset(
+        column.validity_offset()
+    )
+    var result = StringBuilder(rows, size // 2)
+    for i in range(rows):
+        if not column._valid(i):
+            result.append_null()
+            continue
+        if data[size // 2 + i] == 2:
+            raise Error("Invalid string row offsets")
+        if data[size // 2 + i] == 0:
+            if plan.index == 1:
+                raise data_fault(
+                    "invalid `hex` encoding found; try setting `strict=False` to ignore"
+                )
+            result.append_null()
+            continue
+        var left = Int(offsets[unsafe_offset=i] - offsets[]) // 2
+        var right = Int(offsets[unsafe_offset=i + 1] - offsets[]) // 2
+        result._bytes.extend(Span(data)[left:right])
+        _end_row(result)
+    return Series(plan.output, result^.finish()).with_dtype(DataType.BINARY)
+
+
+def _byte_projection(
+    mode: Int,
     scope: Scope,
     column: StringColumn,
     plan: TextLengthPlan,
@@ -353,8 +445,10 @@ def _ascii_case(
     var count = last - first
     var buffer_bytes = max(1, count)
     var offsets_bytes = checked_mul(rows + 1, 8)
-    var device = checked_add(offsets_bytes, checked_mul(buffer_bytes, 2))
-    var staging = count
+    var staging = text_output_bytes(rows, count, mode)
+    var device = checked_add(
+        offsets_bytes, checked_add(buffer_bytes, max(1, staging))
+    )
     var reservation = _NativeReservation(
         scope,
         checked_add(device, staging),
@@ -364,11 +458,16 @@ def _ascii_case(
     var ctx = scope.context()
     var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
     var data = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
-    var output = ctx.enqueue_create_buffer[DType.uint8](buffer_bytes)
-    var host_bytes = List[UInt8](length=count, fill=0)
-    var result_offsets = List[Int64](capacity=rows + 1)
-    for row in range(rows + 1):
-        result_offsets.append(source_offsets[unsafe_offset=row] - Int64(first))
+    var output = ctx.enqueue_create_buffer[DType.uint8](max(1, staging))
+    var host_bytes = List[UInt8](length=staging, fill=0)
+    var result_offsets = List[Int64]()
+    if mode != HEX_DECODE_WINDOW:
+        result_offsets.reserve(rows + 1)
+        var scale = Int64(2 if mode == HEX_ENCODE_WINDOW else 1)
+        for row in range(rows + 1):
+            result_offsets.append(
+                (source_offsets[unsafe_offset=row] - Int64(first)) * scale
+            )
     try:
         ctx.enqueue_copy(starts, source_offsets)
         if count:
@@ -376,18 +475,43 @@ def _ascii_case(
         scope.record_upload(offsets_bytes + count)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[ascii_case](
-            starts,
-            data,
-            UInt32(rows),
-            Int64(count),
-            UInt32(plan.op == STR_UPPER),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if plan.op == STR_REVERSE:
+            ctx.enqueue_function[reverse_utf8](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        elif mode == TEXT_CASE_WINDOW:
+            ctx.enqueue_function[ascii_case](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                UInt32(plan.op == STR_UPPER),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            if mode == HEX_DECODE_WINDOW:
+                # Malformed rows can leave gaps between decoded byte spans.
+                ctx.enqueue_memset(output, UInt8(0))
+            ctx.enqueue_function[hex_rows](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                UInt32(mode == HEX_DECODE_WINDOW),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
-        if count:
+        if staging:
             scope.enqueue_download(ctx, output, host_bytes.unsafe_ptr())
         scope.synchronize()
     except error:
@@ -407,6 +531,10 @@ def _ascii_case(
     _ = (starts^, data^, output^, reservation^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if mode == HEX_DECODE_WINDOW:
+        var decoded = _decoded_hex(column, plan, host_bytes, count)
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return decoded^
     var bits = _copy_validity(column._bits[], row_offset, rows)
     var result = Series(
         plan.output,
@@ -428,6 +556,7 @@ def _lengths(
     mut times: HandoffTimings,
     row_start: Int,
     row_count: Int,
+    pattern: List[UInt8],
 ) raises -> Series:
     comptime if not METAL_TARGET:
         raise Error("Text length requires Metal")
@@ -440,18 +569,36 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op == STR_LEN_CHARS or plan.op == STR_SLICE
+        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(
+            pattern
+        )
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
+        device = checked_add(device, len(pattern))
         var staging = checked_mul(rows, 8)
+        var output_bytes = 0
+        if plan.op == STR_PAD:
+            var expansion = checked_mul(plan.length, plan.fill.byte_length())
+            var payload = checked_add(count, checked_mul(rows, expansion))
+            var metadata = checked_add(
+                checked_mul(rows + 1, 8), (rows + 7) // 8
+            )
+            output_bytes = checked_add(payload, metadata)
         var reservation = _NativeReservation(
-            scope, checked_add(device, staging), owned=device, staging=staging
+            scope,
+            checked_add(checked_add(device, staging), output_bytes),
+            owned=device,
+            staging=staging,
+            output=output_bytes,
         )
         var ctx = scope.context()
         var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
         var data = ctx.enqueue_create_buffer[DType.uint8](max(1, count))
         var output = ctx.enqueue_create_buffer[DType.int64](rows)
+        var needle = ctx.enqueue_create_buffer[DType.uint8](
+            len(pattern)
+        ) if pattern else data.copy()
         var result = List[Int64](length=rows, fill=0)
         try:
             ctx.enqueue_copy(starts, offsets)
@@ -459,10 +606,36 @@ def _lengths(
                 ctx.enqueue_copy(
                     data, column.unsafe_bytes().unsafe_offset(first)
                 )
-            scope.record_upload((rows + 1) * 8 + count)
+            if pattern:
+                ctx.enqueue_copy(needle, pattern.unsafe_ptr())
+            scope.record_upload((rows + 1) * 8 + count + len(pattern))
             times.upload_ns += Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
-            if plan.op in [STR_SLICE, BIN_SLICE]:
+            if pattern:
+                ctx.enqueue_function[text_trim_bounds](
+                    starts,
+                    data,
+                    needle,
+                    UInt32(rows),
+                    UInt32(len(pattern)),
+                    Int64(count),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.op == STR_PAD:
+                ctx.enqueue_function[padding_descriptors](
+                    starts,
+                    data,
+                    UInt32(rows),
+                    Int64(plan.length),
+                    UInt32(plan.index == 2),
+                    Int64(count),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.op in [STR_SLICE, BIN_SLICE]:
                 ctx.enqueue_function[text_slice_bounds](
                     starts,
                     data,
@@ -496,13 +669,27 @@ def _lengths(
                 scope.synchronize()
             except:
                 pass
-            _ = (starts^, data^, output^, result^, reservation^)
+            _ = (starts^, data^, needle^, output^, result^, reservation^)
             raise error^
         times.kernel_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        _ = (starts^, data^, output^, reservation^)
+        _ = (starts^, data^, needle^, output^)
         if Int64(-1) in result:
             raise Error("Invalid string row offsets")
+        if plan.op == STR_PAD:
+            var padded = assemble_padding(
+                column,
+                plan.output,
+                row_start,
+                result,
+                plan.fill,
+                plan.index == 1,
+                plan.length,
+            )
+            _ = (result^, reservation^)
+            times.finish_ns += Int(perf_counter_ns()) - started
+            return padded^
+        _ = reservation^
         if plan.op == BIN_GET:
             # The device uses -2 for out-of-bounds, distinct from a malformed
             # offset (-1) and all 256 bytes. Null inputs never raise.
@@ -525,7 +712,7 @@ def _lengths(
             return bytes^
         var bits = _copy_validity(column._bits[], offset, rows)
         var answer: Series
-        if plan.op in [STR_SLICE, BIN_SLICE]:
+        if pattern or plan.op in [STR_SLICE, BIN_SLICE]:
             var bytes = List[UInt8]()
             var ends = List[Int64](capacity=rows + 1)
             ends.append(0)
@@ -571,7 +758,15 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
-        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER]:
+        if is_text_trim(plan.op) or plan.op in [
+            STR_ENCODE,
+            BIN_ENCODE,
+            STR_SLICE,
+            STR_UPPER,
+            STR_LOWER,
+            STR_REVERSE,
+            STR_PAD,
+        ]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
                 HandoffTimings(),
@@ -579,7 +774,7 @@ def execute_text_length(
         var dtype = DataType.UINT32 if plan.op == BIN_SIZE else DataType.INT64
         if plan.op == BIN_GET:
             dtype = DataType.UINT8
-        if plan.op == BIN_SLICE:
+        if plan.op in [BIN_SLICE, STR_DECODE, BIN_DECODE]:
             dtype = DataType.BINARY
         return (
             DataFrame([Series.full_null(plan.output, dtype, 0)]),
@@ -617,22 +812,49 @@ def execute_text_length(
     var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
     var mode = (
         TEXT_CHAR_LENGTH_WINDOW if plan.op
-        in [STR_LEN_CHARS, STR_SLICE, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
+        in [
+            STR_LEN_CHARS,
+            STR_SLICE,
+            BIN_GET,
+            STR_PAD,
+        ] else TEXT_BYTE_LENGTH_WINDOW
     )
-    if plan.op in [STR_SLICE, BIN_SLICE]:
+    var expansion = 0
+    if plan.op == STR_PAD:
+        expansion = checked_mul(plan.length, plan.fill.byte_length())
+    var pattern = List[UInt8]()
+    if is_text_trim(plan.op):
+        ref root = region._plan._nodes[1].exprs[0]._nodes[1]
+        pattern = trim_pattern(plan.op, plan.index, root.text)
+        mode = TEXT_CHAR_LENGTH_WINDOW
+        # Reuse the slice window's payload and packed endpoint budget. The
+        # extra literal buffer survives until this window synchronizes.
+        if available >= 0:
+            available = max(0, available - len(pattern))
+    if pattern or plan.op in [STR_SLICE, BIN_SLICE, STR_REVERSE, STR_PAD]:
         available = min(available, 1048576) if available >= 0 else 1048576
-    if plan.op == STR_UPPER or plan.op == STR_LOWER:
+    # Reversing scalar order preserves every row's byte length, so the
+    # case conversion budget and offsets also describe the reverse result.
+    if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
+    elif plan.op in [STR_ENCODE, BIN_ENCODE]:
+        mode = HEX_ENCODE_WINDOW
+    elif plan.op in [STR_DECODE, BIN_DECODE]:
+        mode = HEX_DECODE_WINDOW
     for part in source.chunks():
-        windows.append(text_windows(part._data[StringColumn], available, mode))
+        windows.append(
+            text_windows(part._data[StringColumn], available, mode, expansion)
+        )
     var chunk = 0
     for part in source.chunks():
         for window in windows[chunk]:
-            if mode == TEXT_CASE_WINDOW:
+            if mode in [TEXT_CASE_WINDOW, HEX_ENCODE_WINDOW, HEX_DECODE_WINDOW]:
                 var portion = part._data[StringColumn].slice(
                     window.start, window.rows
                 )
-                parts.append(_ascii_case(scope, portion, plan, times))
+                parts.append(
+                    _byte_projection(mode, scope, portion, plan, times)
+                )
                 continue
             parts.append(
                 _lengths(
@@ -642,6 +864,7 @@ def execute_text_length(
                     times,
                     window.start,
                     window.rows,
+                    pattern,
                 )
             )
         chunk += 1

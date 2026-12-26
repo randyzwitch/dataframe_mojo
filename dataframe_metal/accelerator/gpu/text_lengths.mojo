@@ -1,5 +1,6 @@
 """Lengths and indexed bytes from window-relative offsets."""
 from max.gpu import global_idx
+from .text_padding import count_utf8
 from std.memory import Pointer
 
 
@@ -34,10 +35,7 @@ def text_lengths(
             )
         return
     if characters:
-        count = 0
-        for at in range(Int(start - first), Int(end - first)):
-            if (data[unsafe_offset=at] & 0xC0) != 0x80:
-                count += 1
+        count = count_utf8(data, Int(start - first), Int(end - first))
     output[unsafe_offset=row] = count
 
 
@@ -57,6 +55,62 @@ def category_lengths[
             output[unsafe_offset=row] = table[unsafe_offset=Int(code)]
         else:
             output[unsafe_offset=row] = -1
+
+
+@always_inline
+def _hex_digit(n: UInt8) -> UInt8:
+    return n + 48 if n < 10 else n + 87
+
+
+@always_inline
+def _hex_value(byte: UInt8) -> UInt8:
+    if byte >= 48 and byte <= 57:
+        return byte - 48
+    var lower = byte | 32
+    if lower >= 97 and lower <= 102:
+        return lower - 87
+    return 255
+
+
+def hex_rows(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    extent: Int64,
+    decode: UInt32,
+    output: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var first = offsets[]
+    var left = offsets[unsafe_offset=row]
+    var right = offsets[unsafe_offset=row + 1]
+    if left < first or right < left or right - first > extent:
+        if decode:
+            output[unsafe_offset=Int(extent) // 2 + row] = 2
+        return
+    var start = Int(left - first)
+    var end = Int(right - first)
+    if decode:
+        # floor(start / 2) gives disjoint ranges even if earlier rows
+        # are odd-sized. Status bytes occupy the final rows bytes.
+        var status = Int(extent) // 2 + row
+        output[unsafe_offset=status] = 0
+        if (end - start) % 2:
+            return
+        for i in range(start, end, 2):
+            var hi = _hex_value(data[unsafe_offset=i])
+            var lo = _hex_value(data[unsafe_offset=i + 1])
+            if hi > 15 or lo > 15:
+                return
+            output[unsafe_offset=i // 2] = (hi << 4) | lo
+        output[unsafe_offset=status] = 1
+    else:
+        for i in range(start, end):
+            var byte = data[unsafe_offset=i]
+            output[unsafe_offset=i * 2] = _hex_digit(byte >> 4)
+            output[unsafe_offset=i * 2 + 1] = _hex_digit(byte & 15)
 
 
 def ascii_case(
