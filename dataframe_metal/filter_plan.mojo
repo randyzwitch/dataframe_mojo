@@ -142,6 +142,15 @@ def _predicate(mut plan: FilterSum, predicate: Expr, at: Int) raises -> Bool:
     ref right = predicate._nodes[node.right]
     if left.op != COL or left.text != plan.filter_column:
         return False
+    if plan.filter_dtype.is_temporal():
+        if (
+            right.op != LIT_INT
+            or len(right.dtypes) != 1
+            or not right.dtypes[0]
+            or right.dtypes[0].value() != plan.filter_dtype
+        ):
+            return False
+        return plan._narrow(node.op, right.integer, 0)
     if right.text != UNTYPED:
         return False
     if right.op == LIT_INT:
