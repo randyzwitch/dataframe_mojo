@@ -265,6 +265,46 @@ profile row for a used Metal result, completed launches and download bytes.
 The [regression tests](../../tests/execution_modes/test_metal_text_summary.mojo)
 include independently chunked inputs and an oversized final row.
 
+## Filtered covariance and correlation
+
+A public query can request several covariance and Pearson correlation
+outputs for the same ordered pair of direct Int32 columns. For example,
+to compare predicted and measured values on one subset, use
+
+```mojo
+var predicted = col("predicted")
+var measured = col("measured")
+var keep = col("region").str().starts_with("EU-") | col("priority").is_null()
+var query = frame.lazy().filter(keep).select_exprs([
+    corr(predicted, measured).alias("pearson"),
+    cov(predicted, measured, ddof=0).alias("population_covariance"),
+])
+```
+
+With a [combined filter](#combining-text-matches-and-missing-values)
+or a finite memory budget, the provider uses bounded windows. It copies
+each distinct measure once per window and excludes rows missing either
+measure. A self-pair needs one measure buffer. Simple, unrestricted
+Int32 inputs keep the existing mapping option. Each window returns
+nine signed 64-bit words per block for the entire result, independent
+of the number of aliases and degrees of freedom.
+
+The host adds the count, sums, and split square and product sums in
+Int128. Centering happens once across the full selection before Float64
+division. This avoids averaging per-window statistics and can differ in
+the last bits from CPU floating-point accumulation. Fewer than 2^31
+input rows are supported. With no complete pairs, correlation is NaN
+and covariance is null. A nonempty sample with no remaining degrees
+of freedom returns zero covariance.
+
+The budget includes predicate storage, the combined mask if needed,
+up to six bytes per row per distinct Int32 measure including validity,
+five placeholder bytes and 144 bytes per partial block for device and
+host combined. All windows must fit before submission. A limit applies
+to a full scan as well as a filtered query. The
+[public pair tests](../../tests/execution_modes/test_metal_public_pairs.mojo)
+check window boundaries, sliced inputs and memory refusal.
+
 ## Device-limited ordering
 
 With a finite `MetalRuntime(memory_limit_bytes=...)`, the general sorter

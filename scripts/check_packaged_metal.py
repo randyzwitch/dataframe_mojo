@@ -92,6 +92,14 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_validity_summary_budget_and_placement":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_windowed_pair_summaries":
+            "tests.execution_modes.test_metal_public_pairs",
+        "test_metal_windowed_pair_edges":
+            "tests.execution_modes.test_metal_public_pairs",
+        "test_metal_public_lazy_pair_select_matches_cpu_with_nullable_filtered_pairs":
+            "tests.execution_modes.test_metal_public_pairs",
+        "test_metal_public_pair_select_rejects_unmatched_or_non_int32_inputs":
+            "tests.execution_modes.test_metal_public_pairs",
         "test_metal_mixed_filter_summaries":
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_mixed_filter_summary_boundaries":
