@@ -115,7 +115,29 @@ offset and the requested payload, with at most 1 MiB of payload in flight
 per transfer. Contiguous pages can copy the byte range directly. The
 compact offsets and staging buffers must fit the remaining snapshot
 budget. The final host dataframe has its own storage. Text fields cannot
-serve as numeric keys, predicates or summary operands.
+serve as numeric ranking keys or summary operands.
+
+### Filtering resident text
+
+A single deferred text predicate can feed `selected_indices()`, projected
+or paged `collect()`, `topk_indices()` and `topk()` on a numeric key.
+For example, `snapshot.filter(col("label").str().starts_with("EU-")).topk("score", 10)`
+ranks the matching rows without downloading labels to test the prefix.
+The filter reads the snapshot's packed directory and payload on Metal.
+The [kernel](../../dataframe_metal/accelerator/gpu/resident_predicate.mojo)
+uses the same literal, membership, comparison and bounded regex rules as
+[direct text filters](metal-api.md#compiled-regex-programs). Binary fields
+support literal prefix, suffix and containment tests. Nulls are excluded
+unless null-safe equality and its inversion select them.
+
+Each window uploads a predicate descriptor padded to whole eight-byte
+words, with a minimum of one word. A host copy and a device copy remain
+charged until the mask is consumed. Small selections may additionally
+upload one four-byte prefix per 256 rows during ticket compaction.
+The source text and offsets are never uploaded again. Mixed numeric
+and text predicate chains and text-filtered resident summary calls
+remain unsupported. An unsupported resident request raises an error
+because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
 of exactly the same type, including unit and time zone. Float64 payloads
