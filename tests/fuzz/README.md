@@ -41,7 +41,11 @@ it by hand with
   -22.9665947). Row order is compared only where the plan fixes it
   (a sort on every column, `maintain_order=True`, head after an ordered
   step); a sort with ties checks its key columns in order and the rest as a
-  multiset.
+  multiset. Columns that agree exactly are settled a whole column at a time
+  in Polars; only the rest are walked cell by cell with the tolerances.
+- A step is not taken when its result would have more than 600,000 rows or
+  12 million cells (a crosstab of two near-unique keys has a cell for every
+  pair of them).
 - A failing case is shrunk (plan steps, list entries, sub-expressions,
   rows, columns and file formats are dropped while it still fails the same
   way) and saved to `build/fuzz/failures/seed<N>/` with the tables as

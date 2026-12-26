@@ -47,6 +47,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
+| Plain UTF-8 filters | One literal prefix, suffix or contains test, optionally negated, on standard large UTF-8 storage. A projection of source columns may follow. Forced execution accepts patterns up to 256 bytes. Regex, native string views and unmeasured automatic placement stay on CPU. |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Input layout | Native nullable columns, slices and chunked inputs |
@@ -72,9 +73,10 @@ distinct Int32, Int64 or Float32 columns, with the same optional range filter.
 Aliases of the same input share their sum and non-null count. A single GPU
 scan evaluates the predicate once and accumulates every requested field;
 different input chunk boundaries are intersected into native views. Count
-returns Int64, mean returns Float64, and sums preserve their input dtype and
-`min_count`. Empty means are null; empty counts are zero. Integer means do
-not overflow merely because a same-dtype sum would overflow.
+returns Int64 and mean returns Float64. Int32 and Int64 sums return Int64.
+Float32 sums return Float32. All sums honor `min_count`. Empty means are
+null and empty counts are zero. The integer mean can still be representable
+when the sum exceeds Int64 range.
 
 Global Float32 means accumulate exact integer exponent bins on the GPU and finish
 in Float64 on the host, without GPU Float64 arithmetic. If the finite input's
@@ -426,6 +428,30 @@ auto selects Metal for each layout. Each fresh process first submits that
 larger ordered query through public auto placement and checks that its GPU
 launches completed, then measures both the first and final target collections. `--reuse-capture FILE` reuses
 the original training records when comparing fitters.
+
+To inspect joins that differ from the fitting data, run the calibrated
+Apple report on an idle machine using the same worker count, packages and
+profile as the calibration. The following assumes the calibration output
+is under `build/mac-profile` and used four workers. The report replaces
+its output directory, so give it a fresh location.
+
+```sh
+run="$PWD/build/mac-profile"
+mkdir -p build/reports
+APPLE_THREADS=4 APPLE_PACKAGES="$run/packages" \
+  APPLE_CALIBRATION="$(find "$run/profiles" -name 'metal-calibration-*.json' -print)" \
+  APPLE_OUT="$(mktemp -d "$PWD/build/reports/apple.XXXXXXXX")" \
+  pixi run -e oracle report-apple-quick
+```
+
+The **Skewed join holdouts** section compares CPU, forced Metal and auto
+on the same fragmented input. One quarter of the probe rows target a
+single key before masking nulls. Each valid row matches either one or 16
+build rows. The worker checks every output pair outside the timing interval.
+Use the placement replay to distinguish actual device work from CPU
+fallback. The report keeps errors and timeouts visible. These cases appear
+in `performance.json` under `join_holdouts` and stay outside model fitting
+and external suite ratios.
 
 For application workloads, call `dataframe_metal.calibration_capture.capture`
 with a supported `LazyFrame`, independently computed expected `DataFrame`

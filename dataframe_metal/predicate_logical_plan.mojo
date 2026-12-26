@@ -1,7 +1,7 @@
 """Schema-only mask reduction plans for existing global logical aggregates."""
 from dataframe import DataType, Expr, LazyFrame, lit
 from dataframe.binding import bind
-from dataframe.expr import ANY, ALL, LEN, COUNT, NULL_COUNT, COL, EQ_MISSING
+from dataframe.expr import ANY, ALL, LEN, COUNT, NULL_COUNT, COL
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT
 from .predicate_program import (
     PredicateProgram,
@@ -11,7 +11,6 @@ from .predicate_program import (
     COLUMN_CLAUSE,
 )
 from .composition_plan import condition_key
-from .expression_format import BOOL_COLUMN_COMPARISON
 
 
 @fieldwise_init
@@ -42,10 +41,8 @@ def _roles(
         ref clause = program.clauses[i]
         var slot = program.slots[i]
         validity[slot] = True
-        if clause.kind != NULL_CLAUSE or clause.comparison in [
-            BOOL_COLUMN_COMPARISON,
-            EQ_MISSING,
-        ]:
+        # Only plain validity checks can omit the payload buffer.
+        if clause.kind != NULL_CLAUSE or clause.comparison != 0:
             values[slot] = True
         if clause.kind == COLUMN_CLAUSE:
             values[clause.other_input] = True

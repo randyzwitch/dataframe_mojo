@@ -46,6 +46,7 @@ from dataframe.expr import (
     ROW_LEN,
     SUM,
     col,
+    reduces_no_rows,
     subtree,
 )
 from dataframe.aggregation.expressions import (
@@ -186,6 +187,10 @@ def _partial_function(expr: Expr) -> Int:
     if node.op == SUM and node.min_count > 1:
         return -1
     if not _row_local([subtree(expr, node.left)]):
+        return -1
+    # A reduction of a literal is of that one value; summed again over
+    # partial groups it would count them.
+    if reduces_no_rows(expr):
         return -1
     return node.op
 
