@@ -1,5 +1,5 @@
 """Admission for temporal reductions and indexed order statistics."""
-from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.target import METAL_SIMD32
 from .accelerator.gpu.short_window import SHORT_WINDOW
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
@@ -220,7 +220,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         or (rank_mode and method == 4)
     ):
         if widest > SHORT_WINDOW and (
-            WARP_SIZE != 32
+            not METAL_SIMD32
             or (rank_mode and method == 3 and rows > Int(Int32.max) // 3)
         ):
             return None

@@ -1,7 +1,6 @@
 """Count missing and present rows from validity words and optional device selections."""
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
-from max.gpu.globals import WARP_SIZE
 from .row_filter_plan import RowFilterPlan, plan_row_filter, row_filter_key
 from .row_filter_reduce import FilterMask, enqueue_filter_mask
 from .value_program_metadata import predicate_words
@@ -37,7 +36,7 @@ from dataframe.storage.nested import ListColumn, StructColumn
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.query_scope import Scope, shared_service, checked_add
 from .accelerator.gpu.reduction_inputs import HandoffTimings
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.target import METAL_TARGET, METAL_SIMD32
 from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .accelerator.gpu.validity_summary import (
     MAX_INPUTS,
@@ -261,7 +260,7 @@ def plan_window_filter(
             plan.code.append(UInt32(PACKED_FLAGS))
         elif not complete:
             return None
-    if plan.numeric and WARP_SIZE != 32:
+    if plan.numeric and not METAL_SIMD32:
         return None
     if len(plan.code) > 64:
         return None
