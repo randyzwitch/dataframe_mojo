@@ -153,7 +153,6 @@ Python or Polars. The methods do not change.
 | `ORDER BY x`, `ORDER BY x DESC` | nulls last, unless `NULLS FIRST` | nulls first, unless `nulls_last=True` |
 | `x IN (1, NULL)` when `x` is 2 | null | false |
 | `x NOT IN (subquery)` | null if nothing matches and the subquery returns a null | no equivalent |
-| `sum(x)` over 32-bit or narrower signed integers | Int64 | the input's type |
 | `sum(x)` over no rows, or only nulls | null | 0, unless `min_count=1` |
 | Names | match without regard to case | match exactly |
 
@@ -173,7 +172,7 @@ error. It is never a wrapped or wrong value.
 | Operation | Result type |
 | --- | --- |
 | `+`, `-`, `*` on integers | the operands' type, by the same promotion rules as the methods (Int32 with Int64 gives Int64) |
-| `sum` of signed integers up to 32 bits | Int64 |
+| `sum` of integers up to 32 bits, signed or unsigned | Int64 |
 | `sum` of Int64 or UInt64 | the same type |
 | `count`, `row_number`, `rank` | Int64 |
 | `avg` | Float64, or a decimal for decimals |
@@ -200,8 +199,8 @@ Queries are checked against DuckDB's answers on the same text
 and `--tpcds SCALE`). Values agree; these are the known differences:
 
 - **Integer types.** DuckDB returns a 128-bit integer for every integer
-  `sum`. Here `sum` is Int64 for signed inputs up to 64 bits, and UInt64
-  stays UInt64. Compare values, not types.
+  `sum`. Here `sum` is Int64 for signed inputs up to 64 bits and
+  unsigned ones up to 32, and UInt64 stays UInt64. Compare values, not types.
 - **Overflow.** DuckDB's wider sums rarely overflow; here a sum of Int64
   values past the Int64 range raises an error and asks for a cast.
 - **Rows that tie.** When rows tie in `ORDER BY`, their order is not fixed,
@@ -240,6 +239,8 @@ Each of these raises an error naming the form, with its line and column.
 - `sum(DISTINCT x)` and `DISTINCT` in any aggregate other than `count`,
   `min` and `max`.
 - `ORDER BY` inside an aggregate call, as in `string_agg(x ORDER BY y)`.
+- An aggregate of a constant, such as `sum(1)` or `max(2 + 3)`; `count(1)`
+  counts rows.
 - `round(x, n)` with a negative `n`; a negative length in `left`, `right`
   or `substring`.
 - `SIMILAR TO ... ESCAPE`; options other than `g` and `i` in

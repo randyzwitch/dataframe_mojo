@@ -403,4 +403,4 @@ def test_segmented_mixed_capacity_retry_restarts_every_numeric_slot() raises:
     assert_true(result.equals(q.collect(engine="cpu")))
     assert_equal(result.height(), actual_groups)
     assert_equal(result.item(0, "k").int32(), Int32(0))
-    assert_equal(result.item(0, "total").int32(), Int32(2 * hot_count))
+    assert_equal(result.item(0, "total").int64(), Int64(2 * hot_count))

@@ -261,14 +261,14 @@ row-valued. See the Narwhals order-dependence notes cited above.
 
 | Method | Result | Nulls |
 |---|---|---|
-| `cum_sum(reverse=False)` | numeric, same dtype; Int64 checked; Bool gives UInt32, a running count of true values | null rows stay null and are skipped |
+| `cum_sum(reverse=False)` | numeric, same dtype, except 8/16-bit integers, which give Int64 (32-bit integers keep their type, unlike `sum`: there is one total per row); integers checked; Bool gives UInt32, a running count of true values | null rows stay null and are skipped |
 | `cum_min`, `cum_max` | same dtype; NaN is skipped, so a NaN row repeats the running value and is NaN only before the first number | as `cum_sum` |
 | `cum_prod(reverse=False)` | as `product()`: Int64 for Bool and integers up to 32 bits, UInt64/Int64/floats keep theirs, decimals Float64; integers checked | as `cum_sum` |
 | `cum_count(reverse=False)` | Int64, never null | counts non-null values |
 | `shift(n=1)` | same dtype; negative `n` shifts earlier | vacated rows are null |
 | `diff(n=1)`, `pct_change(n=1)` | `x - x.shift(n)`; `pct_change` is Float64 | null when either side is null |
 | `rank(method="average", descending=False)` | `average` Float64; `min`, `max`, `dense`, `ordinal` Int64 | nulls get null; ranks start at 1; `ordinal` breaks ties by row order; NaN is the largest value, so it ranks after numbers ascending and before them descending |
-| `rolling_sum/mean/min/max(window_size, min_samples=window_size)` | sum/min/max same dtype, mean Float64 | the window is the current row and the `window_size - 1` before it; nulls are skipped; fewer than `min_samples` valid values give null; a window holding NaN gives NaN for `rolling_min` and `rolling_max` |
+| `rolling_sum/mean/min/max(window_size, min_samples=window_size)` | min/max same dtype; sum as `sum()` (Int64 for integers up to 32 bits); mean Float64 | the window is the current row and the `window_size - 1` before it; nulls are skipped; fewer than `min_samples` valid values give null; a window holding NaN gives NaN for `rolling_min` and `rolling_max` |
 | `rolling_median(window_size, min_samples=window_size)`, `rolling_quantile(quantile, interpolation="nearest", window_size=2, min_samples=window_size)` | Float64; Float32 stays Float32 and a decimal keeps its type (interpolated values truncate toward zero to its scale) | as `rolling_sum`; NaN sorts above every number. Interpolation: `nearest`, `lower`, `higher`, `midpoint`, `linear` or `equiprobable`; a median is the linear 0.5 quantile |
 | `center=True`, `weights=[...]` (keyword arguments of the fixed-size `rolling_*` functions) | `weights` give Float64 (Float32 stays Float32 for sum, min, max, median and quantile; mean, std and var stay Float64) | `center` puts the window around the row, the extra row of an even window before it; `weights` (window_size of them) multiply each value by its position's weight: weighted sum, least/greatest weighted value, sum over the weights' sum for a mean, weighted mean squared deviation for var/std (ddof does not apply), and a quantile with each value spanning its weight. Nulls are skipped with their weights. Weights must not sum to zero except for sum, min and max |
 | `ewm_mean`, `ewm_var`, `ewm_std`, `ewm_sum` (keywords `com`, `span`, `half_life` or `alpha`, exactly one; `adjust=True`, `bias=False`, `min_samples=1`, `ignore_nulls=False`) | Float64; Float32 stays Float32 | exponentially weighted over the rows so far; a null row stays null and, unless `ignore_nulls`, ages the earlier values one step; rows before `min_samples` values are null; an unbiased variance is null until it is defined |
@@ -980,13 +980,16 @@ all-null input gives `any` false and `all` true. With `ignore_nulls=False` they
 follow Kleene logic: `any` is null when nothing is true and some value is null,
 and `all` is null when nothing is false and some value is null. Their states
 (`LogicState`) merge in any order.
-Aggregate inputs must be row-valued and contain no aggregates. Arithmetic on
-aggregate outputs is supported, as is broadcasting aggregates against ordinary
-columns outside grouping.
+Aggregate inputs must be row-valued and contain no aggregates, except that a
+literal (or steps on literals) can be reduced: `lit(1).sum()` is the reduction
+of a column holding that one value, so it is one value whatever rows the input
+has, repeated for every group in `group_by().agg()` (`sum` gives 1, `count`
+and `len` 1, `mean` 1.0). Arithmetic on aggregate outputs is supported, as is
+broadcasting aggregates against ordinary columns outside grouping.
 
 | Reduction | Input | Result | Empty or all-null | Mergeable state |
 |---|---|---|---|---|
-| `sum(min_count=0)` | numeric or Bool | same; 8/16-bit integers give Int64; Bool gives UInt32, the number of true values | 0, or null below `min_count` | yes (128-bit exact for integers) |
+| `sum(min_count=0)` | numeric or Bool | same; integers up to 32 bits, signed or unsigned, give Int64 (the values are read at their own width and only the total is wider); Bool gives UInt32, the number of true values | 0, or null below `min_count` | yes (128-bit exact for integers) |
 | `count()`, `null_count()`, `len()` | any | Int64 | 0 | yes |
 | `min()`, `max()` | any | same | null | yes |
 | `mean()` | numeric or Bool | Float64 (Float16 stays Float16, computed in Float64); for Bool the share of true values | null | yes (sum + count) |
@@ -1233,8 +1236,8 @@ The `.list()` namespace works on any list column. `len()` counts elements
 null when out of range; `first()` and `last()` are `get(0)` and `get(-1)`;
 `contains(value)` tests a string, integer or float against the list's element
 type; `join(separator)` joins a string list, skipping null elements; `sum`,
-`min`, `max` and `mean` reduce numeric lists (`sum` widens 8- and 16-bit
-integers to Int64, `mean` is Float64, and an empty or all-null list gives
+`min`, `max` and `mean` reduce numeric lists (`sum` widens integers of up to
+32 bits to Int64, `mean` is Float64, and an empty or all-null list gives
 null except for `sum`, which gives 0). `min` and `max` also reduce lists of
 strings and enums. A null list gives a null result.
 

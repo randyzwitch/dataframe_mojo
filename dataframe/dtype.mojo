@@ -1022,10 +1022,11 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
         return 0
 
     def sum_type(self) -> DataType:
-        """The result type of sum and cumulative sums: 8- and 16-bit
-        integers widen to INT64, decimals to decimal(38) at their scale,
-        and other types retain their type."""
-        if self.is_integer() and self.bit_width() <= 16:
+        """The result type of sum: integers of up to 32 bits widen to
+        INT64, since their totals soon pass their own width; decimals widen to decimal(38) at their scale, and other types
+        retain their type. The sum reads the stored values and widens only
+        its running total."""
+        if self.is_integer() and self.bit_width() <= 32:
             return DataType.INT64
         if self.is_decimal():
             try:
@@ -1033,6 +1034,15 @@ struct DataType(Copyable, Equatable, ImplicitlyCopyable, Movable, Writable):
             except:
                 return self
         return self
+
+    def cum_sum_type(self) -> DataType:
+        """The result type of cumulative sums, which hold one total per
+        row: 8- and 16-bit integers widen to INT64, as in `sum_type`, and
+        32-bit integers retain their type, so a running total takes no
+        more memory than its input. Other types are as in `sum_type`."""
+        if self.is_integer() and self.bit_width() == 32:
+            return self
+        return self.sum_type()
 
     def product_type(self) -> DataType:
         """The result type of product and cum_prod: INT64 for Bool and

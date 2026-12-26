@@ -54,6 +54,7 @@ from dataframe.expr import (
     _set_node_children,
     col,
     node_children,
+    reduces_no_rows,
     subtree,
 )
 from dataframe.selector_expansion import (
@@ -274,6 +275,10 @@ def _stream_reductions(
     if len(expressions) == 0:
         return False
     for expression in expressions:
+        # A reduction of a value that no row gives is of that one value;
+        # a streamed reduction would take it once per row.
+        if reduces_no_rows(expression):
+            return False
         ref nodes = expression._nodes
         var reachable = List[Bool](length=len(nodes), fill=False)
         reachable[len(nodes) - 1] = True

@@ -1,0 +1,231 @@
+"""Filter plain UTF-8 storage on Metal and gather the selected payload."""
+from std.time import perf_counter_ns
+from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
+from dataframe.expr import (
+    COL,
+    NOT,
+    STR_CONTAINS,
+    STR_STARTS_WITH,
+    STR_ENDS_WITH,
+)
+from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
+from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.utf8_literal_predicate import utf8_literal_flags
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .row_selection import compact_row_flags, gather_row_tickets
+from .row_selection_layout import row_scan_frame, gather_supported
+
+
+@fieldwise_init
+struct LiteralFilter(Copyable, Movable):
+    var column: String
+    var literal: String
+    var options: UInt32
+    var sources: List[String]
+    var outputs: List[String]
+
+
+def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
+    ref nodes = region._plan._nodes
+    if (
+        len(nodes) not in [2, 3]
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+    ):
+        return None
+    ref selection = nodes[1]
+    if (
+        selection.kind != FILTER
+        or selection.left != 0
+        or len(selection.exprs) != 1
+    ):
+        return None
+    ref expr = selection.exprs[0]._nodes
+    if len(expr) not in [2, 3] or expr[0].op != COL or expr[1].left != 0:
+        return None
+    var invert = len(expr) == 3
+    if invert and (expr[2].op != NOT or expr[2].left != 1):
+        return None
+    ref op = expr[1]
+    if (
+        op.op not in [STR_STARTS_WITH, STR_ENDS_WITH, STR_CONTAINS]
+        or (op.op == STR_CONTAINS and op.integer != 0)
+        or len(op.text.as_bytes()) > 256
+    ):
+        return None
+    var frame = row_scan_frame(region, 0)
+    ref name = expr[0].text
+    if frame.height() >= Int(Int32.max) or name not in frame.columns():
+        return None
+    var source = frame.column(name)
+    if source.dtype() != DataType.STRING:
+        return None
+    for part in source.chunks():
+        if not part._data.isa[StringColumn]():
+            return None
+        ref text = part._data[StringColumn]
+        if (
+            text._is_view_storage()
+            or text._codes
+            or text._offsets.repeats()
+            or text._bits.repeats()
+            or text._bytes.repeats()
+        ):
+            return None
+    var sources = List[String]()
+    var outputs = List[String]()
+    if len(nodes) == 3:
+        ref root = nodes[2]
+        if root.kind != SELECT or root.left != 1 or not root.exprs:
+            return None
+        for item in root.exprs:
+            if (
+                len(item._nodes) != 1
+                or item._nodes[0].op != COL
+                or item._name in outputs
+            ):
+                return None
+            sources.append(item._nodes[0].text.copy())
+            outputs.append(item._name.copy())
+    else:
+        sources = frame.columns()
+        outputs = sources.copy()
+    if not gather_supported(frame, sources):
+        return None
+    var mode = 0 if op.op == STR_STARTS_WITH else (
+        1 if op.op == STR_ENDS_WITH else 2
+    )
+    return LiteralFilter(
+        name.copy(),
+        op.text.copy(),
+        UInt32(mode + 4 * Int(invert)),
+        sources^,
+        outputs^,
+    )
+
+
+def literal_key(plan: LiteralFilter) -> String:
+    return (
+        "utf8_literal:v1:"
+        + String(plan.options)
+        + ":width="
+        + String(len(plan.literal.as_bytes()))
+    )
+
+
+def _select(
+    scope: Scope,
+    column: StringColumn,
+    plan: LiteralFilter,
+    mut times: HandoffTimings,
+) raises -> List[UInt32]:
+    comptime if not METAL_TARGET:
+        raise Error("UTF-8 filtering requires Metal")
+    else:
+        var rows = len(column)
+        if not rows:
+            return List[UInt32]()
+        var started = Int(perf_counter_ns())
+        var offset = column.validity_offset()
+        var offsets = column.unsafe_offsets().unsafe_offset(offset)
+        var first = Int(offsets[])
+        var last = Int(offsets[unsafe_offset=rows])
+        if first < 0 or last < first or last > len(column._bytes):
+            raise Error("Invalid UTF-8 offset range")
+        var count = last - first
+        var bit = offset % 8
+        var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
+        var literal = plan.literal.as_bytes()
+        var total = checked_add(checked_mul(rows + 1, 8), checked_mul(rows, 4))
+        total = checked_add(
+            total,
+            checked_add(
+                max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
+            ),
+        )
+        var reservation = _NativeReservation(scope, total, owned=total)
+        var ctx = scope.context()
+        var starts = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+        var data = ctx.enqueue_create_buffer[DType.uint8](max(1, count))
+        var valid = ctx.enqueue_create_buffer[DType.uint8](max(1, bitmap))
+        var needle = ctx.enqueue_create_buffer[DType.uint8](
+            max(1, len(literal))
+        )
+        var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
+        var ids: List[UInt32]
+        try:
+            ctx.enqueue_copy(starts, offsets)
+            if count:
+                ctx.enqueue_copy(
+                    data, column.unsafe_bytes().unsafe_offset(first)
+                )
+            if bitmap:
+                ctx.enqueue_copy(
+                    valid, column.unsafe_validity().unsafe_offset(offset // 8)
+                )
+            if len(literal):
+                ctx.enqueue_copy(needle, literal.unsafe_ptr())
+            scope.record_upload((rows + 1) * 8 + count + bitmap + len(literal))
+            times.upload_ns += Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            var options = plan.options | UInt32(8 + bit * 16 if bitmap else 0)
+            ctx.enqueue_function[utf8_literal_flags](
+                starts,
+                data,
+                valid,
+                needle,
+                UInt32(len(literal)),
+                UInt32(rows),
+                options,
+                Int64(count),
+                flags,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            ids = compact_row_flags(ctx, scope, flags, rows)
+            times.kernel_ns += Int(perf_counter_ns()) - started
+        except error:
+            scope.synchronize()
+            _ = (starts^, data^, valid^, needle^, flags^, reservation^)
+            raise error^
+        _ = (starts^, data^, valid^, needle^, flags^, reservation^)
+        return ids^
+
+
+def execute_utf8_filter(
+    region: LazyFrame, plan: LiteralFilter
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    if region._plan._device_observation:
+        region._plan._device_observation.value()[].provider = "metal"
+    var times = HandoffTimings()
+    var frame = row_scan_frame(region, 0)
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var tickets = List[UInt32]()
+    var base = 0
+    for part in frame.column(plan.column).chunks():
+        var local = _select(scope, part._data[StringColumn], plan, times)
+        for id in local:
+            tickets.append(UInt32(base) + id)
+        base += len(part)
+    var start = Int(perf_counter_ns())
+    var columns = List[Series]()
+    for i in range(len(plan.sources)):
+        columns.append(frame.column(plan.sources[i]).rename(plan.outputs[i]))
+    var result = gather_row_tickets(
+        DataFrame(columns^, height=frame.height()), tickets, True
+    )
+    times.finish_ns = Int(perf_counter_ns()) - start
+    scope.mark_success()
+    return (result^, times^)

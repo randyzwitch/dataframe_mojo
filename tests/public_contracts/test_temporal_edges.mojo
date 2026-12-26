@@ -257,7 +257,7 @@ def typed_time_windows[D: DType]() raises:
     )
     comptime S = DType.int64 if D.is_integral() and size_of[
         Scalar[D]
-    ]() <= 2 else D
+    ]() <= 4 else D
     for layout in range(3):
         var frame = (
             source.copy() if layout

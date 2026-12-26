@@ -72,6 +72,8 @@ def _expected(operation: String, empty: Bool = False) raises -> DataFrame:
         columns.append(Series("i", Column[Float64]([value], valid)))
     elif operation == "product":
         columns.append(Series("i", Column[Int64]([Int64(value)], valid)))
+    elif operation == "sum":
+        columns.append(Series("i", Column[Int64]([Int64(value)], valid)))
     else:
         columns.append(Series("i", Column[Int32]([Int32(value)], valid)))
     columns.append(Series("f", Column[Float32]([Float32(value)], valid)))

@@ -1045,6 +1045,50 @@ def group_sequence_rows(expr: Expr) -> Bool:
     return len(rows) > 0 and rows[len(rows) - 1]
 
 
+def reads_no_rows(expr: Expr) -> List[Bool]:
+    """By node, whether its value is one value that no row of the input
+    gives: a literal, or a step whose every input is such a value.
+
+    A column has a value per row; the row count, a window, an `over()` and
+    a sequence step are made from the rows; a reduction of rows is one
+    value, but one that the rows (or a group's rows) decide. What is left
+    reads nothing: a literal, arithmetic over literals, and a reduction of
+    such a value, which is the reduction of a column holding that one
+    value and so again a value that no row gives."""
+    var free = List[Bool](capacity=len(expr._nodes))
+    for node in expr._nodes:
+        var op = node.op
+        var value = not (
+            op == COL
+            or op == ROW_LEN
+            or op == OVER
+            or op == EXPR_GET
+            or op == EXPR_MAX_BY
+            or op == EXPR_MIN_BY
+            or is_expanding(op)
+            or is_sequence(op)
+            or is_window(op)
+        )
+        if is_reduction(op) and node.left < 0:
+            value = False
+        for child in node_children(node):
+            value = value and child < len(free) and free[child]
+        free.append(value)
+    return free^
+
+
+def reduces_no_rows(expr: Expr) -> Bool:
+    """Whether some reduction in `expr` reduces a value that no row gives
+    (`reads_no_rows`), such as `lit(1).sum()`. Such a reduction is of one
+    value however many rows the input has, so a route that feeds a
+    reduction its input once per row must not take it."""
+    var free = reads_no_rows(expr)
+    for i in range(len(expr._nodes)):
+        if is_reduction(expr._nodes[i].op) and free[i]:
+            return True
+    return False
+
+
 def is_window(op: Int) -> Bool:
     return (
         (op >= CUM_SUM and op <= CUM_PROD and op != OVER)
@@ -2876,9 +2920,10 @@ struct Expr(Copyable):
         return Self(nodes^, self._name)
 
     def cum_sum(self, reverse: Bool = False) -> Self:
-        """Running sum of non-null values; null rows stay null. Int64 is
-        checked for overflow. A Bool gives a UInt32 running count of true
-        values."""
+        """Running sum of non-null values; null rows stay null. 8- and
+        16-bit integers give Int64; wider integers keep their type (32-bit
+        ones too, unlike `sum`: there is a total for every row) and raise
+        on overflow. A Bool gives a UInt32 running count of true values."""
         return self._window(CUM_SUM, reverse=reverse)
 
     def cum_prod(self, reverse: Bool = False) -> Self:
@@ -3015,9 +3060,10 @@ struct Expr(Copyable):
         even window before it).
 
         Nulls are skipped; fewer than min_samples valid values (default
-        window_size) give null. `weights` (window_size of them) multiply
-        the values by their position in the window, and the result is
-        Float64 (Float32 stays Float32).
+        window_size) give null. The result has the type of `sum`: Int64
+        for integers of up to 32 bits. `weights` (window_size of them)
+        multiply the values by their position in the window, and the
+        result is Float64 (Float32 stays Float32).
         """
         return self._rolling(
             ROLLING_SUM, window_size, min_samples, center, weights
@@ -4264,7 +4310,9 @@ struct Expr(Copyable):
 
     def sum(self, min_count: Int = 0) -> Self:
         """Skip nulls; zero when empty unless fewer than min_count are valid.
-        A Bool sum counts true values as UInt32."""
+        Integers of up to 32 bits, signed or unsigned, sum to Int64; Int64
+        and UInt64 keep their type and raise on overflow. A Bool sum counts
+        true values as UInt32."""
         var nodes = self._nodes.copy()
         nodes.append(_node(SUM, len(nodes) - 1, min_count=min_count))
         return Self(nodes^, self._name)
