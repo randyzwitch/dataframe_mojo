@@ -72,8 +72,8 @@ The tests linked below are representative contracts for each family.
 | Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two dictionary-backed string keys, at most 65,536 groups | Raw text keys, grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
 | Float64 natural log | Direct log of a native column. | Approximate result. Tests check two units in the last place and IEEE special cases. | [Exponent sweep](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One expression over at most two columns and Float64 literals. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
-| Float64 totals | [Sums and means](#float64-sums-and-means) with optional counts, including bounded arithmetic and filters | Mixed dtypes, unsupported expressions or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
-| Float64 and ordering | Direct binary64 comparisons, ordered positions, exact distinct and supported grouped means | Float64 aggregation over an arithmetic expression and general casts | [Ordered](../../dataframe_metal/ordered_plan.mojo) · [tests](../../tests/execution_modes/test_metal_float64_selection.mojo) |
+| Float64 summaries | [Sums, means, counts, extrema and positions](#float64-sums-and-means), including bounded arithmetic and filters | Mixed dtypes, unsupported expressions or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
+| Float64 and ordering | Direct binary64 comparisons, ordered positions, exact distinct and supported grouped means | Arbitrary grouped expressions and mixed-precision arithmetic | [Ordered](../../dataframe_metal/ordered_plan.mojo) · [tests](../../tests/execution_modes/test_metal_float64_selection.mojo) |
 | Statistics | Native variance and standard deviation with checked CPU finishing where needed | Unsupported grouped quantile shapes, general covariance and correlation expressions, nonfinite or unstable inputs | [Moments](../../dataframe_metal/moment_plan.mojo) · [tests](../../tests/execution_modes/test_metal_moments.mojo) |
 | Cardinality | Exact distinct counts with bounded group/value tables and explicit null policy | Unsupported duplicate keys, other sketch types and excess capacity | [Distinct](../../dataframe_metal/distinct_plan.mojo) · [tests](../../tests/execution_modes/test_metal_distinct.mojo) |
 | Ordering | Native integer, floating, temporal and Boolean sort keys. Filtered Top-K has narrower limits than general sorting | Raw text keys, unsupported comparators or ticket limits | [Sort](../../dataframe_metal/general_sort_plan.mojo) · [tests](../../tests/execution_modes/test_metal_general_sort.mojo) |
@@ -395,9 +395,9 @@ should not be counted as GPU kernels to implement.
 
 ### Float64 sums and means
 
-A direct selection of sums and means over up to four native Float64
-columns can also include counts. Each field is read once for all its
-aliases. The kernels read nullable chunks in windows of at most 262,144
+A direct selection over up to four native Float64 columns can combine
+sums, means, counts, extrema and positions. Each field is read once for
+all its aliases. The kernels read nullable chunks in windows of at most 262,144
 rows. Under an explicit device limit the implementation copies smaller
 windows, including their sliced bitmaps, and reserves both the partials
 and their readback. The host combines those partials, checks each sum's
@@ -428,11 +428,39 @@ arithmetic, comparisons, classification and proximity checks use the same
 evaluator as the projection path. Approximate logarithms are excluded.
 
 Each tile uploads each input once, keeps the predicate mask and reuses
-one computed column buffer on the device. Only 16 bytes per partial per
-distinct measure return to the host, with up to 128 rows per partial.
-The tile budget covers values, validity, the program, scratch and readback.
+one computed column buffer on the device. Each partial covers up to
+128 rows. The device returns eight bytes per measure for counts, eight
+more for a requested sum or mean, and 24 more for any combination of
+extrema and their positions. The tile budget covers values, validity,
+the program, scratch and readback.
 The route has no automatic timing estimate. The timing table below
 measures direct reductions only.
+
+For example, this query reports the first position of the largest
+invoice, the number of selected rows, and how many have a missing price.
+
+```mojo
+var invoice = price * units
+var report = frame.lazy().filter(units > 0.0).select_exprs([
+    invoice.max().alias("max_invoice"),
+    invoice.arg_max().alias("position"),
+    invoice.len().alias("rows"),
+    invoice.null_count().alias("missing"),
+])
+```
+
+Positions use the filtered order, including rows with a null measure.
+A null predicate drops the row. A null measure counts toward `len` and
+`null_count`, and contributes nothing to `count` or either extreme.
+The position outputs are UInt32. The planner declines these outputs
+when the input has more than UInt32.max rows.
+
+`min`, `max`, `arg_min` and `arg_max` keep the first equal value,
+including the sign of zero. They skip NaNs when a number is present.
+An all-NaN measure has a NaN extreme and the position of its first valid
+NaN. In contrast, `nan_min` and `nan_max` propagate any valid NaN.
+No valid measures means null extrema and null positions. Extrema and
+counts alone need no floating-point accumulation check.
 
 The CPU can add values in different orders depending on vectorization
 and worker assignment. Alongside each partial, the GPU reports the

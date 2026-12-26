@@ -37,6 +37,10 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "test_metal_double_summary_extrema_special_values_and_ties":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_double_summary_filtered_positions_and_partial_widths":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_shared_mask_reordered_fields_and_exact_partials":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_programs_nulls_declines_and_empty":
