@@ -282,10 +282,12 @@ def test_metal_binary64_projection_memory_and_limits() raises:
     for op in [
         x.round(2),
         x.sum(),
-        x.log(10.0).abs(),
+        x.log(10.0).floor(),
         x.log1p() > 0.0,
         (x + y).log(),
-        x.log().abs(),
+        x.log().abs() + 1.0,
+        x.log().log1p(),
+        x.abs().log() > 0.0,
         x.log() > 0,
     ]:
         assert_true(not plan_double_projection(frame.lazy().select(op)))
@@ -841,6 +843,13 @@ def test_metal_binary64_logarithm_bases_and_small_increments() raises:
         x.log(0.5),
         x.log(near_one),
         x.log1p(),
+        x.log(10.0).abs(),
+        -x.abs().log(2.0),
+        (-x).log(near_one).abs(),
+        -(-x).log1p().abs(),
+        (-x.abs()).log1p(),
+        -x.log1p(),
+        (-x).abs().log().abs(),
     ]:
         var q = frame.lazy().select(op.alias("result"))
         assert_true(plan_double_projection(q))
@@ -926,3 +935,52 @@ def test_metal_binary64_logarithm_exact_powers_and_domains() raises:
                 empty.collect(engine="cpu")
             )
         )
+
+
+# requires: metal
+def test_metal_binary64_log_sign_masks_and_program_keys() raises:
+    var runtime = require_metal()
+    var values = List[Float64]()
+    for i in range(1029):
+        values.append(Float64(i % 3 - 1))
+    var frame = DataFrame([Series("x", Column[Float64](values^))])
+    var x = col("x")
+    var plain = frame.lazy().select(x.log10())
+    var after = frame.lazy().select(x.log10().abs())
+    var before = frame.lazy().select(x.abs().log10())
+    var negated = frame.lazy().select(-x.abs().log10())
+    var folded = frame.lazy().select((-x).abs().log10())
+    assert_true(double_projection_key(plain) != double_projection_key(after))
+    assert_true(double_projection_key(before) != double_projection_key(after))
+    assert_true(double_projection_key(before) != double_projection_key(negated))
+    assert_equal(double_projection_key(folded), double_projection_key(before))
+    for expr in [
+        x.log10().abs(),
+        -x.abs().log10(),
+        (-x).abs().log(3.0),
+        -(-x).abs().log().abs(),
+        (-x.log10()).abs(),
+    ]:
+        var q = frame.lazy().select(expr.alias("answer"))
+        var expected = q.collect(engine="cpu")
+        var report = q.profile(accelerator=runtime)
+        _check_binary64(report[0], expected)
+        var end = report[1].height() - 1
+        assert_equal(report[1].item(end, "result_device").string(), "metal")
+        assert_equal(
+            report[1].item(end, "gpu_completed_launches").int64(), Int64(1)
+        )
+        _check_binary64(execute_double_projection(q, False)[0], expected)
+    var empty = frame.clear().lazy().select((-x).log1p().abs().alias("answer"))
+    _check_binary64(
+        execute_double_projection(empty)[0], empty.collect(engine="cpu")
+    )
+    for expr in [
+        x.log().abs().sum(),
+        x.log().abs().sqrt(),
+        (x + 1.0).log1p(),
+        x.log() * 2.0,
+    ]:
+        assert_true(not plan_double_projection(frame.lazy().select(expr)))
+    var unsafe_filter = frame.lazy().filter(x.log1p().abs() > 0.0)
+    assert_true(not plan_double_projection(unsafe_filter))

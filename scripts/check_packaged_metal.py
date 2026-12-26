@@ -110,6 +110,8 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_binary64_logarithm_bases_and_small_increments":
             "tests.execution_modes.test_metal_double_projection",
+        "test_metal_binary64_log_sign_masks_and_program_keys":
+            "tests.execution_modes.test_metal_double_projection",
         "test_metal_binary64_logarithm_exact_powers_and_domains":
             "tests.execution_modes.test_metal_double_projection",
         "test_metal_binary64_projection_values_and_chunk_alignment":

@@ -70,6 +70,9 @@ struct _Projection(Copyable, Movable):
     var program: List[UInt64]
     var key: String
     var comparison: Bool
+    var log_at: Int
+    var input_sign: UInt32
+    var output_sign: UInt32
 
 
 def _log_kind(op: Int, base: Float64) -> UInt32:
@@ -121,7 +124,9 @@ def _projection(
     ):
         return None
     var names = List[String]()
-    for node in tree:
+    var log_at = -1
+    for position in range(len(tree)):
+        ref node = tree[position]
         if node.op == COL:
             if node.text in names:
                 continue
@@ -134,10 +139,9 @@ def _projection(
                 return None
             names.append(node.text.copy())
         elif node.op in [LOG, LOG_BASE, LOG1P]:
-            # Keep approximate transcendental results out of predicates
-            # and arithmetic programs that can amplify rounding error.
-            if reduction or len(tree) != 2 or root != node.op:
+            if reduction or comparison or log_at >= 0:
                 return None
+            log_at = position
         elif node.op not in [
             IS_NAN,
             IS_NOT_NAN,
@@ -168,6 +172,23 @@ def _projection(
             return None
     if not names:
         return None
+    var input_sign = UInt32(0)
+    var output_sign = UInt32(0)
+    if log_at >= 0:
+        # Fold only chains of sign-bit operations on either side of
+        # one logarithm. Arithmetic can amplify approximation error.
+        if tree[0].op != COL:
+            return None
+        for i in range(1, len(tree)):
+            if i == log_at:
+                continue
+            var op = tree[i].op
+            if op != ABS and op != NEG:
+                return None
+            if i < log_at:
+                input_sign = 2 if op == ABS else input_sign ^ 1
+            else:
+                output_sign = 2 if op == ABS else output_sign ^ 1
     # Bind weak literals exactly as the CPU does. A typed or intermediate
     # result of any other precision requires a different evaluator.
     var bound: BoundExpr
@@ -263,7 +284,19 @@ def _projection(
                 _log_kind(root, tree[len(tree) - 1].floating)
             )
         program = List[UInt64]()
-    return _Projection(names^, program^, key^, comparison)
+    elif log_at >= 0:
+        key = (
+            String("binary64_log_sign:v1:kind=")
+            + String(_log_kind(tree[log_at].op, tree[log_at].floating))
+            + ":input="
+            + String(input_sign)
+            + ":output="
+            + String(output_sign)
+        )
+        program = List[UInt64]()
+    return _Projection(
+        names^, program^, key^, comparison, log_at, input_sign, output_sign
+    )
 
 
 def plan_double_projection(region: LazyFrame) raises -> Bool:
@@ -294,6 +327,8 @@ def _tile[
     op: Int,
     log_kind: UInt32,
     denominator: UInt64,
+    input_sign: UInt32,
+    output_sign: UInt32,
     program: List[UInt64],
     zero_copy: Bool,
     name: String,
@@ -339,6 +374,8 @@ def _tile[
                 UInt32(rows),
                 log_kind,
                 denominator,
+                input_sign,
+                output_sign,
                 out.create_sub_buffer[DType.uint64](0, rows),
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
@@ -439,8 +476,9 @@ def execute_double_projection(
         var shared = len(plan.names) == 1
         var a = source.column(plan.names[0]).chunks()
         var b = a.copy() if shared else source.column(plan.names[1]).chunks()
-        var op = tree[len(tree) - 1].op
-        var base = tree[len(tree) - 1].floating
+        var at = plan.log_at if plan.log_at >= 0 else len(tree) - 1
+        var op = tree[at].op
+        var base = tree[at].floating
         var log_kind = _log_kind(op, base)
         var denominator = UInt64(0)
         if log_kind == CHANGE_BASE:
@@ -495,6 +533,8 @@ def execute_double_projection(
                     op,
                     log_kind,
                     denominator,
+                    plan.input_sign,
+                    plan.output_sign,
                     plan.program,
                     mapped,
                     expr._name,
@@ -521,6 +561,8 @@ def execute_double_projection(
                         op,
                         log_kind,
                         denominator,
+                        plan.input_sign,
+                        plan.output_sign,
                         plan.program,
                         mapped,
                         expr._name,

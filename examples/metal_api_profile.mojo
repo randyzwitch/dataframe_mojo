@@ -115,6 +115,9 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "double_log10",
             "double_log_base",
             "double_log1p",
+            "double_log_abs",
+            "double_log_neg",
+            "double_log_abs_input",
         ]:
             var want = expected.column("d").float64()
             var got = result[0].column("d").float64()
@@ -450,8 +453,16 @@ def check_features() raises -> Int:
     fails += check("double_log_base", dbl.lazy().select(col("d").log(3.0)))
     fails += check("double_log1p", dbl.lazy().select(col("d").log1p()))
     fails += check(
-        "double_log_composed_cpu",
+        "double_log_abs",
         dbl.lazy().select(col("d").log(10.0).abs()),
+    )
+    fails += check("double_log_neg", dbl.lazy().select(-col("d").log1p()))
+    fails += check(
+        "double_log_abs_input", dbl.lazy().select((-col("d")).abs().log(3.0))
+    )
+    fails += check(
+        "double_log_floor_cpu",
+        dbl.lazy().select(col("d").log(10.0).floor()),
         False,
     )
     return fails
