@@ -325,3 +325,74 @@ def test_metal_binary_literal_bytes_and_nulls() raises:
             frame.lazy().filter(col("v").str().starts_with("A"))
         )
     )
+
+
+# requires: metal
+def test_metal_utf8_literal_occurrences_slices_nonoverlap_and_empty() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var text = Series(
+        "s",
+        StringColumn(
+            ["skip", "é🙂aa", "aaaaa", "", "aa", "é", "🙂🙂", "a.a", "aa"],
+            [True, True, True, True, False, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [Series._from_chunks([text.slice(1, 4), text.slice(5, 4)])]
+    )
+    var s = col("s").str()
+    for pattern in ["aa", "", ".", "🙂", "missing"]:
+        for expr in [
+            s.find(pattern, literal=True),
+            s.count_matches(pattern, literal=True),
+        ]:
+            var query = frame.lazy().select(expr.alias("result"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan))
+            var observed = ArcPointer(DeviceObservation())
+            query._plan._device_observation = observed
+            query._plan._device_memory_limit = 64
+            var actual = execute_utf8_filter(query, plan.value())[0].copy()
+            assert_true(actual.equals(query.collect(engine="cpu")))
+            assert_equal(observed[].download_bytes.load(), Int64(32))
+            assert_true(observed[].completed_launches.load() > 2)
+            assert_true(observed[].peak_reserved_bytes.load() <= 64)
+
+    var find = frame.lazy().select(s.find("aa", literal=True).alias("offset"))
+    var found = execute_utf8_filter(find, plan_utf8_filter(find).value())
+    assert_true(
+        found[0]
+        .column("offset")
+        .equals(
+            Series(
+                "offset",
+                Column[UInt32](
+                    [6, 0, 0, 0, 0, 0, 0, 0],
+                    [True, True, False, False, False, False, False, True],
+                ),
+            )
+        )
+    )
+    var count = frame.lazy().select(
+        s.count_matches("aa", literal=True).alias("n")
+    )
+    var counted = execute_utf8_filter(count, plan_utf8_filter(count).value())
+    assert_true(
+        counted[0]
+        .column("n")
+        .equals(
+            Series(
+                "n",
+                Column[UInt32](
+                    [1, 2, 0, 0, 0, 0, 0, 1],
+                    [True, True, True, False, True, True, True, True],
+                ),
+            )
+        )
+    )
+    for regex in [s.find("."), s.count_matches("a+")]:
+        assert_true(not plan_utf8_filter(frame.lazy().select(regex)))
