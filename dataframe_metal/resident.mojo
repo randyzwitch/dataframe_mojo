@@ -24,10 +24,10 @@ from .accelerator.gpu.row_selection import (
 )
 from .resident_predicate import (
     ResidentPredicate,
+    ResidentMask,
     resident_predicate,
     enqueue_resident_mask,
 )
-from .row_filter_reduce import FilterMask
 from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
@@ -204,7 +204,7 @@ struct ResidentFrame(Movable):
             for i in range(self._rows):
                 result.append(i)
             return result^
-        var plan = resident_predicate(self._region())
+        var plan = resident_predicate(self._schema, self._filters)
         if not plan:
             raise Error("Unsupported resident filter")
         if not self._rows:
@@ -249,7 +249,7 @@ struct ResidentFrame(Movable):
             inputs.append(
                 resident_view(self._columns[name].view(start, length), bits)
             )
-        var mask = Optional[FilterMask]()
+        var mask = Optional[ResidentMask]()
         var tickets: List[UInt32]
         try:
             mask = enqueue_resident_mask(
@@ -328,7 +328,7 @@ struct ResidentFrame(Movable):
             inputs.append(
                 resident_view(self._columns[name].view(start, rows), bits)
             )
-        var mask = Optional[FilterMask]()
+        var mask = Optional[ResidentMask]()
         var status = List[UInt32](length=2, fill=UInt32.max)
         try:
             mask = enqueue_resident_mask[True](
@@ -440,7 +440,7 @@ struct ResidentFrame(Movable):
         var schema = self._projected_schema(columns)
         var plan = Optional[ResidentPredicate]()
         if self._filters:
-            plan = resident_predicate(self._region())
+            plan = resident_predicate(self._schema, self._filters)
             if not plan:
                 raise Error("Unsupported resident filter")
         if offset >= self._rows or limit == 0:
@@ -902,7 +902,7 @@ struct ResidentFrame(Movable):
     ) raises -> List[Int]:
         var plan = Optional[ResidentPredicate]()
         if self._filters:
-            plan = resident_predicate(self._region())
+            plan = resident_predicate(self._schema, self._filters)
             if not plan:
                 raise Error("Unsupported resident filter")
         var k = min(limit, column.length)
@@ -920,7 +920,7 @@ struct ResidentFrame(Movable):
             DType.uint8
         ](1)
         var ids = List[UInt32](length=k, fill=NO_TICKET)
-        var mask = Optional[FilterMask]()
+        var mask = Optional[ResidentMask]()
         var selected = Optional[DeviceBuffer[DType.uint32]]()
         var inputs = List[NumericView]()
         try:

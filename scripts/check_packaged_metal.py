@@ -78,6 +78,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_intersects_text_and_numeric_masks":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_predicate_chain_windows_and_preflight":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_text_predicate_selection_and_ranking":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_text_predicate_transfers_and_budget":

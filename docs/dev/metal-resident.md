@@ -119,7 +119,7 @@ serve as numeric ranking keys or summary operands.
 
 ### Filtering resident text
 
-A single deferred text predicate can feed `selected_indices()`, projected
+Deferred text predicates can feed `selected_indices()`, projected
 or paged `collect()`, `topk_indices()` and `topk()` on a numeric key.
 For example, `snapshot.filter(col("label").str().starts_with("EU-")).topk("score", 10)`
 ranks the matching rows without downloading labels to test the prefix.
@@ -134,9 +134,26 @@ Each window uploads a predicate descriptor padded to whole eight-byte
 words, with a minimum of one word. A host copy and a device copy remain
 charged until the mask is consumed. Small selections may additionally
 upload one four-byte prefix per 256 rows during ticket compaction.
-The source text and offsets are never uploaded again. Mixed numeric
-and text predicate chains and text-filtered resident summary calls
-remain unsupported. An unsupported resident request raises an error
+The source text and offsets are never uploaded again.
+
+Chain filters or combine them with `&` to intersect text, binary and
+numeric conditions. For example, the following expressions select the
+same original positions, including when a score or label is null.
+
+```mojo
+var region = col("label").str().starts_with("EU-")
+var positive = col("score") > 0
+var a = snapshot.filter(region).filter(positive).selected_indices()
+var b = snapshot.filter(region & positive).selected_indices()
+```
+
+A mixed plan accepts up to 16 terms after splitting top-level conjunctions.
+The existing numeric predicate limits also apply. Metal evaluates the numeric
+terms together and intersects each text condition with the same selection
+buffer. A paged device gather uses one bit per row. Index selection and
+Top-K use one word per row. Preflight includes every descriptor and one
+mask before the first launch. An OR or negation spanning text and numeric
+terms and text-filtered resident summaries remain unsupported. An unsupported resident request raises an error
 because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
