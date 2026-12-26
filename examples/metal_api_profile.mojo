@@ -2507,6 +2507,19 @@ def check_partitions() raises -> Int:
         "extract_literal", text.lazy().select(col("s").str().extract("ab", 0))
     )
     fails += check(
+        "regex_capture_whole", text.lazy().select(s.extract("(?:é|a)+b", 0))
+    )
+    fails += check(
+        "regex_capture_optional", text.lazy().select(s.extract("^(é)?(a+)"))
+    )
+    fails += check(
+        "regex_capture_repeated", text.lazy().select(s.extract("((a)|(b))+", 3))
+    )
+    fails += check(
+        "regex_capture_named",
+        text.lazy().select(s.extract_groups("^(?P<accent>é)?(ab)+$")),
+    )
+    fails += check(
         "extract_matches", text.lazy().select(col("s").str().extract_all("ab"))
     )
     var small_grid = DataFrame(

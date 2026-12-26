@@ -46,7 +46,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.utf8_literal_predicate import utf8_literal_flags
-from .accelerator.gpu.regex_program import regex_flags
+from .accelerator.gpu.regex_program import regex_flags, regex_captures
 from .regex_program import regex_program_bytes
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
@@ -67,6 +67,11 @@ struct LiteralFilter(Copyable, Movable):
     var extraction: Int
     var capture: String
     var regex_program: Bool
+    var first_group: Int
+    var capture_names: List[String]
+
+    def result_words(self) -> Int:
+        return 2 * len(self.capture_names) if self.capture_names else 1
 
 
 def _terminal_group(
@@ -260,6 +265,48 @@ def _simple_regex(pattern: String, mut needle: List[UInt8]) -> Int:
     return kind
 
 
+def _literal_capture(
+    literal: String, groups: Bool, mut needle: List[UInt8]
+) -> Optional[String]:
+    """Keep the one-word fast path for identical match bytes."""
+    var opened = False
+    var closed = False
+    var captured = List[UInt8]()
+    for byte in literal.as_bytes():
+        if groups:
+            if byte == 40 and not opened:
+                opened = True
+                continue
+            if byte == 41 and opened and not closed:
+                closed = True
+                continue
+            needle.append(byte)
+            if opened and not closed:
+                captured.append(byte)
+        if Int(byte) in [
+            46,
+            94,
+            36,
+            42,
+            43,
+            63,
+            40,
+            41,
+            91,
+            93,
+            123,
+            125,
+            124,
+            92,
+        ]:
+            return None
+    if groups:
+        if not closed or not captured:
+            return None
+        return String(unsafe_from_utf8=Span(captured))
+    return String()
+
+
 def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     ref nodes = region._plan._nodes
     if (
@@ -296,6 +343,8 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var extraction = 0
     var capture = String()
     var regex_program = False
+    var first_group = 0
+    var capture_names = List[String]()
     var needle = List[UInt8]()
     if at == 2:
         if (
@@ -319,51 +368,31 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         STR_EXTRACT_ALL,
         STR_EXTRACT_GROUPS,
     ]:
-        if (
-            not project
-            or invert
-            or not literal.byte_length()
-            or literal.byte_length() > 256
-        ):
+        if not project or invert or literal.byte_length() > 256:
             return None
-        if op.op == STR_EXTRACT and op.integer != 0:
-            return None
-        # Only accept regexes whose entire match is the original byte string.
-        var opened = False
-        var closed = False
-        var captured = List[UInt8]()
-        for byte in literal.as_bytes():
-            if op.op == STR_EXTRACT_GROUPS:
-                if byte == 40 and not opened:
-                    opened = True
-                    continue
-                if byte == 41 and opened and not closed:
-                    closed = True
-                    continue
-                needle.append(byte)
-                if opened and not closed:
-                    captured.append(byte)
-            if Int(byte) in [
-                46,
-                94,
-                36,
-                42,
-                43,
-                63,
-                40,
-                41,
-                91,
-                93,
-                123,
-                125,
-                124,
-                92,
-            ]:
+        var simple = Optional[String]()
+        if literal and (op.op != STR_EXTRACT or op.integer == 0):
+            simple = _literal_capture(
+                literal, op.op == STR_EXTRACT_GROUPS, needle
+            )
+        if simple:
+            capture = simple.take()
+        else:
+            if op.op == STR_EXTRACT_ALL:
                 return None
-        if op.op == STR_EXTRACT_GROUPS:
-            if not closed or not captured:
+            needle = regex_program_bytes(literal, capture_names)
+            if not needle:
                 return None
-            capture = String(unsafe_from_utf8=Span(captured))
+            regex_program = True
+            if op.op == STR_EXTRACT:
+                if op.integer < 0 or op.integer > Int64(len(capture_names)):
+                    return None
+                first_group = Int(op.integer)
+                capture_names = [String()]
+            else:
+                if not capture_names:
+                    return None
+                first_group = 1
         extraction = op.op
         mode = (
             STR_COUNT_MATCHES if extraction == STR_EXTRACT_ALL else STR_FIND
@@ -415,6 +444,10 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var frame = row_scan_frame(region, 0)
     ref name = expr[0].text
     if frame.height() >= Int(Int32.max) or name not in frame.columns():
+        return None
+    if capture_names and frame.height() > Int(Int32.max) // (
+        2 * len(capture_names)
+    ):
         return None
     var source = frame.column(name)
     if source.dtype() != (DataType.BINARY if binary else DataType.STRING):
@@ -490,10 +523,25 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         extraction,
         capture^,
         regex_program,
+        first_group,
+        capture_names^,
     )
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    if plan.capture_names:
+        return (
+            String("utf8_captures:v1:op=")
+            + String(plan.extraction)
+            + ":first="
+            + String(plan.first_group)
+            + ":fields="
+            + String(len(plan.capture_names))
+            + ":states="
+            + String(Int(plan.literal[0]))
+            + ":bytes="
+            + String(len(plan.literal))
+        )
     if plan.regex_program:
         return (
             String("utf8_program:v1:")
@@ -618,14 +666,15 @@ def _enqueue_flags(
         var bit = offset % 8
         var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
         var literal = Span(plan.literal)
-        var total = checked_add(checked_mul(rows + 1, 8), checked_mul(rows, 4))
+        var words = checked_mul(rows, plan.result_words())
+        var total = checked_add(checked_mul(rows + 1, 8), checked_mul(words, 4))
         total = checked_add(
             total,
             checked_add(
                 max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
             ),
         )
-        var staging = checked_mul(rows, 4) if plan.project else 0
+        var staging = checked_mul(words, 4) if plan.project else 0
         var reservation = _NativeReservation(
             scope, checked_add(total, staging), owned=total, staging=staging
         )
@@ -636,7 +685,7 @@ def _enqueue_flags(
         var needle = ctx.enqueue_create_buffer[DType.uint8](
             max(1, len(literal))
         )
-        var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
+        var flags = ctx.enqueue_create_buffer[DType.uint32](words)
         try:
             ctx.enqueue_copy(starts, offsets)
             if count:
@@ -653,7 +702,23 @@ def _enqueue_flags(
             times.upload_ns += Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
             var options = plan.options | UInt32(8 + bit * 16 if bitmap else 0)
-            if plan.regex_program:
+            if plan.capture_names:
+                var fields = len(plan.capture_names)
+                ctx.enqueue_function[regex_captures](
+                    starts,
+                    data,
+                    valid,
+                    needle,
+                    UInt32(rows),
+                    options,
+                    Int64(count),
+                    UInt32(plan.first_group),
+                    UInt32(fields),
+                    flags,
+                    grid_dim=(rows * fields + 63) // 64,
+                    block_dim=64,
+                )
+            elif plan.regex_program:
                 ctx.enqueue_function[regex_flags](
                     starts,
                     data,
@@ -710,7 +775,9 @@ def _select(
         var started = Int(perf_counter_ns())
         try:
             if plan.project:
-                ids = List[UInt32](length=row_count, fill=0)
+                ids = List[UInt32](
+                    length=row_count * plan.result_words(), fill=0
+                )
                 scope.enqueue_download(ctx, owner.flags, ids.unsafe_ptr())
                 scope.synchronize()
             else:
@@ -722,6 +789,42 @@ def _select(
             raise error^
         _ = owner^
         return ids^
+
+
+def _append_captures(
+    text: StringColumn,
+    window: TextWindow,
+    base: Int,
+    spans: List[UInt32],
+    mut fields: List[StringBuilder],
+    mut parents: List[UInt8],
+) raises:
+    for i in range(window.rows):
+        var row = window.start + i
+        if not text.is_valid(row):
+            for j in range(len(fields)):
+                fields[j].append_null()
+            continue
+        if parents:
+            var absolute = base + row
+            parents[absolute // 8] |= UInt8(1) << UInt8(absolute % 8)
+        var data = text._row_bytes(row)
+        for j in range(len(fields)):
+            var at = 2 * (i * len(fields) + j)
+            var begin = Int(spans[at]) - 1
+            var end = Int(spans[at + 1]) - 1
+            if spans[at] == UInt32.max and spans[at + 1] == UInt32.max:
+                fields[j].append_null()
+                continue
+            if (
+                begin < 0
+                or end < begin
+                or end > len(data)
+                or (begin < len(data) and (data[begin] & 0xC0) == 0x80)
+                or (end < len(data) and (data[end] & 0xC0) == 0x80)
+            ):
+                raise Error("Invalid Metal regex capture boundaries")
+            fields[j].append(StringSpan(unsafe_from_utf8=data[begin:end]))
 
 
 def execute_utf8_filter(
@@ -756,8 +859,15 @@ def execute_utf8_filter(
                 available,
                 UTF8_FILTER_WINDOW,
                 literal_bytes,
+                plan.result_words(),
             )
         )
+    var captures = List[StringBuilder]()
+    var parents = List[UInt8]()
+    for _ in range(len(plan.capture_names)):
+        captures.append(StringBuilder(len(source)))
+    if captures and plan.extraction == STR_EXTRACT_GROUPS:
+        parents = List[UInt8](length=(len(source) + 7) // 8, fill=0)
     var base = 0
     var chunk = 0
     for part in source.chunks():
@@ -770,7 +880,18 @@ def execute_utf8_filter(
                 window.start,
                 window.rows,
             )
-            if plan.project:
+            if captures:
+                var begin = Int(perf_counter_ns())
+                _append_captures(
+                    part._data[StringColumn],
+                    window,
+                    base,
+                    local,
+                    captures,
+                    parents,
+                )
+                times.finish_ns += Int(perf_counter_ns()) - begin
+            elif plan.project:
                 ref text = part._data[StringColumn]
                 for i in range(window.rows):
                     if occurrences:
@@ -795,7 +916,19 @@ def execute_utf8_filter(
     var start = Int(perf_counter_ns())
     if plan.project:
         var feature: Series
-        if plan.extraction:
+        if captures:
+            if plan.extraction == STR_EXTRACT:
+                var only = captures.pop()
+                feature = Series(plan.outputs[0], only^.finish())
+            else:
+                var fields = List[Series]()
+                for name in plan.capture_names:
+                    var field = captures.pop(0)
+                    fields.append(Series(name, field^.finish()))
+                feature = Series(
+                    plan.outputs[0], StructColumn(fields^, parents^)
+                )
+        elif plan.extraction:
             # Every non-overlapping match has identical bytes. The existing
             # device find position or count fully determines the output.
             var match_text = String(unsafe_from_utf8=Span(plan.literal))
@@ -848,7 +981,7 @@ def execute_utf8_filter(
             )
         else:
             feature = Series(plan.outputs[0], BoolColumn(values, validity))
-        times.finish_ns = Int(perf_counter_ns()) - start
+        times.finish_ns += Int(perf_counter_ns()) - start
         scope.mark_success()
         return (DataFrame([feature^]), times^)
     var columns = List[Series]()

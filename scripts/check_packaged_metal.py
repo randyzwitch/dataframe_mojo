@@ -78,6 +78,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_regex_capture_priority_names_and_empty_strings":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_regex_capture_budget_and_parent_validity":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_priorities_and_empty_matches":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_budget_and_declines":

@@ -49,6 +49,7 @@ def _window_bytes(
     has_bitmap: Bool,
     mode: Int,
     literal_bytes: Int,
+    result_words: Int = 1,
 ) raises -> Int:
     var offsets = checked_mul(checked_add(rows, 1), 8)
     if mode == UTF8_FILTER_WINDOW or mode == TEXT_SUMMARY_WINDOW:
@@ -67,8 +68,9 @@ def _window_bytes(
             input_bytes = checked_add(input_bytes, max(1, bitmap))
             input_bytes = checked_add(input_bytes, max(1, literal_bytes))
             return checked_add(input_bytes, 96 + 320 * summary_blocks(rows))
-        # One flag and at most one ticket per row, plus one count per block.
-        var base = checked_add(offsets, checked_mul(rows, 8))
+        # A projection needs a staging word per output word. Filters
+        # need one flag and at most one ticket plus block counts.
+        var base = checked_add(offsets, checked_mul(rows, 8 * result_words))
         base = checked_add(base, max(1, bytes))
         base = checked_add(base, max(1, bitmap))
         base = checked_add(base, max(1, literal_bytes))
@@ -137,6 +139,7 @@ def text_windows(
     available: Int,
     mode: Int,
     literal_bytes: Int = 0,
+    result_words: Int = 1,
 ) raises -> List[TextWindow]:
     """Greedily size contiguous windows from exact row byte spans.
 
@@ -178,6 +181,7 @@ def text_windows(
             bitmap,
             mode,
             literal_bytes,
+            result_words,
         )
         <= available
     ):
@@ -204,6 +208,7 @@ def text_windows(
                 bitmap,
                 mode,
                 literal_bytes,
+                result_words,
             )
             if required > available:
                 break

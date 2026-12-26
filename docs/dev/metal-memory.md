@@ -196,6 +196,14 @@ states per lane in thread-private storage. They require no query buffer.
 The budget covers the explicit device and staging allocations. Host
 compiler storage and compiler-managed private memory are outside it.
 
+For [first-match captures](metal-api.md#regex-captures), each lane
+keeps two 64-entry arrays of UInt64 endpoint pairs in private storage.
+A row with three requested fields needs six UInt32 output words on
+the device and another six in staging. It downloads 24 bytes. The
+planner checks all chunks before submission and shortens windows to
+fit the compiled table, native bytes, offsets, validity and every
+requested field. The host allocates the final strings and validity.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)

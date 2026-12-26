@@ -133,8 +133,11 @@ def _encode_program(program: Program) raises -> List[UInt8]:
                 code = ASSERT_AT
                 extra = _look_mask(program, UInt32(program.arg[pc]))
             elif op == OP_SAVE or op == OP_NOP:
-                # Group boundaries have no effect on whole-match values.
+                # Reserve zero for a no-op. Opening and closing saves
+                # carry their one-based slot into the capture kernel.
                 code = PASS
+                if op == OP_SAVE:
+                    extra = UInt32(program.arg[pc]) + 1
             else:
                 return List[UInt8]()
         encoded.append(UInt8(code))
@@ -170,13 +173,26 @@ def _encode_program(program: Program) raises -> List[UInt8]:
 
 
 def regex_program_bytes(pattern: String) -> List[UInt8]:
+    var names = List[String]()
+    return regex_program_bytes(pattern, names)
+
+
+def regex_program_bytes(
+    pattern: String, mut names: List[String]
+) -> List[UInt8]:
     if pattern.byte_length() > 256:
         return List[UInt8]()
     try:
         var tree = parse(pattern)
         if _small_expansion(tree):
             var program = compile_program(tree, False)
-            return _encode_program(program)
+            var result = _encode_program(program)
+            if result:
+                for i in range(1, len(tree.names)):
+                    names.append(
+                        tree.names[i].copy() if tree.names[i] else String(i)
+                    )
+            return result^
     except:
         pass
     return List[UInt8]()

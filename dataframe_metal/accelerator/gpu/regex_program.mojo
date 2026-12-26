@@ -42,12 +42,17 @@ def _symbol(pattern: Bytes, table: Int, intervals: Int, cp: Int) -> Int:
 
 
 @always_inline
-def _run(text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int) -> UInt32:
-    # Each state stores failure (zero), success without consuming input
-    # (max), or the number of non-overlapping matches including the
-    # selected nonempty match and all matches after it. A split takes the
-    # first successful branch, preserving priority and greedy/lazy order.
-    var states = unsafe_stack_allocation[2 * PROGRAM_LIMIT, UInt32]()
+def _run[
+    capture: Bool
+](
+    text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int, slot: UInt32
+) -> UInt64:
+    # Failure is zero and a split takes its first successful branch.
+    # Normal states hold the non-overlapping count or max for an empty
+    # success. Capture states hold two one-based byte positions. An
+    # unset endpoint is all ones, including both for an absent group.
+    comptime State = Scalar[DType.uint64 if capture else DType.uint32]
+    var states = unsafe_stack_allocation[2 * PROGRAM_LIMIT, State]()
     var n = Int(pattern[unsafe_offset=0])
     var entry = Int(pattern[unsafe_offset=1])
     var cuts = Int(pattern[unsafe_offset=2]) + (
@@ -61,6 +66,7 @@ def _run(text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int) -> UInt32:
     var search = UInt32(0)
     var continued = UInt32(0)
     var found = UInt32.max
+    var selected = UInt64.max
     while True:
         var prev = pos
         var left = NO_CHAR
@@ -82,14 +88,15 @@ def _run(text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int) -> UInt32:
             var at = PATTERN_HEADER + INSTRUCTION_BYTES * pc
             var code = Int(pattern[unsafe_offset=at])
             var target = Int(pattern[unsafe_offset=at + 1])
-            var result = UInt32(0)
+            var result = State(0)
             if code == CONSUME:
                 if accepts & (UInt64(1) << UInt64(pc)):
                     result = states[unsafe_offset=next + target]
-                    if result == UInt32.max:
-                        result = 1 + continued
+                    comptime if not capture:
+                        if result == State.max:
+                            result = State(1 + continued)
             elif code == ACCEPT:
-                result = UInt32.max
+                result = State.max
             elif code == BRANCH:
                 result = states[unsafe_offset=cur + target]
                 if not result:
@@ -99,21 +106,43 @@ def _run(text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int) -> UInt32:
                 code == ASSERT_AT and (_word(pattern, at + 2) & context) != 0
             ):
                 result = states[unsafe_offset=cur + target]
+                comptime if capture:
+                    if result and code == PASS:
+                        # Traversing in reverse encounters the last
+                        # participating repetition first. An earlier
+                        # repetition must not replace either endpoint.
+                        var tag = _word(pattern, at + 2)
+                        var offset = UInt64(pos - start + 1)
+                        if tag == slot and UInt32(result) == UInt32.max:
+                            result = State(
+                                (UInt64(result) & 0xFFFFFFFF00000000) | offset
+                            )
+                        elif (
+                            tag == slot + 1
+                            and UInt32(UInt64(result) >> 32) == UInt32.max
+                        ):
+                            result = State(
+                                (UInt64(result) & 0xFFFFFFFF) | (offset << 32)
+                            )
             states[unsafe_offset=cur + pc] = result
         var answer = states[unsafe_offset=cur + entry]
-        if answer:
-            if op == STR_CONTAINS:
-                return 1
-            found = UInt32(pos - start)
-        # The iterator suppresses an empty match immediately after the
-        # previous match. In that case resume at the next scalar boundary.
-        if answer == UInt32.max:
-            continued = search
-            search += 1
+        comptime if capture:
+            if answer:
+                selected = UInt64(answer)
         else:
             if answer:
-                search = answer
-            continued = search
+                if op == STR_CONTAINS:
+                    return 1
+                found = UInt32(pos - start)
+            # The iterator suppresses an empty match immediately after the
+            # previous match. In that case resume at the next scalar boundary.
+            if answer == State.max:
+                continued = search
+                search += 1
+            else:
+                if answer:
+                    search = UInt32(answer)
+                continued = search
         if pos == start:
             break
         accepts = UInt64(_word(pattern, symbol + 4)) | (
@@ -122,7 +151,10 @@ def _run(text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int) -> UInt32:
         pos = prev
         right = left
         cur = next
-    return found if op == STR_FIND else search
+    comptime if capture:
+        return selected
+    else:
+        return UInt64(found if op == STR_FIND else search)
 
 
 def regex_flags(
@@ -147,7 +179,44 @@ def regex_flags(
     if left < base or right < left or right - base > size:
         return
     var op = Int(options >> 8)
-    var value = _run(data, Int(left - base), Int(right - base), pattern, op)
+    var value = UInt32(
+        _run[False](data, Int(left - base), Int(right - base), pattern, op, 0)
+    )
     if op == STR_CONTAINS and (options & 4):
         value ^= 1
     output[unsafe_offset=row] = value
+
+
+def regex_captures(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Bytes,
+    valid: Bytes,
+    pattern: Bytes,
+    rows: UInt32,
+    options: UInt32,
+    size: Int64,
+    first_group: UInt32,
+    fields: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    # Each lane follows the same prioritized program for one requested
+    # field. Adding captures does not increase per-thread state.
+    var i = global_idx.x
+    if i >= Int(rows) * Int(fields):
+        return
+    var row = i // Int(fields)
+    output[unsafe_offset=2 * i] = UInt32.max
+    output[unsafe_offset=2 * i + 1] = UInt32.max
+    if options & 8 and not _valid(valid, (options >> 4) & 7, row):
+        return
+    var base = offsets[unsafe_offset=0]
+    var left = offsets[unsafe_offset=row]
+    var right = offsets[unsafe_offset=row + 1]
+    if left < base or right < left or right - base > size:
+        return
+    var group = first_group + UInt32(i % Int(fields))
+    var selected = _run[True](
+        data, Int(left - base), Int(right - base), pattern, 0, 2 * group + 1
+    )
+    output[unsafe_offset=2 * i] = UInt32(selected)
+    output[unsafe_offset=2 * i + 1] = UInt32(selected >> 32)
