@@ -16,6 +16,7 @@ from dataframe.expr import (
     RANK,
     EXPR_SORT,
     EXPR_UNIQUE,
+    N_UNIQUE,
     EXPR_UNIQUE_COUNTS,
     MODE,
     EXPR_ARG_SORT,
@@ -231,6 +232,12 @@ def _unique_result(
         keys.append(key.rechunk() if key.is_chunked() else key^)
     var rows = len(tickets)
     var selected = List[UInt32]()
+    if plan.op == N_UNIQUE:
+        var total = Int64(1 if rows else 0)
+        for i in range(1, rows):
+            if not _same_key(keys, Int(tickets[i - 1]), Int(tickets[i])):
+                total += 1
+        return DataFrame([Series(plan.output.copy(), Column[Int64]([total]))])
     var counts = List[UInt32](length=0 if plan.op == MODE else rows, fill=0)
     var start = 0
     var best = 0
@@ -411,7 +418,61 @@ def _scatter_partition(
     return Series(plan.output.copy(), Column[Int64](counts^))
 
 
+def _plan_cardinality(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    # LazyFrame.n_unique selects its keys, keeps one row per distinct
+    # tuple, then counts rows including nulls. No payload is needed.
+    ref scan = region._plan._nodes[0]
+    ref project = region._plan._nodes[1]
+    ref distinct = region._plan._nodes[2]
+    ref count = region._plan._nodes[3]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or project.kind != SELECT
+        or project.left != 0
+        or project.right >= 0
+        or not project.exprs
+        or distinct.kind != UNIQUE
+        or distinct.left != 1
+        or distinct.right >= 0
+        or distinct.names
+        or distinct.text != "any"
+        or distinct.maintain_order
+        or count.kind != SELECT
+        or count.left != 2
+        or count.right >= 0
+        or len(count.exprs) != 1
+    ):
+        return None
+    var keys = List[String]()
+    for key in project.exprs:
+        if key._name in keys or not _same_expr(key, col(key._name)):
+            return None
+        keys.append(key._name.copy())
+    ref output = count.exprs[0]
+    if not _same_expr(output, col(keys[0]).len().alias(output._name)):
+        return None
+    var prefix = region.copy()
+    for _ in range(3):
+        _ = prefix._plan._nodes.pop()
+    var sort = plan_general_sort(
+        prefix.sort(keys, nulls_last=True, maintain_order=True)
+    )
+    if not sort:
+        return None
+    return OrdinalRankPlan(
+        keys[0].copy(),
+        output._name.copy(),
+        N_UNIQUE,
+        String(),
+        sort.take(),
+        False,
+    )
+
+
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    if len(region._plan._nodes) == 4:
+        return _plan_cardinality(region)
     if len(region._plan._nodes) != 2:
         return None
     ref scan = region._plan._nodes[0]
@@ -577,7 +638,7 @@ def execute_rank_ordinal(
             result = DataFrame(
                 [_scatter_partition(frame, sorted_rows, plan, partitions)]
             )
-        elif plan.op in [EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
+        elif plan.op in [N_UNIQUE, EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
             result = _unique_result(frame, sorted_rows, plan)
         elif plan.op in [FIRST, LAST, EXPR_MIN_BY, EXPR_MAX_BY]:
             result = DataFrame([_pick_ordered(frame, sorted_rows, plan)])
