@@ -2,7 +2,15 @@
 Polars' answers: empty frames, nulls, chunked inputs and schema mismatches."""
 # contract-group: table.frame_ops
 from std.testing import assert_equal, assert_raises, assert_true
-from dataframe import Column, DataFrame, LazyFrame, Series, concat
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+    col,
+    concat,
+)
 from tests.support.coverage_compare import assert_frame
 
 
@@ -176,6 +184,180 @@ def test_merge_sorted_unsorted_input_comes_out_sorted() raises:
     assert_frame(
         left.merge_sorted(right, "k"), DataFrame([_ints("k", [0, 1, 2, 3])])
     )
+
+
+def _keyed(first: Int, rows: Int, kind: Int) raises -> DataFrame:
+    """`rows` rows of a key `k` with many ties and a payload `v` that is
+    unique across frames (it starts at `first`). kind 0: Int64; 1: Int64
+    with nulls; 2: Float64 with nulls, NaN and both zeros."""
+    var ints = List[Int64](capacity=rows)
+    var floats = List[Float64](capacity=rows)
+    var valid = List[Bool](capacity=rows)
+    var payload = List[Int64](capacity=rows)
+    var nan = Float64(0) / Float64(0)
+    for i in range(rows):
+        var step = (first + i) * 7919 + 13
+        var value = step % 41 - 20
+        ints.append(Int64(value))
+        valid.append(kind == 0 or step % 11 != 0)
+        if step % 13 == 0:
+            floats.append(nan)
+        elif value == 0:
+            floats.append(-0.0 if step % 2 == 0 else 0.0)
+        else:
+            floats.append(Float64(value) * 0.5)
+        payload.append(Int64(first + i))
+    var key = Series(
+        "k", Column[Float64](floats^, valid.copy())
+    ) if kind == 2 else Series("k", Column[Int64](ints^, valid.copy()))
+    return DataFrame([key^, _ints("v", payload)])
+
+
+def _by_key_then_position(
+    frame: DataFrame, descending: Bool, nulls_last: Bool
+) raises -> DataFrame:
+    """The stable order by `k`, by a route that reads no runs: a sort on
+    the key and each row's position."""
+    return (
+        frame.with_row_index("position")
+        .sort(
+            ["k", "position"],
+            descending=[descending, False],
+            nulls_last=[nulls_last, False],
+        )
+        .drop("position")
+    )
+
+
+def test_merge_sorted_number_keys_match_a_sort_on_key_and_position() raises:
+    """Ties keep the left rows first and each side's order, at sizes that
+    one thread merges and that several do, with one side much shorter."""
+    var sizes: List[Tuple[Int, Int]] = [
+        (3, 4),
+        (0, 5),
+        (1, 30000),
+        (30000, 2),
+        (20000, 25000),
+    ]
+    for kind in range(3):
+        for size in sizes:
+            var left = _by_key_then_position(
+                _keyed(0, size[0], kind), False, False
+            )
+            var right = _by_key_then_position(
+                _keyed(size[0], size[1], kind), False, False
+            )
+            var expected = _by_key_then_position(
+                concat([left.copy(), right.copy()]), False, False
+            )
+            assert_frame(left.merge_sorted(right, "k"), expected)
+            assert_frame(
+                left.lazy().merge_sorted(right.lazy(), "k").collect(), expected
+            )
+            assert_frame(
+                left.lazy()
+                .merge_sorted(right.lazy(), "k")
+                .collect(optimize=False, batch_size=1000),
+                expected,
+            )
+    # Narrow, unsigned, single-precision and wide keys.
+    for dtype in [
+        DataType.INT8,
+        DataType.UINT64,
+        DataType.FLOAT32,
+        DataType.INT128,
+    ]:
+        var left = _by_key_then_position(_keyed(0, 9000, 0), False, False)
+        var right = _by_key_then_position(_keyed(9000, 7000, 0), False, False)
+        left = left.with_columns((col("k") + 20).cast(dtype))
+        right = right.with_columns((col("k") + 20).cast(dtype))
+        assert_frame(
+            left.merge_sorted(right, "k"),
+            _by_key_then_position(
+                concat([left.copy(), right.copy()]), False, False
+            ),
+        )
+
+
+def test_sort_of_two_sorted_runs_matches_a_sort_on_key_and_position() raises:
+    """Any direction and null placement: a stable sort of one sorted run
+    after another is their merge."""
+    for kind in range(3):
+        for descending in [False, True]:
+            for nulls_last in [False, True]:
+                for size in [(5, 6), (21000, 17000)]:
+                    var first = _by_key_then_position(
+                        _keyed(0, size[0], kind), descending, nulls_last
+                    )
+                    var second = _by_key_then_position(
+                        _keyed(size[0], size[1], kind), descending, nulls_last
+                    )
+                    var both = concat([first.copy(), second.copy()])
+                    var expected = _by_key_then_position(
+                        both, descending, nulls_last
+                    )
+                    assert_frame(
+                        both.sort(
+                            "k", descending, nulls_last, maintain_order=True
+                        ),
+                        expected,
+                    )
+                    assert_frame(
+                        both.lazy()
+                        .sort("k", descending, nulls_last, maintain_order=True)
+                        .collect(),
+                        expected,
+                    )
+
+
+def test_sort_of_one_run_and_of_three_runs() raises:
+    """Rows already in order stay as they are, and a third run takes the
+    ordinary sort."""
+    for kind in range(3):
+        var one = _by_key_then_position(_keyed(0, 26000, kind), False, False)
+        assert_frame(one.sort("k", maintain_order=True), one)
+        assert_frame(one.lazy().sort("k", maintain_order=True).collect(), one)
+        var three = concat(
+            [
+                one.copy(),
+                _by_key_then_position(_keyed(26000, 9000, kind), False, False),
+                _by_key_then_position(_keyed(35000, 9000, kind), False, False),
+            ]
+        )
+        var expected = _by_key_then_position(three, False, False)
+        assert_frame(three.sort("k", maintain_order=True), expected)
+        assert_frame(
+            three.lazy().sort("k", maintain_order=True).collect(), expected
+        )
+        # Rows in no order from the first row on, and frames too short to
+        # hold two runs.
+        var mixed = _keyed(0, 5000, kind)
+        assert_frame(
+            mixed.sort("k", maintain_order=True),
+            _by_key_then_position(mixed, False, False),
+        )
+        for rows in range(3):
+            var short = mixed.head(rows)
+            assert_frame(
+                short.sort("k", descending=True, maintain_order=True),
+                _by_key_then_position(short, True, False),
+            )
+            assert_frame(
+                short.merge_sorted(short.head(0), "k"),
+                _by_key_then_position(short, False, False),
+            )
+        # All rows equal, and every row of the second run before the first.
+        var flat = one.with_columns((col("v") * 0).alias("k"))
+        assert_frame(
+            flat.merge_sorted(flat, "k"), concat([flat.copy(), flat.copy()])
+        )
+        var raw = _keyed(0, 26000, kind)
+        var later = raw.with_columns((col("v") + 100000).alias("k"))
+        var earlier = raw.with_columns(col("v").alias("k"))
+        assert_frame(
+            later.merge_sorted(earlier, "k"),
+            concat([earlier.copy(), later.copy()]),
+        )
 
 
 def test_merge_sorted_schema_must_match() raises:
