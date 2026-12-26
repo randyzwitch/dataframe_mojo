@@ -1,14 +1,16 @@
 name: Fuzz
 
 # The differential fuzzer (tests/fuzz/README.md) checks random plans against
-# Polars. It runs nightly with a new seed each night, and on pull requests that
-# change the engine or the fuzzer. A pull request always gets the same seed, so
-# a rerun checks the same cases and a failure comes from the change.
+# Polars. It runs nightly with a new seed each night, and on pull requests into
+# main that change the engine or the fuzzer. A pull request always gets the
+# same seed, so a rerun checks the same cases and a failure comes from the
+# change.
 
 on:
   schedule:
     - cron: "0 9 * * *"
   pull_request:
+    branches: [main]
     paths:
       - "dataframe/**"
       - "dataframe_provider/**"
