@@ -740,6 +740,35 @@ struct _TextFlags(Movable):
     var reservation: _NativeReservation
 
 
+def _flag_layout(
+    column: StringColumn, plan: LiteralFilter, row_start: Int, rows: Int
+) raises -> Tuple[Int, Int, Int, Int, Int]:
+    # Preflight and submission must agree on every byte, including
+    # placeholders for empty strings and absent validity buffers.
+    if row_start < 0 or rows <= 0 or rows > len(column) - row_start:
+        raise Error("Invalid text flag window")
+    var offset = column.validity_offset() + row_start
+    var offsets = column.unsafe_offsets().unsafe_offset(offset)
+    var first = Int(offsets[])
+    var last = Int(offsets[unsafe_offset=rows])
+    if first < 0 or last < first or last > len(column._bytes):
+        raise Error("Invalid UTF-8 offset range")
+    var count = last - first
+    var bit = offset % 8
+    var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
+    var literal = Span(plan.literal)
+    var units = checked_add(rows, count) if plan.all_matches() else rows
+    var words = checked_mul(units, plan.result_words())
+    var total = checked_add(checked_mul(rows + 1, 8), checked_mul(words, 4))
+    total = checked_add(
+        total,
+        checked_add(
+            max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
+        ),
+    )
+    return (first, count, bitmap, words, total)
+
+
 def _enqueue_flags(
     scope: Scope,
     column: StringColumn,
@@ -747,33 +776,26 @@ def _enqueue_flags(
     mut times: HandoffTimings,
     row_start: Int,
     row_count: Int,
+    *,
+    reuse: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> _TextFlags:
     comptime if not METAL_TARGET:
         raise Error("UTF-8 filtering requires Metal")
     else:
         var rows = row_count
-        if not rows:
-            raise Error("Cannot submit an empty text window")
         var started = Int(perf_counter_ns())
+        var first, count, bitmap, words, total = _flag_layout(
+            column, plan, row_start, rows
+        )
+        if reuse:
+            if len(reuse.value()) != words:
+                raise Error("Invalid text flag slot")
+            # The caller owns and accounts for the shared flag buffer.
+            total -= 4 * words
         var offset = column.validity_offset() + row_start
         var offsets = column.unsafe_offsets().unsafe_offset(offset)
-        var first = Int(offsets[])
-        var last = Int(offsets[unsafe_offset=rows])
-        if first < 0 or last < first or last > len(column._bytes):
-            raise Error("Invalid UTF-8 offset range")
-        var count = last - first
         var bit = offset % 8
-        var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
         var literal = Span(plan.literal)
-        var units = checked_add(rows, count) if plan.all_matches() else rows
-        var words = checked_mul(units, plan.result_words())
-        var total = checked_add(checked_mul(rows + 1, 8), checked_mul(words, 4))
-        total = checked_add(
-            total,
-            checked_add(
-                max(1, count), checked_add(max(1, bitmap), max(1, len(literal)))
-            ),
-        )
         var staging = checked_mul(words, 4) if plan.project else 0
         var reservation = _NativeReservation(
             scope, checked_add(total, staging), owned=total, staging=staging
@@ -785,7 +807,11 @@ def _enqueue_flags(
         var needle = ctx.enqueue_create_buffer[DType.uint8](
             max(1, len(literal))
         )
-        var flags = ctx.enqueue_create_buffer[DType.uint32](words)
+        var flags = (
+            reuse.value().copy() if reuse else ctx.enqueue_create_buffer[
+                DType.uint32
+            ](words)
+        )
         try:
             ctx.enqueue_copy(starts, offsets)
             if count:

@@ -172,11 +172,12 @@ def test_metal_validity_summary_budget_and_placement() raises:
     assert_true(
         key != region_key(frame.lazy().filter(a & b).select_exprs(_counts()))
     )
+    var many = col("s") == "ok"
+    for _ in range(16):
+        many = many | (col("s") != "other")
     assert_true(
         not plan_validity_summary(
-            frame.lazy()
-            .filter((col("s") == "ok") & (col("s") != "other"))
-            .select_exprs(_counts())
+            frame.lazy().filter(many).select_exprs(_counts())
         )
     )
     assert_true(
@@ -435,3 +436,123 @@ def test_metal_predicate_validity_nested_and_temporal() raises:
         empty, plan_validity_summary(empty).value()
     )
     assert_true(zero[0].equals(empty.collect(engine="cpu")))
+
+
+def _scored() raises -> DataFrame:
+    var base = _mixed()
+    var n = base.height()
+    var scores = List[Int32]()
+    var valid = List[Bool]()
+    var labels = List[String]()
+    for i in range(n + 5):
+        scores.append(Int32(i % 19 - 9))
+        valid.append(i % 11 != 0)
+        labels.append("pending" if i % 4 else "done")
+    var status = Series("status", StringColumn(labels^, valid))
+    var values = Series("score", Column[Int32](scores^, valid))
+    return base.with_column(
+        Series._from_chunks([values.slice(1, 19), values.slice(20, n - 19)])
+    ).with_column(
+        Series._from_chunks([status.slice(5, 33), status.slice(38, n - 33)])
+    )
+
+
+# requires: metal
+def test_metal_mixed_validity_counts() raises:
+    var runtime = require_metal()
+    var frame = _scored()
+    var prefix = col("s").str().starts_with("o")
+    var done = col("status").str().contains("^(done|ready)$")
+    var high = col("score") >= 2
+    var low = col("score") < -4
+    var gap = col("x").is_null()
+    for predicate in [
+        prefix & high,
+        ~(high | prefix),
+        (col("s") == "ok") & (col("s") != "other"),
+        ~(prefix & done) | gap,
+        (high | gap) & ~done,
+        col("s").ne_missing("ok") & ~low,
+        (high & prefix) | ~(done | low),
+        (prefix | high) & (done | low) & ~gap,
+    ]:
+        var query = frame.lazy().filter(predicate).select_exprs(_counts())
+        assert_true(region_key(query).startswith("mixed_validity:v1"))
+        var expected = query.collect(engine="cpu")
+        for optimize in [False, True]:
+            var actual = query.profile(accelerator=runtime, optimize=optimize)
+            assert_true(actual[0].equals(expected))
+            ref report = actual[1]
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(
+                report.item(last, "gpu_completed_launches").int64() >= 3
+            )
+            assert_true(report.item(last, "download_bytes").int64() <= 60)
+    var chain = (
+        frame.lazy()
+        .filter(high | prefix)
+        .filter(~done & ~gap)
+        .select_exprs(_counts())
+    )
+    var expected = chain.collect(engine="cpu")
+    var result = chain.profile(accelerator=runtime)
+    assert_true(result[0].equals(expected))
+    var last = result[1].height() - 1
+    # The union of the two text columns' chunk boundaries makes four
+    # windows. Each executes three predicates and one count reduction.
+    assert_equal(
+        result[1].item(last, "gpu_completed_launches").int64(), Int64(16)
+    )
+    assert_equal(result[1].item(last, "download_bytes").int64(), Int64(60))
+    var automatic = chain.profile(engine="auto")
+    assert_true(automatic[0].equals(expected))
+    last = automatic[1].height() - 1
+    assert_equal(automatic[1].item(last, "gpu_launches").int64(), Int64(0))
+    assert_true(
+        region_key(frame.lazy().filter(prefix & high).select_exprs(_counts()))
+        != region_key(
+            frame.lazy().filter(prefix | high).select_exprs(_counts())
+        )
+    )
+    var empty = (
+        frame.clear().lazy().filter(prefix & high).select_exprs(_counts())
+    )
+    var zero = execute_validity_summary(
+        empty, plan_validity_summary(empty).value()
+    )
+    assert_true(zero[0].equals(empty.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_mixed_validity_budgets() raises:
+    _ = require_metal()
+    var frame = _scored()
+    var prefix = col("s").str().starts_with("o")
+    var pending = col("status") == "pending"
+    var high = col("score") >= 1
+    var low = col("score") < -2
+    var predicate = (pending & high) | (prefix & low)
+    var query = frame.lazy().filter(predicate).select_exprs(_counts())
+    var stats = ArcPointer(DeviceObservation())
+    query._plan._device_observation = stats
+    query._plan._device_memory_limit = 8192
+    with assert_raises(contains="budget"):
+        _ = execute_validity_summary(
+            query, plan_validity_summary(query).value()
+        )
+    assert_equal(stats[].launches.load(), Int64(0))
+    # Skip the very large value and force split windows with sliced bitmaps.
+    var sliced = (
+        frame.slice(47, 1113).lazy().filter(predicate).select_exprs(_counts())
+    )
+    var actual = sliced.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=8192)
+    )
+    assert_true(actual[0].equals(sliced.collect(engine="cpu")))
+    ref report = actual[1]
+    var last = report.height() - 1
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(report.item(last, "peak_reserved_bytes").int64() <= 8192)
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 5)

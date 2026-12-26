@@ -122,7 +122,7 @@ and chunk boundaries and fills in any omitted all-valid bitmaps. It adds
 the block totals and computes missing counts by subtraction.
 
 The route allows up to 16 distinct validity inputs, 64 instructions and
-16 simultaneous operands. It requires at least one bitmap input. Small
+16 simultaneous operands. It requires a bitmap input or text match. Small
 native numeric and Boolean queries and specialized Float64 summaries
 keep their existing routes. A length with no predicate or other measures
 does not require a bitmap. More general expressions can use another
@@ -145,7 +145,7 @@ To count missing labels for rows with a positive score, use
 `frame.lazy().filter(col("score") > 0).select(col("label").null_count())`.
 The [row filter planner](../../dataframe_metal/row_filter_plan.mojo)
 checks the predicate. A supported compound numeric or Boolean predicate
-can supply the whole selection. One supported comparison can also be
+can supply the whole selection. Supported comparisons can also be
 combined with null tests on other fields. A temporal comparison still
 requires an exact match on logical type, unit and time zone.
 
@@ -161,12 +161,12 @@ rounded up, and the count buffers described above. The input estimate
 allows ten bytes per row per predicate column to cover values and
 validity. Windows shrink to fit before submission. The execution key
 includes the numeric predicate signature. No automatic placement
-threshold is assigned. Mixing separate numeric and text matches in the
-same count filter still needs another plan.
+threshold is assigned.
 
 ### Combining text matches and missing values
 
-A count query can also include one supported text or binary comparison.
+A count query can combine text, binary and native numeric comparisons
+with null tests using `&`, `|`, `~` or successive calls to `filter`.
 For example, to count unknown readings in the selected region while
 retaining unlabeled rows, use
 
@@ -184,14 +184,27 @@ moves to individual comparisons before they produce match flags. For
 example, negating a prefix test leaves missing labels unselected, while
 `ne_missing` can include them.
 
-Only the matching field needs its offsets and payload uploaded. The
-provider preflights the byte spans of every text chunk using the
-[text summary budget](#text-filtered-summaries) plus the bitmap program
-header. The validity kernel reads the matching flags directly in groups
-of 32 and returns partial counts. One text chunk can span several windows
-and split a counted field in the middle of its bitmap. A row too large
-for the budget declines before the first launch. Two independent text
-comparisons in the same filter still need another route.
+To narrow the same query to high scores, use
+`frame.lazy().filter(region & (col("score") > 80))` before selecting
+the counts. A combined program accepts up to 16 match or native
+predicate results in addition to the validity inputs. A compound native
+predicate that fits a single row filter uses one result.
+
+The provider ends each window at the earliest participating text chunk
+boundary. It checks every window before the first launch and repeats the
+walk during execution to keep the host plan bounded. Every text match
+reserves eight bytes per offset including the end offset, the payload,
+the validity bytes and the literal or compiled program. Each of the last
+three buffers takes at least one byte. The shared selection buffer holds
+four bytes per row per text match and a packed bit per row per native
+predicate, rounded up to whole 32-bit words. The provider counts these
+alongside the native inputs, descriptors and validity reduction buffers.
+A single row that exceeds the budget fails before submission.
+
+The validity kernel reads the flags directly in groups of 32 and returns
+partial counts. A counted field may cross a chunk boundary inside any
+window. Only fields used in text comparisons need their offsets and
+payload uploaded.
 
 ## Text-filtered summaries
 

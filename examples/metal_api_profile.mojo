@@ -3155,6 +3155,23 @@ def check_validity() raises -> Int:
         .filter(col("score") < 5)
         .select_exprs(counts),
     )
+    fails += check(
+        "mixed_validity_and",
+        scored.lazy().filter(prefix & eligible).select_exprs(counts),
+    )
+    fails += check(
+        "mixed_validity_chain",
+        scored.lazy()
+        .filter(~(eligible | prefix))
+        .filter(b | a)
+        .select_exprs(counts),
+    )
+    fails += check(
+        "mixed_validity_regex",
+        scored.lazy()
+        .filter((eligible & prefix) | col("item").str().contains("^(aa|bb)$"))
+        .select_exprs(counts),
+    )
     return fails
 
 
