@@ -77,11 +77,33 @@ The tests linked below are representative contracts for each family.
 | Statistics | Native variance and standard deviation with checked CPU finishing where needed | Unsupported grouped quantile shapes, general covariance and correlation expressions, nonfinite or unstable inputs | [Moments](../../dataframe_metal/moment_plan.mojo) · [tests](../../tests/execution_modes/test_metal_moments.mojo) |
 | Cardinality | Exact distinct counts with bounded group/value tables and explicit null policy | Unsupported duplicate keys, other sketch types and excess capacity | [Distinct](../../dataframe_metal/distinct_plan.mojo) · [tests](../../tests/execution_modes/test_metal_distinct.mojo) |
 | Ordering | Native integer, floating, temporal and Boolean sort keys. Filtered Top-K has narrower limits than general sorting | Raw text keys, unsupported comparators or ticket limits | [Sort](../../dataframe_metal/general_sort_plan.mojo) · [tests](../../tests/execution_modes/test_metal_general_sort.mojo) |
-| Joins | Matching supported equality keys on two frame scans for inner, left and right joins. Semi/anti joins have separate single-key restrictions | More than two as-of grouping keys, oversized cross joins and unsupported expression keys. Output size can dominate memory | [Equijoin](../../dataframe_metal/equijoin_plan.mojo) · [tests](../../tests/execution_modes/test_metal_equijoin.mojo) |
+| Joins | Matching supported equality keys on two frame scans for inner, left, right, full and [membership joins](metal-memory.md#semi-and-anti-joins) | More than two as-of grouping keys, oversized cross joins and unsupported expression keys. Output size can dominate memory | [Equijoin](../../dataframe_metal/equijoin_plan.mojo) · [tests](../../tests/execution_modes/test_metal_equijoin.mojo) |
 | Sequential features | Integer fixed-row sums, means and extrema. Int32 order statistics on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows, weights and interpolation | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8 or binary filters can feed [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
 | Text, temporal and nested data | Dictionary-backed grouping and key paths, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned datetime extraction, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
 | Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers and bounded device allocations | Device tensor exchange, spilling sort or join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
+
+For a semi or anti join, the keys can have different names and each
+pair must have the same supported dtype. An Int32 or Int64 key alone
+uses a bounded hash table. Other supported combinations use sorted
+membership. This includes tuples of native integers, floating-point
+numbers, Boolean columns and dictionary-backed strings. For example,
+to keep just the observations for a known instrument and trading day,
+join on both columns.
+
+```mojo
+var known = observations.lazy().join(
+    instruments.lazy(), on=["instrument", "day"], how="semi"
+)
+```
+
+A null in either key prevents a match. Use `how="anti"` to keep rows
+without a match. Repeated reference keys never multiply the output.
+The [membership tests](../../tests/execution_modes/test_metal_semijoin.mojo)
+exercise both preserved sides, independent chunk boundaries, signed
+zeros, NaNs, nullable keys and different dictionary encodings.
+Sorted membership has no automatic estimate. Raw text and repeating
+key buffers remain on the CPU.
 
 ## Additional shapes under review
 

@@ -1,9 +1,11 @@
-"""Build exact integer membership and mark preserved input rows in native order."""
+"""Mark preserved rows using exact integer or sorted tuple membership."""
 
 from std.atomic import Atomic
 from std.memory import Pointer
 from max.gpu import global_idx, thread_idx
 from .filter_sum import _valid
+from .lexicographic_sort import compare_codes
+from .equijoin import ReadWords, ReadRows, WriteRows
 from .group_hash import _key_hash
 from .group_state import atomic_or
 from .multi_reduce import Bytes, read_integer
@@ -109,3 +111,43 @@ def probe_membership(
         flags[unsafe_offset=Int(base) + row] = UInt32(found != Bool(anti))
     if thread_idx.x == 0:
         _ = Atomic[UInt32].fetch_add(control.unsafe_offset(2), UInt32(1))
+
+
+def probe_sorted_membership(
+    probe: ReadWords,
+    build: ReadWords,
+    order: ReadRows,
+    probes: UInt32,
+    builds: UInt32,
+    fields: UInt32,
+    anti: UInt32,
+    flags: WriteRows,
+    control: WriteRows,
+):
+    var row = global_idx.x
+    if thread_idx.x == 0:
+        _ = Atomic[UInt32].fetch_add(control.unsafe_offset(1), UInt32(1))
+    if row >= Int(probes):
+        return
+    # A tuple containing a null cannot match, even another null tuple.
+    flags[unsafe_offset=row] = anti
+    for k in range(Int(fields)):
+        if probe[unsafe_offset=2 * k * Int(probes) + row]:
+            return
+    # One equality suffices regardless of duplicate multiplicity. Never
+    # expand matches into pairs or allocate a per-probe match list.
+    var lo = 0
+    var hi = Int(builds)
+    while lo < hi:
+        var mid = lo + (hi - lo) // 2
+        var other = Int(order[unsafe_offset=mid])
+        var cmp = compare_codes[DType.uint64](
+            build, probe, Int(builds), Int(probes), 2 * Int(fields), other, row
+        )
+        if cmp == 0:
+            flags[unsafe_offset=row] = 1 - anti
+            return
+        if cmp < 0:
+            lo = mid + 1
+        else:
+            hi = mid

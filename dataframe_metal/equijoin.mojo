@@ -13,7 +13,6 @@ from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
 from dataframe.joins.validate import check_side_unique, key_columns
 from .accelerator.faults import data_fault
 from .accelerator.gpu.equijoin import (
-    encode_join_field,
     locate_join_ranges,
     emit_join_pairs,
     emit_single_outer_build_tickets,
@@ -39,7 +38,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .equijoin_inputs import JoinInputs, JoinWindow
+from .equijoin_inputs import JoinInputs, JoinWindow, _encode_join_windows
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
@@ -492,43 +491,6 @@ def _validated_pairs(
     if outer and last_row != probes - 1:
         raise Error("Incomplete outer equijoin tickets")
     return (probe^, build^, False)
-
-
-def _encode_join_windows(
-    ctx: MetalContext,
-    scope: Scope,
-    windows: List[JoinWindow],
-    lut: DeviceBuffer[DType.uint64],
-    probe_codes: DeviceBuffer[DType.uint64],
-    build_codes: DeviceBuffer[DType.uint64],
-    fault: DeviceBuffer[DType.uint32],
-    probes: Int,
-    builds: Int,
-    *,
-    build_only: Bool = False,
-) raises:
-    for window in windows:
-        if build_only and not window.build:
-            continue
-        ref v = window.view
-        var output = build_codes.copy() if window.build else probe_codes.copy()
-        ctx.enqueue_function[encode_join_field](
-            v.values,
-            v.bits,
-            lut,
-            window.descriptor,
-            window.domain,
-            window.lookup,
-            UInt32(v.rows),
-            UInt32(window.base),
-            UInt32(builds if window.build else probes),
-            UInt32(window.field),
-            output,
-            fault,
-            grid_dim=(v.rows + 255) // 256,
-            block_dim=256,
-        )
-        scope.record_launches(1)
 
 
 def _enqueue_join_hash[
