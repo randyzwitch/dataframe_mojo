@@ -9,6 +9,9 @@ from dataframe.expr import (
     GT,
     EQ,
     OVER,
+    LEN,
+    COUNT,
+    CUM_COUNT,
     split_names,
     RANK,
     EXPR_SORT,
@@ -269,6 +272,145 @@ def _unique_result(
     return gather_row_tickets(source, selected, plan.op != MODE)
 
 
+def _plan_partition(
+    region: LazyFrame, expression: Expr
+) raises -> Optional[OrdinalRankPlan]:
+    ref nodes = expression._nodes
+    if len(nodes) not in [3, 4] or nodes[0].op != COL:
+        return None
+    ref window = nodes[len(nodes) - 1]
+    ref agg = nodes[len(nodes) - 2]
+    var keys = split_names(window.text2)
+    var ordering = split_names(window.text) if window.min_count else List[
+        String
+    ]()
+    if not keys or not window.text2:
+        return None
+    var frame = row_scan_frame(region, 0)
+    ref field = nodes[0].text
+    if field not in frame.columns() or frame.column(field).dtype().is_nested():
+        return None
+    var payload = col(field)
+    var method: String
+    var expected: Expr
+    var skip = len(nodes) == 4
+    if agg.op == FIRST:
+        expected = payload.first(ignore_nulls=skip)
+        method = "first"
+    elif agg.op == LAST:
+        expected = payload.last(ignore_nulls=skip)
+        method = "last"
+    elif agg.op == LEN:
+        expected = payload.len()
+        method = "len"
+    elif agg.op == COUNT:
+        expected = payload.count()
+        method = "count"
+    elif agg.op == CUM_COUNT:
+        expected = payload.cum_count(agg.min_count == 1)
+        method = "reverse_count" if agg.min_count == 1 else "cum_count"
+    else:
+        return None
+    var descending = (window.integer & 1) != 0
+    var nulls_last = (window.integer & 2) != 0
+    if not _same_expr(
+        expression,
+        expected.over(
+            keys,
+            order_by=ordering,
+            descending=descending,
+            nulls_last=nulls_last,
+        ).alias(expression._name),
+    ):
+        return None
+    var names = List[String]()
+    for name in keys:
+        if name in names or name not in frame.columns():
+            return None
+        names.append(name.copy())
+    for name in ordering:
+        if name in names or name not in frame.columns():
+            return None
+        names.append(name.copy())
+    var prefix = region.copy()
+    _ = prefix._plan._nodes.pop()
+    # The partition order is immaterial because the scatter restores every
+    # row. Applying the same flags to every key keeps each partition contiguous.
+    var candidate = plan_general_sort(
+        prefix.sort(
+            names,
+            descending=descending,
+            nulls_last=nulls_last,
+            maintain_order=True,
+        )
+    )
+    if not candidate:
+        return None
+    return OrdinalRankPlan(
+        field.copy(),
+        expression._name.copy(),
+        OVER,
+        method^,
+        candidate.take(),
+        skip,
+    )
+
+
+def _scatter_partition(
+    frame: DataFrame,
+    tickets: List[UInt32],
+    plan: OrdinalRankPlan,
+    partitions: Int,
+) raises -> Series:
+    var keys = List[Series]()
+    for i in range(partitions):
+        var key = frame.column(plan.sort.fields[i].name)
+        keys.append(key.rechunk() if key.is_chunked() else key^)
+    var source = frame.column(plan.column)
+    var edge = plan.method == "first" or plan.method == "last"
+    var reverse = plan.method == "last" or plan.method == "reverse_count"
+    var cumulative = (
+        plan.method == "cum_count" or plan.method == "reverse_count"
+    )
+    var valid = List[Bool]()
+    if plan.skip_nulls or plan.method == "count" or cumulative:
+        valid = validity(source)
+    var rows = len(tickets)
+    var selected = List[Int](length=rows if edge else 0, fill=-1)
+    var counts = List[Int64](length=0 if edge else rows, fill=0)
+    var start = 0
+    while start < rows:
+        var end = start + 1
+        while end < rows and _same_key(
+            keys, Int(tickets[start]), Int(tickets[end])
+        ):
+            end += 1
+        var pick = -1
+        var count = Int64(0)
+        for i in range(end - start):
+            var row = Int(tickets[end - i - 1 if reverse else start + i])
+            if edge:
+                if not plan.skip_nulls or valid[row]:
+                    pick = row
+                    break
+            else:
+                if plan.method == "len" or valid[row]:
+                    count += 1
+                if cumulative:
+                    counts[row] = count
+        if not cumulative:
+            for i in range(start, end):
+                var row = Int(tickets[i])
+                if edge:
+                    selected[row] = pick
+                else:
+                    counts[row] = count
+        start = end
+    if edge:
+        return source.take_or_null(selected).rename(plan.output)
+    return Series(plan.output.copy(), Column[Int64](counts^))
+
+
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if len(region._plan._nodes) != 2:
         return None
@@ -281,6 +423,11 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if root.kind != SELECT or len(root.exprs) != 1:
         return None
     ref expression = root.exprs[0]
+    if (
+        len(expression._nodes) >= 3
+        and expression._nodes[len(expression._nodes) - 1].op == OVER
+    ):
+        return _plan_partition(region, expression)
     if len(expression._nodes) == 5 and expression._nodes[2].op == OVER:
         # LazyFrame._key_occurs uses a windowed row count. Match all
         # properties, including comparison, ordering, mapping and literal.
@@ -424,7 +571,13 @@ def execute_rank_ordinal(
             scope.mark_success()
         var finish = Int(perf_counter_ns())
         var result: DataFrame
-        if plan.op in [EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
+        if plan.op == OVER:
+            ref nodes = region._plan._nodes[1].exprs[0]._nodes
+            var partitions = len(split_names(nodes[len(nodes) - 1].text2))
+            result = DataFrame(
+                [_scatter_partition(frame, sorted_rows, plan, partitions)]
+            )
+        elif plan.op in [EXPR_UNIQUE, EXPR_UNIQUE_COUNTS, MODE]:
             result = _unique_result(frame, sorted_rows, plan)
         elif plan.op in [FIRST, LAST, EXPR_MIN_BY, EXPR_MAX_BY]:
             result = DataFrame([_pick_ordered(frame, sorted_rows, plan)])
