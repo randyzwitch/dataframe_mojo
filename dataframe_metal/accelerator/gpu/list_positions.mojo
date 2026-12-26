@@ -9,6 +9,7 @@ def list_positions(
     rows: UInt32,
     index: Int64,
     lengths: UInt32,
+    item: UInt32,
 ):
     var row = global_idx.x
     if row >= Int(rows):
@@ -17,6 +18,16 @@ def list_positions(
     var count = offsets[unsafe_offset=row + 1] - start
     if lengths:
         output[unsafe_offset=row] = count
+        return
+    if item:
+        # The expression integer is the allow_empty flag. An invalid length
+        # produces a sentinel, checked on the host after parent validity.
+        if count == 1:
+            output[unsafe_offset=row] = start
+        elif count == 0 and index == 1:
+            output[unsafe_offset=row] = -1
+        else:
+            output[unsafe_offset=row] = -2
         return
     var at = count + index if index < 0 else index
     output[unsafe_offset=row] = start + at if at >= 0 and at < count else -1
