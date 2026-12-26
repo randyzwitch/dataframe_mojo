@@ -58,6 +58,11 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .value_counts import (
+    plan_value_counts,
+    execute_value_counts,
+    value_counts_key,
+)
 from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
 from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .general_sort_reduce import execute_general_sort
@@ -188,6 +193,7 @@ def supports(
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_value_counts(region))
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_general_sort(region))
@@ -310,6 +316,9 @@ def region_key(region: LazyFrame) raises -> String:
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
+    var counts = plan_value_counts(region)
+    if counts:
+        return value_counts_key(counts.value())
     var bucket = plan_time_bucket(region)
     if bucket:
         return time_bucket_key(bucket.value())
@@ -614,6 +623,7 @@ def _derive_layout_keys(
         return topk_layout_keys(region, topk.value())
     if (
         plan_date_part(region)
+        or plan_value_counts(region)
         or plan_time_bucket(region)
         or plan_replace_map(region)
     ):
@@ -1101,6 +1111,9 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        var counts = plan_value_counts(region)
+        if counts:
+            return execute_value_counts(region, counts.value(), zero_copy)
         if plan_time_bucket(region):
             return execute_time_bucket(region, zero_copy)
         if plan_replace_map(region):
