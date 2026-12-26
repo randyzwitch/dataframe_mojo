@@ -49,6 +49,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
+| Lag and lead | Ungrouped shifts on Int32, Int64 and Float32, for a single selected expression or a whole frame of compatible columns. Vacated positions are null. Explicit fills and skipping nulls stay on CPU. |
 | Input layout | Native nullable columns, slices and chunked inputs |
 | Ordering | Supported native multi-key sorts and bounded Top-K over resident frames |
 | Equijoins | Inner, left and right joins over supported native or dictionary-encoded keys in resident frames |
