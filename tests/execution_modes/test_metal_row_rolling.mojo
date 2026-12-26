@@ -418,7 +418,7 @@ def test_metal_directional_fill_sliced_chunk_limits_and_payloads() raises:
     from dataframe import StringColumn
     from tests.support.metal_outcomes import require_metal
 
-    _ = require_metal()
+    var runtime = require_metal()
     var valid = List[Bool]()
     var values = List[Float64]()
     var n = 16522
@@ -495,6 +495,13 @@ def test_metal_directional_fill_sliced_chunk_limits_and_payloads() raises:
     var fwd = table.lazy().fill_null(strategy="forward", limit=1)
     assert_true(execute_row_rolling(fwd)[0].equals(expected))
     assert_true(fwd.collect(engine="cpu").equals(expected))
+    var routed = fwd.profile(accelerator=runtime)
+    assert_true(routed[0].equals(expected))
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     var q = table.lazy().with_columns(
         col("s").fill_null(strategy="backward", limit=1)
     )
