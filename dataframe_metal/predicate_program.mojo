@@ -207,7 +207,15 @@ def _emit(
         # inversion rules for the equivalent three-valued predicate.
         var field = col(expression._nodes[index].text)
         var keep = field.is_not_nan() | field.is_null()
-        return _emit(keep, len(keep._nodes) - 1, frame, clauses, code, inverted, allow_temporal)
+        return _emit(
+            keep,
+            len(keep._nodes) - 1,
+            frame,
+            clauses,
+            code,
+            inverted,
+            allow_temporal,
+        )
     var missing = root.op == EQ_MISSING or root.op == NE_MISSING
     var unequal = root.op == NE or root.op == NE_MISSING
     var equal = expression.copy()
