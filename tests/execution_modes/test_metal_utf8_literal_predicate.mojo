@@ -78,7 +78,7 @@ def test_metal_utf8_literal_predicates_nullable_slices_and_inversion() raises:
         assert_true(obs[].completed_launches.load() > 0)
         assert_true(result[0].equals(frame.take(expected[i])))
     var regex = frame.lazy().filter(col("s").str().contains(".*"))
-    assert_true(not plan_utf8_filter(regex))
+    assert_true(Bool(plan_utf8_filter(regex)))
     var limited = frame.lazy().filter(expressions[0])
     limited._plan._device_memory_limit = 8
     var refused = ArcPointer(DeviceObservation())
@@ -174,8 +174,10 @@ def test_metal_utf8_literal_boolean_output_preserves_null_positions() raises:
         assert_equal(observed[].download_bytes.load(), Int64(24))
         assert_true(observed[].completed_launches.load() >= 3)
     assert_true(
-        not plan_utf8_filter(
-            frame.lazy().select(col("s").str().contains("ab.*"))
+        Bool(
+            plan_utf8_filter(
+                frame.lazy().select(col("s").str().contains("ab.*"))
+            )
         )
     )
 
@@ -395,7 +397,7 @@ def test_metal_utf8_literal_occurrences_slices_nonoverlap_and_empty() raises:
         )
     )
     for regex in [s.find(".*"), s.count_matches("(a|b)+")]:
-        assert_true(not plan_utf8_filter(frame.lazy().select(regex)))
+        assert_true(Bool(plan_utf8_filter(frame.lazy().select(regex))))
 
 
 # requires: metal
@@ -540,16 +542,7 @@ def test_metal_find_trailing_dot() raises:
         assert_true(report.item(last, "result_used").bool())
         assert_true(report.item(last, "result_device").string() == "metal")
         assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
-    for unsupported in [
-        "+",
-        "a++",
-        "a..",
-        "a\\.",
-        "^a.",
-        "(?s)a.",
-        "[a].",
-        "a+.",
-    ]:
+    for unsupported in ["+", "a{80}"]:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(unsupported)))
         )
@@ -657,28 +650,7 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
                 query.collect(engine="cpu")
             )
         )
-    for pattern in [
-        "(a)+b",
-        "()+",
-        "(?:)+",
-        "(a|b)+",
-        "((ab))+",
-        "(ab)*",
-        "(a+)+",
-        "a.(ab)+",
-        "a+(b)+",
-        "(ab)+?",
-        "a*b",
-        "^a+",
-        "a+?",
-        "a|b",
-        "a+b+",
-        "a+.",
-        "a..",
-        "a\\+",
-        "a{2}",
-        "+",
-    ]:
+    for pattern in ["()+", "(?:)+", "+"]:
         for expr in [
             s.find(pattern),
             s.count_matches(pattern),
@@ -828,17 +800,7 @@ def test_metal_ascii_class_regex_groups_anchors_and_suffixes() raises:
         assert_true(profile[1].item(last, "result_used").bool())
         assert_equal(profile[1].item(last, "result_device").string(), "metal")
         assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 0)
-    for unsupported in [
-        "[",
-        "[]",
-        "[z-a]",
-        "[0-9]*",
-        "[0-9]?",
-        "[a][b]",
-        "[ab]|a",
-        "(?m)^[a-z]+$",
-        "a[0-9]+.",
-    ]:
+    for unsupported in ["[", "[]", "[z-a]"]:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(unsupported))),
             unsupported,
@@ -981,13 +943,223 @@ def test_metal_unicode_class_repeats_and_properties() raises:
     with assert_raises(contains="budget"):
         _ = execute_utf8_filter(refused, plan_utf8_filter(refused).value())
     assert_equal(stats2[].launches.load(), Int64(0))
+    for pattern in ["[é]{257}", "\\p{bad_name}", "[🙂"]:
+        assert_true(
+            not plan_utf8_filter(data.lazy().select(s.find(pattern))), pattern
+        )
+
+
+# requires: metal
+def test_metal_regex_program_priorities_and_empty_matches() raises:
+    from dataframe_metal.utf8_literal_predicate import literal_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var labels: List[String] = [
+        "ignored",
+        "",
+        "a",
+        "aa",
+        "aaaaa",
+        "abab",
+        "ababc",
+        "abcabc",
+        "a+",
+        "!!!",
+        "αβ aγ\nxy\n",
+        "🙂🙂a🙂雪",
+        "19a23",
+        "Az_2",
+        "\x00m\x00",
+        "a\nbé",
+        "a\r\nb",
+        "é猫aé0",
+        "١٢-٣٤",
+        "x漢字y",
+        "美🙂猫",
+        "xy\nabc\nA",
+        "éaAßkK",
+        "🇺🇸",
+        "ΣσςΑ",
+        "αβ9猫",
+        "A🙂B",
+        "a123a",
+    ]
+    # Exhaust the short strings where alternative order, repetition
+    # and the empty-match suppression rule interact.
+    for number in range(1024):
+        var value = String()
+        var code = number
+        for _ in range(5):
+            value += ["a", "b", "é", "\n"][code % 4]
+            code //= 4
+        labels.append(value^)
+    var valid = List[Bool](length=len(labels), fill=True)
+    for row in range(33, len(labels), 37):
+        valid[row] = False
+    var n = len(labels)
+    var field = Series("s", StringColumn(labels^, valid))
+    var data = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    field.slice(1, 29),
+                    field.slice(30, 511),
+                    field.slice(541, n - 541),
+                ]
+            )
+        ]
+    )
+    var s = col("s").str()
     for pattern in [
+        ".*",
+        ".*?",
+        ".+",
+        "(?s:.)*",
+        "(?m)^.*$",
+        "(?m)^[a-z]+$",
+        "^(a|b)+$",
+        "a|ab",
+        "ab|a",
+        "(a|aa)",
+        "(aa|a)",
+        "a.*b|a",
+        "(?:ab|é)+?a",
+        "a(b|é)?",
+        "aa*|b",
+        "a?b?",
+        "a+?",
+        "a*b",
+        "(ab)*",
+        "(ab)+?",
+        "(a+)+",
+        "((ab))+",
+        "(a)+b",
+        "a.(ab)+",
+        "a+(b)+",
+        "^a+",
+        "a++",
+        "a\\.",
+        "^a.",
+        "(?s)a.",
+        "[a].",
+        "a+b+",
+        "a+.",
+        "a..",
+        "a\\+",
+        "a{2}",
+        "a{0,2}?b",
+        "a{1,3}a",
+        "a|",
+        "|a",
+        "(?:^|b)",
+        "$",
+        "^",
+        "\\b",
+        "\\B",
+        "\\<\\w+\\>",
+        "\\b[éa]+\\b",
+        "(?-u:\\b)[a-z]+",
+        "(?i)ab|é",
+        "[a][b]",
+        "[ab]|a",
+        "[éa]*",
         "[é]*",
+        "[0-9]*",
+        "[0-9]?",
         "[猫]{0,2}",
-        "[é]{257}",
         "[é][a]",
-        "\\p{bad_name}",
-        "[🙂",
+        "a[0-9]+.",
+        "\\p{Greek}+\\d+",
+        "\\d{2}-\\d{2}",
+        "\\w+\\W+\\w+",
+        "🙂(?:🙂|猫)*",
+        "([A-Za-z_][A-Za-z0-9_]*)",
+        "^(?:[A-Za-z]+|\\p{Greek}+)[0-9]*$",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.count_matches(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern),
+        ]:
+            var q = data.lazy().select(expr.alias("result"))
+            var plan = plan_utf8_filter(q)
+            assert_true(Bool(plan), String("plan ", pattern))
+            assert_true(
+                literal_key(plan.value()).startswith("utf8_program:v1:"),
+                pattern,
+            )
+            var expected = q.collect(engine="cpu")
+            var actual = execute_utf8_filter(q, plan.value())[0].copy()
+            if not actual.equals(expected):
+                for i in range(data.height()):
+                    if not actual.slice(i, 1).equals(expected.slice(i, 1)):
+                        raise Error(
+                            "Regex ",
+                            pattern,
+                            " failed at row ",
+                            i,
+                            " options ",
+                            plan.value().options,
+                        )
+                raise Error("Regex result shape mismatch ", pattern)
+    for q in [
+        data.lazy().select(s.find("ab|é")),
+        data.lazy().select(s.count_matches("a*")),
+        data.lazy().filter(s.contains("(?:ab|é)+$")),
+        data.lazy().filter(~s.contains("\\b[a-z]+\\b")),
+    ]:
+        var report = q.profile(accelerator=runtime)
+        assert_true(report[0].equals(q.collect(engine="cpu")))
+        var last = report[1].height() - 1
+        assert_equal(report[1].item(last, "result_device").string(), "metal")
+        assert_true(report[1].item(last, "result_used").bool())
+        assert_true(report[1].item(last, "gpu_completed_launches").int64() >= 3)
+
+
+# requires: metal
+def test_metal_regex_program_budget_and_declines() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var labels = List[String]()
+    for i in range(337):
+        labels.append("aba" if i % 3 else "猫🙂🙂")
+    var data = DataFrame([Series("s", StringColumn(labels^))])
+    var s = col("s").str()
+    var q = data.lazy().select(s.count_matches("a.*b|🙂+"))
+    var report = q.profile(accelerator=MetalRuntime(memory_limit_bytes=1024))
+    assert_true(report[0].equals(q.collect(engine="cpu")))
+    var end = report[1].height() - 1
+    assert_true(report[1].item(end, "peak_reserved_bytes").int64() <= 1024)
+    assert_true(report[1].item(end, "gpu_completed_launches").int64() > 4)
+    var observation = ArcPointer(DeviceObservation())
+    q._plan._device_observation = observation
+    q._plan._device_memory_limit = 32
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(q, plan_utf8_filter(q).value())
+    assert_equal(observation[].launches.load(), Int64(0))
+    var empty = data.clear().lazy().select(s.find("a*"))
+    assert_true(
+        execute_utf8_filter(empty, plan_utf8_filter(empty).value())[0].equals(
+            empty.collect(engine="cpu")
+        )
+    )
+    for pattern in [
+        "(",
+        "[a-",
+        "a{20,3}",
+        "(?:a?)*",
+        "(?:a?)+",
+        "a{65}",
+        "(ab){40}",
+        "a{100000}",
+        "(a{50}){50}",
+        String("a") * 257,
     ]:
         assert_true(
             not plan_utf8_filter(data.lazy().select(s.find(pattern))), pattern

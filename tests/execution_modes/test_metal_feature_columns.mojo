@@ -82,10 +82,22 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
             frame.lazy().select_exprs([col("x").sqrt(), col("day").count()])
         )
     )
+    for pattern in [".*", "^(é|h).*"]:
+        var query = frame.lazy().select_exprs(
+            [col("x").sqrt(), col("s").str().contains(pattern)]
+        )
+        assert_true(supports_features(query))
+        var profile = query.profile(accelerator=runtime)
+        assert_true(profile[0].equals(query.collect(engine="cpu")))
+        var last = profile[1].height() - 1
+        assert_equal(profile[1].item(last, "result_device").string(), "metal")
+        assert_true(
+            profile[1].item(last, "gpu_completed_launches").int64() >= 2
+        )
     assert_false(
         supports_features(
             frame.lazy().select_exprs(
-                [col("x").sqrt(), col("s").str().contains(".*")]
+                [col("x").sqrt(), col("s").str().contains("(ab){40}")]
             )
         )
     )

@@ -184,6 +184,18 @@ such as `\w` can require considerably more space than its pattern
 text. The complete table and one input row must fit the budget.
 Text summaries retain the flags on Metal and download partials.
 
+## Regex program storage
+
+The [compiled route](metal-api.md#compiled-regex-programs) reserves
+four header bytes, six per instruction and twelve per alphabet interval.
+The largest encoded table is 98,692 bytes. Each interval contains a
+scalar cut, assertion context and a 64-bit mask of the instructions
+that can consume it. Text windows include the table in their reservation
+before any submission. The kernel uses two fixed arrays of 64 UInt32
+states per lane in thread-private storage. They require no query buffer.
+The budget covers the explicit device and staging allocations. Host
+compiler storage and compiler-managed private memory are outside it.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)

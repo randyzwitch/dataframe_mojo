@@ -46,6 +46,8 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.utf8_literal_predicate import utf8_literal_flags
+from .accelerator.gpu.regex_program import regex_flags
+from .regex_program import regex_program_bytes
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -64,6 +66,7 @@ struct LiteralFilter(Copyable, Movable):
     var outputs: List[String]
     var extraction: Int
     var capture: String
+    var regex_program: Bool
 
 
 def _terminal_group(
@@ -292,6 +295,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var binary = False
     var extraction = 0
     var capture = String()
+    var regex_program = False
     var needle = List[UInt8]()
     if at == 2:
         if (
@@ -374,8 +378,11 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         if op.op == STR_CONTAINS or op.integer == 0:
             var kind = _simple_regex(literal, needle)
             if kind < 0:
-                return None
-            if op.op == STR_CONTAINS and kind == 0:
+                needle = regex_program_bytes(literal)
+                if not needle:
+                    return None
+                regex_program = True
+            elif op.op == STR_CONTAINS and kind == 0:
                 mode = 2
             else:
                 mode |= kind
@@ -429,7 +436,11 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             # reserving UInt32.max for a miss. Empty counts need one extra
             # boundary. Only inspect individual widths for very large spans.
             var limit = Int(UInt32.max)
-            if op.op == STR_COUNT_MATCHES and len(literal.as_bytes()) == 0:
+            if regex_program:
+                # A match at the final boundary and an empty-success
+                # state must both fit alongside the failure sentinel.
+                limit -= 2
+            elif op.op == STR_COUNT_MATCHES and len(literal.as_bytes()) == 0:
                 limit -= 1
             var offsets = text.unsafe_offsets().unsafe_offset(
                 text.validity_offset()
@@ -478,10 +489,21 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         outputs^,
         extraction,
         capture^,
+        regex_program,
     )
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    if plan.regex_program:
+        return (
+            String("utf8_program:v1:")
+            + String(plan.options)
+            + ":states="
+            + String(Int(plan.literal[0]))
+            + ":bytes="
+            + String(len(plan.literal))
+            + (":select" if plan.project else ":filter")
+        )
     if plan.extraction:
         return (
             String("utf8_extract:v1:")
@@ -631,19 +653,33 @@ def _enqueue_flags(
             times.upload_ns += Int(perf_counter_ns()) - started
             started = Int(perf_counter_ns())
             var options = plan.options | UInt32(8 + bit * 16 if bitmap else 0)
-            ctx.enqueue_function[utf8_literal_flags](
-                starts,
-                data,
-                valid,
-                needle,
-                UInt32(len(literal)),
-                UInt32(rows),
-                options,
-                Int64(count),
-                flags,
-                grid_dim=(rows + 255) // 256,
-                block_dim=256,
-            )
+            if plan.regex_program:
+                ctx.enqueue_function[regex_flags](
+                    starts,
+                    data,
+                    valid,
+                    needle,
+                    UInt32(rows),
+                    options,
+                    Int64(count),
+                    flags,
+                    grid_dim=(rows + 63) // 64,
+                    block_dim=64,
+                )
+            else:
+                ctx.enqueue_function[utf8_literal_flags](
+                    starts,
+                    data,
+                    valid,
+                    needle,
+                    UInt32(len(literal)),
+                    UInt32(rows),
+                    options,
+                    Int64(count),
+                    flags,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
             scope.record_launches(1)
             times.kernel_ns += Int(perf_counter_ns()) - started
         except error:
