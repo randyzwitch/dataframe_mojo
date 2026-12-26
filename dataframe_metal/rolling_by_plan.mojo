@@ -1,0 +1,126 @@
+"""Admission for direct sorted Int32 rolling duration sums and means."""
+from dataframe import DataType, LazyFrame, Series
+from dataframe.expr import COL, ROLLING_SUM_BY, ROLLING_MEAN_BY
+from dataframe.lazy import SCAN_FRAME, SELECT
+from dataframe.kernels.temporal import Offset
+from dataframe.time.windows import positive_period, closed_sides, negate_period
+from dataframe.storage.column import Column
+from .row_filter_plan import _physical_predicate_buffers
+from .row_selection_layout import row_scan_frame
+
+
+comptime _MAX_ROLLING_BY_WINDOW = 4096
+comptime _MAX_ROLLING_BY_SCAN_PAIRS = 32_000_000
+
+
+@fieldwise_init
+struct RollingByPlan(Copyable, Movable):
+    var source: String
+    var index: String
+    var output: String
+    var op: Int
+    var offset: Int64
+    var min_samples: Int
+    var closed_left: Bool
+    var closed_right: Bool
+    var rows: Int
+
+
+def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref root = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or root.kind != SELECT
+        or root.left != 0
+        or len(root.exprs) != 1
+    ):
+        return None
+    ref expr = root.exprs[0]
+    ref nodes = expr._nodes
+    if len(nodes) != 3:
+        return None
+    ref value = nodes[0]
+    ref by = nodes[1]
+    ref op = nodes[2]
+    if (
+        value.op != COL
+        or by.op != COL
+        or op.op not in [ROLLING_SUM_BY, ROLLING_MEAN_BY]
+        or op.left != 0
+        or op.right != 1
+        or op.floating < 0
+    ):
+        return None
+    var frame = row_scan_frame(region, 0)
+    if value.text not in frame.columns() or by.text not in frame.columns():
+        return None
+    var source = frame.column(value.text)
+    var index = frame.column(by.text)
+    var dtype = index.dtype()
+    if (
+        source.dtype() != DataType.INT32
+        or not (dtype.is_date() or dtype.is_datetime())
+        or (dtype.is_datetime() and dtype.time_zone().byte_length())
+        or len(source) != len(index)
+        or len(source) > 65536
+        or source.is_chunked()
+        or index.is_chunked()
+    ):
+        return None
+    positive_period(op.text)
+    var sides = closed_sides(op.text2)
+    if len(index) and index.null_count() != 0:
+        return None
+    var times = index.with_dtype(DataType.INT64)
+    if len(times) and not _physical_predicate_buffers(times):
+        return None
+    ref clock = times._data[Column[Int64]]
+    for row in range(1, len(times)):
+        if clock._get(row) < clock._get(row - 1):
+            return None
+    var shifted = Offset(dtype, negate_period(op.text))
+    if shifted.months != 0 or shifted.ticks >= 0:
+        return None
+    var rows = len(times)
+    var lo = 0
+    var hi = 0
+    var scan_pairs = 0
+    for row in range(rows):
+        var tick = clock._get(row)
+        var start_wide = Int128(tick) + Int128(shifted.ticks)
+        if start_wide < Int128(Int64.min) or start_wide > Int128(Int64.max):
+            return None
+        if sides[1] and tick == Int64.max:
+            return None
+        var start = Int64(start_wide)
+        var below = start if sides[0] else start + 1
+        var until = tick + 1 if sides[1] else tick
+        while lo < rows and clock._get(lo) < below:
+            lo += 1
+        hi = max(hi, lo)
+        while hi < rows and clock._get(hi) < until:
+            hi += 1
+        var span = hi - lo
+        if span > _MAX_ROLLING_BY_WINDOW:
+            return None
+        scan_pairs += span
+        if scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS:
+            return None
+    if len(source) and not _physical_predicate_buffers(source):
+        return None
+    var min_samples = 65537 if op.floating >= 65537 else Int(op.floating)
+    return RollingByPlan(
+        value.text.copy(),
+        by.text.copy(),
+        expr._name.copy(),
+        op.op,
+        shifted.ticks,
+        min_samples,
+        sides[0],
+        sides[1],
+        rows,
+    )
