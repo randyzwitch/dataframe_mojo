@@ -290,6 +290,30 @@ def check_features() raises -> Int:
     )
     var da = col("a")
     var db = col("b")
+    var sales = DataFrame(
+        [
+            Series("a", Column[Float64]([1.5, 2.25, 3.0, 0.25])),
+            Series(
+                "b",
+                Column[Float64](
+                    [1.0, 2.0, 4.0, 0.5], [True, True, False, True]
+                ),
+            ),
+        ]
+    )
+    fails += check("double_product_sum", sales.lazy().select((da * db).sum()))
+    fails += check(
+        "double_filtered_weight",
+        sales.lazy()
+        .filter(db > 0.5)
+        .select_exprs(
+            [(da * db).sum().alias("weighted"), db.sum().alias("weight")]
+        ),
+    )
+    fails += check(
+        "double_filtered_mean",
+        sales.lazy().filter((da - db).abs() < 1.0).select((da + db).mean()),
+    )
     fails += check("double_add", doubles.lazy().select(da + db))
     fails += check("double_sub", doubles.lazy().select(da - db))
     fails += check(

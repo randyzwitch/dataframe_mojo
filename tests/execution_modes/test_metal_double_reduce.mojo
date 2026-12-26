@@ -140,3 +140,202 @@ def test_metal_binary64_reductions_replay_sensitive_totals() raises:
                 replayed = True
                 assert_equal(report.item(i, "result_device").string(), "cpu")
         assert_true(discarded and replayed)
+
+
+# requires: metal
+def test_metal_double_chain_shared_mask_reordered_fields_and_exact_partials() raises:
+    from dataframe_metal.double_chain import (
+        plan_double_chain,
+        execute_double_chain,
+    )
+    from dataframe_metal.handoff import supports, region_key
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from std.testing import assert_raises
+
+    var runtime = require_metal()
+    var a = List[Float64]()
+    var b = List[Float64]()
+    var av = List[Bool]()
+    var bv = List[Bool]()
+    for i in range(1043):
+        a.append(Float64(i % 19 - 9) / 4)
+        b.append(Float64(i % 11) / 8)
+        av.append(i % 7 != 0)
+        bv.append(i % 13 != 0)
+    var left = Series("x", Column[Float64](a^, av))
+    var right = Series("y", Column[Float64](b^, bv))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([left.slice(3, 231), left.slice(234, 799)]),
+            Series._from_chunks([right.slice(5, 513), right.slice(518, 517)]),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    # The predicate mentions y first. The first aggregate reads only y,
+    # including rows with missing x. Reversing x and y changes the result.
+    var query = (
+        frame.lazy()
+        .filter(y > 0.25)
+        .select_exprs(
+            [
+                y.sum().alias("weight"),
+                (x * y).sum().alias("weighted"),
+                (x * y).count().alias("pairs"),
+                (x * y).mean().alias("average"),
+                (y - x).sum().alias("forward"),
+                (x - y).sum(min_count=4096).alias("guarded"),
+            ]
+        )
+    )
+    var plan = plan_double_chain(query)
+    assert_true(Bool(plan))
+    assert_true(supports(query))
+    assert_true(region_key(query).startswith("binary64_summary:"))
+    assert_equal(len(plan.value().values), 4)
+    var cpu = query.collect(engine="cpu")
+    assert_true(cpu.item(0, "guarded").is_null())
+    for optimize in [False, True]:
+        var observed = query.profile(accelerator=runtime, optimize=optimize)
+        assert_true(observed[0].equals(cpu))
+        ref report = observed[1]
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "result_used").bool())
+        # One filter, three computed fields and four reductions. The
+        # nine partials per field are the entire readback.
+        assert_equal(report.item(last, "gpu_launches").int64(), Int64(8))
+        assert_equal(
+            report.item(last, "gpu_completed_launches").int64(), Int64(8)
+        )
+        assert_equal(
+            report.item(last, "download_bytes").int64(), Int64(9 * 4 * 16)
+        )
+    var limited = query.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=4096)
+    )
+    assert_true(limited[0].equals(cpu))
+    var last = limited[1].height() - 1
+    assert_equal(limited[1].item(last, "result_device").string(), "metal")
+    assert_true(limited[1].item(last, "gpu_completed_launches").int64() > 8)
+    assert_true(limited[1].item(last, "peak_reserved_bytes").int64() <= 4096)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    query._plan._device_memory_limit = 8
+    with assert_raises(contains="budget"):
+        _ = execute_double_chain(query, plan.value())
+    assert_equal(obs[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_double_chain_programs_nulls_declines_and_empty() raises:
+    from dataframe_metal.double_chain import (
+        plan_double_chain,
+        execute_double_chain,
+    )
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Float64](
+                    [1, -1, 2, 3, 4], [True, False, True, True, True]
+                ),
+            ),
+            Series(
+                "y",
+                Column[Float64](
+                    [8, 1, 2, 0, 1], [True, True, False, True, True]
+                ),
+            ),
+            Series("z", Column[Float64]([1, 10, 2, 2, 0])),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    # A dense predicate column is slot zero, regardless of schema order.
+    # Its sum includes 10 even though x is null on that row.
+    var z = col("z")
+    var mixed = (
+        frame.lazy()
+        .filter(z > 0.0)
+        .select_exprs(
+            [
+                z.sum().alias("total"),
+                x.sum().alias("other"),
+                (x * z).count().alias("pairs"),
+            ]
+        )
+    )
+    var result = execute_double_chain(mixed, plan_double_chain(mixed).value())[
+        0
+    ].copy()
+    assert_equal(result.item(0, "total").float64(), Float64(15))
+    assert_equal(result.item(0, "other").float64(), Float64(6))
+    assert_equal(result.item(0, "pairs").int64(), Int64(3))
+    for data in [frame.copy(), frame.clear()]:
+        for q in [
+            data.lazy().select((x * y).sum()),
+            data.lazy().select(((x - 1.25) / 0.25).mean()),
+            data.lazy().select_exprs(
+                [(x + 1.0).sum().alias("a"), (x + 2.0).sum().alias("b")]
+            ),
+            data.lazy().filter(x > 100.0).select((x + y).mean()),
+            data.lazy().filter((x - y).abs() <= 2.0).select(y.sum()),
+            data.lazy().filter(x.is_close(y)).select((x * y).count()),
+            data.lazy().filter((x / y).is_finite()).select((x / y).sum()),
+        ]:
+            var accepted = plan_double_chain(q)
+            assert_true(Bool(accepted))
+            var cpu = q.collect(engine="cpu")
+            assert_true(
+                execute_double_chain(q, accepted.value())[0].equals(cpu)
+            )
+            if data.height():
+                var observed = q.profile(accelerator=runtime)
+                assert_true(observed[0].equals(cpu))
+                var last = observed[1].height() - 1
+                assert_equal(
+                    observed[1].item(last, "result_device").string(), "metal"
+                )
+                assert_true(
+                    observed[1].item(last, "gpu_completed_launches").int64()
+                    >= 2
+                )
+    for declined in [
+        frame.lazy().select(x.log().mean()),
+        frame.lazy().select(x.sum()),
+        frame.lazy().filter(x > 0.0).select((y + col("z")).sum()),
+        frame.lazy().select((x * y).median()),
+        frame.lazy().select_exprs([(x * y).sum(), (x * y).mean()]),
+    ]:
+        assert_false(Bool(plan_double_chain(declined)))
+
+
+# requires: metal
+def test_metal_double_chain_replays_order_sensitive_and_nonfinite_outputs() raises:
+    var runtime = require_metal()
+    for values in [
+        List[Float64]([1e25, 1, -1e25]),
+        List[Float64]([Float64("inf"), 1, 2]),
+    ]:
+        var frame = DataFrame([Series("x", Column[Float64](values.copy()))])
+        var query = frame.lazy().select((col("x") * 2.0).sum())
+        var result = query.profile(accelerator=runtime)
+        assert_true(result[0].equals(query.collect(engine="cpu")))
+        var discarded = False
+        var replay = False
+        for i in range(result[1].height()):
+            if result[1].item(i, "gpu_launches").int64() > 0:
+                discarded = True
+                assert_false(result[1].item(i, "result_used").bool())
+            if (
+                result[1].item(i, "result_used").bool()
+                and result[1].item(i, "fallback_reason").string()
+                == "data_fault_adjudication"
+            ):
+                replay = True
+                assert_equal(result[1].item(i, "result_device").string(), "cpu")
+        assert_true(discarded and replay)
