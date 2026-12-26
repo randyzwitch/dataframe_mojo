@@ -1,4 +1,4 @@
-"""Membership joins over two resident integer inputs, returning preserved rows."""
+"""Integer hash and sorted tuple membership joins, returning preserved rows."""
 
 from std.bit import next_power_of_two
 from std.collections import Dict
@@ -24,9 +24,13 @@ from .accelerator.gpu.semijoin import (
     MAX_MEMBERSHIP_SLOTS,
     build_membership,
     probe_membership,
+    probe_sorted_membership,
 )
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
+from .equijoin_inputs import JoinInputs, _encode_join_windows
+from .equijoin_plan import _key_supported
+from .ticket_sort import sort_tickets, ticket_capacity
 from .row_selection import compact_row_flags, gather_row_tickets
 from .row_selection_layout import (
     gather_layout,
@@ -39,11 +43,17 @@ from .row_selection_layout import (
 struct SemiJoinPlan(Copyable, Movable):
     var build_scan: Int
     var probe_scan: Int
-    var build_name: String
-    var probe_name: String
-    var dtype: DataType
+    var build_keys: List[String]
+    var probe_keys: List[String]
+    var dtypes: List[DataType]
     var anti: Bool
     var flipped: Bool
+
+    def hashed(self) -> Bool:
+        return len(self.dtypes) == 1 and self.dtypes[0] in [
+            DataType.INT32,
+            DataType.INT64,
+        ]
 
 
 def _native_key(series: Series) -> Bool:
@@ -81,62 +91,79 @@ def plan_semijoin(region: LazyFrame) raises -> Optional[SemiJoinPlan]:
     ref node = nodes[2]
     if (
         node.kind != JOIN
-        or node.left != 0
-        or node.right != 1
+        or node.left not in [0, 1]
+        or node.right != 1 - node.left
         or node.how
         not in [JOIN_SEMI, JOIN_ANTI, JOIN_RIGHT_SEMI, JOIN_RIGHT_ANTI]
-        or len(node.names) != 1
-        or len(node.right_keys) != 1
+        or not node.names
+        or len(node.names) != len(node.right_keys)
+        or len(node.names) > Int(UInt32.max) // 2
         or node.join_validate != 0
     ):
         return None
     var flipped = node.how == JOIN_RIGHT_SEMI or node.how == JOIN_RIGHT_ANTI
-    var probe_scan = 1 if flipped else 0
-    var build_scan = 0 if flipped else 1
+    var probe_scan = node.right if flipped else node.left
+    var build_scan = node.left if flipped else node.right
     var probe = row_scan_frame(region, probe_scan)
     var build = row_scan_frame(region, build_scan)
-    var probe_name = (
-        node.right_keys[0].copy() if flipped else node.names[0].copy()
-    )
-    var build_name = (
-        node.names[0].copy() if flipped else node.right_keys[0].copy()
-    )
+    var probe_keys = node.right_keys.copy() if flipped else node.names.copy()
+    var build_keys = node.names.copy() if flipped else node.right_keys.copy()
+    var probe_names = probe.columns()
+    var build_names = build.columns()
     if (
         probe.height() > Int(Int32.max)
         or build.height() > Int(Int32.max)
-        or probe_name not in probe.columns()
-        or build_name not in build.columns()
-        or not gather_supported(probe, probe.columns())
+        or not gather_supported(probe, probe_names)
     ):
         return None
-    var dtype = probe.column(probe_name).dtype()
-    if (
-        dtype != DataType.INT32 and dtype != DataType.INT64
-    ) or dtype != build.column(build_name).dtype():
-        return None
-    if not _native_key(build.column(build_name)) or not _native_key(
-        probe.column(probe_name)
-    ):
-        return None
+    var dtypes = List[DataType]()
+    var seen = List[String]()
+    for i in range(len(probe_keys)):
+        if (
+            probe_keys[i] not in probe_names
+            or build_keys[i] not in build_names
+            or node.names[i] in seen
+        ):
+            return None
+        seen.append(node.names[i].copy())
+        var a = probe.column(probe_keys[i])
+        var b = build.column(build_keys[i])
+        if (
+            a.dtype() != b.dtype()
+            or not _key_supported(a)
+            or not _key_supported(b)
+        ):
+            return None
+        dtypes.append(a.dtype())
     return SemiJoinPlan(
         build_scan,
         probe_scan,
-        build_name^,
-        probe_name^,
-        dtype,
+        build_keys^,
+        probe_keys^,
+        dtypes^,
         node.how == JOIN_ANTI or node.how == JOIN_RIGHT_ANTI,
         flipped,
     )
 
 
 def semijoin_key(plan: SemiJoinPlan) -> String:
+    if not plan.hashed():
+        var key = (
+            String("sorted_membership_join:v1:anti=")
+            + String(Int(plan.anti))
+            + ":preserve_right="
+            + String(Int(plan.flipped))
+        )
+        for dtype in plan.dtypes:
+            key += ":key=" + dtype.name()
+        return key + ":nulls=never:validate=m:m"
     return (
         String("integer_membership_join:v1:anti=")
         + String(Int(plan.anti))
         + ":preserve_right="
         + String(Int(plan.flipped))
         + ":key="
-        + plan.dtype.name()
+        + plan.dtypes[0].name()
         + ":anchor=physical_left:nulls=never:validate=m:m"
     )
 
@@ -150,7 +177,7 @@ def _sample_kept(
     if len(build) > 4096 or not len(probe) or not len(build):
         return String()
     var keys = Dict[Int64, Bool]()
-    var wide = plan.dtype == DataType.INT64
+    var wide = plan.dtypes[0] == DataType.INT64
     for row in range(len(build)):
         var value = build.get(row)
         if not value.is_null():
@@ -175,19 +202,23 @@ def _sample_kept(
 def semijoin_layout_keys(
     region: LazyFrame, plan: SemiJoinPlan
 ) raises -> Tuple[String, String]:
+    # Hash calibration samples one exact integer domain. The sorted route
+    # has different build, lookup and comparison costs.
+    if not plan.hashed() or plan.probe_scan != Int(plan.flipped):
+        return (String(), String())
     var build = row_scan_frame(region, plan.build_scan)
     var probe = row_scan_frame(region, plan.probe_scan)
-    if not _native_key(build.column(plan.build_name)) or not _native_key(
-        probe.column(plan.probe_name)
+    if not _native_key(build.column(plan.build_keys[0])) or not _native_key(
+        probe.column(plan.probe_keys[0])
     ):
         return (String(), String())
     var selectivity = _sample_kept(
-        build.column(plan.build_name), probe.column(plan.probe_name), plan
+        build.column(plan.build_keys[0]), probe.column(plan.probe_keys[0]), plan
     )
     if not selectivity:
         return (String(), String())
-    var bk = gather_layout(build, [plan.build_name.copy()])
-    var pk = gather_layout(probe, [plan.probe_name.copy()])
+    var bk = gather_layout(build, [plan.build_keys[0].copy()])
+    var pk = gather_layout(probe, [plan.probe_keys[0].copy()])
     var out = gather_layout(probe, probe.columns())
     if not bk[0] or not pk[0] or not out[0]:
         return (String(), String())
@@ -197,6 +228,192 @@ def semijoin_layout_keys(
         key + ":build" + bk[0] + ":probe" + pk[0] + ":payload" + out[0],
         key + ":build" + bk[1] + ":probe" + pk[1] + ":payload" + out[1],
     )
+
+
+def _sorted_membership(
+    probe: DataFrame,
+    build: DataFrame,
+    plan: SemiJoinPlan,
+    scope: Scope,
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+) raises -> List[UInt32]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal membership requires an Apple compilation target")
+    else:
+        var ctx = scope.context()
+        var started = Int(perf_counter_ns())
+        var p = probe.height()
+        var b = build.height()
+        var fields = len(plan.probe_keys)
+        var planes = checked_mul(2, fields)
+        var capacity = ticket_capacity(b, b)
+        # Translate dictionary domains across both complete inputs. For
+        # native keys only, keep a single sorted build and tile the probe.
+        var limit = scope.info()[2]
+        var width = p
+        if DataType.STRING not in plan.dtypes:
+            width = min(p, 262144)
+            if limit >= 0:
+                # Each field needs two code planes and at most eight
+                # native bytes plus a sliced bitmap. Include both ticket
+                # buffers on the build and flags, scan and output tickets
+                # on the probe. The remaining words cover control and LUT.
+                var row_bytes = checked_mul(26, fields)
+                var fixed_bytes = checked_add(25, checked_mul(row_bytes + 8, b))
+                var probe_bytes = row_bytes + 12
+                _ = scope.check(checked_add(fixed_bytes, probe_bytes))
+                width = min(width, (limit - fixed_bytes) // probe_bytes)
+        var mapped = zero_copy and limit < 0
+        # Reserve both code arrays, two build ticket buffers, one flag per
+        # probe, two control words and the dummy bitmap before any dispatch.
+        var codes = checked_mul(checked_mul(planes, checked_add(width, b)), 8)
+        var scratch = checked_add(
+            checked_mul(8, capacity), checked_mul(4, width)
+        )
+        var fixed = _NativeReservation(
+            scope, checked_add(checked_add(codes, scratch), 9)
+        )
+        var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = JoinInputs()
+        for k in range(fields):
+            inputs.bind_pair(
+                probe.column(plan.probe_keys[k]).slice(0, width),
+                build.column(plan.build_keys[k]),
+                k,
+                scope,
+                mapped,
+                empty,
+            )
+        var words = max(1, len(inputs.lut))
+        var mapping = _NativeReservation(scope, checked_mul(words, 8))
+        var lut = ctx.enqueue_create_buffer[DType.uint64](words)
+        var probe_codes = ctx.enqueue_create_buffer[DType.uint64](
+            planes * width
+        )
+        var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
+        var first = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var second = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var flags = ctx.enqueue_create_buffer[DType.uint32](width)
+        var control = ctx.enqueue_create_buffer[DType.uint32](2)
+        var status = List[UInt32](length=2, fill=UInt32.max)
+        var tickets = List[UInt32]()
+        try:
+            ctx.enqueue_memset(control, UInt32(0))
+            if inputs.lut:
+                scope.enqueue_upload(ctx, lut, inputs.lut.unsafe_ptr())
+            timings.upload_ns = Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            _encode_join_windows(
+                ctx,
+                scope,
+                inputs.windows,
+                lut,
+                probe_codes,
+                build_codes,
+                control,
+                width,
+                b,
+            )
+            var order = sort_tickets(
+                ctx, scope, build_codes, b, planes, b, first, second
+            )
+            var submitted = 0
+            for base in range(0, p, width):
+                var n = min(width, p - base)
+                if base:
+                    # The previous compaction synchronized the queue. Its
+                    # native owners can now be released, including the build.
+                    timings.kernel_ns += Int(perf_counter_ns()) - started
+                    started = Int(perf_counter_ns())
+                    inputs = JoinInputs()
+                    for k in range(fields):
+                        inputs._bind(
+                            probe.column(plan.probe_keys[k]).slice(base, n),
+                            k,
+                            False,
+                            0,
+                            scope,
+                            mapped,
+                            empty,
+                        )
+                    timings.upload_ns += Int(perf_counter_ns()) - started
+                    started = Int(perf_counter_ns())
+                    _encode_join_windows(
+                        ctx,
+                        scope,
+                        inputs.windows,
+                        lut,
+                        probe_codes,
+                        build_codes,
+                        control,
+                        n,
+                        b,
+                    )
+                var blocks = (n + 255) // 256
+                ctx.enqueue_function[probe_sorted_membership](
+                    probe_codes,
+                    build_codes,
+                    order,
+                    UInt32(n),
+                    UInt32(b),
+                    UInt32(fields),
+                    UInt32(plan.anti),
+                    flags,
+                    control,
+                    grid_dim=blocks,
+                    block_dim=256,
+                )
+                scope.record_launches()
+                submitted += blocks
+                scope.enqueue_download(ctx, control, status.unsafe_ptr())
+                var local = compact_row_flags(ctx, scope, flags, n)
+                if status[1] != UInt32(submitted):
+                    raise Error("Metal tuple membership did not complete")
+                if status[0]:
+                    raise data_fault(
+                        "invalid dictionary code in Metal membership join"
+                    )
+                if not base:
+                    tickets = local^
+                else:
+                    for ticket in local:
+                        tickets.append(UInt32(base) + ticket)
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                inputs^,
+                empty^,
+                lut^,
+                probe_codes^,
+                build_codes^,
+                first^,
+                second^,
+                flags^,
+                control^,
+                status^,
+                mapping^,
+                fixed^,
+            )
+            raise error^
+        _ = (
+            inputs^,
+            empty^,
+            lut^,
+            probe_codes^,
+            build_codes^,
+            first^,
+            second^,
+            flags^,
+            control^,
+            mapping^,
+            fixed^,
+        )
+        timings.kernel_ns += Int(perf_counter_ns()) - started
+        return tickets^
 
 
 def execute_semijoin(
@@ -227,6 +444,15 @@ def execute_semijoin(
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
+        if not plan.hashed():
+            var selected = _sorted_membership(
+                probe, build, plan, scope, zero_copy, timings
+            )
+            started = Int(perf_counter_ns())
+            var answer = gather_row_tickets(probe, selected, ordered=True)
+            timings.finish_ns = Int(perf_counter_ns()) - started
+            scope.mark_success()
+            return (answer^, timings^)
         var capacity = min(
             MAX_MEMBERSHIP_SLOTS, next_power_of_two(2 * build.height())
         )
@@ -241,7 +467,7 @@ def execute_semijoin(
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var left = numeric_views(
             probe,
-            plan.probe_name,
+            plan.probe_keys[0],
             scope,
             zero_copy,
             empty,
@@ -250,7 +476,7 @@ def execute_semijoin(
         )
         var right = numeric_views(
             build,
-            plan.build_name,
+            plan.build_keys[0],
             scope,
             zero_copy,
             empty,
