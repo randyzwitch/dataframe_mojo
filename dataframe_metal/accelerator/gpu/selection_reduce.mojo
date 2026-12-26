@@ -15,7 +15,7 @@ comptime SELECTION_STATE_WORDS = 7
 
 
 def selection_partials[
-    dtype: DType, sum_values: Bool, extrema: Bool
+    dtype: DType, sum_values: Bool, extrema: Bool, masked: Bool = False
 ](
     values: Bytes,
     validity: Bytes,
@@ -54,6 +54,7 @@ def selection_partials[
     var high = Int64(0)
     var low = UInt64(0)
     var valid_count = UInt32(0)
+    var matches = UInt32(0)
     var numeric_count = UInt32(0)
     var minimum = Int64.max
     var maximum = Int64.min
@@ -61,13 +62,21 @@ def selection_partials[
     var exact = ExactFloatState[True, 1]()
     while row < count:
         var source = base + row
-        if selection == UInt64.max - 1:
-            source = 0
-        elif selection != UInt64.max:
-            source = base + Int(selections[unsafe_offset=Int(selection) + row])
         var valid = True
+        comptime if masked:
+            # The preceding predicate kernel produced one flag per input
+            # row. No position array or host selection is needed.
+            valid = selections[unsafe_offset=row] != 0
+            matches += UInt32(valid)
+        else:
+            if selection == UInt64.max - 1:
+                source = 0
+            elif selection != UInt64.max:
+                source = base + Int(
+                    selections[unsafe_offset=Int(selection) + row]
+                )
         if nullable:
-            valid = _valid(validity, validity_offset, source)
+            valid = valid and _valid(validity, validity_offset, source)
         if valid:
             valid_count += 1
             comptime if dtype == DType.float32:
@@ -117,6 +126,14 @@ def selection_partials[
     var special = block.sum[block_size=BLOCK_SIZE, broadcast=False](flags)
     comptime if dtype == DType.float32 and sum_values:
         exact.finish[0](output, bins, specials)
+    comptime if masked:
+        var matched = block.sum[block_size=BLOCK_SIZE, broadcast=False](matches)
+        if thread_idx.x == 0:
+            # Masked calls always supply a single contiguous segment.
+            states[
+                unsafe_offset=Int(meta[unsafe_offset=1]) * SELECTION_STATE_WORDS
+                + output
+            ] = Int64(matched)
     if thread_idx.x == 0:
         var at = output * SELECTION_STATE_WORDS
         states[unsafe_offset=at] = h

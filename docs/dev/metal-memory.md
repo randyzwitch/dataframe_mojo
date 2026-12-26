@@ -89,6 +89,44 @@ row propagates the budget refusal to the caller. Other execution errors are
 propagated immediately. Explicit mask-format probes keep a single window so
 their reported allocation remains comparable.
 
+## Text-filtered summaries
+
+To calculate sales for product codes ending in digits, use a filter and
+request the summaries together.
+
+```mojo
+var sales = col("sales")
+var query = frame.lazy().filter(
+    col("product").str().contains("[0-9]+$")
+).select_exprs([
+    sales.sum().alias("total"),
+    sales.count().alias("present"),
+    sales.mean().alias("average"),
+])
+var result = query.profile(accelerator=MetalRuntime())
+```
+
+For a supported raw UTF-8 or binary predicate and direct Int32, Int64 or
+Float32 measures, Metal reuses the flags from one predicate launch per text
+window. Each distinct measure needs one reduction launch per window. Sum,
+mean, count, length, null count, minimum and maximum share those results.
+Repeated storage, arbitrary expressions and grouped summaries have separate
+eligibility rules. This route requires at most 2,147,483,647 input rows.
+
+Only partials return to the host. Each block writes 64 bytes per measure,
+plus 96 bytes for a Float32 sum or mean. For example, if the column is Int64
+and the window has 1,024 rows, the three outputs above need one 64-byte
+partial even if all rows match. The host combines the partials and checks
+integer overflow and whether Float32 accumulation order can change the
+answer. An unsafe result requires CPU replay.
+
+All text windows must fit before the first submission. The device budget
+accounts for the text input, filter flags, one numeric measure at a time,
+and the descriptor and result buffers including staging. Check the final
+profile row for a used Metal result, completed launches and download bytes.
+The [regression tests](../../tests/execution_modes/test_metal_text_summary.mojo)
+include independently chunked inputs and an oversized final row.
+
 ## Device-limited ordering
 
 With a finite `MetalRuntime(memory_limit_bytes=...)`, the general sorter

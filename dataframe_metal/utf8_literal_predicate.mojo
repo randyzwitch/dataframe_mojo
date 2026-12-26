@@ -3,6 +3,7 @@ from dataframe.storage.string import StringBuilder
 from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.expr import STR_EXTRACT, STR_EXTRACT_ALL, STR_EXTRACT_GROUPS
 from std.time import perf_counter_ns
+from max.gpu.host import DeviceBuffer
 from dataframe import (
     BoolColumn,
     Column,
@@ -513,20 +514,31 @@ def literal_key(plan: LiteralFilter) -> String:
     )
 
 
-def _select(
+@fieldwise_init
+struct _TextFlags(Movable):
+    # Buffers and the query charge live through the last consumer.
+    var starts: DeviceBuffer[DType.int64]
+    var data: DeviceBuffer[DType.uint8]
+    var valid: DeviceBuffer[DType.uint8]
+    var needle: DeviceBuffer[DType.uint8]
+    var flags: DeviceBuffer[DType.uint32]
+    var reservation: _NativeReservation
+
+
+def _enqueue_flags(
     scope: Scope,
     column: StringColumn,
     plan: LiteralFilter,
     mut times: HandoffTimings,
     row_start: Int,
     row_count: Int,
-) raises -> List[UInt32]:
+) raises -> _TextFlags:
     comptime if not METAL_TARGET:
         raise Error("UTF-8 filtering requires Metal")
     else:
         var rows = row_count
         if not rows:
-            return List[UInt32]()
+            raise Error("Cannot submit an empty text window")
         var started = Int(perf_counter_ns())
         var offset = column.validity_offset() + row_start
         var offsets = column.unsafe_offsets().unsafe_offset(offset)
@@ -557,7 +569,6 @@ def _select(
             max(1, len(literal))
         )
         var flags = ctx.enqueue_create_buffer[DType.uint32](rows)
-        var ids = List[UInt32]()
         try:
             ctx.enqueue_copy(starts, offsets)
             if count:
@@ -588,19 +599,46 @@ def _select(
                 block_dim=256,
             )
             scope.record_launches(1)
-            if plan.project:
-                # Direct projections preserve row positions for validity.
-                ids = List[UInt32](length=rows, fill=0)
-                scope.enqueue_download(ctx, flags, ids.unsafe_ptr())
-                scope.synchronize()
-            else:
-                ids = compact_row_flags(ctx, scope, flags, rows)
             times.kernel_ns += Int(perf_counter_ns()) - started
         except error:
             scope.synchronize()
-            _ = (starts^, data^, valid^, needle^, flags^, ids^, reservation^)
+            _ = (starts^, data^, valid^, needle^, flags^, reservation^)
             raise error^
-        _ = (starts^, data^, valid^, needle^, flags^, reservation^)
+        return _TextFlags(starts^, data^, valid^, needle^, flags^, reservation^)
+
+
+def _select(
+    scope: Scope,
+    column: StringColumn,
+    plan: LiteralFilter,
+    mut times: HandoffTimings,
+    row_start: Int,
+    row_count: Int,
+) raises -> List[UInt32]:
+    comptime if not METAL_TARGET:
+        raise Error("UTF-8 filtering requires Metal")
+    else:
+        if not row_count:
+            return List[UInt32]()
+        var ctx = scope.context()
+        var ids = List[UInt32]()
+        var owner = _enqueue_flags(
+            scope, column, plan, times, row_start, row_count
+        )
+        var started = Int(perf_counter_ns())
+        try:
+            if plan.project:
+                ids = List[UInt32](length=row_count, fill=0)
+                scope.enqueue_download(ctx, owner.flags, ids.unsafe_ptr())
+                scope.synchronize()
+            else:
+                ids = compact_row_flags(ctx, scope, owner.flags, row_count)
+            times.kernel_ns += Int(perf_counter_ns()) - started
+        except error:
+            scope.synchronize()
+            _ = (owner^, ids^)
+            raise error^
+        _ = owner^
         return ids^
 
 

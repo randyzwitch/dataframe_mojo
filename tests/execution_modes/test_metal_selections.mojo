@@ -386,8 +386,11 @@ def test_metal_selected_cpu_string_filter_and_join_use_native_reducers() raises:
     var keys = List[Int64]()
     var values = List[Int64]()
     var valid = List[Bool]()
+    # Exercise the retained CPU producer with a literal outside Metal's
+    # 256-byte limit. Short text filters now run with their summaries.
+    var keep = String("keep") * 65
     for row in range(70_019):
-        labels.append("keep" if row % 7 < 3 else "drop")
+        labels.append(keep.copy() if row % 7 < 3 else String("drop"))
         keys.append(Int64(row % 13))
         values.append(Int64(row % 101 - 50))
         valid.append(row % 17 != 3)
@@ -405,7 +408,7 @@ def test_metal_selected_cpu_string_filter_and_join_use_native_reducers() raises:
         ]
     )
     for joined in [False, True]:
-        var producer = source.lazy().filter(col("label") == "keep")
+        var producer = source.lazy().filter(col("label") == keep)
         var expressions: List[Expr] = [
             col("v").sum().alias("sum"),
             col("v").count().alias("count"),
@@ -482,9 +485,18 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
     _ = require_metal()
     if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
         return
+    # Price the retained CPU filter independently of the native text
+    # summary. Both labels exceed the Metal predicate literal limit.
+    var keep = String("keep") * 65
+    var drop = String("drop") * 65
     var frame = DataFrame(
         [
-            Series("tag", Column[String](["keep", "drop", "keep", "keep"])),
+            Series(
+                "tag",
+                Column[String](
+                    [keep.copy(), drop.copy(), keep.copy(), keep.copy()]
+                ),
+            ),
             Series("k", Column[Int64]([1, 2, 2, 1])),
             Series(
                 "v", Column[Int64]([9, -5, 2, 8], [True, True, False, True])
@@ -504,7 +516,7 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
             plan_resident_probe(query._plan, require_selection=True)[1], -1
         )
     for joined in [False, True]:
-        var producer = frame.lazy().filter(col("tag") == "keep")
+        var producer = frame.lazy().filter(col("tag") == keep)
         var outputs: List[Expr] = [
             col("v").max().alias("maximum"),
             col("v").count().alias("n"),
@@ -517,7 +529,7 @@ def test_auto_prices_the_complete_retained_filter_or_join() raises:
         var renamed = frame.rename(
             {"tag": "new_tag", "k": "new_k", "v": "new_v"}
         )
-        var other = renamed.lazy().filter(col("new_tag") == "keep")
+        var other = renamed.lazy().filter(col("new_tag") == keep)
         var aliases: List[Expr] = [
             col("new_v").max().alias("renamed_max"),
             col("new_v").count().alias("renamed_count"),
@@ -732,18 +744,32 @@ def test_retained_calibration_separates_filter_density() raises:
     _ = require_metal()
     if not runtime_build_id().startswith("dataframe-mojo-metal-v2;cpu="):
         return
+    # Price the retained CPU filter independently of the native text
+    # summary. Both labels exceed the Metal predicate literal limit.
+    var keep = String("keep") * 65
+    var drop = String("drop") * 65
     # Keep the layout, string lengths, predicates, aliases and row count
     # identical. Only the proportion of selected rows changes.
     var source = Series("v", Column[Int64]([9, -5, 2, 8]))
     var dense = DataFrame(
         [
-            Series("tag", Column[String](["keep", "drop", "keep", "keep"])),
+            Series(
+                "tag",
+                Column[String](
+                    [keep.copy(), drop.copy(), keep.copy(), keep.copy()]
+                ),
+            ),
             source.copy(),
         ]
     )
     var sparse = DataFrame(
         [
-            Series("tag", Column[String](["drop", "keep", "drop", "drop"])),
+            Series(
+                "tag",
+                Column[String](
+                    [drop.copy(), keep.copy(), drop.copy(), drop.copy()]
+                ),
+            ),
             source.copy(),
         ]
     )
@@ -751,8 +777,8 @@ def test_retained_calibration_separates_filter_density() raises:
         col("v").max().alias("maximum"),
         col("v").count().alias("n"),
     ]
-    var a = dense.lazy().filter(col("tag") == "keep").select_exprs(outputs)
-    var b = sparse.lazy().filter(col("tag") == "keep").select_exprs(outputs)
+    var a = dense.lazy().filter(col("tag") == keep).select_exprs(outputs)
+    var b = sparse.lazy().filter(col("tag") == keep).select_exprs(outputs)
     var a_key = retained_key(a._optimized())
     var b_key = retained_key(b._optimized())
     assert_true(":density=6" in a_key)

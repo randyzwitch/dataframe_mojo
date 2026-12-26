@@ -66,6 +66,11 @@ from .string_concat import (
 )
 from .text_branches import plan_text_branch, execute_text_branch
 from .text_multiple import plan_text_multiple, execute_text_multiple
+from .text_summary import (
+    plan_text_summary,
+    execute_text_summary,
+    text_summary_key,
+)
 from .utf8_literal_predicate import (
     plan_utf8_filter,
     execute_utf8_filter,
@@ -324,6 +329,7 @@ def supports(
             or Bool(plan_string_concat(region))
             or Bool(plan_text_branch(region))
             or Bool(plan_text_multiple(region))
+            or Bool(plan_text_summary(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
@@ -603,6 +609,9 @@ def region_key(region: LazyFrame) raises -> String:
             + ":limit="
             + String(replace.value().limit)
         )
+    var summary = plan_text_summary(region)
+    if summary:
+        return text_summary_key(summary.value())
     var utf8 = plan_utf8_filter(region)
     if utf8:
         return literal_key(utf8.value())
@@ -1316,7 +1325,7 @@ def _derive_layout_keys(
         or plan_text_multiple(region)
     ):
         return (String(), String())
-    if plan_utf8_filter(region):
+    if plan_utf8_filter(region) or plan_text_summary(region):
         # Payload bytes and match density determine the crossover. Avoid
         # an automatic estimate until both are represented in calibration.
         return (String(), String())
@@ -1953,6 +1962,9 @@ def _impl_execute_timed(
         var replace = plan_text_replace(region)
         if replace:
             return execute_text_replace(region, replace.value())
+        var summary = plan_text_summary(region)
+        if summary:
+            return execute_text_summary(region, summary.value())
         var utf8 = plan_utf8_filter(region)
         if utf8:
             return execute_utf8_filter(region, utf8.value())
