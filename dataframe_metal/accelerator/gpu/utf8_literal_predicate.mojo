@@ -88,12 +88,47 @@ def _matches_set(
 
 
 @always_inline
-def _in_class(literal: Bytes, byte: UInt8) -> Bool:
-    if byte >= 128:
-        return False
-    return Bool(
-        literal[unsafe_offset=3 + (Int(byte) >> 3)] & (UInt8(1) << (byte & 7))
-    )
+def _u16(data: Bytes, at: Int) -> Int:
+    return Int(data[unsafe_offset=at]) | (Int(data[unsafe_offset=at + 1]) << 8)
+
+
+@always_inline
+def _u24(data: Bytes, at: Int) -> Int:
+    return _u16(data, at) | (Int(data[unsafe_offset=at + 2]) << 16)
+
+
+@always_inline
+def _class_step(
+    data: Bytes, at: Int, end: Int, literal: Bytes, ranges: Int
+) -> Int:
+    """UTF-8 width of a matching scalar or zero for a miss."""
+    var b = Int(data[unsafe_offset=at])
+    if b < 128:
+        return Int(
+            Bool(
+                literal[unsafe_offset=3 + (b >> 3)] & (UInt8(1) << UInt8(b & 7))
+            )
+        )
+    if not ranges or b < 192:
+        return 0
+    var size = 2 if b < 224 else (3 if b < 240 else 4)
+    if at + size > end:
+        return 0
+    var cp = b & (127 >> size)
+    for j in range(1, size):
+        cp = (cp << 6) | Int(data[unsafe_offset=at + j] & 63)
+    var lo = 0
+    var hi = ranges
+    while lo < hi:
+        var mid = (lo + hi) >> 1
+        var offset = 25 + mid * 6
+        if cp < _u24(literal, offset):
+            hi = mid
+        elif cp > _u24(literal, offset + 3):
+            lo = mid + 1
+        else:
+            return size
+    return 0
 
 
 @always_inline
@@ -105,46 +140,66 @@ def _class_result(
     width: Int,
     op: Int,
 ) -> UInt32:
-    # Header = prefix length, zero atom width, flags, 128 membership bits.
+    # The optional extension holds positive minimum, maximum (zero for
+    # unbounded), and the number of pairs of three-byte scalar endpoints.
     var prefix = Int(literal[unsafe_offset=0])
     var flags = literal[unsafe_offset=2]
-    var suffix = width - 19 - prefix
+    var lower = 1
+    var upper = 0 if flags & 1 else 1
+    var ranges = 0
+    var body = 19
+    if flags & 8:
+        lower = _u16(literal, 19)
+        upper = _u16(literal, 21)
+        ranges = _u16(literal, 23)
+        body = 25 + 6 * ranges
+    var suffix = width - body - prefix
     var count = UInt32(0)
     var pos = start
     while pos < end - prefix - suffix:
         if flags & 2 and pos != start:
             break
-        var first = pos + prefix
-        if (
-            not _in_class(literal, data[unsafe_offset=first])
-            or _compare(data, pos, prefix, literal, 19, prefix) != 0
-        ):
+        if prefix and _compare(data, pos, prefix, literal, body, prefix) != 0:
             pos += 1
             continue
-        var stop = first + 1
-        if flags & 1:
-            while stop < end and _in_class(literal, data[unsafe_offset=stop]):
-                stop += 1
-        # A suffix can start inside the run, as in [0-9]+23. Prefer the
-        # longest match, giving back at most all but the first member.
-        var after = min(stop, end - suffix)
-        while after > first:
-            if flags & 4 and after + suffix != end:
-                after = first
+        var first = pos + prefix
+        var stop = first
+        var seen = 0
+        var matched = -1
+        while stop < end and (not upper or seen < upper):
+            var step = _class_step(data, stop, end, literal, ranges)
+            if not step:
                 break
-            if _compare(data, after, suffix, literal, 19 + prefix, suffix) == 0:
-                break
-            after -= 1
-        if after > first:
-            if op == STR_FIND:
-                return UInt32(pos - start)
-            if op == STR_CONTAINS:
-                return 1
+            stop += step
+            seen += 1
+            if seen < lower or stop + suffix > end:
+                continue
+            if flags & 4 and stop + suffix != end:
+                continue
+            # A literal suffix can begin inside the run. Remember the
+            # last valid end for a greedy count and the first for lazy.
+            # Find and contains only need the leftmost starting byte.
+            if (
+                not suffix
+                or _compare(data, stop, suffix, literal, body + prefix, suffix)
+                == 0
+            ):
+                if op == STR_FIND:
+                    return UInt32(pos - start)
+                if op == STR_CONTAINS:
+                    return 1
+                matched = stop + suffix
+                if flags & 16:
+                    break
+        if matched >= 0:
             count += 1
-            pos = after + suffix
+            pos = matched
+        elif not seen or (upper and seen == upper):
+            # A later start can reach beyond a finite repetition limit.
+            pos += 1
         else:
-            # Starting later in this same run only removes candidate ends.
-            # Retain possible overlapping prefixes for the next run.
+            # An exhausted run cannot admit another end by starting
+            # inside it. Retain prefixes ending at the next scalar.
             pos = stop - prefix
     return UInt32.max if op == STR_FIND else count
 

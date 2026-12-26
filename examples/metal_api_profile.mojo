@@ -2787,8 +2787,26 @@ def check_partitions() raises -> Int:
         "regex_class_filter", text.lazy().filter(s.contains("^[a-z]+$"))
     )
     fails += check(
-        "regex_class_unicode_cpu",
+        "regex_class_unicode",
         text.lazy().select(s.contains("[éa]+")),
+    )
+    fails += check(
+        "regex_script_find", sigma.lazy().select(s.find("\\p{Greek}+"))
+    )
+    fails += check(
+        "regex_class_emoji",
+        extended.lazy().select(s.count_matches("[^🙂]{1,3}?")),
+    )
+    fails += check(
+        "regex_unicode_filter", text.lazy().filter(s.contains("^[éa]+"))
+    )
+    fails += check(
+        "regex_unicode_sum",
+        text.lazy().filter(s.contains("[é]+")).select(x.sum()),
+    )
+    fails += check(
+        "regex_nullable_repeat_cpu",
+        text.lazy().select(s.contains("[éa]*")),
         False,
     )
     fails += check(

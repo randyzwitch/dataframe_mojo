@@ -267,7 +267,7 @@ key buffers remain on the CPU.
 | String operations | [#2234](https://github.com/randyzwitch/dataframe_mojo/pull/2234), [#2237](https://github.com/randyzwitch/dataframe_mojo/pull/2237), [#2240](https://github.com/randyzwitch/dataframe_mojo/pull/2240), [#2241](https://github.com/randyzwitch/dataframe_mojo/pull/2241) | One literal capture, Latin-1 and unified ideograph NFD, bounded Base64 encoding, and stable first-row selection on one UTF-8 key. Host dictionary assignment resolves collisions by comparing complete strings. |
 | Missing values | [#2246](https://github.com/randyzwitch/dataframe_mojo/pull/2246), [#2247](https://github.com/randyzwitch/dataframe_mojo/pull/2247) | Compute a selected Int32 column mean from an exact sum and count. Shift Int32, Int64 or Float32 by a nonzero number of valid observations in either direction. |
 | Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | NFD accepts ASCII, Latin-1, U+0130 and U+4E00 through U+9FFF. The dotted I expands to an ASCII letter followed by a combining dot. NFC accepts an ASCII letter and mark composing to Latin-1 or U+0130. A decomposable Latin-1 character or one of these pairs may be followed by U+0300 through U+0314 marks. Metal handles a second composition and preserves equal-class ordering. Other combining sequences can require CPU normalization. Find, count and containment accept a literal regex with at most one wildcard dot, one greedy plus on a literal scalar or a final repeated literal group such as (ab)+ or (?:ab)+ (256 pattern bytes maximum). Dot excludes LF. Find returns a UTF-8 byte offset and counts use non-overlapping matches. Group repetitions with a suffix and arbitrary combinations of operators stay on CPU. |
-| ASCII character classes | [Planner](../../dataframe_metal/utf8_literal_predicate.mojo) and [tests](../../tests/execution_modes/test_metal_utf8_literal_predicate.mojo) | Find, count and containment accept one bracket class whose members are all ASCII, optionally repeated with greedy `+`, between literal UTF-8 strings. Optional `^` and `$` match the start and end of the row. For example, `^[A-Za-z0-9_]+$` tests identifiers and `[0-9]+23` gives back digits to match the suffix. The CPU parser supplies the ranges for a 16-byte membership bitmap. The pattern limit is 256 UTF-8 bytes. Multiple classes, classes with non-ASCII members and multiline anchors stay on CPU. |
+| Unicode character classes | [Planner](../../dataframe_metal/utf8_literal_predicate.mojo) and [tests](../../tests/execution_modes/test_metal_utf8_literal_predicate.mojo) | One class with a literal prefix or suffix and optional row anchors. Supports negation, set operations, Unicode properties and positive greedy or lazy repetitions. See [class matching](#unicode-character-classes). |
 | Reusing results and bounded sorting | [#2251](https://github.com/randyzwitch/dataframe_mojo/pull/2251), [#2252](https://github.com/randyzwitch/dataframe_mojo/pull/2252) | Sort runs with separate null ordering and direction per key. See [device-limited ordering](metal-memory.md#device-limited-ordering) for mixed and fragmented keys. On an explicit resident snapshot, ResidentFrame.topk gathers projected fields for up to 128 winners on the device and downloads their values and validity. |
 | Grouped as-of search | [Initial Int32 pairs](https://github.com/randyzwitch/dataframe_mojo/pull/2254) and [mixed groups](../../tests/execution_modes/test_metal_asof_search.mojo) | The host groups scalar keys including strings and categoricals and orders right rows when needed. Metal searches each group. A missing group component never matches. |
 | Math and calendars | [#2257](https://github.com/randyzwitch/dataframe_mojo/pull/2257), [#2261](https://github.com/randyzwitch/dataframe_mojo/pull/2261) | Positive normal Float32 log bases except an explicit base of one. When conversion rounds a different base to one, classify the CPU quotient by zero as signed infinity or NaN. Truncate by positive calendar months, quarters or years on Date and naive Datetime. Out-of-range midnights require CPU handling. |
@@ -417,6 +417,30 @@ median and time quantile at every size. The timing depends on the
 input distribution and hardware. These observations do not change
 automatic placement.
 
+### Unicode character classes
+
+Use `col("name").str().find("\\p{Greek}+")` to locate the first Greek
+character or `col("id").str().contains("^ID-\\d{2,5}$")` to check
+an identifier with two to five Unicode decimal digits. Find returns
+the UTF-8 byte position. A missing match gives a null position.
+Counts advance past the entire selected match. Filtering can pass
+the resulting device flags straight to a supported summary.
+
+The CPU regex parser supplies ordered scalar intervals for a class,
+including bracket sets, negation, intersections, word characters and
+Unicode properties. The GPU checks ASCII with a 16-byte bitmap.
+For larger scalar values it decodes one character and searches the
+intervals. Greedy and lazy matching choose the last and first ends
+that satisfy the suffix. For example, `[é猫]+é` can give back a final
+`é` to match the suffix. Combining marks remain separate scalars.
+
+The pattern can contain up to 256 UTF-8 bytes and the class can
+have up to 4,096 intervals. A single occurrence, `+`, `+?`, `{n}`,
+`{n,}` and `{n,m}` are supported, including lazy forms. Explicit
+bounds must be between 1 and 256. Optional row anchors match the
+whole text boundary. Multiple classes, repetitions allowing zero
+occurrences and multiline anchors use the CPU.
+
 ## Run the public routing checks
 
 The [profile example](../../examples/metal_api_profile.mojo) runs 523 small
@@ -459,7 +483,7 @@ Use the example source and executable from the same checkout.
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Three controls use
 the CPU. They cover the floor of a Float64 logarithm, a
-non-ASCII regex class and a metadata-only time unit change.
+regex that can match an empty string and a metadata-only time unit change.
 Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

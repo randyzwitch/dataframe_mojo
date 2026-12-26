@@ -669,7 +669,6 @@ def test_metal_single_regex_operator_offsets_runs_and_filters() raises:
         "a+(b)+",
         "(ab)+?",
         "a*b",
-        "[ab]+?",
         "^a+",
         "a+?",
         "a|b",
@@ -833,12 +832,9 @@ def test_metal_ascii_class_regex_groups_anchors_and_suffixes() raises:
         "[",
         "[]",
         "[z-a]",
-        "[^a]",
         "[0-9]*",
         "[0-9]?",
-        "[ab]+?",
         "[a][b]",
-        "[é]+",
         "[ab]|a",
         "(?m)^[a-z]+$",
         "a[0-9]+.",
@@ -861,3 +857,138 @@ def test_metal_ascii_class_regex_groups_anchors_and_suffixes() raises:
     with assert_raises(contains="budget"):
         _ = execute_utf8_filter(refused, plan_utf8_filter(refused).value())
     assert_equal(stats[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_unicode_class_repeats_and_properties() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.utf8_literal_predicate import literal_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var labels: List[String] = [
+        "ignored",
+        "",
+        "١۲４9a3",
+        "ééééé",
+        "猫é猫💡",
+        "🙂é猫éé🙂",
+        "🪁🙂a🙂🙂🙂z",
+        "🙂αβγΩé",
+        "ééé",
+        "KkK",
+        "x\n y",
+        "a12ab",
+        "☃🙂XY",
+        "a🙂a🙂a🙂a",
+        "🥲",
+        "é猫猫猫猫é",
+        "12",
+        "ababa",
+        "é🙂a🙂🙂",
+        "Xδ",
+        "߿ࠀ",
+        "𐀀",
+        "\x00é\x00",
+        "éééZ",
+        "a12345z",
+        "🙂🙂",
+    ]
+    var valid = List[Bool](length=len(labels), fill=True)
+    valid[4] = False
+    valid[15] = False
+    var size = len(labels)
+    var text = Series("s", StringColumn(labels^, valid))
+    var data = DataFrame(
+        [Series._from_chunks([text.slice(1, 9), text.slice(10, size - 10)])]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "[é]+",
+        "[^a]",
+        "[^é猫]+",
+        "[aé猫🙂]+",
+        "^[é猫]+$",
+        "🙂[α-ωΩ]+é",
+        "[🙂-🙃]+",
+        "é[🙂a]+🙂",
+        "[é猫]+é",
+        "[é猫]+é$",
+        "[é猫]{2,3}é",
+        "[é]{2,}Z",
+        "[é]{2}",
+        "[é]+?",
+        "[é猫]{1,3}?é",
+        "[ab]+?",
+        "[0-9]{2,3}z",
+        "[a🙂]{1,2}🙂",
+        "[a🙂]{2,3}?a",
+        "[é猫&&[^猫]]+",
+        "(?i)[k]+",
+        "\\d+",
+        "\\w+",
+        "\\s",
+        "\\D+",
+        "\\p{Greek}+",
+        "\\P{Greek}+",
+        "\\pL+",
+        "\\A\\p{Letter}+\\z",
+        "[\\x{0}-\\x{10FFFF}]+",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.count_matches(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern, strict=False),
+        ]:
+            var q = data.lazy().select(expr.alias("answer"))
+            var plan = plan_utf8_filter(q)
+            assert_true(Bool(plan), pattern)
+            assert_true(
+                literal_key(plan.value()).startswith("utf8_scalar_class:v1:"),
+                pattern,
+            )
+            var expected = q.collect(engine="cpu")
+            var got = execute_utf8_filter(q, plan.value())[0].copy()
+            assert_true(
+                got.equals(expected), String("regex mismatch ", pattern)
+            )
+    for q in [
+        data.lazy().select(s.find("\\p{Greek}+")),
+        data.lazy().select(s.count_matches("[🙂a]{1,3}?")),
+        data.lazy().filter(s.contains("[^é]+$")),
+        data.lazy().filter(~s.contains("\\d+")),
+    ]:
+        var profile = q.profile(accelerator=runtime)
+        var end = profile[1].height() - 1
+        assert_true(profile[0].equals(q.collect(engine="cpu")))
+        assert_equal(profile[1].item(end, "result_device").string(), "metal")
+        assert_true(profile[1].item(end, "gpu_completed_launches").int64() >= 2)
+    var tiled = data.lazy().select(s.find("[é猫🙂]+"))
+    var plan = plan_utf8_filter(tiled)
+    var stats = ArcPointer(DeviceObservation())
+    tiled._plan._device_observation = stats
+    tiled._plan._device_memory_limit = 112
+    var actual = execute_utf8_filter(tiled, plan.value())[0].copy()
+    assert_true(actual.equals(tiled.collect(engine="cpu")))
+    assert_true(stats[].peak_reserved_bytes.load() <= 112)
+    assert_true(stats[].completed_launches.load() > 4)
+    var refused = data.lazy().select(s.count_matches("\\w+"))
+    var stats2 = ArcPointer(DeviceObservation())
+    refused._plan._device_observation = stats2
+    refused._plan._device_memory_limit = 128
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(refused, plan_utf8_filter(refused).value())
+    assert_equal(stats2[].launches.load(), Int64(0))
+    for pattern in [
+        "[é]*",
+        "[猫]{0,2}",
+        "[é]{257}",
+        "[é][a]",
+        "\\p{bad_name}",
+        "[🙂",
+    ]:
+        assert_true(
+            not plan_utf8_filter(data.lazy().select(s.find(pattern))), pattern
+        )
