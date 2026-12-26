@@ -507,3 +507,78 @@ def test_metal_resident_mixed_pairs_and_summaries_keep_requested_order() raises:
                 col("z").sum().alias("duplicate"),
             ]
         )
+
+
+# requires: metal
+def test_metal_resident_collect_reads_snapshot_and_filters_in_windows() raises:
+    var source = DataFrame(
+        [
+            Series(
+                "i32",
+                Column[Int32](
+                    [90, 1, 2, 3, 4, 5],
+                    [True, True, False, True, True, True],
+                ),
+            ).slice(1, 5),
+            Series("i64", Column[Int64]([10, 11, 12, 13, 14, 15])).slice(1, 5),
+            Series(
+                "f32", Column[Float32]([0.5, 1.5, 2.5, 3.5, 4.5, 5.5])
+            ).slice(1, 5),
+        ]
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(source, map_input=mapped)
+        var before = snapshot.transfers()
+        var all_rows = snapshot.collect()
+        assert_true(all_rows.equals(source))
+        assert_equal(snapshot.transfers()[0], before[0])
+        assert_equal(snapshot.transfers()[1] - before[1], 81)
+        var filtered = (
+            snapshot.filter(col("i64") >= 12).filter(col("f32") < 5.0).collect()
+        )
+        assert_true(filtered.equals(source.take([1, 2, 3])))
+        var after = snapshot.transfers()
+        assert_true(after[0] > before[0])
+        assert_true(after[1] > before[1])
+        assert_true(after[2] > before[2])
+        assert_true(snapshot.collect().equals(source))
+        assert_equal(snapshot.transfers()[0], after[0])
+        assert_true(
+            snapshot.filter(col("i32") > 100).collect().equals(source.clear())
+        )
+
+
+# requires: metal
+def test_metal_resident_collect_observes_budget() raises:
+    var source = DataFrame([Series("x", Column[Int32]([7, 8]))])
+    var snapshot = ResidentFrame(source, memory_limit_bytes=8)
+    with assert_raises(contains="budget"):
+        _ = snapshot.collect()
+    assert_equal(snapshot.memory_info().live_reserved, 8)
+
+
+# requires: metal
+def test_metal_resident_collect_crosses_readback_windows() raises:
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for row in range(601):
+        values.append(Int32(row))
+        valid.append(row % 7 != 0)
+    var source = DataFrame(
+        [Series("x", Column[Int32](values^, valid)).slice(1, 600)]
+    )
+    var snapshot = ResidentFrame(source, memory_limit_bytes=3072)
+    var initial = snapshot.memory_info().live_reserved
+    var downloaded = snapshot.transfers()[1]
+    assert_true(snapshot.collect().equals(source))
+    # 2400 value bytes plus 75 bitmap bytes and shared window edges.
+    assert_true(snapshot.transfers()[1] - downloaded < 2500)
+    assert_equal(snapshot.memory_info().live_reserved, initial)
+    var wanted = List[Int]()
+    for i in range(600):
+        if (i + 1) % 7 and i + 1 >= 31:
+            wanted.append(i)
+    var selected = snapshot.filter(col("x") >= 31)
+    assert_true(selected.collect().equals(source.take(wanted)))
+    assert_true(selected.collect().equals(source.take(wanted)))
+    assert_equal(snapshot.memory_info().live_reserved, initial)
