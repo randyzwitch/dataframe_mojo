@@ -1861,3 +1861,187 @@ def test_metal_resident_boolean_reuses_slots_within_budget() raises:
     assert_equal(tiny.transfers()[0], before[0])
     assert_equal(tiny.memory_info().live_reserved, 14)
     assert_equal(tiny.filter(a).selected_indices(), List[Int]([0]))
+
+
+# requires: metal
+def test_metal_resident_counts_all_snapshot_layouts() raises:
+    from dataframe import StringColumn, Expr
+    from dataframe.dtype import CategoricalDictionary
+
+    var dictionary = CategoricalDictionary()
+    dictionary.append("first")
+    dictionary.append("second")
+    var valid: List[Bool] = [
+        True,
+        True,
+        False,
+        False,
+        True,
+        True,
+        False,
+        True,
+        True,
+    ]
+    var blobs: List[List[UInt8]] = [
+        [1],
+        [255],
+        [2],
+        [],
+        [0, 255],
+        [],
+        [254],
+        [9],
+        [9, 255],
+    ]
+    var cat = Series(
+        "cat",
+        Column[UInt32](
+            [0, 1, UInt32.max, UInt32.max, 0, 1, UInt32.max, 1, 0], valid
+        ),
+    ).with_dtype(DataType.categorical(dictionary^))
+    var text = Series(
+        "s",
+        StringColumn(
+            ["x", "a", "", "ignored", "b", "é", "null", "ab", ""], valid
+        ),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([text.slice(0, 3), text.slice(3, 6)]),
+            Series("data", StringColumn.from_bytes(blobs, valid)).with_dtype(
+                DataType.BINARY
+            ),
+            Series(
+                "ok",
+                BoolColumn(
+                    [True, False, False, True, False, True, False, False, True],
+                    valid,
+                ),
+            ),
+            cat.copy(),
+            Series(
+                "category", Column[UInt8]([0, 1, 1, 0, 1, 0, 0, 1, 0], valid)
+            ).with_dtype(DataType.enum(["A", "B"])),
+            Series(
+                "cost", Column[Int32]([2, 3, 0, 0, -1, 10, 0, 5, 66], valid)
+            ).with_dtype(DataType.decimal(8, 2, 32)),
+            Series(
+                "moment", Column[Int64]([5, 0, 1, 4, 2, 3, 5, 6, 7], valid)
+            ).with_dtype(DataType.datetime("ms", "UTC")),
+            Series(
+                "small", Column[Float16]([1, 2, 3, 4, 5, 6, 7, 8, 9], valid)
+            ),
+            Series(
+                "double", Column[Float64]([1, 2, 3, 4, 5, 6, 7, 8, 9], valid)
+            ),
+            Series(
+                "wide",
+                Column[UInt64]([1, UInt64.max, 0, 3, 4, 5, 6, 7, 8], valid),
+            ),
+            Series("i", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7, 8])),
+        ]
+    ).slice(1, 8)
+    var counts = List[Expr]()
+    for name in frame.columns():
+        counts.append(col(name).len().alias(name + "_rows"))
+        counts.append(col(name).count().alias(name + "_valid"))
+        counts.append(col(name).null_count().alias(name + "_nulls"))
+    counts.append(col("i").sum().alias("total"))
+    for mapped in [False, True]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var live = base.memory_info().live_reserved
+        var all_rows = base.select(counts)
+        assert_true(
+            all_rows.equals(
+                frame.lazy().select_exprs(counts).collect(engine="cpu")
+            )
+        )
+        for condition in [
+            col("i") >= 3,
+            col("s").str().starts_with("a") | (col("i") < 5),
+            col("s").ne_missing("ab"),
+            col("i") < 0,
+        ]:
+            var expected = (
+                frame.lazy()
+                .filter(condition)
+                .select_exprs(counts)
+                .collect(engine="cpu")
+            )
+            var answer = base.filter(condition).select(counts)
+            assert_true(answer.equals(expected))
+            assert_equal(base.memory_info().live_reserved, live)
+        with assert_raises():
+            _ = base.select(
+                [col("double").count().alias("a"), col("s").len().alias("a")]
+            )
+        with assert_raises():
+            _ = base.select(col("unknown").len())
+        assert_equal(base.memory_info().live_reserved, live)
+    var fields = List[Series]()
+    var wide = List[Expr]()
+    for j in range(5):
+        var key = "v" + String(j)
+        fields.append(
+            Series(key, Column[Int32]([1, 2, 3, 4], [True, False, True, True]))
+        )
+        if j == 0:
+            wide.append(col(key).sum())
+        else:
+            wide.append(col(key).count())
+    var numbers = DataFrame(fields^)
+    var many = ResidentFrame(numbers)
+    assert_true(
+        many.select(wide).equals(
+            numbers.lazy().select_exprs(wide).collect(engine="cpu")
+        )
+    )
+    var empty = ResidentFrame(frame.slice(0, 0), memory_limit_bytes=0)
+    assert_equal(empty.select(col("s").len()).item(0, "s").int64(), Int64(0))
+    assert_equal(
+        empty.select(col("s").null_count()).item(0, "s").int64(), Int64(0)
+    )
+    assert_equal(empty.transfers()[2], 0)
+
+
+# requires: metal
+def test_metal_resident_counts_reuse_validity_and_bound_downloads() raises:
+    from dataframe import StringColumn, Expr
+
+    var names = List[String](length=1025, fill="x")
+    names[10] = String("long") * 262144
+    var valid = List[Bool](length=1025, fill=True)
+    valid[2] = False
+    valid[512] = False
+    var frame = DataFrame([Series("s", StringColumn(names^, valid))])
+    var base = ResidentFrame(frame)
+    var before = base.transfers()
+    var length = base.select(col("s").len().alias("n"))
+    assert_equal(length.item(0, "n").int64(), Int64(1025))
+    assert_equal(base.transfers()[2], before[2])
+    var expressions: List[Expr] = [
+        col("s").count().alias("valid"),
+        col("s").null_count().alias("missing"),
+        col("s").len().alias("n"),
+        col("s").count().alias("again"),
+    ]
+    var all_rows = base.select(expressions)
+    assert_equal(all_rows.item(0, "valid").int64(), Int64(1023))
+    assert_equal(all_rows.item(0, "missing").int64(), Int64(2))
+    assert_equal(all_rows.item(0, "again").int64(), Int64(1023))
+    var after = base.transfers()
+    assert_equal(after[2] - before[2], 1)
+    assert_equal(after[1] - before[1], 5 * 8)
+    assert_equal(after[0], before[0])
+    var answer = base.filter(col("s").ne_missing("x")).select(expressions)
+    assert_equal(answer.item(0, "valid").int64(), Int64(1))
+    assert_equal(answer.item(0, "missing").int64(), Int64(2))
+    assert_equal(answer.item(0, "n").int64(), Int64(3))
+    assert_equal(base.transfers()[1] - after[1], 5 * 8)
+    assert_equal(base.transfers()[2] - after[2], 2)
+    var small = DataFrame([Series("s", StringColumn(["a", "b"]))])
+    var tight = ResidentFrame(small, memory_limit_bytes=34)
+    with assert_raises(contains="memory budget"):
+        _ = tight.select(col("s").count())
+    assert_equal(tight.memory_info().live_reserved, 14)
+    assert_equal(tight.select(col("s").len()).item(0, "s").int64(), Int64(2))

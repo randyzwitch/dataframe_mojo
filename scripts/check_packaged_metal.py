@@ -78,6 +78,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_counts_all_snapshot_layouts":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_counts_reuse_validity_and_bound_downloads":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_boolean_truth_tables":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_boolean_reuses_slots_within_budget":
