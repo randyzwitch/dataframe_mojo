@@ -3122,13 +3122,13 @@ def check_validity() raises -> Int:
         .filter(col("detail").is_null())
         .select(col("items").null_count()),
     )
-    var match = col("item").str().starts_with("a")
+    var prefix = col("item").str().starts_with("a")
     fails += check(
-        "text_validity", frame.lazy().filter(match).select_exprs(counts)
+        "text_validity", frame.lazy().filter(prefix).select_exprs(counts)
     )
     fails += check(
         "text_validity_or",
-        frame.lazy().filter(~(match & b)).select_exprs(counts),
+        frame.lazy().filter(~(prefix & b)).select_exprs(counts),
     )
     fails += check(
         "text_validity_regex",
