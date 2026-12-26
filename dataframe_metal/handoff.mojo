@@ -83,6 +83,8 @@ from .grouped_quantiles import (
     grouped_quantile_key,
 )
 from .general_sort_reduce import execute_general_sort
+from .merge_ordered_plan import plan_merge_ordered, merge_ordered_key
+from .merge_ordered_reduce import execute_merge_ordered
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
 from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
@@ -231,6 +233,7 @@ def supports(
             or Bool(plan_time_bucket(region))
             or Bool(plan_replace_map(region))
             or Bool(plan_grouped_quantile(region))
+            or Bool(plan_merge_ordered(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
@@ -423,6 +426,9 @@ def region_key(region: LazyFrame) raises -> String:
     var grouped_quantile = plan_grouped_quantile(region)
     if grouped_quantile:
         return grouped_quantile_key(grouped_quantile.value())
+    var ordered_merge = plan_merge_ordered(region)
+    if ordered_merge:
+        return merge_ordered_key(ordered_merge.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
@@ -786,6 +792,9 @@ def _derive_layout_keys(
         or plan_grouped_quantile(region)
     ):
         return (String(), String())
+    var ordered_merge = plan_merge_ordered(region)
+    if ordered_merge:
+        return shape_keys(region, merge_ordered_key(ordered_merge.value()))
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_layout_keys(region, general_sort.value())
@@ -1309,6 +1318,8 @@ def _impl_execute_timed(
             return execute_grouped_quantile(
                 region, grouped_quantile.value(), zero_copy
             )
+        if plan_merge_ordered(region):
+            return execute_merge_ordered(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
         var quantile = plan_quantile(region)
