@@ -32,6 +32,7 @@ from dataframe.planning.graph import (
 from dataframe.planning.model import (
     AGG,
     ASOF,
+    RANGE_JOIN,
     FILL_NULL_STRATEGY,
     UNIQUE,
     FILTER,
@@ -107,6 +108,7 @@ def _handoff_kind(kind: Int) -> Bool:
         GATHER_EVERY,
         SHIFT,
         ASOF,
+        RANGE_JOIN,
         UNIQUE,
         FILL_NULL_STRATEGY,
     ]
@@ -203,7 +205,7 @@ def plan_handoff_region(
         return None
     var schema = self._execute(input, True, streaming, batch_size)
     var build_schema = Optional[DataFrame]()
-    if kind in [JOIN, ASOF]:
+    if kind in [JOIN, ASOF, RANGE_JOIN]:
         if self._nodes[index].right < 0:
             return None
         build_schema = self._execute(
@@ -289,7 +291,7 @@ def plan_handoff_region(
             decided = True
     var columns = self._execute(input, False, streaming, batch_size)
     var build = Optional[DataFrame]()
-    if kind in [JOIN, ASOF]:
+    if kind in [JOIN, ASOF, RANGE_JOIN]:
         build = self._execute(
             self._nodes[index].right, False, streaming, batch_size
         )
@@ -554,7 +556,7 @@ def plan_placement_lines(self: QueryContext) raises -> String:
             continue
         var schema = self._execute(found[0], True)
         var build = Optional[DataFrame]()
-        if kind in [JOIN, ASOF]:
+        if kind in [JOIN, ASOF, RANGE_JOIN]:
             build = self._execute(self._nodes[index].right, True)
         var region = plan_handoff_plan(self, index, found[1], schema, build)
         if not _context_supports(region):
@@ -604,7 +606,7 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
             continue
         var schema = plan._execute(found[0], True)
         var build = Optional[DataFrame]()
-        if kind in [JOIN, ASOF]:
+        if kind in [JOIN, ASOF, RANGE_JOIN]:
             build = plan._execute(plan._nodes[index].right, True)
         var filters = found[1].copy()
         var accepted = Bool(
