@@ -301,6 +301,46 @@ def check_features() raises -> Int:
             ),
         ]
     )
+    fails += check(
+        "double_price_summary",
+        sales.lazy().select_exprs(
+            [
+                da.min().alias("min_price"),
+                da.max().alias("max_price"),
+                da.sum().alias("total"),
+                db.null_count().alias("missing"),
+                db.mean().alias("avg"),
+                db.arg_min().alias("first"),
+            ]
+        ),
+    )
+    fails += check(
+        "double_filtered_extrema",
+        sales.lazy()
+        .filter(da > 0.5)
+        .select_exprs(
+            [
+                (da * db).min().alias("smallest"),
+                (da * db).arg_max().alias("largest_at"),
+                (da * db).len().alias("selected"),
+                (da * db).null_count().alias("missing"),
+            ]
+        ),
+    )
+    fails += check(
+        "double_nan_extrema",
+        doubles.lazy().select_exprs(
+            [
+                (da / da).nan_min().alias("propagate"),
+                (da / da).max().alias("skip"),
+                (da / da).arg_min().alias("first"),
+            ]
+        ),
+    )
+    fails += check(
+        "double_filtered_nulls",
+        sales.lazy().filter(db > 0.0).select((da - db).null_count()),
+    )
     fails += check("double_product_sum", sales.lazy().select((da * db).sum()))
     fails += check(
         "double_filtered_weight",

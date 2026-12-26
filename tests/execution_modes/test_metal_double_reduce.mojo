@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import bitcast
 from std.testing import assert_equal, assert_false, assert_true
-from dataframe import Column, DataFrame, DataType, Series, col
+from dataframe import Column, DataFrame, DataType, Series, Expr, col
 from dataframe_metal.double_reduce import (
     plan_double_reductions,
     execute_double_reductions,
@@ -339,3 +339,176 @@ def test_metal_double_chain_replays_order_sensitive_and_nonfinite_outputs() rais
                 replay = True
                 assert_equal(result[1].item(i, "result_device").string(), "cpu")
         assert_true(discarded and replay)
+
+
+def _summary_extrema(x: Expr) -> List[Expr]:
+    return [
+        x.min().alias("lo"),
+        x.max().alias("hi"),
+        x.arg_min().alias("first_lo"),
+        x.arg_max().alias("first_hi"),
+        x.nan_min().alias("nan_lo"),
+        x.nan_max().alias("nan_hi"),
+        x.count().alias("valid"),
+        x.len().alias("rows"),
+        x.null_count().alias("missing"),
+    ]
+
+
+def _check_extrema(actual: DataFrame, expected: DataFrame) raises:
+    assert_true(actual.equals(expected))
+    assert_true(actual.column("first_lo").dtype() == DataType.UINT32)
+    # Equality alone cannot distinguish zero signs.
+    for name in ["lo", "hi", "nan_lo", "nan_hi"]:
+        if not expected.item(0, name).is_null():
+            var value = expected.item(0, name).float64()
+            if value == 0:
+                assert_equal(
+                    bitcast[DType.uint64](actual.item(0, name).float64()),
+                    bitcast[DType.uint64](value),
+                    name,
+                )
+
+
+# requires: metal
+def test_metal_double_summary_extrema_special_values_and_ties() raises:
+    var runtime = require_metal()
+    var x = col("x")
+    var nan = bitcast[DType.float64](UInt64(0xFFF8_0000_0000_0007))
+    var tiny = bitcast[DType.float64](UInt64(1))
+    var inf = Float64("inf")
+    for values in [
+        List[Float64](),
+        List[Float64]([nan, nan, nan]),
+        List[Float64]([nan, -0.0, 0.0, nan]),
+        List[Float64]([inf, -inf, -inf, nan, inf]),
+        List[Float64]([tiny, -tiny, 0.0]),
+        List[Float64]([-0.0, 0.0, -0.0]),
+        List[Float64]([0.0, -0.0, 0.0]),
+        List[Float64]([0.1, 0.2, 0.3]),
+    ]:
+        for missing in [False, True]:
+            var size = len(values)
+            var valid = List[Bool](length=size, fill=not missing)
+            var source = Series("x", Column[Float64](values.copy(), valid))
+            if size > 1:
+                source = Series._from_chunks(
+                    [source.slice(0, 1), source.slice(1, size - 1)]
+                )
+            var q = (
+                DataFrame([source^]).lazy().select_exprs(_summary_extrema(x))
+            )
+            var cpu = q.collect(engine="cpu")
+            var plan = plan_double_reductions(q)
+            assert_true(Bool(plan))
+            var result = execute_double_reductions(q, plan.value(), False)
+            _check_extrema(result[0], cpu)
+            var profile = q.profile(accelerator=runtime)
+            _check_extrema(profile[0], cpu)
+            if size:
+                var row = profile[1].height() - 1
+                assert_equal(
+                    profile[1].item(row, "result_device").string(), "metal"
+                )
+                assert_equal(
+                    profile[1].item(row, "gpu_completed_launches").int64(),
+                    Int64(2),
+                )
+                assert_equal(
+                    profile[1].item(row, "download_bytes").int64(), Int64(64)
+                )
+
+
+# requires: metal
+def test_metal_double_summary_filtered_positions_and_partial_widths() raises:
+    from dataframe_metal.double_chain import (
+        plan_double_chain,
+        execute_double_chain,
+    )
+    from std.memory import ArcPointer
+    from std.testing import assert_raises
+    from dataframe.execution_observation import DeviceObservation
+
+    var runtime = require_metal()
+    var a = List[Float64]()
+    var b = List[Float64]()
+    var av = List[Bool]()
+    var bv = List[Bool]()
+    var selected = 0
+    var n = 0
+    var low = -1
+    var high = -1
+    for i in range(-3, 521):
+        var value = Float64(i % 13 + 1)
+        if i in [134, 270, 515]:
+            value = -0.0 if i == 134 else 0.0
+        if i in [386, 402]:
+            value = 40.0
+        var valid = i % 7 != 2
+        var keep = i % 5 != 3
+        var known = i % 11 != 0
+        a.append(value)
+        b.append(1.0 if keep else -1.0)
+        av.append(valid)
+        bv.append(known)
+        if i >= 0 and known and keep:
+            if valid:
+                n += 1
+                if value == 0 and low < 0:
+                    low = selected
+                if value == 40 and high < 0:
+                    high = selected
+            selected += 1
+    var left = Series("x", Column[Float64](a^, av))
+    var right = Series("filter", Column[Float64](b^, bv))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([left.slice(3, 127), left.slice(130, 394)]),
+            Series._from_chunks([right.slice(3, 191), right.slice(194, 330)]),
+        ]
+    )
+    var x = col("x")
+    var flag = col("filter")
+    var scaled = x * 2.0
+    var outputs = _summary_extrema(scaled)
+    outputs.append(scaled.sum().alias("total"))
+    outputs.append(scaled.mean().alias("avg"))
+    outputs.append(flag.count().alias("flag_count"))
+    outputs.append((flag - x).max().alias("difference"))
+    outputs.append(x.sum().alias("unscaled"))
+    var q = frame.lazy().filter(flag > 0.0).select_exprs(outputs)
+    var expected = q.collect(engine="cpu")
+    assert_equal(expected.item(0, "valid").int64(), Int64(n))
+    assert_equal(expected.item(0, "rows").int64(), Int64(selected))
+    assert_equal(expected.item(0, "missing").int64(), Int64(selected - n))
+    assert_equal(expected.item(0, "first_lo").uint32(), UInt32(low))
+    assert_equal(expected.item(0, "first_hi").uint32(), UInt32(high))
+    assert_true(low >= 0 and high > low)
+    var plan = plan_double_chain(q)
+    assert_true(Bool(plan))
+    assert_equal(len(plan.value().values), 4)
+    for optimize in [False, True]:
+        var got = q.profile(accelerator=runtime, optimize=optimize)
+        _check_extrema(got[0], expected)
+        var row = got[1].height() - 1
+        assert_equal(got[1].item(row, "result_device").string(), "metal")
+        # One mask, two computed measures, four shared reduction states.
+        assert_equal(
+            got[1].item(row, "gpu_completed_launches").int64(), Int64(7)
+        )
+        assert_equal(
+            got[1].item(row, "download_bytes").int64(),
+            Int64(5 * (5 + 1 + 4 + 2) * 8),
+        )
+    var limited = q.profile(accelerator=MetalRuntime(memory_limit_bytes=2048))
+    _check_extrema(limited[0], expected)
+    var last = limited[1].height() - 1
+    assert_equal(limited[1].item(last, "result_device").string(), "metal")
+    assert_true(limited[1].item(last, "peak_reserved_bytes").int64() <= 2048)
+    assert_true(limited[1].item(last, "gpu_completed_launches").int64() > 7)
+    var observation = ArcPointer(DeviceObservation())
+    q._plan._device_observation = observation
+    q._plan._device_memory_limit = 64
+    with assert_raises(contains="budget"):
+        _ = execute_double_chain(q, plan.value())
+    assert_equal(observation[].launches.load(), Int64(0))

@@ -2,7 +2,7 @@
 
 from std.time import perf_counter_ns
 from dataframe import DataFrame, LazyFrame
-from dataframe.expr import COL, COUNT, MEAN, SUM, subtree
+from dataframe.expr import COL, ARG_MIN, ARG_MAX, subtree
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT
 from .accelerator.gpu.double_projection import evaluate_binary64
 from .accelerator.gpu.double_reduce import chain_partials, ROWS_PER_PARTIAL
@@ -11,7 +11,12 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import upload_native, _NativeReservation
 from .double_projection import _projection, _Projection
-from .double_reduce import _State, finish_double_reductions
+from .double_reduce import (
+    _State,
+    finish_double_reductions,
+    field_mode,
+    summary_op,
+)
 from .multi_plan import MAX_FIELDS, ReductionOutput
 from .row_selection_layout import row_scan_frame
 
@@ -97,18 +102,27 @@ def plan_double_chain(region: LazyFrame) raises -> Optional[DoubleChain]:
     if root.kind != SELECT or root.left != len(nodes) - 2 or not root.exprs:
         return None
     var computed = False
+    var positions = False
     var names = List[String]()
     for expr in root.exprs:
         if len(expr._nodes) < 2 or len(expr._nodes) > 32 or expr._name in names:
             return None
         names.append(expr._name.copy())
         ref agg = expr._nodes[len(expr._nodes) - 1]
-        if agg.op not in [SUM, MEAN, COUNT] or agg.left != len(expr._nodes) - 2:
+        if (
+            not summary_op(agg.op)
+            or agg.left != len(expr._nodes) - 2
+            or agg.right >= 0
+            or agg.extra >= 0
+        ):
             return None
         computed |= len(expr._nodes) > 2
+        positions |= agg.op in [ARG_MIN, ARG_MAX]
     if len(nodes) == 2 and not computed:
         return None
     var frame = row_scan_frame(region, 0)
+    if positions and frame.height() > Int(UInt32.max):
+        return None
     var plan = DoubleChain()
     if len(nodes) == 3:
         if (
@@ -162,7 +176,9 @@ def _reduce_tile(
     var started = Int(perf_counter_ns())
     var ctx = scope.context()
     var parts = (n + ROWS_PER_PARTIAL - 1) // ROWS_PER_PARTIAL
-    var words = 2 * parts * len(plan.values)
+    var words = 0
+    for state in states:
+        words += state.width * parts
     var transfer = (len(plan.code) + words) * 8
     var scratch = (8 * Int(plan.scratch) + Int(Bool(plan.predicate))) * n
     var hold = _NativeReservation(
@@ -230,6 +246,7 @@ def _reduce_tile(
                 block_dim=256,
             )
             scope.record_launches()
+        var offset = 0
         for i in range(len(plan.values)):
             ref field = plan.values[i]
             # The queue consumes a computed tile before the next field
@@ -250,24 +267,25 @@ def _reduce_tile(
                 )
                 scope.record_launches()
                 source = computed.copy()
-            var flags = (required | field.inputs) & (nullable | 4)
+            var size = states[i].width * parts
             ctx.enqueue_function[chain_partials](
                 source,
                 left,
                 right,
                 keep,
-                flags,
+                states[i].mode,
+                required & (nullable | 4),
+                field.inputs & nullable,
                 UInt32(first_input.validity_bit_offset),
                 UInt32(second_input.validity_bit_offset),
                 UInt32(n),
                 UInt32(parts),
-                result.create_sub_buffer[DType.uint64](
-                    2 * i * parts, 2 * parts
-                ),
+                result.create_sub_buffer[DType.uint64](offset, size),
                 grid_dim=(parts + 127) // 128,
                 block_dim=128,
             )
             scope.record_launches()
+            offset += size
         scope.enqueue_download(ctx, result, host.unsafe_ptr())
         scope.synchronize()
     except error:
@@ -304,8 +322,11 @@ def _reduce_tile(
     )
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    var start = 0
     for i in range(len(states)):
-        states[i].merge(Span(host)[2 * i * parts : 2 * (i + 1) * parts])
+        var end = start + states[i].width * parts
+        states[i].merge(Span(host)[start:end])
+        start = end
     _ = (host^, hold^)
     times.finish_ns += Int(perf_counter_ns()) - started
 
@@ -326,10 +347,15 @@ def execute_double_chain(
         )
         var width = 262144
         var fields = len(plan.values)
+        var states = List[_State]()
+        var words = 0
+        for i in range(fields):
+            states.append(_State(field_mode(plan.outputs, i)))
+            words += states[i].width
         if limit >= 0 and frame.height():
             # Stage program and partials, allow a separate validity bitmap
             # for each uploaded slice, and budget for one scratch tile.
-            var fixed = len(plan.code) * 16 + fields * 32
+            var fixed = (len(plan.code) + words) * 16
             var per_row = (
                 len(plan.names) * 10
                 + Int(Bool(plan.predicate))
@@ -345,7 +371,6 @@ def execute_double_chain(
             var started = Int(perf_counter_ns())
             _ = scope.context()
             times.context_ns = Int(perf_counter_ns()) - started
-        var states = List[_State](length=fields, fill=_State())
         for first in range(0, frame.height(), width):
             _reduce_tile(
                 scope,
