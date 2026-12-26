@@ -7,6 +7,13 @@ defines equality). The output is then a scatter: every indicator column
 starts as zeros and each row writes a single 1, into the column of its own
 id. Rows split into contiguous ranges, one task each; a task zeroes and
 fills its range of every column, so no two tasks write the same byte.
+
+The output holds one byte for every row and distinct value, so its size is
+the product of two counts that are each modest alone: a million rows of
+ten thousand values is 10 GB. Once the values are counted the size is
+known exactly, so it is reserved against the memory limit before any
+indicator column is allocated; an output that does not fit raises there,
+holding nothing, rather than part-way through the allocations.
 """
 from std.memory import Pointer
 
@@ -14,7 +21,9 @@ from dataframe.kernels.hashing import RowKeys, encode_rows
 from dataframe.kernels.partition import encode_partitioned
 from dataframe.parallel import Job, partitions, run_jobs, worker_count
 from dataframe.series import Series
+from dataframe.storage.allocation import MemoryReservation
 from dataframe.storage.column import Column
+from dataframe.storage.memory_limit import format_bytes
 from dataframe.storage.string import StringColumn
 from dataframe.value import AnyValue
 
@@ -59,6 +68,48 @@ struct _IndicatorJob(Job):
                 columns[slot].unsafe_ptr()[unsafe_offset=i] = 1
 
 
+def indicator_bytes(rows: Int, values: Int) raises -> Int:
+    """The bytes of `values` indicator columns of `rows` rows: one byte
+    each. Raises when the product is more than an Int holds, which no
+    memory can either."""
+    if values > 0 and rows > Int.max // values:
+        raise Error(
+            "out of memory: "
+            + String(rows)
+            + " rows of "
+            + String(values)
+            + " indicator columns is more bytes than can be addressed"
+        )
+    return rows * values
+
+
+def _reserve_indicators(
+    name: String, rows: Int, values: Int
+) raises -> MemoryReservation:
+    """Count the indicator columns' bytes toward the memory limit before
+    they are allocated, or raise when they do not fit, saying what the
+    encoding needs and what holds the same information in less."""
+    var bytes = indicator_bytes(rows, values)
+    try:
+        return MemoryReservation(bytes)
+    except e:
+        raise Error(
+            String(e)
+            + " to_dummies of column "
+            + name
+            + " needs "
+            + format_bytes(bytes)
+            + ": one byte for each of "
+            + String(rows)
+            + " rows and "
+            + String(values)
+            + " distinct values. Integer codes hold the same information"
+            " in one value per row: cast the column to"
+            " DataType.CATEGORICAL, or encode fewer rows or a column of"
+            " fewer distinct values."
+        )
+
+
 def indicator_columns(
     column: Series, separator: String, drop_first: Bool, drop_nulls: Bool
 ) raises -> List[Series]:
@@ -78,6 +129,19 @@ def indicator_columns(
     else:
         keys = encode_rows([column.copy()], nulls_equal=True)
     var count = keys.count()
+    # How many values get a column is known from the counts alone: every
+    # null is one value, left out by `drop_nulls`, and `drop_first` leaves
+    # out one value when any is not null. Every buffer below is written in
+    # full, so all of the output's bytes become resident before any of
+    # them is a column the limit counts: they are reserved here, before
+    # the values' names or any of the output is made.
+    var null_values = 1 if column.null_count() > 0 else 0
+    var retained = count
+    if drop_nulls:
+        retained -= null_values
+    if drop_first and count > null_values:
+        retained -= 1
+    var reservation = _reserve_indicators(column.name(), n, retained)
     var values = List[AnyValue](capacity=count)
     for g in range(count):
         values.append(column.get(keys.representatives[g]))
@@ -121,6 +185,8 @@ def indicator_columns(
         run_jobs(jobs)
     _ = keys^
     _ = slots^
+    # Each column counts its own buffer from here on.
+    _ = reservation^
     var out = List[Series](capacity=len(order))
     for k in range(len(order)):
         var bytes = List[UInt8]()
