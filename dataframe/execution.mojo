@@ -1851,10 +1851,17 @@ def _feed[
 struct _ReduceInputs(Movable):
     """What every task of one reduction reads, held once and shared: each
     task keeps only a reference, so a task costs no copy of the
-    expression or the column list."""
+    expression or the column list.
 
-    var bound: BoundExpr
-    var columns: List[Series]
+    The bound expression and the column list are themselves shared: an
+    expression that holds many reductions is one bound expression that
+    each of its reductions reads a different node of, and every reduction
+    of a plan reads the same columns. Holding a reference to each makes a
+    reduction cost its own node, not a copy of the whole expression and a
+    copy of every column's handle."""
+
+    var bound: ArcPointer[BoundExpr]
+    var columns: ArcPointer[List[Series]]
     var states: List[Series]
     var node: Node
 
@@ -1865,9 +1872,22 @@ struct _ReduceInputs(Movable):
         states: List[Series],
         node: Node,
     ):
-        self.bound = bound.copy()
-        self.columns = columns.copy()
+        self.bound = ArcPointer(bound.copy())
+        self.columns = ArcPointer(columns.copy())
         self.states = states.copy()
+        self.node = node.copy()
+
+    def __init__(
+        out self,
+        bound: ArcPointer[BoundExpr],
+        columns: ArcPointer[List[Series]],
+        node: Node,
+    ):
+        """One reduction of a shared bound expression over shared columns,
+        reading no states of other nodes."""
+        self.bound = bound
+        self.columns = columns
+        self.states = List[Series]()
         self.node = node.copy()
 
 
@@ -1906,13 +1926,13 @@ struct _ReduceJob[width: Int](Job):
         self.grouped = grouped
         self.groups = groups
         ref shared = inputs[]
-        self.reducer = _new_reducer(shared.bound, shared.node, group_count)
+        self.reducer = _new_reducer(shared.bound[], shared.node, group_count)
         if shared.node.op == IMPLODE:
             # The lists' child keeps its input's field metadata, as the
             # evaluator's implode does (`_empty_output`).
             try:
                 self.reducer.metadata = _empty_output(
-                    shared.bound, shared.columns, shared.node.left
+                    shared.bound[], shared.columns[], shared.node.left
                 )._field_metadata
             except:
                 pass
@@ -1924,8 +1944,8 @@ struct _ReduceJob[width: Int](Job):
         ref shared = self.inputs[]
         reduce_rows[Self.width](
             self.reducer,
-            shared.bound,
-            shared.columns,
+            shared.bound[],
+            shared.columns[],
             shared.states,
             shared.node,
             self.start,
