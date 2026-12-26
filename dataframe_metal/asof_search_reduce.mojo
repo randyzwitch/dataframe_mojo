@@ -1,4 +1,4 @@
-"""Metal binary-search matching for ordered ungrouped as-of joins."""
+"""Metal binary-search matching for ordered and stably partitioned as-of joins."""
 from std.time import perf_counter_ns
 from .accelerator.gpu.target import MetalContext
 from dataframe import DataFrame, DataType, LazyFrame, Series
@@ -118,7 +118,8 @@ def _matches_grouped[
     var rows = plan.rows
     var groups = len(plan.group_starts)
     var ids_bytes = checked_mul(rows, 4)
-    var bounds_bytes = checked_mul(groups, 8)
+    var stops = len(plan.group_stops)
+    var bounds_bytes = checked_mul(checked_add(groups, stops), 4)
     var group_bytes = checked_add(ids_bytes, bounds_bytes)
     var group_reservation = _NativeReservation(
         scope,
@@ -128,7 +129,7 @@ def _matches_grouped[
     )
     var group_ids = ctx.enqueue_create_buffer[DType.int32](rows)
     var group_starts = ctx.enqueue_create_buffer[DType.int32](groups)
-    var group_stops = ctx.enqueue_create_buffer[DType.int32](groups)
+    var group_stops = ctx.enqueue_create_buffer[DType.int32](stops)
     var tickets = ctx.enqueue_create_buffer[DType.uint32](rows)
     var host = List[UInt32](length=rows, fill=UInt32.max)
     try:
@@ -147,6 +148,7 @@ def _matches_grouped[
             group_stops,
             UInt32(rows),
             UInt32(groups),
+            UInt32(groups if stops > groups else 0),
             Int64(lhs.value_offset),
             Int64(lhs.validity_bit_offset),
             Int64(rhs.value_offset),
@@ -245,7 +247,7 @@ def execute_asof_search(
         var left_key = left.column(plan.left_key)
         var right_key = right.column(plan.right_key)
         var matches: List[Int]
-        if plan.grouped:
+        if plan.indexed:
             started = Int(perf_counter_ns())
             index_asof_groups(plan, left, right)
             var grouped_right_key = right_key.take(plan.right_order)

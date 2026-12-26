@@ -1180,10 +1180,14 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var asof = plan_asof_search(region)
     if asof:
-        if len(asof.value().group_keys) == 2:
-            return String("asof_search:v1:by=i32,i32")
-        if asof.value().grouped:
-            return String("asof_search:v1:by=i32")
+        if asof.value().group_keys:
+            var lhs = row_scan_frame(region, 0)
+            var rhs = row_scan_frame(region, 1)
+            var key = String("asof_search:v2")
+            for name in asof.value().group_keys:
+                key += ":by=" + lhs.column(name).dtype().name()
+                key += "/" + rhs.column(name).dtype().name()
+            return key^
         return String("asof_search:v1")
     var moments = plan_moments(region)
     if moments:
