@@ -1367,12 +1367,14 @@ struct TimeWindowSink(Movable, Rounds):
             var out = List[Float64](length=n, fill=0)
             var present = List[Bool](length=n, fill=False)
             for w in range(n):
-                var variance = _moment_range(
+                var state = _moment_range(
                     self.moment_trees[e], lows[w], highs[w]
-                ).variance(ddof)
-                if variance:
-                    var value = variance.value()
-                    out[w] = sqrt(value) if kind == _STD else value
+                )
+                var value = state.std(ddof) if kind == _STD else state.variance(
+                    ddof
+                )
+                if value:
+                    out[w] = value.value()
                     present[w] = True
             return Series(name, Column[Float64](out^, present))
         var valid = List[Bool](capacity=n)
