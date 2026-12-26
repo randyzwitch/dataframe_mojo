@@ -364,3 +364,50 @@ def test_metal_cumulative_integer_windows_share_nullable_prefixes() raises:
         _assert_device(small, small.collect(engine="cpu"), True)
     var overflow = DataFrame([Series("x", Column[Int32]([Int32.max, 1, -1]))])
     same_outcome(overflow.lazy().select(col("x").cum_sum()))
+
+
+# requires: metal
+def test_metal_cumulative_extrema_tiled_carries_nulls_and_reverse() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    # More than 128 tiles exercises the recursive carry pass.
+    for i in range(16522):
+        values.append(Int32((i * 19) % 41) - 20)
+        valid.append(i % 17 != 0 and not (128 <= i < 512))
+    values[101] = Int32.min
+    values[16450] = Int32.max
+    var frame = DataFrame([Series("x", Column[Int32](values^, valid))])
+    var observed = ArcPointer(DeviceObservation())
+    for reverse in [False, True]:
+        for maximum in [False, True]:
+            var expression = (
+                col("x")
+                .cum_max(reverse) if maximum else col("x")
+                .cum_min(reverse)
+            )
+            var query = frame.lazy().select(expression.alias("out"))
+            var expected = query.collect(engine="cpu")
+            query._plan._device_observation = observed
+            var actual, _ = execute_row_rolling(query, False)
+            assert_true(actual.equals(expected))
+    var wide = DataFrame(
+        [
+            Series("x", Column[Int64]([Int64.min, -1, 4, Int64.max])),
+            Series("y", Column[Int32]([0, 1, 2, 3])),
+        ]
+    )
+    var augmented = wide.lazy().with_columns(
+        col("x").cum_max(True).alias("feature")
+    )
+    assert_true(
+        execute_row_rolling(augmented, True)[0].equals(
+            augmented.collect(engine="cpu")
+        )
+    )
+    assert_true(observed[].launches.load() >= 16)
+    assert_equal(
+        observed[].launches.load(), observed[].completed_launches.load()
+    )

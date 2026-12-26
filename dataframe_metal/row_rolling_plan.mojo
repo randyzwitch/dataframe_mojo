@@ -4,6 +4,8 @@ from dataframe.expr import (
     COL,
     CUM_COUNT,
     CUM_SUM,
+    CUM_MIN,
+    CUM_MAX,
     ROLLING_SUM,
     ROLLING_MEAN,
     rolling_options,
@@ -35,6 +37,7 @@ struct RowWindow(Copyable, Movable):
     var cumulative: Bool
     var reverse: Bool
     var count: Bool
+    var extreme: Int  # 1 minimum, 2 maximum, 0 otherwise
 
 
 @fieldwise_init
@@ -106,13 +109,22 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                     False,
                     False,
                     False,
+                    0,
                 )
             )
             continue
         ref node = expr._nodes[1]
         var dtype = frame.column(leaf.text).dtype()
-        var cumulative = node.op in [CUM_SUM, CUM_COUNT]
+        var cumulative = node.op in [CUM_SUM, CUM_COUNT, CUM_MIN, CUM_MAX]
         if node.left != 0 or not dtype.is_integer() or dtype.bit_width() > 64:
+            return None
+        var extreme = (
+            1 if node.op == CUM_MIN else 2 if node.op == CUM_MAX else 0
+        )
+        if extreme and (
+            dtype not in [DataType.INT32, DataType.INT64]
+            or len(root.exprs) != 1
+        ):
             return None
         var center = False
         if cumulative:
@@ -153,6 +165,7 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 cumulative,
                 cumulative and node.min_count == 1,
                 node.op == CUM_COUNT,
+                extreme,
             )
         )
     if not fields:
@@ -172,7 +185,11 @@ def row_rolling_key(plan: RowRolling) -> String:
             key += (
                 ":f"
                 + String(o.field)
-                + (":count" if o.count else ":sum")
+                + (
+                    ":min" if o.extreme
+                    == 1 else ":max" if o.extreme
+                    == 2 else (":count" if o.count else ":sum")
+                )
                 + (":reverse" if o.reverse else ":forward")
             )
         else:

@@ -13,6 +13,11 @@ from .accelerator.gpu.query_scope import (
     shared_service,
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place_chunks
+from .accelerator.gpu.cumulative_extrema import (
+    load_extreme_rows,
+    scan_extreme_tiles,
+    apply_extreme_carries,
+)
 from .accelerator.gpu.row_rolling import (
     COUNT_MASK,
     HIGH_INPUT,
@@ -396,14 +401,29 @@ def execute_row_rolling(
                         dtype = DataType.INT64 if output.count else plan.types[
                             output.field
                         ].cum_sum_type()
+                    if output.extreme:
+                        dtype = plan.types[output.field]
                     results[i] = Series.full_null(output.name.copy(), dtype, 0)
         for field in range(len(plan.fields) if src.height() else 0):
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if plan.types[field] == DataType.of(D):
-                    _scan_field[D](
-                        src, plan, field, scope, zero_copy, results, times
-                    )
+                    if plan.outputs[0].extreme:
+                        comptime if D == DType.int32 or D == DType.int64:
+                            ref spec = plan.outputs[0]
+                            results[0] = _scan_cumulative_extreme[D](
+                                scope,
+                                src.column(spec.source),
+                                spec.name,
+                                spec.reverse,
+                                spec.extreme == 1,
+                                zero_copy,
+                                times,
+                            )
+                    else:
+                        _scan_field[D](
+                            src, plan, field, scope, zero_copy, results, times
+                        )
         started = Int(perf_counter_ns())
         var cols = src._columns.copy() if plan.with_columns else List[Series]()
         var names = src.columns()
@@ -421,3 +441,114 @@ def execute_row_rolling(
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return (out^, times^)
+
+
+def _scan_cumulative_extreme[
+    D: DType
+](
+    scope: Scope,
+    source: Series,
+    output_name: String,
+    reverse: Bool,
+    minimum: Bool,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var rows = len(source)
+    var started = Int(perf_counter_ns())
+    var sizes: List[Int] = [rows]
+    var words = rows
+    while True:
+        var count = (sizes[len(sizes) - 1] + ROW_BLOCK - 1) // ROW_BLOCK
+        sizes.append(count)
+        words = checked_add(words, count)
+        if count == 1:
+            break
+    var owned = checked_add(checked_mul(words, size_of[Scalar[D]]()), 1)
+    var staging = checked_mul(rows, size_of[Scalar[D]]())
+    var reservation = _NativeReservation(
+        scope, checked_add(owned, staging), owned=owned, staging=staging
+    )
+    var ctx = scope.context()
+    var chunks = _place_chunks[D](scope, source, zero_copy, coalesce=True)
+    var levels = List[DeviceBuffer[D]]()
+    for count in sizes:
+        levels.append(ctx.enqueue_create_buffer[D](count))
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var host = List[Scalar[D]](unsafe_uninit_length=rows)
+    times.upload_ns += Int(perf_counter_ns()) - started
+    try:
+        started = Int(perf_counter_ns())
+        var base = 0
+        for chunk in chunks:
+            if not chunk.length:
+                continue
+            var bits = chunk.validity()
+            var bitmap = bits.value().copy() if bits else empty.copy()
+            ctx.enqueue_function[load_extreme_rows[D]](
+                chunk.values(),
+                bitmap,
+                levels[0],
+                UInt32(chunk.length),
+                UInt32(base),
+                UInt64(chunk.value_offset),
+                UInt64(chunk.validity_bit_offset),
+                UInt32(chunk.has_validity()),
+                UInt32(rows),
+                UInt32(reverse),
+                UInt32(minimum),
+                grid_dim=(chunk.length + ROW_BLOCK - 1) // ROW_BLOCK,
+                block_dim=ROW_BLOCK,
+            )
+            scope.record_launches(1)
+            base += chunk.length
+        if base != rows:
+            raise Error("Metal extrema spans do not cover the frame")
+        # Recursively scan tile totals, then distribute the previous
+        # tile's inclusive result. Work across levels is linear in rows.
+        for level in range(len(levels) - 1):
+            ctx.enqueue_function[scan_extreme_tiles[D]](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                UInt32(minimum),
+                grid_dim=sizes[level + 1],
+                block_dim=ROW_BLOCK,
+            )
+            scope.record_launches(1)
+        for step in range(len(levels) - 2):
+            var level = len(levels) - 3 - step
+            ctx.enqueue_function[apply_extreme_carries[D]](
+                levels[level],
+                levels[level + 1],
+                UInt32(sizes[level]),
+                UInt32(minimum),
+                grid_dim=sizes[level + 1],
+                block_dim=ROW_BLOCK,
+            )
+            scope.record_launches(1)
+        ctx.enqueue_copy(host.unsafe_ptr(), levels[0])
+        scope.synchronize()
+        scope.record_download(staging)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (host^, levels^, chunks^, empty^, reservation^)
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    if reverse:
+        host.reverse()
+    var valid = List[Bool](capacity=rows)
+    for part in source.chunks():
+        if not len(part):
+            continue
+        ref column = part._data[Column[Scalar[D]]]
+        for row in range(len(part)):
+            valid.append(column.is_valid(row))
+    var result = Series(output_name.copy(), Column[Scalar[D]](host^, valid))
+    _ = (levels^, chunks^, empty^, reservation^)
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
