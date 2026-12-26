@@ -4416,13 +4416,19 @@ struct _Binder(Movable):
             # In SQL a constant has a value at every row, so SUM(1) counts
             # the rows. An expression's reduction of a literal is of the
             # one value, which would answer 1.
-            raise self.unsupported(
-                node.start, name.upper() + " of a constant is"
-            )
+            if self.dtype(bound, rows) == DataType.NULL:
+                # A bare NULL has no type for the aggregate to work in. It
+                # is taken as an integer, the type a bare whole number has:
+                # the result is the null (or zero count) that any type of
+                # null gives.
+                value = value.cast(DataType.INT32)
+            value = self.at_every_row(value, node, rows)
         var by = value.copy()
         if name.startswith("arg_") or name.endswith("_by"):
             # A row whose value is null is not a candidate.
             by = self.bind(node.args[1], rows).expr.copy()
+            if reads_no_rows(by)[len(by._nodes) - 1]:
+                by = self.at_every_row(by, node, rows)
             var present = value.is_not_null()
             keep = keep.value() & present if keep else present^
             by = by.filter(keep.value())
@@ -4488,6 +4494,28 @@ struct _Binder(Movable):
         if name == "arg_max" or name == "max_by":
             return value.max_by(by)
         return value.min_by(by)
+
+    def at_every_row(
+        self, constant: Expr, call: SqlExpr, rows: _Scope
+    ) raises -> Expr:
+        """`constant`, a value that reads no rows, as a value at each of
+        `rows`, for the aggregate `call` to reduce.
+
+        An aggregate reduces the values its input has at the rows, so its
+        input must be something the rows give. Either branch of a choice
+        made row by row is such a value, and when both branches are the
+        constant the choice is the constant whatever it tests. The test
+        (of any column of the frame; all have the same rows) only ties
+        the value to the rows, so that a filter, a group or DISTINCT sees
+        one value for each row it keeps."""
+        var columns = rows.empty.columns()
+        if len(columns) == 0:
+            raise self.unsupported(
+                call.start, call.text.upper() + " of a constant is"
+            )
+        return (
+            when(col(columns[0]).is_null()).then(constant).otherwise(constant)
+        )
 
     def is_condition(self, expr: Int, scope: _Scope) raises -> Bool:
         """Whether a value is true or false, judged from its form."""
