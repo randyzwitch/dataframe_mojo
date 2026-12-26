@@ -35,7 +35,8 @@ comptime CASE = 20
 comptime CAST = 21
 """Args: value, then the type's arguments; text: type; flag: TRY_CAST."""
 comptime CALL = 22
-"""Text: function in lower case; args; flag: DISTINCT; filter; window."""
+"""Text: function in lower case; args; flag: DISTINCT; filter; window;
+extra: `ignore nulls` when the call says IGNORE NULLS."""
 comptime SUBSCRIPT = 23  # args: value, index
 comptime TUPLE = 24  # args: items
 comptime LIST_LITERAL = 25  # args: items
