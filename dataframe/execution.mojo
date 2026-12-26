@@ -51,6 +51,7 @@ from .expr import (
     SHIFT,
     _node,
     _set_node_children,
+    reduces_no_rows,
     LIT_INT,
     LIT_FLOAT,
     LIT_BOOL,
@@ -634,7 +635,9 @@ def _eval[
     if is_window(node.op) or node.op == OVER:
         return aggregates[index].slice(offset, length)
     if is_reduction(node.op):
-        if grouped:
+        # One value per group; a constant's reduction is one value for
+        # every group.
+        if grouped and bound.shapes[index] != SCALAR:
             return aggregates[index].slice(offset, length)
         return aggregates[index].copy()
     if node.op == WHEN:
@@ -2015,6 +2018,10 @@ def _reduction_shape(expr: Expr) -> Tuple[Bool, Bool, Int]:
     steps on columns and literals; whether its value is one per row; and
     how many reductions it holds."""
     var n = len(expr._nodes)
+    if reduces_no_rows(expr):
+        # A reduction of a literal is of that one value, not of a value
+        # per row, which is how the rounds feed a reduction.
+        return (False, False, 0)
     # By node: whether its value can be computed that way, whether it is
     # row-wise on columns and literals, and whether it has a value per row.
     var computable = List[Bool](capacity=n)
@@ -5413,6 +5420,37 @@ def _sequence_grouped[
     return result.take(order) if bound.shape() == ROWS else result^
 
 
+def _reduce_constant[
+    width: Int
+](
+    bound: BoundExpr, columns: List[Series], index: Int, batch_size: Int
+) raises -> Series:
+    """Reduction node `index` of a value that no row gives (a literal, or
+    steps on literals): the reduction of a column holding that one value.
+    The input's rows and groups play no part, so the result is one value
+    for all of them; it is computed by the reduction of an actual one-row
+    column, so its type, its null handling and its errors are those of
+    any column's."""
+    var node = bound.expr._nodes[index].copy()
+    var input = bind(subtree(bound.expr, node.left), columns)
+    var value = evaluate[width](input, columns, 1, batch_size=batch_size)
+    if len(value) != 1:
+        raise Error("A constant aggregate input must be one value")
+    if value.dtype() != bound.dtypes[node.left]:
+        value = value.cast(bound.dtypes[node.left])
+    var name = String("\x1fconstant")
+    node.left = 0
+    var reduction = bind(
+        Expr([_node(COL, text=name), node^], ""), [value.rename(name)]
+    )
+    var result = evaluate[width](
+        reduction, [value.rename(name)], 1, batch_size=batch_size
+    )
+    if result.dtype() != bound.dtypes[index]:
+        result = result.cast(bound.dtypes[index])
+    return result^
+
+
 # Eight lanes amortize expression-step dispatch across two AVX2 vectors and
 # align fused comparisons with their packed output byte.
 def _reads_group_ids(bound: BoundExpr) -> Bool:
@@ -5641,7 +5679,11 @@ def _impl_evaluate[
             states[node_index] = reduced[node_index].copy()
             continue
         var node = bound.expr._nodes[node_index].copy()
-        if node.op == ROW_LEN:
+        if is_reduction(node.op) and bound.shapes[node_index] == SCALAR:
+            states[node_index] = _reduce_constant[width](
+                bound, prepared_columns, node_index, batch_size
+            )
+        elif node.op == ROW_LEN:
             var counts = List[Int64](
                 length=group_count if grouped else 1, fill=0
             )
@@ -5783,8 +5825,9 @@ def _impl_evaluate[
                 batch_size,
                 layouts,
             )
+    # A value per row, a value per group, or one value that reads no rows.
     var size = height if bound.shape() == ROWS else (
-        group_count if grouped else 1
+        group_count if grouped and bound.shape() == AGGREGATE else 1
     )
     if bound.shape() == ROWS and not bound.dtypes[root].is_categorical():
         var whole = _whole(bound, prepared_columns, states, root, size, grouped)

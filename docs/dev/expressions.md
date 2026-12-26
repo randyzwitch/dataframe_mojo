@@ -980,9 +980,12 @@ all-null input gives `any` false and `all` true. With `ignore_nulls=False` they
 follow Kleene logic: `any` is null when nothing is true and some value is null,
 and `all` is null when nothing is false and some value is null. Their states
 (`LogicState`) merge in any order.
-Aggregate inputs must be row-valued and contain no aggregates. Arithmetic on
-aggregate outputs is supported, as is broadcasting aggregates against ordinary
-columns outside grouping.
+Aggregate inputs must be row-valued and contain no aggregates, except that a
+literal (or steps on literals) can be reduced: `lit(1).sum()` is the reduction
+of a column holding that one value, so it is one value whatever rows the input
+has, repeated for every group in `group_by().agg()` (`sum` gives 1, `count`
+and `len` 1, `mean` 1.0). Arithmetic on aggregate outputs is supported, as is
+broadcasting aggregates against ordinary columns outside grouping.
 
 | Reduction | Input | Result | Empty or all-null | Mergeable state |
 |---|---|---|---|---|
