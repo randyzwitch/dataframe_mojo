@@ -101,24 +101,34 @@ def _log(raw: UInt64, kind: UInt32) -> UInt64:
     )
 
 
+@always_inline
+def _apply_sign(value: UInt64, rule: UInt32) -> UInt64:
+    # Bit 1 clears the sign before bit 0 toggles it. Both operations
+    # are exact even for subnormal values and signed zeros.
+    var bits = value & ~_SIGN if rule & 2 else value
+    return bits ^ (UInt64(rule & 1) << 63)
+
+
 def project_log_binary64(
     data: Pointer[UInt64, UntrackedOrigin[mut=False]],
     rows: UInt32,
     kind: UInt32,
     denominator: UInt64,
+    input_sign: UInt32,
+    output_sign: UInt32,
     output: Pointer[UInt64, MutUntrackedOrigin],
 ):
     var i = global_idx.x
     if i >= Int(rows):
         return
-    var x = data[unsafe_offset=i]
+    var x = _apply_sign(data[unsafe_offset=i], input_sign)
     var u = x
     if kind == PLUS_ONE:
         u = add_binary64(_ONE, x)
         if u == _ONE:
             # The lost increment is the result at this precision. Keep
             # subnormals and the sign of zero.
-            output[unsafe_offset=i] = x
+            output[unsafe_offset=i] = _apply_sign(x, output_sign)
             return
     var result = _log(u, kind)
     if kind == CHANGE_BASE:
@@ -130,4 +140,4 @@ def project_log_binary64(
         var small = _ONE if big == x else x
         var error = add_binary64(add_binary64(big, u ^ _SIGN), small)
         result = add_binary64(result, divide_binary64(error, u))
-    output[unsafe_offset=i] = result
+    output[unsafe_offset=i] = _apply_sign(result, output_sign)

@@ -220,8 +220,16 @@ def run_walkthrough(n: Int = 196613) raises:
     var logs = powers.lazy().select(d.log10())
     compare(logs, DataFrame([Series("d", Column[Float64]([0, 1, 2, 3]))]), True)
 
-    print("Absolute value of a Float64 logarithm (CPU fallback)")
-    var logarithm = measurements.lazy().select(d.log(10.0).abs())
+    print("Absolute value of a Float64 logarithm")
+    var magnitudes = powers.lazy().select((-d).abs().log10().abs())
+    compare(
+        magnitudes,
+        DataFrame([Series("d", Column[Float64]([0, 1, 2, 3]))]),
+        True,
+    )
+
+    print("Floor of a Float64 logarithm (CPU fallback)")
+    var logarithm = measurements.lazy().select(d.log(10.0).floor())
     compare(logarithm, logarithm.collect(engine="cpu"), False)
 
     print("Exploratory profile")

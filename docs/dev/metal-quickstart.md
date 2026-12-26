@@ -11,9 +11,9 @@ DATAFRAME_HANDOFF_CALIBRATION="" build/apple_metal 196613
 ```
 
 The example checks a filtered sum, a median and nullable Float64 totals.
-It checks the base-10 logarithms of four powers of ten on Metal. Taking
-the absolute value of the logarithm in the same expression demonstrates
-CPU fallback. The final query requests
+It checks the base-10 logarithms of four powers of ten on Metal,
+including absolute value and negation in the same expression.
+Taking the floor of a logarithm demonstrates CPU fallback. The final query requests
 counts, means and extrema for three columns in one lazy projection.
 It derives missing counts from the input height and valid counts.
 To profile your own numeric fields, give the file type, path and column names.
@@ -67,7 +67,7 @@ or stale. Compare the auto result and fallback reason in both runs.
 A matching profile is necessary but the model also checks layout, row range,
 and CPU costs including the cost of starting the GPU.
 The example checks Metal results for the requested Int32 median and
-Float64 base-10 logarithm. It checks that the composed logarithm runs
+Float64 logarithms with optional sign changes. The logarithm followed by floor runs
 on CPU with zero launches.
 The calibration audit in `audit.json` checks held-out
 queries. The [full guide](apple-metal.md)
@@ -90,7 +90,7 @@ CPU replay because snapshots reject unsupported requests.
 | `filter(col("p") > 0).select(col("i").sum())` | Native Int32, Int64 and Float32 columns, including nullable and chunked inputs. Int32 and Int64 sums return Int64 | String predicates, unsupported casts or general Float64 arithmetic |
 | Count, mean and extrema in one projection | Up to four compatible value fields, including arithmetic on supported native inputs | Extra fields, median or percentile expressions |
 | Float64 projections | One expression over up to two columns and literals using addition, subtraction, multiplication, division, square root, negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding. Device arithmetic uses UInt64 encodings. | Mixed dtypes, decimal places other than zero and general Float64 arithmetic |
-| Float64 logarithms | Direct `log()`, `log(base)`, `log10()` and `log1p()` on a native column. See [accuracy checks](metal-api.md#float64-projection-boundaries). | Logarithms inside predicates, arithmetic or reductions |
+| Float64 logarithms | `log()`, `log(base)`, `log10()` and `log1p()` on a native column, including negation and absolute value on either side. See [accuracy checks](metal-api.md#float64-projection-boundaries). | Logarithms inside predicates, arithmetic or reductions |
 | Float64 comparisons | A computed expression can end in a comparison, `is_close` or a [NaN or infinity check](metal-api.md#classifying-float64-results). [Standalone filters](metal-api.md#float64-filters) use a Metal predicate and gather flat payloads on the CPU. | Mixed-precision operands and arbitrary Boolean combinations |
 | Float64 selection | Min, max, first, last, arg-min, arg-max and exact distinct count preserve binary64 comparisons | Unsupported ordering keys or aggregate combinations |
 | Float64 summaries | Combine sums, means, counts, extrema and their positions on up to four native Float64 fields. Filtered and computed summaries can use two Float64 inputs, as in `(col("price") * col("units")).sum()`. See the [order-independence check](metal-api.md#float64-sums-and-means). | Mixed input types and logarithms inside reductions. Non-finite values and many decimal fractions can require CPU replay. |

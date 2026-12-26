@@ -51,7 +51,7 @@ argument combination qualifies a signature for a conditional route.
 The host tests in [#2243](https://github.com/randyzwitch/dataframe_mojo/pull/2243)
 cover seven callback overloads, frame clearing and column insertion, list
 offset construction and fixed-array retagging. A CPU result with no device
-submission is expected for these standalone operations. Expressions consuming Float64 logarithms,
+submission is expected for these standalone operations. Arithmetic on Float64 logarithms,
 arbitrary regexes, general zoned calendar operations,
 unrestricted device-resident pipelines and disk spilling for GPU joins or sorts remain
 outside the verified routes.
@@ -70,7 +70,7 @@ The tests linked below are representative contracts for each family.
 | Row filtering | Native Int32, Int64, Float32 and supported Boolean predicates. Null-aware comparisons, numeric membership in eligible reductions and bounded compound predicates | General regex, arbitrary callbacks, unrepresentable literals, unsupported layouts | [Filter](../../dataframe_metal/row_filter_plan.mojo) · [tests](../../tests/execution_modes/test_metal_row_filter.mojo) |
 | Derived features | Bounded arithmetic, casts, fills, clipping and conditional expressions feeding compatible reductions | General materialized value projections, arbitrary math functions, host-defined functions | [Typed expressions](../../dataframe_metal/typed_expression_plan.mojo) · [tests](../../tests/execution_modes/test_metal_expression_trees.mojo) |
 | Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two dictionary-backed string keys, at most 65,536 groups | Raw text keys, grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
-| Float64 logarithms | Direct `log()`, `log(base)`, `log10()` or `log1p()` of a native column. | Approximate result. Tests check two units in the last place and IEEE special cases. | [Exponent sweep](../../tests/execution_modes/test_metal_double_projection.mojo) |
+| Float64 logarithms | `log()`, `log(base)`, `log10()` or `log1p()` of a native column with optional negation and absolute value on either side. | Approximate result. Tests check two units in the last place and IEEE special cases. | [Exponent sweep](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One expression over at most two columns and Float64 literals. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 summaries | [Sums, means, counts, extrema and positions](#float64-sums-and-means), including bounded arithmetic and filters | Mixed dtypes, unsupported expressions or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
 | Float64 and ordering | Direct binary64 comparisons, ordered positions, exact distinct and supported grouped means | Arbitrary grouped expressions and mixed-precision arithmetic | [Ordered](../../dataframe_metal/ordered_plan.mojo) · [tests](../../tests/execution_modes/test_metal_float64_selection.mojo) |
@@ -458,7 +458,7 @@ Use the example source and executable from the same checkout.
 
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Three controls use
-the CPU. They cover a Float64 logarithm inside an absolute value, a
+the CPU. They cover the floor of a Float64 logarithm, a
 non-ASCII regex class and a metadata-only time unit change.
 Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
@@ -652,7 +652,15 @@ numbers produce NaN and both signs of zero are preserved. For example,
 `(col("x") * col("x") + col("y") * col("y")).sqrt()` stays in one
 program, with ordinary Float64 overflow rules for each product.
 
-Direct Float64 logarithms use a dedicated kernel. It reduces each positive
+For example, to measure distance from one on a logarithmic scale, use
+`col("ratio").log10().abs()`. On a native Float64 column the planner
+folds absolute value and negation before or after a single logarithm.
+Each side needs only two sign operations, clearing and flipping the
+sign bit. This preserves the magnitude and the logarithm's error bound.
+The kernel applies the output sign even when `log1p()` returns its
+input for a tiny increment.
+
+The dedicated logarithm kernel reduces each positive
 input to a power of two and a significand near one, then evaluates an
 odd-power series in software binary64. For `log(2.0)` the integer exponent
 is added after scaling the reduced term. For `log10()` and `log(10.0)`
@@ -666,8 +674,8 @@ The exponent sweep compares finite nonzero outputs to the CPU within
 two units in the last place and checks zeros, infinities and NaNs
 separately. Exact power tests cover all binary exponents from -1074
 through 1023 and the representable positive integer powers of ten
-through 10²². Approximate logs remain outside larger expressions,
-predicates and reductions.
+through 10²². The planner excludes arithmetic, rounding, nested logs,
+predicates and reductions that consume these approximate results.
 
 Sign and integral rounding use integer masks. Zero-place
 rounding mirrors the CPU addition of one half before taking the floor of
@@ -685,7 +693,7 @@ numeric result. Nulls propagate from both columns. Signed zeros compare
 equal and all NaNs tie above positive infinity. All nodes except an
 optional final comparison must bind to Float64. The limits are two
 distinct columns, 31 expression nodes and eight live values. The is_close operation adds two tolerance literals to the device program. A direct unary or column pair needs no program upload. General
-Expressions consuming Float64 logarithms, computed aggregates and larger expressions can stay on CPU.
+Arithmetic on Float64 logarithms, computed aggregates and larger expressions can stay on CPU.
 
 For approximate equality, use `col("x").is_close(col("y"), rel_tol=1e-9)`.
 With Float64 inputs the kernel computes the absolute distance and the
