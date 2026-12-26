@@ -1,0 +1,164 @@
+"""Bounded standalone numeric casts, also used by with_columns."""
+from std.time import perf_counter_ns
+from std.sys import size_of
+from dataframe import Column, DataFrame, DataType, Series, LazyFrame
+from dataframe.binding import bind
+from dataframe.expr import COL, CAST
+from dataframe.lazy import SCAN_FRAME, SELECT
+from .accelerator.faults import data_fault
+from .accelerator.gpu.cast_column import cast_column
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
+from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation
+from .row_rolling_plan import _native_input
+from .row_selection_layout import row_scan_frame
+from .typed_expression_plan import numeric_tag
+
+comptime CAST_TYPES: Array[DType, 3] = [DType.int32, DType.int64, DType.float32]
+
+
+@fieldwise_init
+struct CastColumnPlan(Copyable, Movable):
+    var source: String
+    var name: String
+    var src: Int
+    var dst: Int
+    var strict: Bool
+
+
+def plan_cast_column(region: LazyFrame) raises -> Optional[CastColumnPlan]:
+    ref plan = region._plan._nodes
+    if len(plan) != 2 or plan[0].kind != SCAN_FRAME or plan[0].source_failure:
+        return None
+    ref root = plan[1]
+    if root.kind != SELECT or root.left != 0 or len(root.exprs) != 1:
+        return None
+    ref expr = root.exprs[0]
+    ref tree = expr._nodes
+    if (
+        len(tree) != 2
+        or tree[0].op != COL
+        or tree[1].op != CAST
+        or tree[1].left != 0
+        or tree[1].integer not in [Int64(0), Int64(1)]
+    ):
+        return None
+    var frame = row_scan_frame(region, 0)
+    if tree[0].text not in frame.columns():
+        return None
+    var source = frame.column(tree[0].text)
+    var src = numeric_tag(source.dtype())
+    if src < 0:
+        return None
+    var bound = bind(expr, frame._columns, fuse=False)
+    var dst = numeric_tag(bound.dtypes[1])
+    if dst < 0 or src == dst:
+        return None
+    comptime for i in range(len(CAST_TYPES)):
+        if src == i and not _native_input[CAST_TYPES[i]](source):
+            return None
+    return CastColumnPlan(
+        tree[0].text.copy(), expr._name.copy(), src, dst, Bool(tree[1].integer)
+    )
+
+
+def _convert[
+    D: DType, T: DType
+](
+    scope: Scope,
+    source: Series,
+    plan: CastColumnPlan,
+    mapped: Bool,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var values = List[Scalar[T]](capacity=len(source))
+    var valid = List[Bool](capacity=len(source))
+    var window = 65536
+    var room = scope.info()[2]
+    if room >= 0:
+        window = min(window, max(1, room // 40))
+    var ctx = scope.context()
+    for part in source.chunks():
+        for start in range(0, len(part), window):
+            var rows = min(window, len(part) - start)
+            var then = Int(perf_counter_ns())
+            var slice = part.slice(start, rows)
+            var input = _place[D](scope, slice, mapped)
+            var bytes = checked_mul(rows, size_of[Scalar[T]]() + 1)
+            var charge = _NativeReservation(
+                scope, 2 * bytes + 1, owned=bytes + 1, staging=bytes
+            )
+            var bitmap = input.validity()
+            var bits = bitmap.take() if bitmap else ctx.enqueue_create_buffer[
+                DType.uint8
+            ](1)
+            var output = ctx.enqueue_create_buffer[T](rows)
+            var states = ctx.enqueue_create_buffer[DType.uint8](rows)
+            var data = List[Scalar[T]](length=rows, fill=0)
+            var codes = List[UInt8](length=rows, fill=0)
+            times.upload_ns += Int(perf_counter_ns()) - then
+            then = Int(perf_counter_ns())
+            try:
+                ctx.enqueue_function[cast_column[D, T]](
+                    input.values(),
+                    bits,
+                    output,
+                    states,
+                    Int64(input.value_offset),
+                    UInt32(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    UInt32(rows),
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches()
+                scope.enqueue_download(ctx, output, data.unsafe_ptr())
+                scope.enqueue_download(ctx, states, codes.unsafe_ptr())
+                scope.synchronize()
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (input^, bits^, output^, states^, charge^, data^, codes^)
+                raise error^
+            times.kernel_ns += Int(perf_counter_ns()) - then
+            then = Int(perf_counter_ns())
+            for code in codes:
+                if code == 2 and plan.strict:
+                    raise data_fault("strict numeric cast failed")
+                valid.append(code == 1)
+            values.extend(data^)
+            _ = (input^, bits^, output^, states^, charge^)
+            times.finish_ns += Int(perf_counter_ns()) - then
+    return Series(plan.name, Column[Scalar[T]](values^, valid))
+
+
+def execute_cast_column(
+    region: LazyFrame, plan: CastColumnPlan, zero_copy: Bool = True
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    comptime if not METAL_TARGET:
+        raise Error("Metal numeric casts require an Apple target")
+    else:
+        if region._plan._device_observation:
+            region._plan._device_observation.value()[].provider = "metal"
+        var source = row_scan_frame(region, 0).column(plan.source)
+        var times = HandoffTimings()
+        var started = Int(perf_counter_ns())
+        var scope = Scope(
+            budget=region._plan.device_memory_limit(),
+            service=shared_service(),
+            observation=region._plan._device_observation,
+        )
+        times.context_ns = Int(perf_counter_ns()) - started
+        comptime for i in range(len(CAST_TYPES)):
+            comptime for j in range(len(CAST_TYPES)):
+                comptime if i != j:
+                    if plan.src == i and plan.dst == j:
+                        var result = _convert[CAST_TYPES[i], CAST_TYPES[j]](
+                            scope, source, plan, zero_copy, times
+                        )
+                        scope.mark_success()
+                        return (DataFrame([result^]), times^)
+        raise Error("Unsupported numeric cast")
