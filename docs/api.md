@@ -1139,6 +1139,14 @@ def export_arrow_series(series: Series, array_address: Int, schema_address: Int)
 def export_arrow_series(series: Series, mut array: ArrowArray, mut schema: ArrowSchema)
 ```
 
+## `export_dlpack`
+
+Transfer a read-only DLManagedTensorVersioned pointer to a C consumer.
+
+```mojo
+def export_dlpack[D: DType](matrix: FeatureMatrix[D], *, device: String = "cpu") -> Int
+```
+
 ## `Expr`
 
 A flat, topologically ordered tree; composition never evaluates data.
