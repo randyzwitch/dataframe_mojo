@@ -7,12 +7,13 @@ chunks, and its key bytes decode to the rows they came from."""
 # contract-group: reduce.grouped
 # contract-group: expr.nested
 from std.memory import bitcast
-from std.testing import assert_equal, assert_raises, assert_true
+from std.testing import assert_equal, assert_true
 
 from dataframe import (
     Column,
     DataFrame,
     DataType,
+    Expr,
     ListColumn,
     Series,
     StructColumn,
@@ -179,9 +180,24 @@ def check(key: Series, classes: List[Int], context: String) raises:
                 context + ": a group of two classes",
             )
         assert_equal(unique.height(), distinct, context + " unique")
-    # Windows do not take nested keys: they say so before reading any.
-    with assert_raises(contains="cannot be keys yet"):
-        _ = frame.with_columns(col("c").min().over("key").alias("low"))
+    # Windows partition by the same classes: every row's partition holds
+    # its own class and no other.
+    var windows: List[Expr] = [
+        col("c").min().over("key").alias("low"),
+        col("c").max().over("key").alias("top"),
+    ]
+    for lazily in [False, True]:
+        var windowed = (
+            frame.lazy()
+            .with_columns(windows)
+            .collect() if lazily else frame.with_columns(windows)
+        )
+        for i in range(n):
+            assert_true(
+                windowed.item(i, "low") == windowed.item(i, "c")
+                and windowed.item(i, "top") == windowed.item(i, "c"),
+                context + ": a window partition of two classes",
+            )
     assert_equal(
         frame.select(col("key").n_unique()).item().int64(),
         Int64(distinct),

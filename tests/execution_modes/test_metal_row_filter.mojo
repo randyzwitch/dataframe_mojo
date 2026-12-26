@@ -329,3 +329,83 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
         assert_true(gpu[0].equals(cpu))
         var empty = frame.clear().lazy().filter(expr)
         assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_filter_device_offsets_and_budget() raises:
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.row_selection import compact_row_flags
+
+    # A partial final block, with the first and last row selected.
+    var rows = 65537
+    var flags = List[UInt32](length=rows, fill=0)
+    var expected = List[UInt32]()
+    for i in range(0, rows, 8):
+        flags[i] = UInt32(7)
+        expected.append(UInt32(i))
+    var blocks = (rows + 255) // 256
+    for tight in [False, True]:
+        var stats = ArcPointer(DeviceObservation())
+        var budget = 4 * (blocks + len(expected)) if tight else -1
+        var scope = Scope(budget=budget, observation=stats)
+        var ctx = scope.context()
+        var device = ctx.enqueue_create_buffer[DType.uint32](rows)
+        ctx.enqueue_copy(device, flags.unsafe_ptr())
+        ctx.synchronize()
+        var tickets = compact_row_flags(
+            ctx, scope, device, rows, device_scan=True
+        )
+        assert_equal(tickets, expected)
+        assert_equal(scope.info()[0], 0)
+        assert_equal(stats[].waits.load(), Int64(2))
+        assert_equal(
+            stats[].upload_bytes.load(), Int64(4 * blocks if tight else 0)
+        )
+        assert_equal(
+            stats[].download_bytes.load(),
+            Int64(4 * len(expected) + (4 * blocks if tight else 8)),
+        )
+
+
+# requires: metal
+def test_metal_packed_filter_word_boundaries() raises:
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+    from tests.support.metal_outcomes import require_metal
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+
+    _ = require_metal()
+    for n in [31, 32, 33, 255, 256, 257, 511, 513]:
+        var ids = List[Int64]()
+        var valid = List[Bool]()
+        var expected = List[Int]()
+        for i in range(n):
+            ids.append(Int64(i))
+            valid.append(i % 9 != 0)
+            if valid[i] and i >= 2 and i < n - 1:
+                expected.append(i)
+        var frame = DataFrame(
+            [
+                _chunks[DType.int64]("a", ids, valid, 3),
+                _chunks[DType.int64]("b", ids, valid, n - 2),
+            ]
+        )
+        var q = frame.lazy().filter(col("a") >= 2).filter(col("b") < (n - 1))
+        assert_true(
+            execute_row_filter(q, packed=True)[0].equals(frame.take(expected))
+        )
+
+    var dense = DataFrame(
+        [Series("v", Column[Int64](List[Int64](length=65537, fill=1)))]
+    )
+    var selected = dense.lazy().filter(col("v") > 0)
+    var obs = ArcPointer(DeviceObservation())
+    selected._plan._device_observation = obs
+    assert_true(
+        execute_row_filter(selected, False, packed=True)[0].equals(dense)
+    )
+    selected._plan._device_memory_limit = Int(obs[].peak_reserved_bytes.load())
+    assert_true(execute_row_filter(selected, False)[0].equals(dense))
+    from std.testing import assert_raises
+
+    with assert_raises():
+        _ = execute_row_filter(selected, False, packed=False)

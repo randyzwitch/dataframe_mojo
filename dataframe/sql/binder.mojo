@@ -16,6 +16,7 @@ from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
 from dataframe.expr import (
     Expr,
+    reads_no_rows,
     concat_list,
     duration,
     QUOTIENT,
@@ -4543,6 +4544,13 @@ struct _Binder(Movable):
         self.argument_count(node, 2 if two else 1)
         var bound = self.bind(node.args[0], rows)
         var value = bound.expr.copy()
+        if reads_no_rows(value)[len(value._nodes) - 1]:
+            # In SQL a constant has a value at every row, so SUM(1) counts
+            # the rows. An expression's reduction of a literal is of the
+            # one value, which would answer 1.
+            raise self.unsupported(
+                node.start, name.upper() + " of a constant is"
+            )
         var by = value.copy()
         if name.startswith("arg_") or name.endswith("_by"):
             # A row whose value is null is not a candidate.

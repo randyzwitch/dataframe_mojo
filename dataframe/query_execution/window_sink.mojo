@@ -64,6 +64,7 @@ from dataframe.kernels.gather import (
     _set_bits,
 )
 from dataframe.kernels.group_rows import wide_row_indices
+from dataframe.kernels.nested_keys import encode_nested_keys
 from dataframe.kernels.partition import _hash_column
 from dataframe.parallel import Rounds, configured_workers, partitions
 from dataframe.selector_expansion import expand_all
@@ -787,7 +788,12 @@ struct WindowSink(Movable, Rounds):
         var out = Int(hashes.unsafe_ptr())
         for k in range(len(self.key_columns)):
             ref key = self.key_columns[k]
-            if key.is_chunked():
+            if key.dtype().is_nested():
+                # A list, array or struct row is hashed as the bytes of its
+                # value: equal values have equal bytes, so they share a bin.
+                var bytes = encode_nested_keys(key.slice(lo, n))
+                _hash_column(bytes, 0, n, out, k == 0)
+            elif key.is_chunked():
                 var piece = key.slice(lo, n).rechunk()
                 _hash_column(piece, 0, n, out, k == 0)
             else:
