@@ -569,7 +569,9 @@ def _lengths(
         var last = Int(offsets[unsafe_offset=rows])
         if first < 0 or last < first or last > len(column._bytes):
             raise Error("Invalid string offsets")
-        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(pattern)
+        var characters = plan.op in [STR_LEN_CHARS, STR_SLICE, STR_PAD] or Bool(
+            pattern
+        )
         # Byte-length queries never upload the payload.
         var count = last - first if characters or plan.op == BIN_GET else 0
         var device = checked_add(checked_mul(2 * rows + 1, 8), max(1, count))
