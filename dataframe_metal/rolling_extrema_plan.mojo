@@ -1,6 +1,7 @@
-"""Restricted standalone fixed-row integer rolling extrema and order statistics."""
+"""Standalone fixed-row integer extrema and native rolling order statistics."""
 from max.gpu.globals import WARP_SIZE
-from dataframe import DataType, LazyFrame
+from dataframe import BoolColumn, DataType, LazyFrame, Series
+from .general_sort_plan import SORT_DTYPES
 from .row_rolling_plan import ROW_INTEGER_TYPES, _native_input
 from dataframe.expr import (
     COL,
@@ -25,12 +26,44 @@ struct RollingExtremaPlan(Copyable, Movable):
     var quantile: Float64
     var method: String
     var rank: String
+    var dtype: DataType
+    var seed: Optional[Int]
 
     def uses_index(self) -> Bool:
-        return self.width > 255 and (Bool(self.method) or Bool(self.rank))
+        return (Bool(self.method) or Bool(self.rank)) and (
+            self.width > 255
+            or self.dtype != DataType.INT32
+            or self.rank == "random"
+        )
 
     def uses_edges(self) -> Bool:
         return self.width > 128 and not self.method and not self.rank
+
+
+def order_values_supported(source: Series, rank: Bool) raises -> Bool:
+    var dtype = source.dtype()
+    if rank and dtype == DataType.BOOL:
+        for part in source.chunks():
+            if len(part):
+                if not part._data.isa[BoolColumn]():
+                    return False
+                ref values = part._data[BoolColumn]
+                if values._data.repeats() or values._bits.repeats():
+                    return False
+        return True
+    if not dtype.is_numeric() and not (rank and dtype.is_temporal()):
+        return False
+    comptime for i in range(len(SORT_DTYPES)):
+        comptime D = SORT_DTYPES[i]
+        if dtype.physical() == DataType.of(D):
+            return _native_input[D](source)
+    return False
+
+
+def order_output(dtype: DataType) -> DataType:
+    if dtype == DataType.FLOAT32 or dtype.is_decimal():
+        return dtype
+    return DataType.FLOAT64
 
 
 def plan_rolling_extrema(
@@ -69,19 +102,26 @@ def plan_rolling_extrema(
     if frame.height() >= Int(Int32.max) or source.text not in frame.columns():
         return None
     var series = frame.column(source.text)
-    if not series.dtype().is_integer() or series.dtype().bit_width() > 64:
-        return None
-    comptime for i in range(len(ROW_INTEGER_TYPES)):
-        comptime D = ROW_INTEGER_TYPES[i]
-        if series.dtype() == DataType.of(D) and not _native_input[D](series):
+    if window.op in [ROLLING_MIN, ROLLING_MAX]:
+        if not series.dtype().is_integer() or series.dtype().bit_width() > 64:
             return None
+        comptime for i in range(len(ROW_INTEGER_TYPES)):
+            comptime D = ROW_INTEGER_TYPES[i]
+            if series.dtype() == DataType.of(D) and not _native_input[D](
+                series
+            ):
+                return None
     var options = rolling_options(window)
     if options.weights:
         return None
     if window.op in [ROLLING_QUANTILE, ROLLING_RANK]:
-        if series.dtype() != DataType.INT32:
+        if not order_values_supported(series, window.op == ROLLING_RANK):
             return None
-        if window.integer > 255 and (
+        if (
+            window.integer > 255
+            or series.dtype() != DataType.INT32
+            or options.rank_method == "random"
+        ) and (
             WARP_SIZE != 32
             or (
                 window.op == ROLLING_RANK
@@ -102,6 +142,9 @@ def plan_rolling_extrema(
                 "equiprobable",
             ]:
                 return None
+        elif options.rank_method == "random":
+            if not options.seed:
+                return None
         elif options.rank_method not in ["min", "max", "average", "dense"]:
             return None
     var needed = Int(window.integer)
@@ -119,4 +162,6 @@ def plan_rolling_extrema(
         options.quantile,
         options.method if window.op == ROLLING_QUANTILE else String(),
         options.rank_method if window.op == ROLLING_RANK else String(),
+        series.dtype(),
+        options.seed.copy(),
     )

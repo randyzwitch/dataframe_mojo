@@ -405,7 +405,7 @@ def test_metal_rolling_rank_by_int32_deterministic_methods() raises:
     var random_rank = frame.lazy().select(
         col("x").rolling_rank_by("t", "2d", "random", seed=7).alias("rank")
     )
-    assert_false(Bool(plan_rolling_by(random_rank)))
+    assert_true(Bool(plan_rolling_by(random_rank)))
     assert_true(
         random_rank.collect(accelerator=runtime).equals(
             random_rank.collect(engine="cpu")
@@ -597,3 +597,53 @@ def test_metal_clock_index_large_span_budget_and_retry() raises:
         col("x").rolling_median_by("t", "1d", "left").alias("m")
     )
     assert_true(execute_rolling_by(empty)[0].column("m").null_count() == n)
+
+
+# requires: metal
+def test_metal_window_order_sorted_clock_mixed_values() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var clock = Series(
+        "t", Column[Int64]([0, 0, 0, 1, 2, 2, 4, 5, 5])
+    ).with_dtype(DataType.DATE)
+    var a = Series(
+        "x", Column[Float64]([2, 1, 2, 5], [True, True, True, False])
+    )
+    var b = Series("x", Column[Float64]([2, -1, -1, 2, 2]))
+    var x = col("x")
+    for field in [
+        a.append(b),
+        Series(
+            "x",
+            Column[Float32](
+                [1.25, 1.25, 0.125, 2.375, 3.125, 4.75, 2.375, 4.75, 1.25]
+            ),
+        ),
+        Series("x", Column[UInt64]([2, 3, 4, UInt64.max, 3, 0, 1, 2, 1])),
+    ]:
+        var frame = DataFrame([clock.copy(), field.copy()])
+        for closed in ["right", "left", "both", "none"]:
+            var q = frame.lazy().select(
+                x.rolling_quantile_by("t", "2d", 0.375, "linear", closed, 1)
+            )
+            assert_true(Bool(plan_rolling_by(q)))
+            var actual = execute_rolling_by(q)
+            assert_true(actual[0].equals(q.collect(engine="cpu")))
+        for method in ["average", "min", "max", "dense", "random"]:
+            var q = frame.lazy().select(
+                x.rolling_rank_by("t", "2d", method, seed=7, closed="both")
+            )
+            var report = q.profile(accelerator=runtime)
+            assert_true(
+                report[0].equals(q.collect(engine="cpu")),
+                String("rank ", method),
+            )
+            assert_true(
+                report[1].item(report[1].height() - 1, "result_device").string()
+                == "metal"
+            )
+        var empty = frame.clear().lazy().select(x.rolling_median_by("t", "2d"))
+        assert_true(
+            execute_rolling_by(empty)[0].equals(empty.collect(engine="cpu"))
+        )

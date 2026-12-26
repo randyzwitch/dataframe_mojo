@@ -1,4 +1,4 @@
-"""Host placement and result finishing for standalone rolling integer extrema."""
+"""Host placement and result finishing for rolling extrema and order statistics."""
 from std.time import perf_counter_ns
 from std.sys import size_of
 from .accelerator.gpu.target import MetalContext
@@ -18,7 +18,11 @@ from dataframe.window_quantile import (
 )
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .rolling_extrema_plan import RollingExtremaPlan, plan_rolling_extrema
+from .rolling_extrema_plan import (
+    RollingExtremaPlan,
+    plan_rolling_extrema,
+    order_output,
+)
 from .window_index import indexed_window
 from .extrema_scan import scan_extrema
 from .row_rolling_plan import ROW_INTEGER_TYPES
@@ -208,7 +212,7 @@ def execute_rolling_extrema(
         var accepted = plan_rolling_extrema(region)
         if not accepted:
             raise Error(
-                "Metal unsupported [rolling]: expected one supported fixed-row integer window"
+                "Metal unsupported [rolling]: expected one supported fixed-row window"
             )
         var plan = accepted.take()
         var frame = row_scan_frame(region, 0)
@@ -221,7 +225,18 @@ def execute_rolling_extrema(
         )
         var source = frame.column(plan.column)
         if not len(source):
-            if plan.method or plan.rank == "average":
+            if plan.method:
+                return (
+                    DataFrame(
+                        [
+                            Series.full_null(
+                                plan.output, order_output(source.dtype()), 0
+                            )
+                        ]
+                    ),
+                    times^,
+                )
+            if plan.rank == "average":
                 return (
                     DataFrame(
                         [Series(plan.output, Column[Float64](List[Float64]()))]

@@ -4,6 +4,7 @@ from max.gpu.primitives import block, warp
 from std.bit import pop_count
 from std.memory import Pointer, bitcast
 from .asof_search import _bound
+from .lexicographic_sort import compare_codes
 from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 
 comptime INDEX_LEVELS = 33
@@ -34,6 +35,83 @@ def clock_bounds(
     bounds[unsafe_offset=2 * row + 1] = UInt32(hi)
 
 
+comptime ORDINAL_NULLS = UInt32(2)
+
+
+def window_ordinals(
+    codes: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    order: ReadWords,
+    length: UInt32,
+    valid: UInt32,
+    planes: UInt32,
+    ties: UInt32,
+    ordinals: Pointer[Int32, MutUntrackedOrigin],
+):
+    # The stable permutation puts nulls last. Quantiles need the exact
+    # row, including the sign of a tied zero. Ranks need one shared key
+    # per peer group, even for distinct NaN bit patterns.
+    var i = global_idx.x
+    var n = Int(length)
+    if i >= n:
+        return
+    var row = Int(order[unsafe_offset=i])
+    if i >= Int(valid):
+        ordinals[unsafe_offset=row] = -1
+        return
+    var position = i
+    if (
+        ties != 0
+        and i > 0
+        and compare_codes[DType.uint64](
+            codes,
+            codes,
+            n,
+            n,
+            Int(planes),
+            Int(order[unsafe_offset=i - 1]),
+            row,
+        )
+        == 0
+    ):
+        var lo = 0
+        var hi = i - 1
+        while lo < hi:
+            var mid = lo + (hi - lo) // 2
+            if (
+                compare_codes[DType.uint64](
+                    codes,
+                    codes,
+                    n,
+                    n,
+                    Int(planes),
+                    Int(order[unsafe_offset=mid]),
+                    row,
+                )
+                < 0
+            ):
+                lo = mid + 1
+            else:
+                hi = mid
+        position = lo
+    ordinals[unsafe_offset=row] = Int32(position)
+
+
+@always_inline
+def _missing(
+    source: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    bit: Int,
+    row: Int,
+    nullable: UInt32,
+) -> Bool:
+    if nullable == ORDINAL_NULLS:
+        return source[unsafe_offset=row] < 0
+    return (
+        nullable != 0
+        and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1) == 0
+    )
+
+
 def dense_codes(
     source: Pointer[Int32, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -47,10 +125,7 @@ def dense_codes(
     if row >= Int(length):
         return
     var bit = Int(bit_offset) + row
-    var missing = (
-        nullable != 0
-        and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1) == 0
-    )
+    var missing = _missing(source, bits, bit, row, nullable)
     codes[unsafe_offset=row] = UInt32(missing)
     var key = UInt32(0)
     if not missing:
@@ -147,11 +222,7 @@ def partition_window_keys[
                     key = events[unsafe_offset=Int(length) + offset]
             else:
                 var bit = Int(bit_offset) + row
-                if (
-                    nullable != 0
-                    and ((bits[unsafe_offset=bit // 8] >> UInt8(bit % 8)) & 1)
-                    == 0
-                ):
+                if _missing(source, bits, bit, row, nullable):
                     one = 1
                 elif scatter:
                     key = (
@@ -266,6 +337,8 @@ def read_window_order(
     needed: UInt32,
     centered: UInt32,
     rank: UInt32,
+    order: ReadWords,
+    ordinal: UInt32,
     result: WriteWords,
 ):
     var row = global_idx.x
@@ -295,12 +368,19 @@ def read_window_order(
     result[unsafe_offset=out_at] = UInt32(n)
     if rank == 0:
         var k = Int(positions[unsafe_offset=n])
-        result[unsafe_offset=out_at + 1] = _kth(
-            directory, rows, stride, lo, hi, k
-        )
-        result[unsafe_offset=out_at + 2] = _kth(
-            directory, rows, stride, lo, hi, min(n - 1, k + 1)
-        )
+        var first = _kth(directory, rows, stride, lo, hi, k)
+        var second = _kth(directory, rows, stride, lo, hi, min(n - 1, k + 1))
+        if ordinal:
+            first = (
+                order[unsafe_offset=Int(first)] if first
+                < length else UInt32.max
+            )
+            second = (
+                order[unsafe_offset=Int(second)] if second
+                < length else UInt32.max
+            )
+        result[unsafe_offset=out_at + 1] = first
+        result[unsafe_offset=out_at + 2] = second
         return
     var key = (
         bitcast[DType.uint32](source[unsafe_offset=Int(value_offset) + row])

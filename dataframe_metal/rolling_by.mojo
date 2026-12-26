@@ -1,4 +1,4 @@
-"""Bounded direct execution for sorted Int32 temporal rolling windows."""
+"""Execute time-based reductions and order statistics on sorted clocks."""
 from std.time import perf_counter_ns
 from std.math import sqrt
 from std.memory import bitcast
@@ -24,7 +24,7 @@ from .accelerator.gpu.rolling_by import (
     rolling_int32_quantile_by,
     rolling_int32_rank_by,
 )
-from .rolling_extrema_plan import RollingExtremaPlan
+from .rolling_extrema_plan import RollingExtremaPlan, order_output
 from .window_index import indexed_window
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
@@ -65,6 +65,8 @@ def execute_rolling_by(
                 or (rank_mode and plan.method == 0)
             ) else DataType.INT64
         )
+        if quantile_mode:
+            output_dtype = order_output(source.dtype())
         var times = HandoffTimings()
         if not rows:
             return (
@@ -90,6 +92,8 @@ def execute_rolling_by(
                 plan.quantile,
                 options.method.copy() if quantile_mode else String(),
                 options.rank_method.copy() if rank_mode else String(),
+                source.dtype(),
+                options.seed.copy(),
             )
             var before = Int(perf_counter_ns())
             _ = scope.context()
