@@ -70,6 +70,10 @@ def _validity(
     raise Error("Unsupported resident validity storage")
 
 
+# Two placeholders, one partial and its host copy.
+comptime COUNT_MIN_BYTES = 5 + 2 * 8
+
+
 def _counts(
     scope: Scope,
     rows: Int,
@@ -77,18 +81,31 @@ def _counts(
     bits: Optional[DeviceBuffer[DType.uint8]],
     offset: Int,
     directory: Optional[DeviceBuffer[DType.uint32]],
+    packed: Bool,
 ) raises -> Tuple[Int, Int]:
     if not rows:
         return (0, 0)
     if not selection and not bits and not directory:
         return (rows, rows)
     if (
-        (selection and len(selection.value()) != rows)
-        or (directory and len(directory.value()) != rows + 1)
+        (
+            selection
+            and len(selection.value())
+            != ((rows + 31) // 32 if packed else rows)
+        )
+        or (packed and not selection)
+        or (
+            directory
+            and (offset < 0 or len(directory.value()) <= offset + rows)
+        )
         or (bits and (offset < 0 or offset + rows > 8 * len(bits.value())))
     ):
         raise Error("Invalid resident count bounds")
     var blocks = _partials(rows)
+    var live, _, budget = scope.info()
+    if budget >= 0:
+        # Grid-stride iteration still covers all rows with fewer blocks.
+        blocks = min(blocks, max(1, (budget - live - 5) // 16))
     var size = blocks * 8
     var charge = _NativeReservation(
         scope, 2 * size + 5, owned=size + 5, staging=size
@@ -108,7 +125,8 @@ def _counts(
             UInt32(offset),
             UInt32(Bool(bits))
             | (UInt32(Bool(directory)) << 1)
-            | (UInt32(Bool(selection)) << 2),
+            | (UInt32(Bool(selection)) << 2)
+            | (UInt32(packed) << 3),
             output,
             grid_dim=blocks,
             block_dim=BLOCK_SIZE,
@@ -143,6 +161,26 @@ def resident_counts(
     selection: Optional[DeviceBuffer[DType.uint32]],
     mut outputs: Dict[String, Series],
 ) raises:
+    var totals = Dict[String, Int]()
+    accumulate_counts(
+        scope, rows, columns, text, expressions, selection, totals
+    )
+    for name in totals:
+        outputs[name] = Series(name, Column[Int64]([Int64(totals[name])]))
+
+
+def accumulate_counts(
+    scope: Scope,
+    rows: Int,
+    columns: Dict[String, NativeColumnAny],
+    text: Dict[String, ArcPointer[ResidentText]],
+    expressions: List[Expr],
+    selection: Optional[DeviceBuffer[DType.uint32]],
+    mut totals: Dict[String, Int],
+    *,
+    start: Int = 0,
+    packed: Bool = False,
+) raises:
     var selected = -1 if selection else rows
     var valid = Dict[String, Int]()
     # Reuse both counts across all aliases. A column with no validity
@@ -155,7 +193,7 @@ def resident_counts(
             continue
         var directory = Optional[DeviceBuffer[DType.uint32]]()
         var bits = Optional[DeviceBuffer[DType.uint8]]()
-        var offset = 0
+        var offset = start
         if name in text:
             directory = text[name][].directory.copy()
         else:
@@ -163,12 +201,14 @@ def resident_counts(
             bits = _validity(source)
             if not bits:
                 continue
-            offset = source.validity_bit_offset
-        var counts = _counts(scope, rows, selection, bits, offset, directory)
+            offset += source.validity_bit_offset
+        var counts = _counts(
+            scope, rows, selection, bits, offset, directory, packed
+        )
         selected = counts[0]
         valid[name] = counts[1]
     if selected < 0:
-        selected = _counts(scope, rows, selection, None, 0, None)[0]
+        selected = _counts(scope, rows, selection, None, 0, None, packed)[0]
     for expr in expressions:
         if not direct_count(expr):
             continue
@@ -179,4 +219,7 @@ def resident_counts(
             value = valid[name] if name in valid else selected
             if op == NULL_COUNT:
                 value = selected - value
-        outputs[expr._name] = Series(expr._name, Column[Int64]([Int64(value)]))
+        if expr._name in totals:
+            totals[expr._name] += value
+        else:
+            totals[expr._name] = value

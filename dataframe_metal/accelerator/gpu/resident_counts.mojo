@@ -22,14 +22,23 @@ def count_resident_rows(
     var counts = UInt64(0)
     var row = global_idx.x
     while row < Int(rows):
-        if not (flags & 4) or selected[unsafe_offset=row]:
+        var keep = True
+        if flags & 8:
+            keep = Bool(
+                selected[unsafe_offset=row >> 5]
+                & (UInt32(1) << UInt32(row & 31))
+            )
+        elif flags & 4:
+            keep = Bool(selected[unsafe_offset=row])
+        if keep:
             counts += UInt64(1) << 32
             var present = True
             if flags & 1:
                 present = _valid(valid, offset, row)
             elif flags & 2:
                 present = (
-                    directory[unsafe_offset=row] & MISSING_BYTE_RANGE
+                    directory[unsafe_offset=Int(offset) + row]
+                    & MISSING_BYTE_RANGE
                 ) == 0
             counts += UInt64(present)
         row += Int(stride)
