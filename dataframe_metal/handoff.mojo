@@ -572,7 +572,13 @@ def region_key(region: LazyFrame) raises -> String:
     if position:
         if position.value().membership:
             return (
-                String("list_int32_membership:v1:")
+                (
+                    String(
+                        "list_utf8_membership:v1:"
+                    ) if position.value().probe else String(
+                        "list_int32_membership:v1:"
+                    )
+                )
                 + String(position.value().membership)
                 + (":null" if position.value().target_null else ":value")
             )
