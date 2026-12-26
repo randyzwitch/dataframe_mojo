@@ -143,6 +143,11 @@ def main() raises:
             raise Error("Expected a matching local profile. " + status)
     var at = 2 if checked else 1
     var n = Int(String(args[at])) if len(args) > at else 196613
+    run_walkthrough(n)
+
+
+def run_walkthrough(n: Int = 196613) raises:
+    """Check the example queries against known results and placement."""
     if n < 32 or n > 100_000_000:
         raise Error("Choose between 32 and 100 million rows")
     var values = List[Int32](capacity=n)
@@ -210,8 +215,13 @@ def main() raises:
         True,
     )
 
-    print("Explicit-base Float64 logarithm (CPU fallback)")
-    var logarithm = measurements.lazy().select(d.log(10.0))
+    print("Base-10 Float64 logarithm")
+    var powers = DataFrame([Series("d", Column[Float64]([1, 10, 100, 1000]))])
+    var logs = powers.lazy().select(d.log10())
+    compare(logs, DataFrame([Series("d", Column[Float64]([0, 1, 2, 3]))]), True)
+
+    print("Absolute value of a Float64 logarithm (CPU fallback)")
+    var logarithm = measurements.lazy().select(d.log(10.0).abs())
     compare(logarithm, logarithm.collect(engine="cpu"), False)
 
     print("Exploratory profile")

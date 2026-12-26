@@ -112,7 +112,7 @@ def test_metal_reports_unsupported_cpu_and_selected_cpu_producers() raises:
     var unsupported = (
         DataFrame([Series("v", Column[Float64]([1]))])
         .lazy()
-        .select(col("v").log(10.0))
+        .select(col("v").log(10.0).abs())
     )
     var cpu = unsupported.profile(accelerator=runtime)
     var row = _device_row(cpu[1], "cpu_fallback")

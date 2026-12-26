@@ -1,5 +1,6 @@
 """Direct binary64 projections over aligned tiles of native Float64 columns."""
 from std.memory import bitcast
+from std.math import log
 from std.bit import count_trailing_zeros
 from dataframe.kernels.binary import _binary_validity
 from dataframe.storage.column import _pack_bits
@@ -28,6 +29,8 @@ from dataframe.expr import (
     DIV,
     SQRT,
     LOG,
+    LOG_BASE,
+    LOG1P,
     NEG,
     ABS,
     SIGN,
@@ -37,7 +40,14 @@ from dataframe.expr import (
     TRUNCATE,
 )
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
-from .accelerator.gpu.soft_log import project_log_binary64
+from .accelerator.gpu.soft_log import (
+    project_log_binary64,
+    NATURAL,
+    BINARY,
+    DECIMAL,
+    CHANGE_BASE,
+    PLUS_ONE,
+)
 from .accelerator.gpu.double_projection import (
     project_binary64,
     evaluate_binary64,
@@ -60,6 +70,18 @@ struct _Projection(Copyable, Movable):
     var program: List[UInt64]
     var key: String
     var comparison: Bool
+
+
+def _log_kind(op: Int, base: Float64) -> UInt32:
+    if op == LOG1P:
+        return PLUS_ONE
+    if op != LOG_BASE:
+        return NATURAL
+    if base == 2:
+        return BINARY
+    if base == 10:
+        return DECIMAL
+    return CHANGE_BASE
 
 
 def _projection(
@@ -111,10 +133,10 @@ def _projection(
             ](field):
                 return None
             names.append(node.text.copy())
-        elif node.op == LOG:
+        elif node.op in [LOG, LOG_BASE, LOG1P]:
             # Keep approximate transcendental results out of predicates
             # and arithmetic programs that can amplify rounding error.
-            if reduction or len(tree) != 2 or root != LOG:
+            if reduction or len(tree) != 2 or root != node.op:
                 return None
         elif node.op not in [
             IS_NAN,
@@ -186,6 +208,8 @@ def _projection(
                 return None
         elif op in [
             LOG,
+            LOG_BASE,
+            LOG1P,
             SQRT,
             NEG,
             ABS,
@@ -234,6 +258,10 @@ def _projection(
             + ":shared="
             + String(Int(len(names) == 1))
         )
+        if root == LOG_BASE:
+            key += ":kind=" + String(
+                _log_kind(root, tree[len(tree) - 1].floating)
+            )
         program = List[UInt64]()
     return _Projection(names^, program^, key^, comparison)
 
@@ -264,6 +292,8 @@ def _tile[
     b: Series,
     shared: Bool,
     op: Int,
+    log_kind: UInt32,
+    denominator: UInt64,
     program: List[UInt64],
     zero_copy: Bool,
     name: String,
@@ -303,10 +333,12 @@ def _tile[
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
             )
-        elif op == LOG:
+        elif op in [LOG, LOG_BASE, LOG1P]:
             ctx.enqueue_function[project_log_binary64](
                 left,
                 UInt32(rows),
+                log_kind,
+                denominator,
                 out.create_sub_buffer[DType.uint64](0, rows),
                 grid_dim=(rows + 255) // 256,
                 block_dim=256,
@@ -408,6 +440,14 @@ def execute_double_projection(
         var a = source.column(plan.names[0]).chunks()
         var b = a.copy() if shared else source.column(plan.names[1]).chunks()
         var op = tree[len(tree) - 1].op
+        var base = tree[len(tree) - 1].floating
+        var log_kind = _log_kind(op, base)
+        var denominator = UInt64(0)
+        if log_kind == CHANGE_BASE:
+
+            # The CPU evaluates log(x) / log(base) for these bases.
+            # Only the scalar divisor is invariant across all tiles.
+            denominator = bitcast[DType.uint64](log(base))
         var i = 0
         var j = 0
         var left = 0
@@ -453,6 +493,8 @@ def execute_double_projection(
                     y,
                     shared,
                     op,
+                    log_kind,
+                    denominator,
                     plan.program,
                     mapped,
                     expr._name,
@@ -477,6 +519,8 @@ def execute_double_projection(
                         y,
                         shared,
                         op,
+                        log_kind,
+                        denominator,
                         plan.program,
                         mapped,
                         expr._name,
