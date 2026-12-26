@@ -57,7 +57,7 @@ struct FilterMask(Movable):
 
     var reservation: _NativeReservation
     var words: List[UInt64]
-    var descriptor: DeviceBuffer[DType.uint64]
+    var descriptor: Optional[DeviceBuffer[DType.uint64]]
     var flags: DeviceBuffer[DType.uint32]
 
 

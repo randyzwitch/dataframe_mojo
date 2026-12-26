@@ -1863,9 +1863,8 @@ def test_metal_resident_boolean_reuses_slots_within_budget() raises:
     assert_equal(tiny.filter(a).selected_indices(), List[Int]([0]))
 
 
-# requires: metal
-def test_metal_resident_counts_all_snapshot_layouts() raises:
-    from dataframe import StringColumn, Expr
+def _resident_layout_sample() raises -> DataFrame:
+    from dataframe import StringColumn
     from dataframe.dtype import CategoricalDictionary
 
     var dictionary = CategoricalDictionary()
@@ -1905,7 +1904,7 @@ def test_metal_resident_counts_all_snapshot_layouts() raises:
             ["x", "a", "", "ignored", "b", "é", "null", "ab", ""], valid
         ),
     )
-    var frame = DataFrame(
+    return DataFrame(
         [
             Series._from_chunks([text.slice(0, 3), text.slice(3, 6)]),
             Series("data", StringColumn.from_bytes(blobs, valid)).with_dtype(
@@ -1941,6 +1940,13 @@ def test_metal_resident_counts_all_snapshot_layouts() raises:
             Series("i", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7, 8])),
         ]
     ).slice(1, 8)
+
+
+# requires: metal
+def test_metal_resident_counts_all_snapshot_layouts() raises:
+    from dataframe import Expr
+
+    var frame = _resident_layout_sample()
     var counts = List[Expr]()
     for name in frame.columns():
         counts.append(col(name).len().alias(name + "_rows"))
@@ -2045,3 +2051,128 @@ def test_metal_resident_counts_reuse_validity_and_bound_downloads() raises:
         _ = tight.select(col("s").count())
     assert_equal(tight.memory_info().live_reserved, 14)
     assert_equal(tight.select(col("s").len()).item(0, "s").int64(), Int64(2))
+
+
+# requires: metal
+def test_metal_resident_validity_all_layouts() raises:
+    var frame = _resident_layout_sample()
+    for mapped in [False, True]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var live = base.memory_info().live_reserved
+        for name in frame.columns():
+            for condition in [col(name).is_null(), col(name).is_not_null()]:
+                var expected = (
+                    frame.lazy().filter(condition).collect(engine="cpu")
+                )
+                var view = base.filter(condition)
+                var rows = List[Int]()
+                for i in range(expected.height()):
+                    rows.append(Int(expected.item(i, "i").int32()) - 1)
+                assert_equal(view.selected_indices(), rows)
+                assert_true(view.collect().equals(expected))
+                assert_equal(
+                    view.select(col("s").len().alias("n")).item(0, "n").int64(),
+                    Int64(len(rows)),
+                )
+                assert_equal(base.memory_info().live_reserved, live)
+        var condition = (
+            ~(col("double").is_not_null() & (col("i") < 6))
+            & ~col("data").is_null()
+        )
+        assert_true(
+            base.filter(condition)
+            .collect()
+            .equals(frame.lazy().filter(condition).collect(engine="cpu"))
+        )
+        assert_equal(
+            base.filter(col("cat").is_null()).topk_indices("i", 3),
+            List[Int]([5, 2, 1]),
+        )
+        var total = base.select(
+            col("i").sum().alias("total"), predicate=col("s").is_null()
+        )
+        assert_equal(total.item(0, "total").int64(), Int64(11))
+        with assert_raises(contains="Unsupported"):
+            _ = base.filter(col("missing").is_null()).selected_indices()
+        assert_equal(base.memory_info().live_reserved, live)
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    assert_equal(empty.filter(col("data").is_null()).collect().height(), 0)
+    assert_equal(empty.transfers()[2], 0)
+
+
+# requires: metal
+def test_metal_resident_validity_pages_and_transfers() raises:
+    from dataframe import StringColumn
+
+    var ids = List[Int32]()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    var present = List[Bool]()
+    var labels = List[String]()
+    for i in range(1031):
+        ids.append(Int32(i))
+        values.append(Float64(i))
+        valid.append(i % 5 != 2)
+        present.append(i % 7 != 3)
+        labels.append("aa" if i % 2 else "")
+    labels[1] = String("long") * 262144
+    var frame = DataFrame(
+        [
+            Series("id", Column[Int32](ids^)),
+            Series("x", Column[Float64](values.copy(), valid)),
+            Series("all", Column[Float64](values^)),
+            Series("s", StringColumn(labels^, present)),
+        ]
+    )
+    var base = ResidentFrame(frame)
+    var before = base.transfers()
+    var view = base.filter(col("s").is_null() | col("x").is_null())
+    var expected = (
+        frame.lazy()
+        .filter(col("s").is_null() | col("x").is_null())
+        .collect(engine="cpu")
+    )
+    var n = view.select(col("s").len().alias("n"))
+    assert_equal(n.item(0, "n").int64(), Int64(expected.height()))
+    var after = base.transfers()
+    assert_equal(after[0], before[0])
+    assert_equal(after[1] - before[1], 40)
+    assert_equal(after[2] - before[2], 4)
+    assert_true(
+        view.collect(columns=["id"], offset=29, limit=218)
+        .column("id")
+        .equals(expected.slice(29, 218).column("id"))
+    )
+    assert_true(view.collect().equals(expected))
+    assert_equal(base.filter(col("all").is_null()).collect().height(), 0)
+    assert_equal(
+        base.filter(~col("all").is_null()).collect(columns=["id"]).height(),
+        1031,
+    )
+    var mixed = (col("s").is_null() | col("s").str().starts_with("a")) & col(
+        "x"
+    ).is_not_null()
+    assert_true(
+        base.filter(mixed)
+        .collect()
+        .equals(frame.lazy().filter(mixed).collect(engine="cpu"))
+    )
+    # A non-byte-aligned window start must shift the validity address.
+    var numeric = DataFrame([frame.column("x"), frame.column("id")])
+    var tight = ResidentFrame(numeric, memory_limit_bytes=15000)
+    var live = tight.memory_info().live_reserved
+    var missing = tight.filter(col("x").is_null())
+    var rows = List[Int]()
+    for i in range(1031):
+        if i % 5 == 2:
+            rows.append(i)
+    assert_equal(missing.selected_indices(), rows)
+    assert_true(missing.collect().equals(numeric.take(rows)))
+    with assert_raises(contains="memory budget"):
+        _ = missing.select(col("id").sum())
+    var unbounded = ResidentFrame(numeric)
+    var result = unbounded.filter(col("x").is_null()).select(
+        col("id").sum().alias("total")
+    )
+    assert_equal(result.item(0, "total").int64(), Int64(105987))
+    assert_equal(tight.memory_info().live_reserved, live)

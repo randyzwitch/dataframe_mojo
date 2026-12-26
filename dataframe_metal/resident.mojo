@@ -261,6 +261,7 @@ struct ResidentFrame(Movable):
                 plan,
                 inputs,
                 bits,
+                self._columns,
                 self._text,
                 start,
                 length,
@@ -335,7 +336,15 @@ struct ResidentFrame(Movable):
         var status = List[UInt32](length=2, fill=UInt32.max)
         try:
             mask = enqueue_resident_mask[True](
-                ctx, self._scope, plan, inputs, bits, self._text, start, rows
+                ctx,
+                self._scope,
+                plan,
+                inputs,
+                bits,
+                self._columns,
+                self._text,
+                start,
+                rows,
             )
             ctx.enqueue_function[row_flag_counts[True]](
                 mask.value().flags,
@@ -620,14 +629,14 @@ struct ResidentFrame(Movable):
         """Compute one row of ordinary summaries and grouped pairs of measures."""
         var filtered = Bool(self._filters) or Bool(predicate)
         var counts = separate_counts(self._schema, expressions, filtered)
-        if filtered and (self._text or not self._rows or counts):
+        if filtered:
             var predicates = self._filters.copy()
             if predicate:
                 predicates.append(predicate.value().copy())
             var plan = resident_predicate(self._schema, predicates)
             if not plan and counts:
                 raise Error("Unsupported resident count filter")
-            if plan and (counts or plan.value().text):
+            if plan and (counts or plan.value().text or plan.value().validity):
                 if not self._rows:
                     return self._summaries(
                         resident_region(self._schema), expressions, True, None
@@ -650,7 +659,15 @@ struct ResidentFrame(Movable):
         for name in plan.inputs:
             inputs.append(resident_view(self._columns[name], bits))
         var mask = enqueue_resident_mask(
-            ctx, self._scope, plan, inputs, bits, self._text, 0, self._rows
+            ctx,
+            self._scope,
+            plan,
+            inputs,
+            bits,
+            self._columns,
+            self._text,
+            0,
+            self._rows,
         )
         var result: DataFrame
         try:
@@ -1060,6 +1077,7 @@ struct ResidentFrame(Movable):
                     plan.value(),
                     inputs,
                     bits,
+                    self._columns,
                     self._text,
                     0,
                     column.length,

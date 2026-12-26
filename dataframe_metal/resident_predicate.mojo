@@ -3,13 +3,24 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.target import MetalContext as DeviceContext
 from std.memory import ArcPointer
 from dataframe import DataFrame, Expr
-from dataframe.expr import AND, OR, NOT, LIT_BOOL, subtree
+from dataframe.expr import (
+    AND,
+    OR,
+    NOT,
+    LIT_BOOL,
+    subtree,
+    COL,
+    IS_NULL,
+    IS_NOT_NULL,
+)
 from .resident_plan import resident_region
 from .accelerator.gpu.erased_input import NumericView
 from .accelerator.gpu.query_scope import Scope
-from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
+from .resident_counts import _validity
 from .accelerator.gpu.resident_predicate import (
     resident_text_flags,
+    resident_validity_flags,
     combine_resident_flags,
 )
 from .resident_text import ResidentText
@@ -17,6 +28,12 @@ from .row_filter_plan import RowFilterPlan, plan_row_filter
 from .row_filter_reduce import FilterMask, enqueue_filter_mask
 from .utf8_literal_predicate import LiteralFilter, plan_utf8_filter
 from .value_program_metadata import predicate_words
+
+
+@fieldwise_init
+struct _NullTest(Copyable, Movable):
+    var name: String
+    var present: Bool
 
 
 @fieldwise_init
@@ -29,6 +46,7 @@ struct ResidentPredicate(Movable):
     var branches: List[RowFilterPlan]
     var code: List[Int]
     var masks: Int
+    var validity: List[_NullTest]
 
     def metadata(self) -> Int:
         var size = 0
@@ -53,7 +71,13 @@ def _conjunction(
     if numeric:
         var inputs = numeric.value().inputs.copy()
         return ResidentPredicate(
-            numeric^, text^, inputs^, List[RowFilterPlan](), List[Int](), 1
+            numeric^,
+            text^,
+            inputs^,
+            List[RowFilterPlan](),
+            List[Int](),
+            1,
+            List[_NullTest](),
         )
 
     # Only split conjunctions at the top level. A row survives an AND
@@ -101,13 +125,20 @@ def _conjunction(
             return None
         inputs = numeric.value().inputs.copy()
     return ResidentPredicate(
-        numeric^, text^, inputs^, List[RowFilterPlan](), List[Int](), 1
+        numeric^,
+        text^,
+        inputs^,
+        List[RowFilterPlan](),
+        List[Int](),
+        1,
+        List[_NullTest](),
     )
 
 
 comptime MASK_AND = -1
 comptime MASK_OR = -2
 comptime NUMERIC_LEAF = -3
+comptime VALIDITY_LEAF = -4
 
 
 def resident_predicate(
@@ -121,6 +152,7 @@ def resident_predicate(
     # which comparisons are nullable and which are null-safe.
     var text = List[LiteralFilter]()
     var branches = List[RowFilterPlan]()
+    var validity = List[_NullTest]()
     var inputs = List[String]()
     var code = List[Int]()
     var depth = 0
@@ -160,34 +192,49 @@ def resident_predicate(
             leaves += 1
             if leaves > 16:
                 return None
-            var term = subtree(predicate, at)
-            if inverted:
-                if node.op == LIT_BOOL:
-                    term._nodes[0].integer = Int64(node.integer == 0)
-                else:
-                    term = ~term
-            var region = resident_region(schema).filter(term)
-            var spec = plan_utf8_filter(region)
-            if spec:
-                code.append(len(text))
-                text.append(spec.take())
-            else:
-                var numeric = plan_row_filter(region)
-                if not numeric:
+            if node.op == IS_NULL or node.op == IS_NOT_NULL:
+                if node.left < 0 or node.left >= at:
                     return None
-                for name in numeric.value().inputs:
-                    inputs.append(name.copy())
-                code.append(NUMERIC_LEAF)
-                branches.append(numeric.take())
+                ref field = predicate._nodes[node.left]
+                if field.op != COL or field.text not in schema.columns():
+                    return None
+                validity.append(
+                    _NullTest(
+                        field.text.copy(), (node.op == IS_NOT_NULL) != inverted
+                    )
+                )
+                code.append(VALIDITY_LEAF)
+            else:
+                var term = subtree(predicate, at)
+                if inverted:
+                    if node.op == LIT_BOOL:
+                        term._nodes[0].integer = Int64(node.integer == 0)
+                    else:
+                        term = ~term
+                var region = resident_region(schema).filter(term)
+                var spec = plan_utf8_filter(region)
+                if spec:
+                    code.append(len(text))
+                    text.append(spec.take())
+                else:
+                    var numeric = plan_row_filter(region)
+                    if not numeric:
+                        return None
+                    for name in numeric.value().inputs:
+                        inputs.append(name.copy())
+                    code.append(NUMERIC_LEAF)
+                    branches.append(numeric.take())
             depth += 1
             maximum = max(maximum, depth)
         if depth == 2:
             # Chained filter calls intersect their completed expressions.
             code.append(MASK_AND)
             depth -= 1
-    if not text or depth != 1:
+    if (not text and not validity) or depth != 1:
         return None
-    return ResidentPredicate(None, text^, inputs^, branches^, code^, maximum)
+    return ResidentPredicate(
+        None, text^, inputs^, branches^, code^, maximum, validity^
+    )
 
 
 @fieldwise_init
@@ -253,6 +300,72 @@ def _text_mask[
     return FilterMask(reservation^, words^, descriptor^, flags^)
 
 
+def _validity_mask[
+    packed: Bool
+](
+    ctx: DeviceContext,
+    scope: Scope,
+    test: _NullTest,
+    columns: Dict[String, NativeColumnAny],
+    text: Dict[String, ArcPointer[ResidentText]],
+    bits: DeviceBuffer[DType.uint8],
+    target: Optional[DeviceBuffer[DType.uint32]],
+    start: Int,
+    rows: Int,
+) raises -> FilterMask:
+    # Only the flags need storage. Inputs stay alive with the snapshot.
+    if start < 0 or rows <= 0:
+        raise Error("Invalid resident validity window")
+    var length = (rows + 31) // 32 if packed else rows
+    var owned = 0 if target else 4 * length
+    var reservation = _NativeReservation(scope, owned, owned=owned)
+    var flags = target.value().copy() if target else ctx.enqueue_create_buffer[
+        DType.uint32
+    ](length)
+    if test.name in text:
+        ref source = text[test.name][]
+        if (
+            start + rows > source.length
+            or len(source.directory) <= start + rows
+        ):
+            raise Error("Invalid resident directory bounds")
+        ctx.enqueue_function[resident_validity_flags[packed, DType.uint32]](
+            source.directory,
+            UInt32(start),
+            UInt32(rows),
+            UInt32(1),
+            UInt32(test.present),
+            flags,
+            grid_dim=(rows + 63) // 64,
+            block_dim=64,
+        )
+    else:
+        ref owner = columns[test.name]
+        var validity = _validity(owner)
+        var offset = owner.validity_bit_offset + start
+        if start + rows > owner.length or (
+            validity
+            and (
+                offset < 0
+                or offset > Int(UInt32.max) - (rows - 1)
+                or offset + rows > 8 * len(validity.value())
+            )
+        ):
+            raise Error("Invalid resident validity bounds")
+        ctx.enqueue_function[resident_validity_flags[packed, DType.uint8]](
+            validity.value() if validity else bits,
+            UInt32(offset) if validity else UInt32(0),
+            UInt32(rows),
+            UInt32(Bool(validity)),
+            UInt32(test.present),
+            flags,
+            grid_dim=(rows + 63) // 64,
+            block_dim=64,
+        )
+    scope.record_launches()
+    return FilterMask(reservation^, List[UInt64](), None, flags^)
+
+
 def _evaluate_logic[
     packed: Bool
 ](
@@ -261,6 +374,7 @@ def _evaluate_logic[
     plan: ResidentPredicate,
     inputs: List[NumericView],
     bits: DeviceBuffer[DType.uint8],
+    columns: Dict[String, NativeColumnAny],
     text: Dict[String, ArcPointer[ResidentText]],
     start: Int,
     rows: Int,
@@ -271,6 +385,7 @@ def _evaluate_logic[
     var slots = List[DeviceBuffer[DType.uint32]]()
     var depth = 0
     var branch = 0
+    var test = 0
     var input = 0
     var length = (rows + 31) // 32 if packed else rows
     for op in plan.code:
@@ -290,7 +405,20 @@ def _evaluate_logic[
         if depth < len(slots):
             target = slots[depth].copy()
         var next: FilterMask
-        if op == NUMERIC_LEAF:
+        if op == VALIDITY_LEAF:
+            next = _validity_mask[packed](
+                ctx,
+                scope,
+                plan.validity[test],
+                columns,
+                text,
+                bits,
+                target,
+                start,
+                rows,
+            )
+            test += 1
+        elif op == NUMERIC_LEAF:
             ref numeric = plan.branches[branch]
             branch += 1
             var segment = List[NumericView]()
@@ -325,6 +453,7 @@ def enqueue_resident_mask[
     plan: ResidentPredicate,
     inputs: List[NumericView],
     bits: DeviceBuffer[DType.uint8],
+    columns: Dict[String, NativeColumnAny],
     text: Dict[String, ArcPointer[ResidentText]],
     start: Int,
     rows: Int,
@@ -336,7 +465,16 @@ def enqueue_resident_mask[
     try:
         if plan.code:
             _evaluate_logic[packed](
-                ctx, scope, plan, inputs, bits, text, start, rows, stages
+                ctx,
+                scope,
+                plan,
+                inputs,
+                bits,
+                columns,
+                text,
+                start,
+                rows,
+                stages,
             )
         else:
             if plan.numeric:
