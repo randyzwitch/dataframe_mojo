@@ -1294,3 +1294,126 @@ def test_metal_resident_text_host_tickets_skip_large_gaps() raises:
     assert_true(view.transfers()[3] - before[3] > 3)
     assert_true(view.memory_info().peak_reserved <= budget)
     assert_equal(view.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_text_predicate_selection_and_ranking() raises:
+    from dataframe import StringColumn
+
+    var labels = List[String]()
+    var blobs = List[List[UInt8]]()
+    var valid = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(1043):
+        labels.append(
+            ["", "a", "aé", "aab", "é", "猫", "🙂", "A", "abb", "ab", "a\x00b"][
+                i % 11
+            ]
+        )
+        blobs.append(List[UInt8]([UInt8(i % 3), 255, 0]))
+        valid.append(i % 13 != 0)
+        ids.append(Int32(i - 3))
+    var words = Series("s", StringColumn(labels^, valid))
+    var raw = Series("b", StringColumn.from_bytes(blobs, valid)).with_dtype(
+        DataType.BINARY
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([words.slice(3, 38), words.slice(41, 995)]),
+            raw.slice(3, 1033),
+            Series("id", Column[Int32](ids^)).slice(3, 1033),
+        ]
+    )
+    var base = ResidentFrame(frame)
+    var live = base.memory_info().live_reserved
+    var s = col("s").str()
+    var key: List[UInt8] = [0, 255]
+    var labels_in: List[String] = ["é", "ab", ""]
+    for predicate in [
+        s.starts_with("a"),
+        ~s.ends_with("b"),
+        s.contains("é", literal=True),
+        s.contains("", literal=True),
+        s.contains("[a-z]+"),
+        s.contains("^(é|a+)b?$"),
+        ~s.contains("^(a|猫)"),
+        s.contains("(?s)^.$"),
+        col("s").ne_missing("ab"),
+        ~col("s").ne_missing("ab"),
+        col("s") < "ab",
+        col("s").is_in(labels_in),
+        col("b").bin().contains(key),
+        ~col("b").bin().ends_with(key),
+    ]:
+        var expected = frame.lazy().filter(predicate).collect(engine="cpu")
+        var selected = List[Int]()
+        for j in range(expected.height()):
+            selected.append(Int(expected.item(j, "id").int32()))
+        var view = base.filter(predicate)
+        var before = view.transfers()
+        assert_equal(view.selected_indices(), selected)
+        assert_true(view.transfers()[2] > before[2])
+        assert_true(view.collect().equals(expected))
+        var want = expected.slice(2, 7)
+        assert_true(
+            view.collect(columns=["b", "s"], offset=2, limit=7)
+            .column("b")
+            .equals(want.column("b"))
+        )
+        var ranked = List[Int]()
+        for j in range(min(7, len(selected))):
+            ranked.append(selected[len(selected) - 1 - j])
+        assert_equal(view.topk_indices("id", 7), ranked)
+        assert_true(
+            view.topk("id", 7, columns=["s"])
+            .column("s")
+            .equals(frame.column("s").take(ranked))
+        )
+        assert_equal(base.memory_info().live_reserved, live)
+    var none = base.filter(s.starts_with("never"))
+    assert_equal(len(none.selected_indices()), 0)
+    assert_equal(none.collect().height(), 0)
+    assert_equal(none.topk("id", 7).height(), 0)
+    var empty = ResidentFrame(frame.slice(0, 0), memory_limit_bytes=0)
+    assert_equal(empty.filter(s.contains("a|b")).collect().height(), 0)
+    assert_equal(empty.transfers()[2], 0)
+    with assert_raises(contains="Unsupported"):
+        _ = base.filter(s.contains("(a?)*")).selected_indices()
+    with assert_raises(contains="Unsupported"):
+        _ = base.filter(s.contains("a")).filter(col("id") > 4).collect()
+
+
+# requires: metal
+def test_metal_resident_text_predicate_transfers_and_budget() raises:
+    from dataframe import StringColumn
+
+    var labels = List[String]()
+    var indices = List[Int]()
+    for row in range(1025):
+        labels.append("x" if row % 3 else "y")
+        if row % 3:
+            indices.append(row)
+    var frame = DataFrame([Series("s", StringColumn(labels^))])
+    var base = ResidentFrame(frame, memory_limit_bytes=10300)
+    var live = base.memory_info().live_reserved
+    var view = base.filter(col("s").str().starts_with("x"))
+    for _ in range(2):
+        var before = view.transfers()
+        assert_equal(view.selected_indices(), indices)
+        # Three windows of 429, 429 and 167 rows. Upload three padded
+        # pattern words and five block prefixes. The original 1,025 bytes
+        # and 1,026 offsets stay resident.
+        assert_equal(view.transfers()[0] - before[0], 3 * 8 + 5 * 4)
+        assert_equal(base.memory_info().live_reserved, live)
+    assert_true(
+        view.collect(offset=294, limit=20).equals(
+            frame.take(indices).slice(294, 20)
+        )
+    )
+    var small = DataFrame([Series("s", StringColumn(["a", "b"]))])
+    var tight = ResidentFrame(small, memory_limit_bytes=28)
+    var before = tight.transfers()
+    with assert_raises(contains="memory budget"):
+        _ = tight.filter(col("s").str().contains("(a|b)")).selected_indices()
+    assert_equal(tight.transfers()[2], before[2])
+    assert_equal(tight.memory_info().live_reserved, 14)

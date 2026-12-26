@@ -22,9 +22,12 @@ from .accelerator.gpu.row_selection import (
     scan_ticket_counts,
     scatter_row_flags,
 )
-from .row_filter_plan import plan_row_filter, RowFilterPlan
-from .row_filter_reduce import enqueue_filter_mask, FilterMask
-from .value_program_metadata import predicate_words
+from .resident_predicate import (
+    ResidentPredicate,
+    resident_predicate,
+    enqueue_resident_mask,
+)
+from .row_filter_reduce import FilterMask
 from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
@@ -201,7 +204,7 @@ struct ResidentFrame(Movable):
             for i in range(self._rows):
                 result.append(i)
             return result^
-        var plan = plan_row_filter(self._region())
+        var plan = resident_predicate(self._region())
         if not plan:
             raise Error("Unsupported resident filter")
         if not self._rows:
@@ -219,14 +222,14 @@ struct ResidentFrame(Movable):
         return result^
 
     def _selection_window(
-        self, plan: Optional[RowFilterPlan], maximum: Int
+        self, plan: Optional[ResidentPredicate], maximum: Int
     ) -> Int:
         var window = min(self._rows, maximum)
         var memory = self._scope.info()
         if memory[2] >= 0:
             var overhead = 0
             if plan:
-                overhead = 1 + 8 * (2 + predicate_words(plan.value().predicate))
+                overhead = 1 + plan.value().metadata()
             # One flag, one ticket and at most one block count per row.
             # Payload reads occur separately and need at most eight value
             # bytes, two source bitmap bytes and a repack per row.
@@ -235,7 +238,7 @@ struct ResidentFrame(Movable):
         return window
 
     def _selected_window(
-        self, plan: RowFilterPlan, start: Int, length: Int
+        self, plan: ResidentPredicate, start: Int, length: Int
     ) raises -> List[Int]:
         var result = List[Int]()
         var dummy = _NativeReservation(self._scope, 1)
@@ -249,12 +252,14 @@ struct ResidentFrame(Movable):
         var mask = Optional[FilterMask]()
         var tickets: List[UInt32]
         try:
-            mask = enqueue_filter_mask(
+            mask = enqueue_resident_mask(
                 ctx,
                 self._scope,
                 plan,
-                [inputs.copy()],
+                inputs,
                 bits,
+                self._text,
+                start,
                 length,
             )
             tickets = compact_row_flags(
@@ -279,7 +284,7 @@ struct ResidentFrame(Movable):
         return result^
 
     def _page_fits(
-        self, plan: RowFilterPlan, rows: Int, limit: Int, variable: Bool
+        self, plan: ResidentPredicate, rows: Int, limit: Int, variable: Bool
     ) -> Bool:
         # A single unselected text row can be larger than the rest of the
         # page. Retain tickets even for short tails when collecting text.
@@ -290,7 +295,7 @@ struct ResidentFrame(Movable):
             return True
         var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
         var words = (rows + 31) // 32
-        var metadata = 8 * (2 + predicate_words(plan.predicate))
+        var metadata = plan.metadata()
         # Dummy bitmap, packed flags, prefix directory and two host words.
         # Charge one ticket and both copies of the widest field plus
         # validity for each requested row. Fields are read one at a time.
@@ -299,7 +304,7 @@ struct ResidentFrame(Movable):
 
     def _filtered_page(
         self,
-        plan: RowFilterPlan,
+        plan: ResidentPredicate,
         start: Int,
         rows: Int,
         skip: Int,
@@ -326,8 +331,8 @@ struct ResidentFrame(Movable):
         var mask = Optional[FilterMask]()
         var status = List[UInt32](length=2, fill=UInt32.max)
         try:
-            mask = enqueue_filter_mask[True](
-                ctx, self._scope, plan, [inputs.copy()], bits, rows
+            mask = enqueue_resident_mask[True](
+                ctx, self._scope, plan, inputs, bits, self._text, start, rows
             )
             ctx.enqueue_function[row_flag_counts[True]](
                 mask.value().flags,
@@ -433,9 +438,9 @@ struct ResidentFrame(Movable):
         if offset < 0 or limit < -1:
             raise Error("Resident collect requires offset >= 0 and limit >= -1")
         var schema = self._projected_schema(columns)
-        var plan = Optional[RowFilterPlan]()
+        var plan = Optional[ResidentPredicate]()
         if self._filters:
-            plan = plan_row_filter(self._region())
+            plan = resident_predicate(self._region())
             if not plan:
                 raise Error("Unsupported resident filter")
         if offset >= self._rows or limit == 0:
@@ -895,9 +900,9 @@ struct ResidentFrame(Movable):
         nulls_last: Bool,
         mut fields: List[Series],
     ) raises -> List[Int]:
-        var plan = Optional[RowFilterPlan]()
+        var plan = Optional[ResidentPredicate]()
         if self._filters:
-            plan = plan_row_filter(self._region())
+            plan = resident_predicate(self._region())
             if not plan:
                 raise Error("Unsupported resident filter")
         var k = min(limit, column.length)
@@ -922,12 +927,14 @@ struct ResidentFrame(Movable):
             if plan:
                 for name in plan.value().inputs:
                     inputs.append(resident_view(self._columns[name], bits))
-                mask = enqueue_filter_mask(
+                mask = enqueue_resident_mask(
                     ctx,
                     self._scope,
                     plan.value(),
-                    [inputs.copy()],
+                    inputs,
                     bits,
+                    self._text,
+                    0,
                     column.length,
                 )
                 selected = mask.value().flags.copy()

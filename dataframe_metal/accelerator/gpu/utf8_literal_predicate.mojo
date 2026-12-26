@@ -294,7 +294,20 @@ def utf8_literal_flags(
         return
     var start = Int(left - first)
     var end = Int(right - first)
-    var width = Int(literal_len)
+    output[unsafe_offset=row] = literal_result(
+        data, start, end, literal, Int(literal_len), options
+    )
+
+
+@always_inline
+def literal_result(
+    data: Bytes,
+    start: Int,
+    end: Int,
+    literal: Bytes,
+    width: Int,
+    options: UInt32,
+) -> UInt32:
     var mode = options & 3
     var matched = width == 0
     var comparison = Int(options >> 8)
@@ -310,8 +323,7 @@ def utf8_literal_flags(
             result = _regex_result(data, start, end, literal, width, comparison)
         if comparison == STR_CONTAINS and (options & 4):
             result = 1 - result
-        output[unsafe_offset=row] = result
-        return
+        return result
     if comparison == STR_FIND or comparison == STR_COUNT_MATCHES:
         if width == 0:
             # UTF-8 continuation bytes never start a code point. Include
@@ -322,23 +334,18 @@ def utf8_literal_flags(
                 for i in range(start, end):
                     if (data[unsafe_offset=i] & 0xC0) != 0x80:
                         boundaries += 1
-            output[unsafe_offset=row] = boundaries
-            return
+            return boundaries
         var count = UInt32(0)
         var pos = start
         while pos <= end - width:
             if _compare(data, pos, width, literal, 0, width) == 0:
                 if comparison == STR_FIND:
-                    output[unsafe_offset=row] = UInt32(pos - start)
-                    return
+                    return UInt32(pos - start)
                 count += 1
                 pos += width
             else:
                 pos += 1
-        output[unsafe_offset=row] = (
-            UInt32.max if comparison == STR_FIND else count
-        )
-        return
+        return UInt32.max if comparison == STR_FIND else count
     if comparison == STR_IS_IN or comparison == STR_CONTAINS_ANY:
         matched = _matches_set(
             data,
@@ -370,4 +377,4 @@ def utf8_literal_flags(
             if matched:
                 break
             at += 1
-    output[unsafe_offset=row] = UInt32(matched != Bool(options & 4))
+    return UInt32(matched != Bool(options & 4))
