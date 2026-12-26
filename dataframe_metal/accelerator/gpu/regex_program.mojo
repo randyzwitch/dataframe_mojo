@@ -136,7 +136,13 @@ def _run[
         comptime if all_matches:
             # Row i starts at byte offset + i so it owns a final boundary
             # even when the next row starts at the same byte offset.
-            output[unsafe_offset=pos + row] = UInt32(UInt64(answer) >> 32)
+            if slot == 1:
+                output[unsafe_offset=pos + row] = UInt32(UInt64(answer) >> 32)
+            else:
+                output[unsafe_offset=2 * (pos + row)] = UInt32(answer)
+                output[unsafe_offset=2 * (pos + row) + 1] = UInt32(
+                    UInt64(answer) >> 32
+                )
         elif capture:
             if answer:
                 selected = UInt64(answer)
@@ -257,11 +263,15 @@ def regex_matches(
     rows: UInt32,
     options: UInt32,
     size: Int64,
+    group_start: UInt32,
+    lanes: UInt32,
     output: Pointer[UInt32, MutUntrackedOrigin],
 ):
-    var row = global_idx.x
-    if row >= Int(rows):
+    var lane = global_idx.x
+    if lane >= Int(rows) * Int(lanes):
         return
+    var row = lane // Int(lanes)
+    var field = lane % Int(lanes)
     var base = offsets[unsafe_offset=0]
     var left = offsets[unsafe_offset=row]
     var right = offsets[unsafe_offset=row + 1]
@@ -270,6 +280,21 @@ def regex_matches(
     var start = Int(left - base)
     var end = Int(right - base)
     var at = start + row
+    if field:
+        # Each extra lane runs the same priority rules and selects one
+        # capture at every possible start. Only the first lane chooses
+        # non-overlapping starts, independently of capture participation.
+        var group = UInt32(pattern[unsafe_offset=Int(group_start) + field - 1])
+        var plane = (2 * field - 1) * (Int(rows) + Int(size))
+        var pairs = output.unsafe_offset(plane)
+        for i in range(2 * (end - start + 1)):
+            pairs[unsafe_offset=2 * at + i] = 0
+        if options & 8 and not _valid(valid, (options >> 4) & 7, row):
+            return
+        _ = _run[True, True](
+            data, start, end, pattern, 0, 2 * group + 1, pairs, row
+        )
+        return
     # Zero continuation bytes and null rows as well as failed starts.
     for i in range(end - start + 1):
         output[unsafe_offset=at + i] = 0

@@ -109,3 +109,140 @@ def test_metal_literal_replacement_declines_regex_and_preflights_all_chunks() ra
     assert_equal(
         actual.item(1, "value").string(), String("xyxyxyxyxyxyxyxyxyxy")
     )
+
+
+# requires: metal
+def test_metal_regex_replace_templates() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.utf8_literal_predicate import (
+        plan_utf8_filter,
+        literal_key,
+    )
+
+    var runtime = require_metal()
+    var labels: List[String] = [
+        "skip",
+        "ab",
+        "",
+        "aéab",
+        "ab-123 ab-4 ab",
+        "null",
+        "é",
+        "🙂ab🙂",
+        "aba",
+        "a\nb",
+        "ß",
+        "猫",
+        "!!!",
+        "\x00a",
+        "A1.a.2",
+        "bbb",
+        "a-2 a a-345",
+        "aa",
+        "é-é",
+        "a\n\n",
+    ]
+    for v in range(256):
+        var text = String()
+        var code = v
+        for _ in range(4):
+            text += ["a", "é", "b", "!"][code % 4]
+            code //= 4
+        labels.append(text^)
+    var valid = List[Bool](length=len(labels), fill=True)
+    valid[5] = False
+    valid[9] = False
+    var n = len(labels)
+    var src = Series("s", StringColumn(labels^, valid))
+    var data = DataFrame(
+        [
+            Series._from_chunks(
+                [src.slice(1, 4), src.slice(5, 13), src.slice(18, n - 18)]
+            )
+        ]
+    )
+    var s = col("s").str()
+    for expr in [
+        s.replace("a+", "X"),
+        s.replace("a+", "X", n=0),
+        s.replace("a+", "X", n=-2),
+        s.replace_all("a*", "[~$0~]"),
+        s.replace_all("a*?", "<$0>"),
+        s.replace_all("(?:ab|a)", ""),
+        s.replace_all("([aé]+)(b?)", "$2/$1/$2"),
+        s.replace_all("((a)|(b))+", "$3.$2.$1.$0"),
+        s.replace_all("(?P<word>ab?)(?:-([0-9]+))?", "<$word>$2$$"),
+        s.replace("(a)?(b)", "$1-$2"),
+        s.replace_all("(?P<first>a+?)(a*)", "${first}${2}${first}"),
+        s.replace_all("(é|🙂)", "$1$1"),
+        s.replace_all("[a!]+", "$$:$missing:$42:$0!"),
+        s.replace_all("(.*)", "[$1]"),
+        s.replace_all("(?m)^|$", "♥"),
+        s.replace_all("(?s)(.)", "$0:$1"),
+        s.replace_all("(?:)", "/"),
+        s.replace_all("", "$1"),
+        s.replace("", "$1", literal=True, n=2),
+        s.replace("", "$0", n=0),
+    ]:
+        var q = data.lazy().select(expr.alias("changed"))
+        var plan = plan_utf8_filter(q)
+        assert_true(Bool(plan))
+        assert_true(literal_key(plan.value()).startswith("utf8_replace:v1:"))
+        var report = q.profile(accelerator=runtime)
+        assert_true(report[0].equals(q.collect(engine="cpu")))
+        var last = report[1].height() - 1
+        assert_true(report[1].item(last, "result_used").bool())
+        assert_true(report[1].item(last, "result_device").string() == "metal")
+        assert_true(report[1].item(last, "gpu_completed_launches").int64() > 0)
+    for unsupported in [
+        s.replace("a+", "x", n=2),
+        s.replace_all("(", "!"),
+        s.replace_all("a+", String("x") * 257),
+        s.replace_all("(a?)*", "$1"),
+        s.replace_all("((ab){40})", "$1"),
+    ]:
+        assert_true(not plan_utf8_filter(data.lazy().select(unsupported)))
+
+
+# requires: metal
+def test_metal_regex_replace_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.utf8_literal_predicate import (
+        plan_utf8_filter,
+        execute_utf8_filter,
+    )
+
+    _ = require_metal()
+    var input = Series("s", StringColumn(List[String](length=130, fill="abé")))
+    var data = DataFrame([input.slice(3, 126)])
+    var s = col("s").str()
+    var pattern = "(a)(b)(é)"
+    for replacement in ["$$$0", "$2$2", "$3$1$1$3", "$3$2$1"]:
+        var q = data.lazy().select(s.replace_all(pattern, replacement))
+        var report = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=1024)
+        )
+        assert_true(report[0].equals(q.collect(engine="cpu")))
+        var last = report[1].height() - 1
+        var words = (
+            1 if replacement
+            == "$$$0" else 3 if replacement
+            == "$2$2" else 5 if replacement
+            == "$3$1$1$3" else 7
+        )
+        assert_equal(
+            report[1].item(last, "download_bytes").int64(),
+            Int64(data.height() * 20 * words),
+        )
+        assert_true(report[1].item(last, "gpu_completed_launches").int64() > 5)
+        assert_true(report[1].item(last, "peak_reserved_bytes").int64() <= 1024)
+    var huge = Series("s", StringColumn([String("ab") * 14]))
+    var uneven = DataFrame([Series._from_chunks([data.column("s"), huge^])])
+    var query = uneven.lazy().select(s.replace_all(pattern, "$2$1$3"))
+    var stats = ArcPointer(DeviceObservation())
+    query._plan._device_observation = stats
+    query._plan._device_memory_limit = 1024
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(query, plan_utf8_filter(query).value())
+    assert_equal(stats[].launches.load(), Int64(0))

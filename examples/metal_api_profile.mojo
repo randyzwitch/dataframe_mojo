@@ -2507,6 +2507,24 @@ def check_partitions() raises -> Int:
         "extract_literal", text.lazy().select(col("s").str().extract("ab", 0))
     )
     fails += check(
+        "regex_replace_first", text.lazy().select(s.replace("a+", "X"))
+    )
+    fails += check(
+        "regex_replace_all",
+        text.lazy().select(s.replace_all("(a)(b)", "$2$1$2")),
+    )
+    fails += check(
+        "regex_replace_named",
+        text.lazy().select(s.replace_all("(?P<key>é)?(ab)", "<$key:$2>")),
+    )
+    fails += check(
+        "regex_replace_empty", text.lazy().select(s.replace_all("a*", "$$$0"))
+    )
+    fails += check(
+        "regex_replace_literal_empty",
+        text.lazy().select(s.replace_all("", "$0")),
+    )
+    fails += check(
         "regex_match_list", text.lazy().select(s.extract_all("(ab|é)+"))
     )
     fails += check(
