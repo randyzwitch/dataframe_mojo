@@ -1,8 +1,15 @@
 """Direct Metal as-of search preserves sorted-key CPU semantics."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
-from std.testing import assert_true, assert_false
-from dataframe import Column, DataFrame, DataType, Series
+from std.testing import assert_true, assert_false, assert_raises
+from dataframe import (
+    BoolColumn,
+    Column,
+    DataFrame,
+    DataType,
+    Series,
+    StringColumn,
+)
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.asof_search_plan import plan_asof_search
 from dataframe_metal.asof_search_reduce import execute_asof_search
@@ -98,17 +105,17 @@ def test_metal_asof_search_temporal_and_zero_rows() raises:
 
 
 # requires: metal
-def test_metal_asof_search_declines_unverified_shapes() raises:
+def test_metal_asof_search_accepts_indexed_inputs() raises:
     var left = DataFrame([Series("k", Column[Int32]([1, 2]))])
     var sorted = DataFrame([Series("k", Column[Int32]([1, 2]))])
     var unsorted = DataFrame([Series("k", Column[Int32]([2, 1]))])
-    assert_false(
+    assert_true(
         Bool(plan_asof_search(left.lazy().join_asof(unsorted.lazy(), on="k")))
     )
     var null_right = DataFrame(
         [Series("k", Column[Int32]([1, 0], [True, False]))]
     )
-    assert_false(
+    assert_true(
         Bool(plan_asof_search(left.lazy().join_asof(null_right.lazy(), on="k")))
     )
     var tolerated = left.lazy().join_asof(sorted.lazy(), on="k", tolerance=1)
@@ -353,7 +360,7 @@ def test_metal_grouped_asof_strategies_duplicates_tolerance_and_profile() raises
 
 
 # requires: metal
-def test_metal_grouped_asof_declines_unverified_group_shapes() raises:
+def test_metal_grouped_asof_checks_group_dtypes() raises:
     var left = DataFrame(
         [
             Series("k", Column[Int32]([1, 2])),
@@ -381,7 +388,7 @@ def test_metal_grouped_asof_declines_unverified_group_shapes() raises:
             Series("g", Column[Int64]([1, 2])),
         ]
     )
-    assert_false(
+    assert_true(
         Bool(
             plan_asof_search(
                 wide_groups.lazy().join_asof(
@@ -402,7 +409,7 @@ def test_metal_grouped_asof_declines_unverified_group_shapes() raises:
             Series("g", Column[Int32]([1, 1])),
         ]
     )
-    assert_false(
+    assert_true(
         Bool(
             plan_asof_search(
                 one_group.lazy().join_asof(unsorted.lazy(), on="k", by=["g"])
@@ -475,12 +482,208 @@ def test_metal_asof_two_group_keys() raises:
             Series("k", Column[Int64]([1])),
             Series("g", Column[Int32]([1])),
             Series("h", Column[Int32]([1], [False])),
+            Series("value", Column[Int32]([99])),
         ]
     )
-    assert_false(
-        Bool(
-            plan_asof_search(
-                left.lazy().join_asof(null_group.lazy(), on="k", by=["g", "h"])
-            )
-        )
+    var skipped = left.lazy().join_asof(
+        null_group.lazy(), on="k", by=["g", "h"]
     )
+    var absent = execute_asof_search(skipped)[0].copy()
+    assert_true(absent.equals(skipped.collect(engine="cpu")))
+    assert_true(absent.column("value").null_count() == left.height())
+
+
+# requires: metal
+def test_metal_asof_mixed_group_index_and_stable_duplicates() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.asof_search_plan import index_asof_groups
+
+    var runtime = require_metal()
+    var large = (Int64(1) << 42) + 7
+    var symbol = Series(
+        "symbol", StringColumn(["α", "β", "α", "α", "α", "x", "y", "z"])
+    )
+    var market = Series(
+        "symbol", StringColumn(["β", "α", "α", "α", "α", "α", "α"])
+    )
+    var keys: List[String] = ["symbol", "venue", "live"]
+    for coded in [False, True]:
+        var left = DataFrame(
+            [
+                Series("k", Column[Int64]([4, 4, 4, 4, 4, 4, 4, 4])),
+                symbol.cast(DataType.CATEGORICAL) if coded else symbol.copy(),
+                Series(
+                    "venue",
+                    Column[Int64](
+                        [large, large, 7, large, large, large, large, large]
+                    ),
+                ),
+                Series(
+                    "live",
+                    BoolColumn(
+                        [True, True, True, False, True, True, True, True],
+                        [True, True, True, True, False, True, True, True],
+                    ),
+                ),
+            ]
+        )
+        var right = DataFrame(
+            [
+                Series("k", Column[Int64]([3, 4, 1, 4, 3, 4, 4])),
+                market.cast(DataType.CATEGORICAL) if coded else market.copy(),
+                Series(
+                    "venue",
+                    Column[Int64](
+                        [large, large, large, large, 7, large, large]
+                    ),
+                ),
+                Series(
+                    "live",
+                    BoolColumn(
+                        [True, True, True, True, True, False, True],
+                        [True, True, True, True, True, True, False],
+                    ),
+                ),
+                Series("price", Column[Int32]([11, 21, 22, 23, 31, 41, 99])),
+            ]
+        )
+        var base = left.lazy().join_asof(right.lazy(), on="k", by=keys)
+        var offered = plan_asof_search(base)
+        assert_true(Bool(offered))
+        var plan = offered.take()
+        index_asof_groups(plan, left, right)
+        assert_true(len(plan.group_starts) == 5)
+        assert_true(
+            plan.left_group_ids[4] == -1 and plan.left_group_ids[7] == -1
+        )
+        assert_true(region_key(base).startswith("asof_search:v2:by="))
+        var expected = Series(
+            "price",
+            Column[Int32](
+                [23, 11, 31, 41, 0, 0, 0, 0],
+                [True, True, True, True, False, False, False, False],
+            ),
+        )
+        var routed = base.profile(accelerator=runtime)
+        assert_true(routed[0].equals(left.with_column(expected^)))
+        var last = routed[1].height() - 1
+        assert_true(routed[1].item(last, "result_device").string() == "metal")
+        assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)
+        for strategy in ["backward", "forward", "nearest"]:
+            for exact in [True, False]:
+                var q = left.lazy().join_asof(
+                    right.lazy(),
+                    on="k",
+                    by=keys,
+                    strategy=strategy,
+                    allow_exact_matches=exact,
+                    tolerance=3,
+                )
+                var cpu = q.collect(
+                    engine="cpu", optimize=False, streaming=False
+                )
+                assert_true(execute_asof_search(q, exact)[0].equals(cpu))
+
+
+# requires: metal
+def test_metal_asof_nullable_clock_and_group_boundaries() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var left = DataFrame(
+        [
+            Series("symbol", StringColumn(["β", "α", "α", "x"])),
+            Series("k", Column[Int32]([4, 3, 1, 3])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("symbol", StringColumn(["α", "β", "α", "α"])).cast(
+                DataType.CATEGORICAL
+            ),
+            Series(
+                "k", Column[Int32]([4, 0, 0, 2], [True, False, False, True])
+            ),
+            Series("v", Column[Int32]([5, 6, 7, 8])),
+        ]
+    )
+    for strategy in ["backward", "forward", "nearest"]:
+        var q = left.lazy().join_asof(
+            right.lazy(), on="k", by=["symbol"], strategy=strategy
+        )
+        var cpu = q.collect(engine="cpu")
+        assert_true(Bool(plan_asof_search(q)))
+        var report = q.profile(accelerator=runtime)
+        assert_true(report[0].equals(cpu))
+        var last = report[1].height() - 1
+        assert_true(report[1].item(last, "result_device").string() == "metal")
+        var limited = q.copy()
+        var obs = ArcPointer(DeviceObservation())
+        limited._plan._device_observation = obs
+        limited._plan._device_memory_limit = 16
+        with assert_raises(contains="budget"):
+            _ = execute_asof_search(limited)
+        assert_true(obs[].launches.load() == 0)
+        with assert_raises(contains="budget"):
+            _ = q.profile(accelerator=MetalRuntime(memory_limit_bytes=16))
+    var missing = left.lazy().join_asof(
+        right.slice(1, 2).lazy(), on="k", by=["symbol"]
+    )
+    assert_false(Bool(plan_asof_search(missing)))
+    var replay = missing.profile(accelerator=runtime)
+    assert_true(replay[0].equals(missing.collect(engine="cpu")))
+    var end = replay[1].height() - 1
+    assert_true(replay[1].item(end, "result_device").string() == "cpu")
+    assert_true(replay[1].item(end, "gpu_completed_launches").int64() == 0)
+
+
+# requires: metal
+def test_metal_asof_nearest_nulls_interrupt_duplicates() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var left = DataFrame([Series("k", Column[Int32]([1, 2, 3, 4, 5, 6, 7]))])
+    var right = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [1, 2, 0, 4, 0, 4, 6, 0],
+                    [True, True, False, True, False, True, True, False],
+                ),
+            ),
+            Series("v", Column[Int32]([10, 20, 30, 40, 50, 60, 70, 80])),
+        ]
+    )
+    # A missing key immediately after a run disallows an exact match.
+    # A missing key inside a higher run limits which duplicate wins.
+    var q = left.lazy().join_asof(right.lazy(), on="k", strategy="nearest")
+    var expected = left.with_column(
+        Series("v", Column[Int32]([10, 10, 40, 60, 70, 60, 70]))
+    )
+    assert_true(q.collect(engine="cpu").equals(expected))
+    var report = q.profile(accelerator=runtime)
+    assert_true(report[0].equals(expected))
+    var last = report[1].height() - 1
+    assert_true(report[1].item(last, "result_device").string() == "metal")
+    assert_true(report[1].item(last, "gpu_completed_launches").int64() > 0)
+    for reordered in [True, False]:
+        var build = right.take(
+            [5, 6, 4, 2, 1, 0, 3, 7]
+        ) if reordered else right.copy()
+        for strategy in ["backward", "forward", "nearest"]:
+            for exact in [True, False]:
+                var query = left.lazy().join_asof(
+                    build.lazy(),
+                    on="k",
+                    strategy=strategy,
+                    allow_exact_matches=exact,
+                    tolerance=1,
+                )
+                assert_true(
+                    execute_asof_search(query, exact)[0].equals(
+                        query.collect(engine="cpu")
+                    )
+                )

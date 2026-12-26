@@ -571,6 +571,50 @@ def check_analytics() raises -> Int:
             timed.lazy(), on="t", strategy="forward", allow_exact_matches=False
         ),
     )
+    var quotes = DataFrame(
+        [
+            Series("t", Column[Int32]([4, 1, 1, 0], [True, True, True, False])),
+            Series("symbol", StringColumn(["α", "β", "α", "β"])).cast(
+                DataType.CATEGORICAL
+            ),
+            Series("venue", Column[Int64]([1, 2, 1, 2])),
+            Series("lot", Column[Int32]([2, 1, 2, 1])),
+            Series("value", Column[Int32]([10, 20, 30, 40])),
+        ]
+    )
+    var trades = DataFrame(
+        [
+            times.column("t"),
+            Series("symbol", StringColumn(["β", "α", "α", "β"])),
+            Series("venue", Column[Int64]([2, 1, 1, 2])),
+            Series("lot", Column[Int32]([1, 2, 2, 1])),
+        ]
+    )
+    fails += check(
+        "asof_mixed_groups",
+        trades.lazy().join_asof(
+            quotes.lazy(),
+            on="t",
+            by=["symbol", "venue", "lot"],
+            strategy="nearest",
+        ),
+    )
+    fails += check(
+        "asof_categorical",
+        trades.lazy().join_asof(
+            quotes.lazy(), on="t", by=["symbol"], strategy="backward"
+        ),
+    )
+    fails += check(
+        "asof_missing_clock",
+        times.lazy().join_asof(quotes.lazy(), on="t", strategy="nearest"),
+    )
+    fails += check(
+        "asof_unsorted",
+        times.lazy().join_asof(
+            timed.take([3, 1, 0, 2]).lazy(), on="t", strategy="forward"
+        ),
+    )
     fails += check(
         "bits", frame.lazy().select(col("y").bitwise_leading_zeros())
     )

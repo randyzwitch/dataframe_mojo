@@ -51,6 +51,8 @@ def _match[
     has_tolerance: UInt32,
     tolerance: UInt64,
     row: Int,
+    stops: Pointer[Int32, UntrackedOrigin[mut=False]],
+    marker_base: Int,
     matches: AsOfTickets,
 ):
     var upper = nearest != 0 or is_forward != exact
@@ -59,12 +61,16 @@ def _match[
     if nearest != 0:
         # low is the first greater key. Strict matching skips the entire
         # equal run. Otherwise prefer its last row, as in asof_nearest_probe.
-        if (
-            exact == 0
-            and chosen >= start
-            and right[unsafe_offset=offset + chosen] == key
-        ):
-            chosen = _bound[dtype](right, offset, start, low, key, False) - 1
+        if chosen >= start and right[unsafe_offset=offset + chosen] == key:
+            # A missing key directly after the equal run prevents an
+            # exact match. Search strictly below and above in that case.
+            if exact == 0 or (
+                marker_base != 0
+                and Int(stops[unsafe_offset=marker_base + chosen]) == chosen
+            ):
+                chosen = (
+                    _bound[dtype](right, offset, start, low, key, False) - 1
+                )
         if low < stop:
             var higher = right[unsafe_offset=offset + low]
             var use_higher = chosen < start
@@ -81,6 +87,10 @@ def _match[
                     _bound[dtype](right, offset, low + 1, stop, higher, True)
                     - 1
                 )
+                if marker_base:
+                    chosen = min(
+                        chosen, Int(stops[unsafe_offset=marker_base + low])
+                    )
     if chosen >= start and chosen < stop:
         if has_tolerance != 0:
             var ordered_key = _ordered[dtype](key)
@@ -141,6 +151,8 @@ def asof_search[
         has_tolerance,
         tolerance,
         Int(row),
+        right.unsafe_bitcast[Int32](),
+        0,
         matches,
     )
 
@@ -156,6 +168,7 @@ def asof_group_search[
     group_stops: Pointer[Int32, UntrackedOrigin[mut=False]],
     rows: UInt32,
     groups: UInt32,
+    marker_base: UInt32,
     left_value_offset: Int64,
     left_bit_offset: Int64,
     right_value_offset: Int64,
@@ -198,5 +211,7 @@ def asof_group_search[
         has_tolerance,
         tolerance,
         Int(row),
+        group_stops,
+        Int(marker_base),
         matches,
     )
