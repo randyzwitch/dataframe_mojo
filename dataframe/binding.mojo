@@ -1150,7 +1150,13 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         # Compared by value, whatever the widths.
         if left.physical() == right.physical():
             return DataType.BOOL
-    elif not equality and (left.is_nested() or right.is_nested()):
+    elif (
+        not equality
+        and op != FILL_NULL
+        and (left.is_nested() or right.is_nested())
+    ):
+        # A fill only moves whole rows, which any type allows; two nested
+        # types that differ meet the matching-dtypes check below.
         raise Error(
             op_name(op)
             + " does not support list or struct operands, found "
@@ -2518,11 +2524,6 @@ def _bind(
             # An untyped branch adopts the other branch's type.
             var then_type = types[node.right]
             var else_type = types[node.extra] if node.extra >= 0 else then_type
-            if then_type.is_nested() or else_type.is_nested():
-                raise Error(
-                    "when/then/otherwise does not support list or struct"
-                    " branches yet"
-                )
             if then_type.is_untyped() and not else_type.is_untyped():
                 _adopt_beside(nodes, types, node.right, else_type)
             elif else_type.is_untyped() and not then_type.is_untyped():
@@ -2553,6 +2554,22 @@ def _bind(
                         casts.append(_Cast(i, 2, pair[1]))
                     dtype = pair[0]
                     else_dtype = pair[1]
+                elif (
+                    dtype.is_list()
+                    and else_dtype.is_list()
+                    and dtype != else_dtype
+                ):
+                    # Lists of different element types take the list type
+                    # whose elements hold both.
+                    var common = DataType.list(
+                        list_concat_inner(dtype.inner(), else_dtype.inner())
+                    )
+                    if common != dtype:
+                        casts.append(_Cast(i, 1, common))
+                    if common != else_dtype:
+                        casts.append(_Cast(i, 2, common))
+                    dtype = common
+                    else_dtype = common
             if dtype.is_decimal() and else_dtype.is_decimal():
                 dtype = common_decimal(dtype, else_dtype)
             var children = List[Int]()
