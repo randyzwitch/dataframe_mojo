@@ -3172,6 +3172,33 @@ def check_validity() raises -> Int:
         .filter((eligible & prefix) | col("item").str().contains("^(aa|bb)$"))
         .select_exprs(counts),
     )
+    var measures: List[Expr] = [
+        col("score").sum().alias("total"),
+        col("score").mean().alias("average"),
+        col("score").min().alias("lowest"),
+        col("score").max().alias("highest"),
+        col("score").null_count().alias("missing"),
+    ]
+    fails += check(
+        "mixed_sum",
+        scored.lazy().filter(prefix & eligible).select_exprs(measures),
+    )
+    fails += check(
+        "mixed_sum_chain",
+        scored.lazy()
+        .filter(eligible | a)
+        .filter(~(prefix & b))
+        .select_exprs(measures),
+    )
+    fails += check(
+        "mixed_sum_wide_null", scored.lazy().filter(~b).select_exprs(measures)
+    )
+    fails += check(
+        "mixed_sum_regex",
+        scored.lazy()
+        .filter(prefix | col("item").str().contains("^bb$"))
+        .select_exprs(measures),
+    )
     return fails
 
 

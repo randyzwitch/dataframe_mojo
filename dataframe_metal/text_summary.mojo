@@ -9,25 +9,22 @@ from dataframe import (
     DataType,
     LazyFrame,
     Series,
-    StringColumn,
-    col,
 )
 from dataframe.expr import COL
 from dataframe.planning.model import SCAN_FRAME, FILTER, SELECT
 from .row_selection_layout import row_scan_frame
 from .selection_plan import SelectionReduction, plan_selection
 from .selection_reduce import _Total, _finish, _merge_partials, _field
-from .text_windows import (
-    TextWindow,
-    text_windows,
-    TEXT_SUMMARY_WINDOW,
-    summary_blocks,
-)
-from .utf8_literal_predicate import (
-    LiteralFilter,
-    plan_utf8_filter,
-    literal_key,
-    _enqueue_flags,
+from .text_windows import summary_blocks
+from .utf8_literal_predicate import literal_key
+from .validity_summary import (
+    ValiditySummary,
+    WindowSink,
+    direct_match,
+    expand_selection,
+    plan_window_filter,
+    selected_windows,
+    selection_bytes,
 )
 from .accelerator.gpu.numeric_view import NumericView
 from .accelerator.gpu.selection_inputs import SelectionGroup
@@ -43,42 +40,59 @@ from .accelerator.gpu.target import METAL_TARGET
 
 @fieldwise_init
 struct TextSummary(Copyable, Movable):
-    var predicate: LiteralFilter
+    var predicate: ValiditySummary
+    var signature: String
     var reductions: SelectionReduction
 
 
 def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
     ref nodes = region._plan._nodes
+    var last = len(nodes) - 1
     if (
-        len(nodes) != 3
+        last < 2
         or nodes[0].kind != SCAN_FRAME
         or nodes[0].source_failure
         or nodes[1].kind != FILTER
-        or nodes[1].left != 0
-        or len(nodes[1].exprs) != 1
-        or nodes[2].kind != SELECT
-        or nodes[2].left != 1
+        or nodes[last].kind != SELECT
     ):
-        return None
-    ref predicate = nodes[1].exprs[0]
-    if not predicate._nodes or predicate._nodes[0].op != COL:
         return None
     var frame = row_scan_frame(region, 0)
-    ref name = predicate._nodes[0].text
-    if (
-        frame.height() > Int(Int32.max)
-        or name not in frame.columns()
-        or frame.column(name).dtype() not in [DataType.STRING, DataType.BINARY]
+    if frame.height() > Int(Int32.max):
+        return None
+    # Leave pure native filters to their existing calibrated routes.
+    var names = frame.columns()
+    var wider = False
+    for i in range(1, last):
+        if nodes[i].kind != FILTER or len(nodes[i].exprs) != 1:
+            return None
+        for term in nodes[i].exprs[0]._nodes:
+            if (
+                term.op == COL
+                and term.text in names
+                and frame.column(term.text).dtype()
+                not in [
+                    DataType.INT32,
+                    DataType.INT64,
+                    DataType.FLOAT32,
+                    DataType.BOOL,
+                ]
+            ):
+                wider = True
+    if not wider:
+        return None
+    var condition = plan_window_filter(region)
+    if not condition or (
+        not condition.value().text and not condition.value().inputs
     ):
         return None
-    # Offer just the predicate column for planning. Unrelated payloads
-    # never need a gather layout and never cross the device boundary.
-    var condition = plan_utf8_filter(
-        frame.lazy().filter(predicate).select(col(name))
-    )
-    if not condition:
-        return None
-    var summary = frame.lazy().select_exprs(nodes[2].exprs)
+    for expr in nodes[last].exprs:
+        if (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._nodes[0].text not in names
+        ):
+            return None
+    var summary = frame.lazy().select_exprs(nodes[last].exprs)
     var reductions = plan_selection(summary._plan, masked=True)
     if not reductions:
         return None
@@ -94,11 +108,18 @@ def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
                     ref c = chunk._data[Column[Scalar[D]]]
                     if c._data.repeats() or c._bits.repeats():
                         return None
-    return TextSummary(condition.take(), reductions.take())
+    var signature = (
+        String("text_summary:v1:")
+        + literal_key(condition.value().text[0]) if direct_match(
+            condition.value()
+        ) else String("mixed_summary:v1:")
+        + condition.value().key(frame)
+    )
+    return TextSummary(condition.take(), signature^, reductions.take())
 
 
 def text_summary_key(plan: TextSummary) -> String:
-    var key = String("text_summary:v1:") + literal_key(plan.predicate)
+    var key = plan.signature.copy()
     for field in plan.reductions.fields:
         key += ":" + field.dtype.name() + "/" + String(field.column)
     for output in plan.reductions.outputs:
@@ -195,6 +216,62 @@ def _reduce_field[
     times.finish_ns += Int(perf_counter_ns()) - started
 
 
+@fieldwise_init
+struct _SummarySink(WindowSink):
+    var reductions: SelectionReduction
+    var totals: List[_Total]
+
+    def scratch(self, plan: ValiditySummary, rows: Int) -> Int:
+        # Fields run serially. Cover one native column, validity staging,
+        # both descriptors and both copies of the largest partial layout.
+        return (
+            selection_bytes(plan, rows)
+            + 10 * rows
+            + 96
+            + 320 * summary_blocks(rows)
+        )
+
+    def consume(
+        mut self,
+        scope: Scope,
+        frame: DataFrame,
+        plan: ValiditySummary,
+        start: Int,
+        rows: Int,
+        flags: DeviceBuffer[DType.uint32],
+        mut times: HandoffTimings,
+    ) raises:
+        var selected = expand_selection(
+            scope, frame, plan, start, rows, flags, times
+        )
+        try:
+            for index in range(len(self.reductions.fields)):
+                ref field = self.reductions.fields[index]
+                var source = frame._columns[field.column].slice(start, rows)
+                comptime for t in range(3):
+                    comptime D = DType.int32 if t == 0 else (
+                        DType.int64 if t == 1 else DType.float32
+                    )
+                    if field.dtype == DataType.of(D):
+                        _reduce_field[D](
+                            scope,
+                            self.reductions,
+                            index,
+                            source,
+                            selected.flags,
+                            self.totals[index],
+                            times,
+                        )
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = selected^
+            raise error^
+        _ = selected^
+
+
 def execute_text_summary(
     region: LazyFrame, plan: TextSummary
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -210,66 +287,13 @@ def execute_text_summary(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var parts = frame.column(plan.predicate.column).chunks()
-        var windows = List[List[TextWindow]]()
-        var totals = List[_Total]()
-        for field in plan.reductions.fields:
-            totals.append(_Total())
-        var memory = scope.info()
-        var available = max(0, memory[2] - memory[0]) if memory[2] >= 0 else -1
-        # Preflight every text span before submitting any predicate.
-        for part in parts:
-            windows.append(
-                text_windows(
-                    part._data[StringColumn],
-                    available,
-                    TEXT_SUMMARY_WINDOW,
-                    len(plan.predicate.literal),
-                )
-            )
+        var sink = _SummarySink(plan.reductions.copy(), List[_Total]())
+        for _ in range(len(plan.reductions.fields)):
+            sink.totals.append(_Total())
         if frame.height():
-            var started = Int(perf_counter_ns())
-            _ = scope.context()
-            times.context_ns = Int(perf_counter_ns()) - started
-        var base = 0
-        for i in range(len(parts)):
-            for window in windows[i]:
-                var owner = _enqueue_flags(
-                    scope,
-                    parts[i]._data[StringColumn],
-                    plan.predicate,
-                    times,
-                    window.start,
-                    window.rows,
-                )
-                try:
-                    for index in range(len(plan.reductions.fields)):
-                        ref field = plan.reductions.fields[index]
-                        var source = frame._columns[field.column].slice(
-                            base + window.start, window.rows
-                        )
-                        comptime for t in range(3):
-                            comptime D = DType.int32 if t == 0 else (
-                                DType.int64 if t == 1 else DType.float32
-                            )
-                            if field.dtype == DataType.of(D):
-                                _reduce_field[D](
-                                    scope,
-                                    plan.reductions,
-                                    index,
-                                    source,
-                                    owner.flags,
-                                    totals[index],
-                                    times,
-                                )
-                except error:
-                    scope.synchronize()
-                    _ = owner^
-                    raise error^
-                _ = owner^
-            base += len(parts[i])
+            selected_windows(scope, frame, plan.predicate, sink, times)
         var finish = Int(perf_counter_ns())
-        var result = _finish(plan.reductions, totals)
+        var result = _finish(plan.reductions, sink.totals)
         times.finish_ns += Int(perf_counter_ns()) - finish
         if scope.initialized():
             scope.mark_success()
