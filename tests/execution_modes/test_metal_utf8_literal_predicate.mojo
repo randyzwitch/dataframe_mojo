@@ -499,11 +499,7 @@ def test_metal_literal_extraction() raises:
             assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
     for unsupported in [
         s.extract("aa"),
-        s.extract("(aa)"),
         s.extract_all(""),
-        s.extract_groups("a(a+)"),
-        s.extract_groups("(a)(a)"),
-        s.extract_groups("()"),
         s.extract_groups("(aa"),
         s.extract_groups("aa"),
         s.extract_all("a+"),
@@ -1164,3 +1160,186 @@ def test_metal_regex_program_budget_and_declines() raises:
         assert_true(
             not plan_utf8_filter(data.lazy().select(s.find(pattern))), pattern
         )
+
+
+# requires: metal
+def test_metal_regex_capture_priority_names_and_empty_strings() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.utf8_literal_predicate import literal_key
+
+    var runtime = require_metal()
+    var labels: List[String] = [
+        "skip",
+        "id-12 and id-7",
+        "id",
+        "Straße 9",
+        "no digits",
+        "",
+        "aa",
+        "猫猫é42",
+        "aéba",
+        "aba",
+        "abab",
+        "🙂é猫",
+        "a\n123",
+        "éa💡",
+        "aaabc",
+        "aab",
+        "δ١٢",
+        "a\x00b",
+        "🙂🙂έ",
+        "猫",
+        "é",
+        "id-",
+        "a",
+        "abc",
+        "b",
+        "!",
+    ]
+    for v in range(1024):
+        var text = String()
+        var code = v
+        for _ in range(5):
+            text += ["a", "b", "é", "!"][code % 4]
+            code //= 4
+        labels.append(text^)
+    var valid = List[Bool](length=len(labels), fill=True)
+    valid[6] = False
+    valid[13] = False
+    var n = len(labels)
+    var input = Series("s", StringColumn(labels^, valid))
+    var data = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    input.slice(1, 12),
+                    input.slice(13, 108),
+                    input.slice(121, n - 121),
+                ]
+            )
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "(?P<name>\\w+)(?:-(\\d+))?",
+        "(?<x>a)?(b+)",
+        "(a)(a)",
+        "(aa)",
+        "()",
+        "a(a+)",
+        "([é猫]+)(\\d*)",
+        "(a?)(b*)",
+        "(a|ab)(b?)",
+        "(ab|a)(b?)",
+        "(?P<first>a+?)(a*)",
+        "(?P<first>a+)(a*)",
+        "((a)|(b))+",
+        "(?:(a)|(b))+",
+        "((a?)(b))+",
+        "(?P<part>ab|é)+",
+        "(a)?b|é(a)",
+        "(x)?|a",
+        "(?m)^([0-9]+)$",
+        "([🙂猫]+)(.*)",
+        "^(a)*?a$",
+        "(\\b)(\\w+)",
+    ]:
+        for expr in [
+            s.extract(pattern),
+            s.extract(pattern, 0),
+            s.extract_groups(pattern),
+        ]:
+            var query = data.lazy().select(expr.alias("parts"))
+            var plan = plan_utf8_filter(query)
+            assert_true(Bool(plan), pattern)
+            var expected = query.collect(engine="cpu")
+            var actual = execute_utf8_filter(query, plan.value())[0].copy()
+            if not actual.equals(expected):
+                for i in range(data.height()):
+                    if not actual.slice(i, 1).equals(expected.slice(i, 1)):
+                        raise Error(
+                            "Capture ",
+                            pattern,
+                            " at row ",
+                            i,
+                            " in ",
+                            literal_key(plan.value()),
+                        )
+                raise Error("Capture shape mismatch ", pattern)
+    for expr in [
+        s.extract("(a)?(b+)", 2),
+        s.extract("(?:ab|é)+", 0),
+        s.extract_groups("(?P<key>\\w+)(?:-(\\d+))?"),
+        s.extract("((a)|(b))+", 3),
+        s.extract(".*?", 0),
+    ]:
+        var query = data.lazy().select(expr.alias("captures"))
+        var plan = plan_utf8_filter(query)
+        assert_true(literal_key(plan.value()).startswith("utf8_captures:v1:"))
+        var report = query.profile(accelerator=runtime)
+        var expected = query.collect(engine="cpu")
+        assert_true(report[0].equals(expected))
+        var end = report[1].height() - 1
+        assert_equal(report[1].item(end, "result_device").string(), "metal")
+        assert_equal(
+            report[1].item(end, "gpu_completed_launches").int64(), Int64(3)
+        )
+        assert_equal(
+            report[1].item(end, "download_bytes").int64(),
+            Int64(8 * data.height() * len(plan.value().capture_names)),
+        )
+        var empty = data.clear().lazy().select(expr.alias("captures"))
+        assert_true(
+            execute_utf8_filter(empty, plan_utf8_filter(empty).value())[
+                0
+            ].equals(empty.collect(engine="cpu"))
+        )
+
+
+# requires: metal
+def test_metal_regex_capture_budget_and_parent_validity() raises:
+    from std.memory import ArcPointer
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var labels = List[String]()
+    var validity = List[Bool]()
+    for i in range(263):
+        labels.append(["a", "ab", "é", "a-1", "b-2", "", "a\x00"][i % 7])
+        validity.append(i % 11 != 5)
+    var input = Series("s", StringColumn(labels^, validity))
+    var data = DataFrame([input.slice(3, 253)])
+    var s = col("s").str()
+    var expr = s.extract_groups("^(?P<key>[ab])(?:-([0-9]+))?()$")
+    var query = data.lazy().select(expr)
+    var report = query.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=1024)
+    )
+    assert_true(report[0].equals(query.collect(engine="cpu")))
+    var last = report[1].height() - 1
+    assert_true(report[1].item(last, "peak_reserved_bytes").int64() <= 1024)
+    assert_true(report[1].item(last, "gpu_completed_launches").int64() > 10)
+    assert_equal(
+        report[1].item(last, "download_bytes").int64(),
+        Int64(24 * data.height()),
+    )
+    var huge = Series("s", StringColumn([String("a") * 2048]))
+    var uneven = DataFrame([Series._from_chunks([data.column("s"), huge^])])
+    var q = uneven.lazy().select(expr)
+    var stats = ArcPointer(DeviceObservation())
+    q._plan._device_observation = stats
+    q._plan._device_memory_limit = 1024
+    with assert_raises(contains="budget"):
+        _ = execute_utf8_filter(q, plan_utf8_filter(q).value())
+    assert_equal(stats[].launches.load(), Int64(0))
+    for unsupported in [
+        s.extract("a", 1),
+        s.extract("(a)", 2),
+        s.extract_groups("(?:a)"),
+        s.extract_groups("((ab){40})"),
+        s.extract("(", 0),
+        s.extract_groups("(a?)*"),
+    ]:
+        assert_true(not plan_utf8_filter(data.lazy().select(unsupported)))

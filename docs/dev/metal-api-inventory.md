@@ -134,7 +134,7 @@ See the [audit and verification guide](metal-api.md) and [API signatures](../api
 | SplitFields | 2 | One ASCII delimiter. Metal marks matching bytes and the host builds up to 16 struct fields, including inclusive splits and final unsplit suffixes. |
 | TitleText | 1 | Raw ASCII strings with a case boundary at every nonletter. Other inputs require Unicode handling on the host. |
 | JoinText | 1 | Aggregate a single UTF-8 chunk with a delimiter and skip nulls. Up to 65,536 rows and 8 MiB of output. Host sizes, device fills. |
-| ExtractLiteral | 2 | Nonempty literal regex with no metacharacters. Whole matches only. GPU reports first positions or non-overlapping counts for host assembly. |
+| ExtractLiteral | 2 | Literal whole matches and literal extract_all. First-match extract and extract_groups also support compiled regex programs through 64 instructions. The device selects byte spans and the host assembles String or Struct output. |
 | FormatPair | 2 | Two raw UTF-8 columns and a template with two placeholders. Includes fixed prefix, separator and suffix. |
 | Weighted | 4 | Unpartitioned Float32 exponential mean, sum, variance or standard deviation. One serial device recurrence across at most 16,384 rows, including null gaps. |
 | BuildStamp | 1 | One Date and one Time column, producing naive timestamps in milliseconds, microseconds or nanoseconds with host range checks. |

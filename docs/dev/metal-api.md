@@ -254,7 +254,7 @@ key buffers remain on the CPU.
 | Cardinality and hashing | [Approximate distinct counts](https://github.com/randyzwitch/dataframe_mojo/pull/2201) and [row hashes](https://github.com/randyzwitch/dataframe_mojo/pull/2202) | The GPU computes row hashes or register and rank pairs over Int32 input. The host reduces the sketch. |
 | String assembly | [Format pairs](https://github.com/randyzwitch/dataframe_mojo/pull/2203), [join](https://github.com/randyzwitch/dataframe_mojo/pull/2210) and [extend](https://github.com/randyzwitch/dataframe_mojo/pull/2213) | Two raw string format arguments. Join skips nulls in a single chunk with up to 8 MiB of output. Literal extension uses device indices and host assembly up to 16 MiB. |
 | Updating frames | [Left update](https://github.com/randyzwitch/dataframe_mojo/pull/2204) | Match by position across two Int32 frames with identical schemas. Both null overwrite policies work. At most 64 columns, one million rows and eight million cells per frame. |
-| Splits and matching | [Fixed split fields](https://github.com/randyzwitch/dataframe_mojo/pull/2205), [title casing](https://github.com/randyzwitch/dataframe_mojo/pull/2206) and [literal extraction](https://github.com/randyzwitch/dataframe_mojo/pull/2214) | Split into up to 16 fields at a single ASCII delimiter. Title casing requires ASCII. Literal matches use group zero or all non-overlapping occurrences. Capture groups and general regex stay on CPU. |
+| Splits and matching | [Fixed split fields](https://github.com/randyzwitch/dataframe_mojo/pull/2205), [title casing](https://github.com/randyzwitch/dataframe_mojo/pull/2206) and [literal extraction](https://github.com/randyzwitch/dataframe_mojo/pull/2214) | Split into up to 16 fields at a single ASCII delimiter. Title casing requires ASCII. Literal matches use group zero or all non-overlapping occurrences. [Compiled capture groups](#regex-captures) can return String or Struct columns. |
 | Statistical expressions | [Exponential variance and standard deviation](https://github.com/randyzwitch/dataframe_mojo/pull/2207) and [quantile bins](https://github.com/randyzwitch/dataframe_mojo/pull/2209) | Float32 recurrence with bias and gap handling. The host computes up to 64 Int32 quantile edges, then the device assigns interval codes. |
 | Lists and structs | [List sampling](https://github.com/randyzwitch/dataframe_mojo/pull/2208) and [multiple fields](https://github.com/randyzwitch/dataframe_mojo/pull/2212) | Host-generated seeded draws with Metal child gathering. Struct expressions intersect each Int32 field's validity with the parent's on the device. |
 | Calendar alignment | [Grouped grids](https://github.com/randyzwitch/dataframe_mojo/pull/2215) and [business-day offsets](https://github.com/randyzwitch/dataframe_mojo/pull/2217) | Stable Int32 groups share a 65,536-row output limit. Business-day addition uses a Monday to Friday calendar, without holidays, and rolls weekends forward or backward. |
@@ -469,9 +469,32 @@ compiled instructions including compiler bookkeeping, and up to 8,192
 Unicode intervals. The planner checks repetition expansion before
 compiling. A cycle consisting only of zero-width steps, such as the
 loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
-patterns retain CPU behavior. Regex extraction with captures, splitting
-and replacement have separate eligibility rules. There is no new
+patterns retain CPU behavior. Capture extraction uses the same program with byte offsets.
+Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
+
+### Regex captures
+
+For a nullable column of labels such as `"item-42"`, use
+`col("label").str().extract_groups("^(?P<key>[a-z]+)(?:-([0-9]+))?$")`.
+The fields are `key` and `2`. A row containing `"item"` has a valid key
+and a null second field. A valid row with no match has null fields in
+a valid struct. A null input produces a null struct.
+
+`extract(pattern, 0)` returns the first whole match. Positive indices
+select a capture in opening-parenthesis order. The default is one.
+A group that matched an empty string returns a valid empty string.
+When a group repeats, the last participating capture wins. Named
+and numbered groups share the same priority and UTF-8 boundaries.
+
+The [capture kernel](../../dataframe_metal/accelerator/gpu/regex_program.mojo)
+uses the compiled program limits above. Each lane follows one requested
+field for one row, returning its start and end byte positions. The host
+validates those positions, assembles the selected strings and restores
+the parent validity. The literal path still handles identical matches
+directly. Missing group indices, patterns with no fields requested
+through `extract_groups` and general `extract_all` use CPU. See the
+[device budget](metal-memory.md#regex-program-storage).
 
 ## Run the public routing checks
 
