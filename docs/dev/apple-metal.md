@@ -45,6 +45,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
 | Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
 | Ordered reductions | Native FIRST/LAST and ARG_MIN/ARG_MAX, globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
+| Exact order statistics | One ungrouped median or quantile of a direct Int32, Int64, Float32 or Float64 column. Metal orders row positions with nulls last. The host reads one or two values and applies the CPU interpolation rules. Sorting still requires device scratch proportional to input size. |
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Plain UTF-8 filters | One literal prefix, suffix or contains test, optionally negated, on standard large UTF-8 storage. A projection of source columns may follow. Forced execution accepts patterns up to 256 bytes. Regex, native string views and unmeasured automatic placement stay on CPU. |
