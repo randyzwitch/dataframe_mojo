@@ -242,6 +242,8 @@ Each of these raises an error naming the form, with its line and column.
 - `sum(DISTINCT x)` and `DISTINCT` in any aggregate other than `count`,
   `min` and `max`.
 - `ORDER BY` inside an aggregate call, as in `string_agg(x ORDER BY y)`.
+- An aggregate of a constant, such as `sum(1)` or `max(2 + 3)`; `count(1)`
+  counts rows.
 - `round(x, n)` with a negative `n`; a negative length in `left`, `right`
   or `substring`.
 - `SIMILAR TO ... ESCAPE`; options other than `g` and `i` in

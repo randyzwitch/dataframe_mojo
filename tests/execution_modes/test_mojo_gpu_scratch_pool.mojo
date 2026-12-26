@@ -71,3 +71,84 @@ def test_scope_memory_separates_idle_from_active_scratch() raises:
         scope.mark_success()
         _ = scope^
     assert_equal(service.scratch_info(), (64, 1, 1, 1))
+
+
+# requires: metal
+def test_combined_memory_pressure_and_readback_recovery() raises:
+    from dataframe import Column, Series
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.accelerator.gpu.typed_storage import (
+        _NativeReservation,
+        readback_float32,
+        upload_float32,
+        wrap_native,
+    )
+
+    _ = require_metal()
+    # Choose a real, offset CPU buffer and measure its page-rounded charge.
+    # The retained source stays live through both device placements.
+    comptime N = 262144
+    comptime BYTES = 4 * N
+    var values = List[Float32](length=N + 1, fill=1)
+    values[0] = -1
+    values[N] = 7
+    var source = Series("x", Column[Float32](values^)).slice(1, N)
+    var probe = Scope()
+    var view = wrap_native[DType.float32](probe, source)
+    assert_true(Bool(view))
+    var mapped_bytes = probe.memory_info().mapped_input
+    assert_true(mapped_bytes >= BYTES)
+    probe.synchronize()
+    _ = view^
+    probe.mark_success()
+    _ = probe^
+
+    var service = DeviceService(
+        idle_scratch_bytes=BYTES, idle_scratch_entries=1
+    )
+    var budget = mapped_bytes + 2 * BYTES
+    for iteration in range(2):
+        var scope = Scope(budget=budget, service=service.copy())
+        var mapped = wrap_native[DType.float32](scope, source)
+        assert_true(Bool(mapped))
+        var copied = upload_float32(scope, source)
+        var hold = _NativeReservation(scope, BYTES, owned=BYTES)
+        var scratch = scope.scratch[DType.uint32](N)
+        scope.synchronize()
+        var full = scope.memory_info()
+        assert_equal(full.live_reserved, budget)
+        assert_equal(full.budget_headroom, 0)
+        assert_equal(full.mapped_input, mapped_bytes)
+        assert_equal(full.owned_device, 2 * BYTES)
+        assert_equal(full.idle_scratch, 0)
+        ref proc = full.process
+        assert_equal(
+            proc.effective_used(),
+            max(proc.owned, max(proc.resident, proc.footprint)),
+        )
+        assert_equal(
+            proc.headroom(), max(0, proc.limit - proc.effective_used())
+        )
+
+        # A rejected transfer must leave both input owners intact. The CPU
+        # source remains readable while the device budget is exhausted.
+        with assert_raises(contains="memory budget"):
+            _ = readback_float32(copied)
+        assert_equal(scope.memory_info().live_reserved, budget)
+        assert_equal(source.float32().value(0), Float32(1))
+        assert_equal(source.float32().value(N - 1), Float32(7))
+
+        scope.recycle_scratch(scratch^)
+        _ = hold^
+        var restored = Series("x", readback_float32(copied))
+        assert_true(restored.equals(source))
+        var idle = scope.memory_info()
+        assert_equal(idle.idle_scratch, BYTES)
+        assert_equal(idle.budget_headroom, BYTES)
+        assert_equal(idle.peak_host_staging, BYTES)
+        assert_equal(idle.peak_reserved, budget)
+        _ = (mapped^, copied^)
+        assert_equal(scope.memory_info().live_reserved, 0)
+        scope.mark_success()
+        _ = scope^
+    assert_equal(service.scratch_info(), (BYTES, 1, 1, 1))
