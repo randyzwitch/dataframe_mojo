@@ -990,3 +990,27 @@ def test_window_binding_and_arguments_are_validated_on_empty_inputs() raises:
     ]:
         with assert_raises():
             _ = original.select(expression)
+
+
+def test_monotonic_integer_coordinate_interpolation_contract() raises:
+    var frame = DataFrame(
+        [
+            Series(
+                "y", Column[Int64]([0, 0, 10, 0], [True, False, True, False])
+            ),
+            Series("x", Column[Int32]([0, 1, 4, 5])),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "y",
+                Column[Float64](
+                    [0.0, 2.5, 10.0, 0.0], [True, True, True, False]
+                ),
+            )
+        ]
+    )
+    assert_true(
+        frame.select(col("y").interpolate_by(col("x"))).equals(expected)
+    )
