@@ -1,7 +1,13 @@
 """Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
+from regex_mojo import escape
 from dataframe.storage.string import StringBuilder
 from dataframe.storage.nested import ListColumn, StructColumn
-from dataframe.expr import STR_EXTRACT, STR_EXTRACT_ALL, STR_EXTRACT_GROUPS
+from dataframe.expr import (
+    STR_SPLIT,
+    STR_EXTRACT,
+    STR_EXTRACT_ALL,
+    STR_EXTRACT_GROUPS,
+)
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import (
@@ -46,13 +52,22 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.utf8_literal_predicate import utf8_literal_flags
-from .accelerator.gpu.regex_program import regex_flags, regex_captures
+from .accelerator.gpu.regex_program import (
+    regex_flags,
+    regex_captures,
+    regex_matches,
+)
 from .regex_program import regex_program_bytes
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
 from .row_selection_layout import row_scan_frame, gather_supported
-from .text_windows import TextWindow, UTF8_FILTER_WINDOW, text_windows
+from .text_windows import (
+    TextWindow,
+    REGEX_MATCHES_WINDOW,
+    UTF8_FILTER_WINDOW,
+    text_windows,
+)
 
 
 @fieldwise_init
@@ -69,6 +84,12 @@ struct LiteralFilter(Copyable, Movable):
     var regex_program: Bool
     var first_group: Int
     var capture_names: List[String]
+
+    def all_matches(self) -> Bool:
+        return self.regex_program and self.extraction in [
+            STR_EXTRACT_ALL,
+            STR_SPLIT,
+        ]
 
     def result_words(self) -> Int:
         return 2 * len(self.capture_names) if self.capture_names else 1
@@ -363,6 +384,28 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             == BIN_STARTS_WITH else 1 if op.op
             == BIN_ENDS_WITH else 2
         )
+    elif at == 1 and op.op == STR_SPLIT:
+        if not project or invert or literal.byte_length() > 256:
+            return None
+        var is_literal = op.min_count == 0
+        if is_literal and (
+            not literal or (literal.byte_length() == 1 and not op.integer)
+        ):
+            # The empty literal is an error. Keep the ASCII delimiter kernel.
+            return None
+        extraction = STR_SPLIT
+        mode = (STR_SPLIT << 8) | Int(op.integer) | (2 * Int(is_literal))
+        if not literal:
+            # Empty regex splitting returns code points, even for newlines.
+            extraction = STR_EXTRACT_ALL
+            needle = regex_program_bytes("(?s).")
+        else:
+            needle = regex_program_bytes(
+                escape(literal) if is_literal else literal
+            )
+        if not needle:
+            return None
+        regex_program = True
     elif at == 1 and op.op in [
         STR_EXTRACT,
         STR_EXTRACT_ALL,
@@ -378,13 +421,13 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         if simple:
             capture = simple.take()
         else:
-            if op.op == STR_EXTRACT_ALL:
-                return None
             needle = regex_program_bytes(literal, capture_names)
             if not needle:
                 return None
             regex_program = True
-            if op.op == STR_EXTRACT:
+            if op.op == STR_EXTRACT_ALL:
+                capture_names = List[String]()
+            elif op.op == STR_EXTRACT:
                 if op.integer < 0 or op.integer > Int64(len(capture_names)):
                     return None
                 first_group = Int(op.integer)
@@ -544,7 +587,11 @@ def literal_key(plan: LiteralFilter) -> String:
         )
     if plan.regex_program:
         return (
-            String("utf8_program:v1:")
+            (
+                String("utf8_matches:v1:") if plan.all_matches() else String(
+                    "utf8_program:v1:"
+                )
+            )
             + String(plan.options)
             + ":states="
             + String(Int(plan.literal[0]))
@@ -666,7 +713,9 @@ def _enqueue_flags(
         var bit = offset % 8
         var bitmap = (rows + bit + 7) // 8 if len(column._bits) else 0
         var literal = Span(plan.literal)
-        var words = checked_mul(rows, plan.result_words())
+        var words = checked_add(
+            rows, count
+        ) if plan.all_matches() else checked_mul(rows, plan.result_words())
         var total = checked_add(checked_mul(rows + 1, 8), checked_mul(words, 4))
         total = checked_add(
             total,
@@ -716,6 +765,19 @@ def _enqueue_flags(
                     UInt32(fields),
                     flags,
                     grid_dim=(rows * fields + 63) // 64,
+                    block_dim=64,
+                )
+            elif plan.all_matches():
+                ctx.enqueue_function[regex_matches](
+                    starts,
+                    data,
+                    valid,
+                    needle,
+                    UInt32(rows),
+                    options,
+                    Int64(count),
+                    flags,
+                    grid_dim=(rows + 63) // 64,
                     block_dim=64,
                 )
             elif plan.regex_program:
@@ -775,9 +837,7 @@ def _select(
         var started = Int(perf_counter_ns())
         try:
             if plan.project:
-                ids = List[UInt32](
-                    length=row_count * plan.result_words(), fill=0
-                )
+                ids = List[UInt32](length=len(owner.flags), fill=0)
                 scope.enqueue_download(ctx, owner.flags, ids.unsafe_ptr())
                 scope.synchronize()
             else:
@@ -789,6 +849,68 @@ def _select(
             raise error^
         _ = owner^
         return ids^
+
+
+struct _MatchLists(Movable):
+    var items: StringBuilder
+    var offsets: List[Int64]
+    var validity: List[UInt8]
+
+    def __init__(out self, rows: Int):
+        self.items = StringBuilder()
+        self.offsets = List[Int64](capacity=rows + 1)
+        self.offsets.append(0)
+        self.validity = List[UInt8](length=(rows + 7) // 8, fill=0)
+
+    def append(
+        mut self,
+        text: StringColumn,
+        window: TextWindow,
+        plan: LiteralFilter,
+        ends: List[UInt32],
+    ) raises:
+        var split = plan.extraction == STR_SPLIT
+        var inclusive = Bool(plan.options & 1)
+        var literal = Bool(plan.options & 2)
+        var at = 0
+        for row in range(window.start, window.start + window.rows):
+            var data = text._row_bytes(row)
+            if text.is_valid(row):
+                var absolute = len(self.offsets) - 1
+                self.validity[absolute // 8] |= UInt8(1) << UInt8(absolute % 8)
+                var last = 0
+                var matched = False
+                for i in range(len(data) + 1):
+                    var end = Int(ends[at + i]) - 1
+                    if end < 0:
+                        continue
+                    if (
+                        i < last
+                        or end < i
+                        or end > len(data)
+                        or (i < len(data) and (data[i] & 0xC0) == 0x80)
+                        or (end < len(data) and (data[end] & 0xC0) == 0x80)
+                    ):
+                        raise Error("Invalid Metal regex match boundaries")
+                    var begin = last if split else i
+                    var stop = i if split and not inclusive else end
+                    self.items.append(
+                        StringSpan(unsafe_from_utf8=data[begin:stop])
+                    )
+                    last = end
+                    matched = True
+                # Inclusive regex split omits the empty suffix after a
+                # delimiter. Inclusive literal split keeps that suffix.
+                if split and (
+                    not inclusive or literal or last < len(data) or not matched
+                ):
+                    self.items.append(StringSpan(unsafe_from_utf8=data[last:]))
+            self.offsets.append(Int64(self.items.__len__()))
+            at += len(data) + 1
+
+    def finish(deinit self, name: String) raises -> Series:
+        var child = Series("item", self.items^.finish())
+        return Series(name, ListColumn(self.offsets^, child^, self.validity^))
 
 
 def _append_captures(
@@ -857,11 +979,12 @@ def execute_utf8_filter(
             text_windows(
                 part._data[StringColumn],
                 available,
-                UTF8_FILTER_WINDOW,
+                REGEX_MATCHES_WINDOW if plan.all_matches() else UTF8_FILTER_WINDOW,
                 literal_bytes,
                 plan.result_words(),
             )
         )
+    var matches = _MatchLists(len(source) if plan.all_matches() else 0)
     var captures = List[StringBuilder]()
     var parents = List[UInt8]()
     for _ in range(len(plan.capture_names)):
@@ -880,7 +1003,11 @@ def execute_utf8_filter(
                 window.start,
                 window.rows,
             )
-            if captures:
+            if plan.all_matches():
+                var begin = Int(perf_counter_ns())
+                matches.append(part._data[StringColumn], window, plan, local)
+                times.finish_ns += Int(perf_counter_ns()) - begin
+            elif captures:
                 var begin = Int(perf_counter_ns())
                 _append_captures(
                     part._data[StringColumn],
@@ -916,7 +1043,9 @@ def execute_utf8_filter(
     var start = Int(perf_counter_ns())
     if plan.project:
         var feature: Series
-        if captures:
+        if plan.all_matches():
+            feature = matches^.finish(plan.outputs[0])
+        elif captures:
             if plan.extraction == STR_EXTRACT:
                 var only = captures.pop()
                 feature = Series(plan.outputs[0], only^.finish())

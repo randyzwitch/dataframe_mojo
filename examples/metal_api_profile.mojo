@@ -2507,6 +2507,25 @@ def check_partitions() raises -> Int:
         "extract_literal", text.lazy().select(col("s").str().extract("ab", 0))
     )
     fails += check(
+        "regex_match_list", text.lazy().select(s.extract_all("(ab|é)+"))
+    )
+    fails += check(
+        "regex_empty_matches", text.lazy().select(s.extract_all("a*"))
+    )
+    fails += check(
+        "regex_split", text.lazy().select(s.split("[ab]+", literal=False))
+    )
+    fails += check(
+        "regex_split_inclusive",
+        text.lazy().select(s.split("(ab)", inclusive=True, literal=False)),
+    )
+    fails += check(
+        "regex_split_scalars", text.lazy().select(s.split("", literal=False))
+    )
+    fails += check(
+        "split_multibyte", text.lazy().select(s.split("é", inclusive=True))
+    )
+    fails += check(
         "regex_capture_whole", text.lazy().select(s.extract("(?:é|a)+b", 0))
     )
     fails += check(
