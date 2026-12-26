@@ -18,6 +18,7 @@ from dataframe.expr import (
     BIN_GET,
     STR_UPPER,
     STR_LOWER,
+    STR_REVERSE,
 )
 from dataframe.text.bytes import _Bytes
 from unicode_mojo.transform import codepoint_slice_bounds
@@ -31,6 +32,7 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.faults import data_fault
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.text_reverse import reverse_utf8
 from .accelerator.gpu.text_lengths import (
     text_lengths,
     category_lengths,
@@ -286,6 +288,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         STR_SLICE,
         STR_UPPER,
         STR_LOWER,
+        STR_REVERSE,
     ]:
         return None
     var frame = row_scan_frame(region, 0)
@@ -336,7 +339,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     )
 
 
-def _ascii_case(
+def _byte_projection(
     scope: Scope,
     column: StringColumn,
     plan: TextLengthPlan,
@@ -376,16 +379,27 @@ def _ascii_case(
         scope.record_upload(offsets_bytes + count)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[ascii_case](
-            starts,
-            data,
-            UInt32(rows),
-            Int64(count),
-            UInt32(plan.op == STR_UPPER),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        if plan.op == STR_REVERSE:
+            ctx.enqueue_function[reverse_utf8](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[ascii_case](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                UInt32(plan.op == STR_UPPER),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         if count:
             scope.enqueue_download(ctx, output, host_bytes.unsafe_ptr())
@@ -571,7 +585,7 @@ def execute_text_length(
     var plan = matched.take()
     var source = row_scan_frame(region, 0).column(plan.source)
     if not len(source):
-        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER]:
+        if plan.op in [STR_SLICE, STR_UPPER, STR_LOWER, STR_REVERSE]:
             return (
                 DataFrame([Series(plan.output, StringColumn(List[String]()))]),
                 HandoffTimings(),
@@ -619,9 +633,11 @@ def execute_text_length(
         TEXT_CHAR_LENGTH_WINDOW if plan.op
         in [STR_LEN_CHARS, STR_SLICE, BIN_GET] else TEXT_BYTE_LENGTH_WINDOW
     )
-    if plan.op in [STR_SLICE, BIN_SLICE]:
+    if plan.op in [STR_SLICE, BIN_SLICE, STR_REVERSE]:
         available = min(available, 1048576) if available >= 0 else 1048576
-    if plan.op == STR_UPPER or plan.op == STR_LOWER:
+    # Reversing scalar order preserves every row's byte length, so the
+    # case conversion budget and offsets also describe the reverse result.
+    if plan.op in [STR_UPPER, STR_LOWER, STR_REVERSE]:
         mode = TEXT_CASE_WINDOW
     for part in source.chunks():
         windows.append(text_windows(part._data[StringColumn], available, mode))
@@ -632,7 +648,7 @@ def execute_text_length(
                 var portion = part._data[StringColumn].slice(
                     window.start, window.rows
                 )
-                parts.append(_ascii_case(scope, portion, plan, times))
+                parts.append(_byte_projection(scope, portion, plan, times))
                 continue
             parts.append(
                 _lengths(
