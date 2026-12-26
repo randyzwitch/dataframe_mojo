@@ -13,7 +13,7 @@ comptime MATCH_FLAGS = 19
 comptime PACKED_FLAGS = 20
 
 
-def validity_partials(
+def _selection_word(
     data: ReadWords,
     matches: ReadWords,
     rows: UInt32,
@@ -21,11 +21,10 @@ def validity_partials(
     text_slots: UInt32,
     program: UInt32,
     measures: UInt32,
-    output: WriteWords,
-):
+    i: Int,
+) -> UInt32:
     # A lane represents 32 consecutive rows. Prefix the column-major
     # masks with the postfix selection program and measure slot numbers.
-    var i = global_idx.x
     var offset = Int(program + measures) + i
     var mask = UInt32(0)
     if i < Int(words):
@@ -66,6 +65,42 @@ def validity_partials(
         mask = UInt32.max >> (32 - min(UInt32(32), rows - UInt32(i * 32)))
         if depth:
             mask &= stack[0]
+    return mask
+
+
+def selection_flags(
+    data: ReadWords,
+    matches: ReadWords,
+    rows: UInt32,
+    words: UInt32,
+    text_slots: UInt32,
+    program: UInt32,
+    output: WriteWords,
+):
+    var i = global_idx.x
+    if i < Int(words):
+        var mask = _selection_word(
+            data, matches, rows, words, text_slots, program, 0, i
+        )
+        for bit in range(min(32, Int(rows) - i * 32)):
+            output[unsafe_offset=i * 32 + bit] = (mask >> UInt32(bit)) & 1
+
+
+def validity_partials(
+    data: ReadWords,
+    matches: ReadWords,
+    rows: UInt32,
+    words: UInt32,
+    text_slots: UInt32,
+    program: UInt32,
+    measures: UInt32,
+    output: WriteWords,
+):
+    var i = global_idx.x
+    var offset = Int(program + measures) + i
+    var mask = _selection_word(
+        data, matches, rows, words, text_slots, program, measures, i
+    )
     var base = block_idx.x * (Int(measures) + 1)
     var matched = block.sum[block_size=BLOCK_SIZE, broadcast=False](
         pop_count(mask)

@@ -149,3 +149,142 @@ def test_metal_text_summary_preflight_and_fallback() raises:
         .select(col("v").sum())
     )
     same_outcome(overflow)
+
+
+# requires: metal
+def test_metal_mixed_filter_summaries() raises:
+    var runtime = require_metal()
+    var frame = _input()
+    var text = col("s").str().starts_with("é")
+    var number = col("i") > 0
+    var missing = col("v").is_null()
+    var other = col("s").str().contains("^skip$")
+    for condition in [
+        text & number,
+        ~(text | number),
+        missing | (text & number),
+        (text & ~missing) | (other & number),
+        (~text & (col("v") >= 0)) | ~(other | number),
+        col("s").is_null() | number,
+        col("s").is_not_null(),
+        col("s").ne_missing("é42") & ~number,
+        text & ~text,
+    ]:
+        var query = frame.lazy().filter(condition).select_exprs(_outputs())
+        assert_true(Bool(plan_text_summary(query)))
+        assert_true(region_key(query).startswith("mixed_summary:v1:"))
+        var expected = query.collect(engine="cpu")
+        for optimize in [False, True]:
+            var result = query.profile(accelerator=runtime, optimize=optimize)
+            assert_true(result[0].equals(expected))
+            ref report = result[1]
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(
+                report.item(last, "gpu_completed_launches").int64() >= 4
+            )
+            assert_equal(
+                report.item(last, "download_bytes").int64(),
+                Int64(5 * (64 + 64 + 160)),
+            )
+    var chain = (
+        frame.lazy()
+        .filter(text)
+        .filter(number | missing)
+        .select_exprs(_outputs())
+    )
+    var expected = chain.collect(engine="cpu")
+    var actual = chain.profile(accelerator=runtime)
+    assert_true(actual[0].equals(expected))
+    var last = actual[1].height() - 1
+    # Per text chunk two predicates and one shared Boolean result
+    # feed three reductions for all thirteen output aliases.
+    assert_equal(
+        actual[1].item(last, "gpu_completed_launches").int64(), Int64(12)
+    )
+    var limited = chain.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=8192)
+    )
+    assert_true(limited[0].equals(expected))
+    last = limited[1].height() - 1
+    assert_true(limited[1].item(last, "peak_reserved_bytes").int64() <= 8192)
+    assert_true(limited[1].item(last, "gpu_completed_launches").int64() > 12)
+    var automatic = chain.profile(engine="auto")
+    assert_true(automatic[0].equals(expected))
+    last = automatic[1].height() - 1
+    assert_equal(automatic[1].item(last, "gpu_launches").int64(), Int64(0))
+    var empty = (
+        frame.clear().lazy().filter(text & number).select_exprs(_outputs())
+    )
+    var zero = execute_text_summary(empty, plan_text_summary(empty).value())
+    assert_true(zero[0].equals(empty.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_mixed_filter_summary_boundaries() raises:
+    from dataframe import DataType
+
+    var runtime = require_metal()
+    var data: List[List[UInt8]] = [
+        [255, 0],
+        [0, 255],
+        [0],
+        [255],
+        [0, 255],
+        [255],
+    ]
+    var binary = Series(
+        "raw",
+        StringColumn.from_bytes(data, [True, True, False, True, True, False]),
+    ).with_dtype(DataType.BINARY)
+    var frame = DataFrame(
+        [
+            binary^,
+            Series("x", Column[Int32]([1, 2, 3, 4, 5, 6])),
+            Series("y", Column[Int64]([9, 3, 2, 8, 7, 4])),
+            Series(
+                "s",
+                StringColumn(["a", "b", "b", "a", "a", String("b") * 16384]),
+            ),
+        ]
+    )
+    var tail = col("raw").bin().ends_with(List[UInt8]([UInt8(255)]))
+    var high = col("x") > 2
+    var keep = (tail & high) | col("raw").is_null()
+    var query = frame.lazy().filter(keep).select(col("y").sum())
+    var result = query.profile(accelerator=runtime)
+    assert_true(result[0].equals(query.collect(engine="cpu")))
+    assert_equal(result[0].item().int64(), Int64(21))
+    assert_equal(
+        result[1].item(result[1].height() - 1, "result_device").string(),
+        "metal",
+    )
+    var over = (
+        frame.lazy().filter(keep & (col("s") == "a")).select(col("y").sum())
+    )
+    var stats = ArcPointer(DeviceObservation())
+    over._plan._device_observation = stats
+    over._plan._device_memory_limit = 2048
+    with assert_raises(contains="budget"):
+        _ = execute_text_summary(over, plan_text_summary(over).value())
+    assert_equal(stats[].launches.load(), Int64(0))
+    assert_true(
+        not plan_text_summary(
+            frame.lazy().filter(keep).select(col("y").median())
+        )
+    )
+    assert_true(
+        not plan_text_summary(
+            frame.lazy().filter(keep).select((col("x") + 1).sum())
+        )
+    )
+    var overflow = (
+        frame.with_column(
+            Series("y", Column[Int64]([0, 0, Int64.max, 1, 0, 0]))
+        )
+        .lazy()
+        .filter(keep)
+        .select(col("y").sum())
+    )
+    same_outcome(overflow)

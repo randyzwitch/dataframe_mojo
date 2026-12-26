@@ -47,6 +47,7 @@ from .accelerator.gpu.validity_summary import (
     MATCH_FLAGS,
     PACKED_FLAGS,
     validity_partials,
+    selection_flags,
 )
 from .logical_plan import _is_has_nulls, HAS_NULLS_OUTPUT
 from .row_selection_layout import row_scan_frame
@@ -224,7 +225,7 @@ struct ValiditySummary(Copyable, Movable):
         return value^
 
 
-def plan_validity_summary(
+def plan_window_filter(
     region: LazyFrame,
 ) raises -> Optional[ValiditySummary]:
     ref nodes = region._plan._nodes
@@ -234,14 +235,6 @@ def plan_validity_summary(
     ref root = nodes[last]
     if root.kind != SELECT or root.left != last - 1 or not root.exprs:
         return None
-    for expr in root.exprs:
-        if not _is_has_nulls(expr) and (
-            len(expr._nodes) != 2
-            or expr._nodes[0].op != COL
-            or expr._nodes[1].left != 0
-            or expr._nodes[1].op not in [LEN, COUNT, NULL_COUNT]
-        ):
-            return None
     var frame = row_scan_frame(region, 0)
     var names = frame.columns()
     var plan = ValiditySummary()
@@ -272,6 +265,33 @@ def plan_validity_summary(
         return None
     if len(plan.code) > 64:
         return None
+    return plan^
+
+
+def plan_validity_summary(
+    region: LazyFrame,
+) raises -> Optional[ValiditySummary]:
+    ref nodes = region._plan._nodes
+    var last = len(nodes) - 1
+    if last < 1 or nodes[0].kind != SCAN_FRAME or nodes[0].source_failure:
+        return None
+    ref root = nodes[last]
+    if root.kind != SELECT or root.left != last - 1 or not root.exprs:
+        return None
+    for expr in root.exprs:
+        if not _is_has_nulls(expr) and (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._nodes[1].left != 0
+            or expr._nodes[1].op not in [LEN, COUNT, NULL_COUNT]
+        ):
+            return None
+    var bound = plan_window_filter(region)
+    if not bound:
+        return None
+    var plan = bound.take()
+    var frame = row_scan_frame(region, 0)
+    var names = frame.columns()
     var seen = Dict[String, Bool]()
     for expr in root.exprs:
         ref name = expr._nodes[0].text
@@ -370,6 +390,30 @@ def _size(plan: ValiditySummary, words: Int) -> Int:
     )
 
 
+def _program(
+    frame: DataFrame, plan: ValiditySummary, start: Int, rows: Int
+) raises -> List[UInt32]:
+    var fields = len(plan.measures)
+    var words = (rows + 31) // 32
+    var prefix = len(plan.code) + fields
+    var data = List[UInt32](length=prefix + words * len(plan.inputs), fill=0)
+    for i in range(len(plan.code)):
+        data[i] = plan.code[i]
+    for i in range(fields):
+        data[len(plan.code) + i] = plan.measures[i]
+    for i in range(len(plan.inputs)):
+        var source = frame.column(plan.inputs[i]).slice(start, rows)
+        var first = 0
+        for part in source.chunks():
+            if first + len(part) > rows:
+                raise Error("Invalid validity chunk extent")
+            _pack_chunk(data, prefix + i * words, first, part)
+            first += len(part)
+        if first != rows:
+            raise Error("Incomplete validity bitmap")
+    return data^
+
+
 def _run_window(
     scope: Scope,
     frame: DataFrame,
@@ -396,22 +440,7 @@ def _run_window(
     var charge = _NativeReservation(
         scope, size, owned=size // 2, staging=size // 2
     )
-    var prefix = len(plan.code) + fields
-    var data = List[UInt32](length=prefix + words * len(plan.inputs), fill=0)
-    for i in range(len(plan.code)):
-        data[i] = plan.code[i]
-    for i in range(fields):
-        data[len(plan.code) + i] = plan.measures[i]
-    for i in range(len(plan.inputs)):
-        var source = frame.column(plan.inputs[i]).slice(start, rows)
-        var first = 0
-        for part in source.chunks():
-            if first + len(part) > rows:
-                raise Error("Invalid validity chunk extent")
-            _pack_chunk(data, prefix + i * words, first, part)
-            first += len(part)
-        if first != rows:
-            raise Error("Incomplete validity bitmap")
+    var data = _program(frame, plan, start, rows)
     var ctx = scope.context()
     var packed = ctx.enqueue_create_buffer[DType.uint32](len(data))
     var result = ctx.enqueue_create_buffer[DType.uint32](count)
@@ -451,7 +480,130 @@ def _run_window(
     times.finish_ns += Int(perf_counter_ns()) - begin
 
 
-def _window_bytes(
+trait WindowSink(Deinitable, Movable):
+    """Consume a window before any predicate uploads or flags are released."""
+
+    def scratch(self, plan: ValiditySummary, rows: Int) -> Int:
+        ...
+
+    def consume(
+        mut self,
+        scope: Scope,
+        frame: DataFrame,
+        plan: ValiditySummary,
+        start: Int,
+        rows: Int,
+        flags: DeviceBuffer[DType.uint32],
+        mut times: HandoffTimings,
+    ) raises:
+        ...
+
+
+@fieldwise_init
+struct _CountSink(WindowSink):
+    var totals: List[Int]
+
+    def scratch(self, plan: ValiditySummary, rows: Int) -> Int:
+        return _size(plan, (rows + 31) // 32)
+
+    def consume(
+        mut self,
+        scope: Scope,
+        frame: DataFrame,
+        plan: ValiditySummary,
+        start: Int,
+        rows: Int,
+        flags: DeviceBuffer[DType.uint32],
+        mut times: HandoffTimings,
+    ) raises:
+        _run_window(
+            scope,
+            frame,
+            plan,
+            start,
+            rows,
+            self.totals,
+            times,
+            Optional(flags.copy()),
+        )
+
+
+def direct_match(plan: ValiditySummary) -> Bool:
+    return len(plan.code) == 1 and plan.code[0] == MATCH_FLAGS
+
+
+def selection_bytes(plan: ValiditySummary, rows: Int) -> Int:
+    if direct_match(plan):
+        return 0
+    return 4 * rows + 8 * (
+        len(plan.code) + ((rows + 31) // 32) * len(plan.inputs)
+    )
+
+
+@fieldwise_init
+struct SelectionFlags(Movable):
+    var flags: DeviceBuffer[DType.uint32]
+    var program: DeviceBuffer[DType.uint32]
+    var upload: List[UInt32]
+    var charge: Optional[_NativeReservation]
+
+
+def expand_selection(
+    scope: Scope,
+    frame: DataFrame,
+    plan: ValiditySummary,
+    start: Int,
+    rows: Int,
+    flags: DeviceBuffer[DType.uint32],
+    mut times: HandoffTimings,
+) raises -> SelectionFlags:
+    # One text predicate already has the format needed by numeric consumers.
+    if direct_match(plan):
+        return SelectionFlags(flags.copy(), flags.copy(), List[UInt32](), None)
+    if plan.measures or not plan.code:
+        raise Error("Invalid filter-only program")
+    var begin = Int(perf_counter_ns())
+    var size = selection_bytes(plan, rows)
+    var staging = (size - 4 * rows) // 2
+    var charge = _NativeReservation(
+        scope, size, owned=size - staging, staging=staging
+    )
+    var data = _program(frame, plan, start, rows)
+    var ctx = scope.context()
+    var program = ctx.enqueue_create_buffer[DType.uint32](len(data))
+    var result = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var words = (rows + 31) // 32
+    try:
+        scope.enqueue_upload(ctx, program, data.unsafe_ptr())
+        times.upload_ns += Int(perf_counter_ns()) - begin
+        begin = Int(perf_counter_ns())
+        ctx.enqueue_function[selection_flags](
+            program,
+            flags,
+            UInt32(rows),
+            UInt32(words),
+            UInt32(len(plan.text)),
+            UInt32(len(plan.code)),
+            result,
+            grid_dim=(words + BLOCK_SIZE - 1) // BLOCK_SIZE,
+            block_dim=BLOCK_SIZE,
+        )
+        scope.record_launches()
+        times.kernel_ns += Int(perf_counter_ns()) - begin
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (program^, result^, data^, charge^)
+        raise error^
+    return SelectionFlags(result^, program^, data^, Optional(charge^))
+
+
+def _window_bytes[
+    S: WindowSink
+](
+    sink: S,
     plan: ValiditySummary,
     parts: List[Tuple[Series, Int]],
     rows: Int,
@@ -462,7 +614,9 @@ def _window_bytes(
     # The dummy buffer, both copies of each native descriptor, and up
     # to eight value bytes and two validity bytes per native input row.
     var size = 1 + 2 * descriptors + 10 * rows * columns
-    size += 4 * width * len(plan.numeric) + _size(plan, width)
+    size += 4 * max(
+        Int(not plan.text), width * len(plan.numeric)
+    ) + sink.scratch(plan, rows)
     for i in range(len(parts)):
         # Includes the text slot inside the shared selection buffer.
         var layout = _flag_layout(
@@ -472,7 +626,9 @@ def _window_bytes(
     return size
 
 
-def _selected_window(
+def _selected_window[
+    S: WindowSink
+](
     scope: Scope,
     frame: DataFrame,
     plan: ValiditySummary,
@@ -481,12 +637,12 @@ def _selected_window(
     start: Int,
     rows: Int,
     descriptors: Int,
-    mut totals: List[Int],
+    mut sink: S,
     mut times: HandoffTimings,
 ) raises:
     var width = (rows + 31) // 32
     var text_words = rows * len(parts)
-    var words = text_words + width * len(plan.numeric)
+    var words = max(1, text_words + width * len(plan.numeric))
     var owned = 1 + 4 * words
     var hold = _NativeReservation(
         scope, owned + descriptors, owned=owned, staging=descriptors
@@ -542,16 +698,7 @@ def _selected_window(
                 )
             )
             times.kernel_ns += Int(perf_counter_ns()) - begin
-        _run_window(
-            scope,
-            frame,
-            plan,
-            start,
-            rows,
-            totals,
-            times,
-            Optional(flags.copy()),
-        )
+        sink.consume(scope, frame, plan, start, rows, flags, times)
     except error:
         try:
             scope.synchronize()
@@ -562,11 +709,13 @@ def _selected_window(
     _ = (texts^, masks^, owners^, flags^, empty^, hold^)
 
 
-def _selected_counts(
+def selected_windows[
+    S: WindowSink
+](
     scope: Scope,
     frame: DataFrame,
     plan: ValiditySummary,
-    mut totals: List[Int],
+    mut sink: S,
     mut times: HandoffTimings,
 ) raises:
     var descriptors = 0
@@ -600,21 +749,27 @@ def _selected_counts(
                 parts.append(part^)
             if rows <= 0:
                 raise Error("Invalid text summary chunk")
-            var need = _window_bytes(plan, parts, rows, descriptors, columns)
+            var need = _window_bytes(
+                sink, plan, parts, rows, descriptors, columns
+            )
             if budget >= 0 and need > budget - live:
                 var low = 1
                 var high = rows - 1
                 while low < high:
                     var mid = low + (high - low + 1) // 2
                     if (
-                        _window_bytes(plan, parts, mid, descriptors, columns)
+                        _window_bytes(
+                            sink, plan, parts, mid, descriptors, columns
+                        )
                         <= budget - live
                     ):
                         low = mid
                     else:
                         high = mid - 1
                 rows = low
-                need = _window_bytes(plan, parts, rows, descriptors, columns)
+                need = _window_bytes(
+                    sink, plan, parts, rows, descriptors, columns
+                )
             _ = scope.check(need)
             if submit:
                 _selected_window(
@@ -626,7 +781,7 @@ def _selected_counts(
                     start,
                     rows,
                     descriptors,
-                    totals,
+                    sink,
                     times,
                 )
             start += rows
@@ -647,9 +802,9 @@ def execute_validity_summary(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var totals = List[Int](length=len(plan.measures) + 1, fill=0)
+        var sink = _CountSink(List[Int](length=len(plan.measures) + 1, fill=0))
         if frame.height() and (plan.numeric or plan.text):
-            _selected_counts(scope, frame, plan, totals, times)
+            selected_windows(scope, frame, plan, sink, times)
         elif frame.height():
             var words = min(32768, (frame.height() - 1) // 32 + 1)
             var live, _, budget = scope.info()
@@ -668,16 +823,20 @@ def execute_validity_summary(
                     plan,
                     start,
                     min(window, frame.height() - start),
-                    totals,
+                    sink.totals,
                     times,
                 )
         var finish = Int(perf_counter_ns())
         var columns = List[Series]()
         for output in plan.outputs:
-            var value = totals[output.field + 1]
+            var value = sink.totals[output.field + 1]
             if output.op == NULL_COUNT or output.op == HAS_NULLS_OUTPUT:
-                value = totals[0] - value
-            if value < 0 or value > totals[0] or totals[0] > frame.height():
+                value = sink.totals[0] - value
+            if (
+                value < 0
+                or value > sink.totals[0]
+                or sink.totals[0] > frame.height()
+            ):
                 raise Error("Invalid Metal validity reduction")
             if output.op == HAS_NULLS_OUTPUT:
                 columns.append(Series(output.name, BoolColumn([value > 0])))

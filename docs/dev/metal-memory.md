@@ -223,9 +223,29 @@ var query = frame.lazy().filter(
 var result = query.profile(accelerator=MetalRuntime())
 ```
 
-For a supported raw UTF-8 or binary predicate and direct Int32, Int64 or
-Float32 measures, Metal reuses the flags from one predicate launch per text
-window. Each distinct measure needs one reduction launch per window. Sum,
+For a single supported UTF-8 or binary predicate and direct Int32, Int64
+or Float32 measures, Metal reuses the flags from one predicate launch per
+text window. A combined predicate can also include numeric comparisons
+and null checks, including null tests on wide or nested columns. For
+example, the following query includes unlabeled sales above a threshold.
+
+```mojo
+var product = col("product")
+var keep = product.str().starts_with("EU-") | product.is_null()
+var query = frame.lazy().filter(keep).filter(col("sales") > 100).select_exprs([
+    col("sales").sum().alias("total"),
+    col("sales").mean().alias("average"),
+])
+```
+
+The [same filter limits](#combining-text-matches-and-missing-values)
+apply across chained filters. One additional kernel per window combines
+the predicate results with the relevant validity bits. It writes one
+32-bit flag per row for all measures to share. A filter on nullness
+alone reads just the relevant bitmaps. Pure native predicates keep their
+existing routes.
+
+Each distinct measure needs one reduction launch per window. Sum,
 mean, count, length, null count, minimum and maximum share those results.
 Repeated storage, arbitrary expressions and grouped summaries have separate
 eligibility rules. This route requires at most 2,147,483,647 input rows.
@@ -238,8 +258,9 @@ integer overflow and whether Float32 accumulation order can change the
 answer. An unsafe result requires CPU replay.
 
 All text windows must fit before the first submission. The device budget
-accounts for the text input, filter flags, one numeric measure at a time,
-and the descriptor and result buffers including staging. Check the final
+accounts for all predicate inputs, filter flags and the combined selection.
+It also covers one numeric measure at a time and the descriptor and result
+buffers including staging. Check the final
 profile row for a used Metal result, completed launches and download bytes.
 The [regression tests](../../tests/execution_modes/test_metal_text_summary.mojo)
 include independently chunked inputs and an oversized final row.
