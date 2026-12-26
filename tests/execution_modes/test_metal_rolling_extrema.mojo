@@ -860,3 +860,63 @@ def test_metal_tree_extrema_exact_wide_and_narrow_values() raises:
                 .string()
                 == "metal"
             )
+
+
+# requires: metal
+def test_metal_short_window_order_tiles_seed_and_cutoff() raises:
+    from std.memory import ArcPointer
+    from std.testing import assert_equal, assert_raises
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(391):
+        values.append(Float64((i * 31) % 13) / 8)
+        valid.append(i % 11 != 2 and (i < 121 or i > 168))
+    var data = DataFrame([Series("x", Column[Float64](values^, valid))])
+    var x = col("x")
+    for expr in [
+        x.rolling_quantile(0.731, "linear", 32, 7, center=True),
+        x.rolling_rank(32, "random", seed=94, min_samples=2),
+        x.rolling_rank(32, "dense", min_samples=3, center=True),
+    ]:
+        var query = data.lazy().select(expr.alias("answer"))
+        assert_true(region_key(query).startswith("rolling_local:"))
+        var expected = query.collect(engine="cpu")
+        var direct = query.profile(accelerator=runtime)
+        assert_true(direct[0].equals(expected))
+        var end = direct[1].height() - 1
+        assert_equal(
+            direct[1].item(end, "gpu_completed_launches").int64(), Int64(2)
+        )
+        var tiled = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        assert_true(tiled[0].equals(expected))
+        end = tiled[1].height() - 1
+        assert_equal(tiled[1].item(end, "result_device").string(), "metal")
+        assert_true(tiled[1].item(end, "gpu_completed_launches").int64() > 10)
+        assert_true(tiled[1].item(end, "peak_reserved_bytes").int64() <= 4096)
+        assert_equal(
+            tiled[1].item(end, "download_bytes").int64(),
+            Int64(12 * data.height()),
+        )
+    var wide = data.lazy().select(x.rolling_median(33, 1))
+    assert_true(region_key(wide).startswith("rolling_index:"))
+    var report = wide.profile(accelerator=runtime)
+    assert_true(report[0].equals(wide.collect(engine="cpu")))
+    assert_true(
+        report[1].item(report[1].height() - 1, "gpu_completed_launches").int64()
+        >= 100
+    )
+    var q = data.lazy().select(x.rolling_median(32, 1))
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    q._plan._device_memory_limit = 256
+    with assert_raises(contains="budget"):
+        _ = execute_rolling_extrema(q)
+    assert_equal(obs[].launches.load(), Int64(0))

@@ -25,7 +25,8 @@ from .rolling_extrema_plan import (
 )
 from .window_index import indexed_window
 from .extrema_scan import scan_extrema
-from .extrema_tree import tree_extrema
+from .accelerator.gpu.short_window import SHORT_WINDOW
+from .window_tiles import short_window_order, tree_extrema
 from .row_rolling_plan import ROW_INTEGER_TYPES
 from .row_selection_layout import row_scan_frame
 
@@ -271,7 +272,20 @@ def execute_rolling_extrema(
             )
             scope.mark_success()
             return (DataFrame([result^]), times^)
-        if plan.uses_index():
+        if plan.uses_order_keys():
+            if plan.width <= SHORT_WINDOW:
+                var after = (plan.width + 1) // 2 if plan.center else 1
+                var local = short_window_order(
+                    scope,
+                    source,
+                    plan,
+                    plan.width - after,
+                    after - 1,
+                    zero_copy,
+                    times,
+                )
+                scope.mark_success()
+                return (DataFrame([local^]), times^)
             var field = indexed_window(scope, source, plan, zero_copy, times)
             scope.mark_success()
             return (DataFrame([field^]), times^)

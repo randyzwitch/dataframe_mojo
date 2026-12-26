@@ -55,6 +55,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_tree_clock_extrema_edges_ties_and_tiles":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_short_window_order_tiles_seed_and_cutoff":
+            "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_short_clock_order_tiles_and_duplicates":
+            "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
         "test_metal_membership_tuple_preserves_positions_and_bounds":
             "tests.execution_modes.test_metal_semijoin",

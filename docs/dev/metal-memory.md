@@ -193,6 +193,17 @@ Host positions and gathered output still scale with the result.
 
 ## Rolling order statistics
 
+For spans up to 32 rows, [local selection](../../dataframe_metal/accelerator/gpu/short_window.mojo)
+handles native orders that would otherwise build a full index. It uses
+the same tile boundaries and surrounding input rows as the extrema path.
+The kernel keeps at most 32 positions per lane. It needs one to three
+eight-byte comparison words per input row and three four-byte words per
+output row, plus the matching readback buffer. Duration windows also need
+the clock and bounds. The provider reserves space for native values and
+validity and copies slices under a budget. The host finishes each tile
+in order, so seeded ranks keep one generator and interpolation converts
+only the tile and its surrounding rows.
+
 [Indexed rolling windows](metal-api.md#rolling-medians-quantiles-and-ranks)
 keep one wavelet matrix for the query. Its 33 levels each use two UInt32
 words per 32 indexed rows and one total. Two UInt32 partition buffers

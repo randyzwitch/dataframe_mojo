@@ -35,6 +35,49 @@ from .ticket_sort import sort_tickets
 from .rolling_extrema_plan import RollingExtremaPlan
 
 
+def encode_window_keys(
+    scope: Scope,
+    source: Series,
+    mut owners: _SortInputs,
+    codes: DeviceBuffer[DType.uint64],
+    empty: DeviceBuffer[DType.uint8],
+    zero_copy: Bool,
+    mut timings: HandoffTimings,
+) raises:
+    """Encode ascending native comparison keys, retaining the input owners."""
+    var ctx = scope.context()
+    var dtype = source.dtype().physical()
+    var plane = dtype.bit_width() >= 64
+    var field = SortField(source.name(), dtype, False, True, plane, 0)
+    if dtype == DataType.BOOL:
+        _encode_packed_field[DType.uint64](
+            ctx,
+            scope,
+            source,
+            field,
+            owners,
+            codes,
+            zero_copy,
+            timings,
+        )
+    else:
+        var physical = source.with_dtype(dtype)
+        comptime for i in range(len(SORT_DTYPES)):
+            comptime D = SORT_DTYPES[i]
+            if dtype == DataType.of(D):
+                _encode_field[D, DType.uint64](
+                    scope,
+                    ctx,
+                    physical,
+                    field,
+                    owners,
+                    codes,
+                    empty,
+                    zero_copy,
+                    timings,
+                )
+
+
 def _ordered_keys(
     scope: Scope,
     source: Series,
@@ -52,7 +95,6 @@ def _ordered_keys(
     var dtype = source.dtype().physical()
     var plane = dtype.bit_width() >= 64
     var planes = 1 + Int(plane) + Int(dtype.bit_width() == 128)
-    var field = SortField(source.name(), dtype, False, True, plane, 0)
     # The caller reserves the retained permutation and ordinal column.
     var scratch = checked_mul(n, 8 * planes + 4)
     var hold = _NativeReservation(scope, scratch, owned=scratch)
@@ -62,33 +104,9 @@ def _ordered_keys(
     var owners = _SortInputs()
     var order: DeviceBuffer[DType.uint32]
     try:
-        if dtype == DataType.BOOL:
-            _encode_packed_field[DType.uint64](
-                ctx,
-                scope,
-                source,
-                field,
-                owners,
-                codes,
-                zero_copy,
-                timings,
-            )
-        else:
-            var physical = source.with_dtype(dtype)
-            comptime for i in range(len(SORT_DTYPES)):
-                comptime D = SORT_DTYPES[i]
-                if dtype == DataType.of(D):
-                    _encode_field[D, DType.uint64](
-                        scope,
-                        ctx,
-                        physical,
-                        field,
-                        owners,
-                        codes,
-                        empty,
-                        zero_copy,
-                        timings,
-                    )
+        encode_window_keys(
+            scope, source, owners, codes, empty, zero_copy, timings
+        )
         var started = Int(perf_counter_ns())
         order = sort_tickets(ctx, scope, codes, n, planes, n, first, second)
         ctx.enqueue_function[window_ordinals](
@@ -125,7 +143,8 @@ def _selected_quantiles[
     host: List[UInt32],
     method: Int,
 ) raises -> Series:
-    var n = len(source)
+    var n = len(host) // 3
+    var source_rows = len(source)
     var valid = List[Bool](length=n, fill=False)
     var out_values = List[Scalar[D]](length=n, fill=Scalar[D](0))
     ref values = source._data[Column[Scalar[D]]]
@@ -136,10 +155,10 @@ def _selected_quantiles[
         var a = Int(host[3 * i + 1])
         var b = Int(host[3 * i + 2])
         if (
-            count > min(n, plan.width)
+            count > min(source_rows, plan.width)
             or count < plan.needed
-            or a >= n
-            or b >= n
+            or a >= source_rows
+            or b >= source_rows
             or not values._valid(a)
             or not values._valid(b)
         ):
@@ -407,12 +426,28 @@ def indexed_window(
     )
     timings.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
-    if ordinal and not rank:
-        var selected = _finish_quantiles(source, plan, host, method)
-        _ = (host^, hold^)
-        timings.finish_ns += Int(perf_counter_ns()) - started
-        return selected^
     var generator = SplitMix64(UInt64(plan.seed.or_else(0)))
+    var output = finish_window_order(
+        source, plan, host, method, rank, ordinal, generator
+    )
+    _ = (host^, hold^)
+    timings.finish_ns += Int(perf_counter_ns()) - started
+    return output^
+
+
+def finish_window_order(
+    source: Series,
+    plan: RollingExtremaPlan,
+    host: List[UInt32],
+    method: Int,
+    rank: UInt32,
+    selected_tickets: Bool,
+    mut generator: SplitMix64,
+) raises -> Series:
+    """Interpret only the output rows. The source can include neighboring inputs."""
+    if selected_tickets and not rank:
+        return _finish_quantiles(source, plan, host, method)
+    var rows = len(host) // 3
     var valid = List[Bool](length=rows, fill=False)
     var numeric = rank == 0 or rank == 1
     var floats = List[Float64](length=rows if numeric else 0, fill=0)
@@ -421,7 +456,7 @@ def indexed_window(
         var count = Int(host[3 * i])
         if count == 0:
             continue
-        if count > min(rows, plan.width) or count < plan.needed:
+        if count > min(len(source), plan.width) or count < plan.needed:
             raise Error("Invalid Metal rolling observation count")
         valid[i] = True
         var a = host[3 * i + 1]
@@ -444,11 +479,9 @@ def indexed_window(
                 floats[i] = _join[DType.float64, False](
                     floats[i], Float64(bitcast[DType.int32](b)), pair[2], method
                 )
-    _ = (host^, hold^)
     var output: Series
     if numeric:
         output = Series(plan.output, Column[Float64](floats^, valid))
     else:
         output = Series(plan.output, Column[UInt32](ranks^, valid))
-    timings.finish_ns += Int(perf_counter_ns()) - started
     return output^

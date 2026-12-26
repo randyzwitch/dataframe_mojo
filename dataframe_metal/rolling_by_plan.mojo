@@ -1,5 +1,6 @@
 """Admission for temporal reductions and indexed order statistics."""
 from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.short_window import SHORT_WINDOW
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
@@ -25,7 +26,6 @@ from .row_selection_layout import row_scan_frame
 
 comptime _MAX_ROLLING_BY_WINDOW = 4096
 comptime _MAX_ROLLING_BY_SCAN_PAIRS = 32_000_000
-comptime _LOCAL_ORDER_WIDTH = 32
 
 
 @fieldwise_init
@@ -42,7 +42,7 @@ struct RollingByPlan(Copyable, Movable):
     var closed_left: Bool
     var closed_right: Bool
     var rows: Int
-    var indexed_width: Int
+    var order_width: Int
     var tree_width: Int
     var preceding: Int
     var following: Int
@@ -168,7 +168,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         var span = hi - lo
         if ordered or extrema:
             widest = max(widest, span)
-            if extrema and span:
+            if span:
                 # Equal timestamps can put the last required value to
                 # the right of the output row even for trailing windows.
                 preceding = max(preceding, row - lo)
@@ -209,21 +209,22 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         method = rank_method_code(options.rank_method)
         if method == 4 and not options.seed:
             return None
-    # The indexed path does not visit every row in every frame. Its
-    # quantile table only needs entries up to the largest observed span.
-    var indexed_width = 0
+    # Native orders use the largest observed span to choose between
+    # local selection and the full index.
+    var order_width = 0
     if ordered and (
-        widest > _LOCAL_ORDER_WIDTH
+        widest > SHORT_WINDOW
         or rows > 65536
         or source.dtype() != DataType.INT32
         or source.is_chunked()
         or (rank_mode and method == 4)
     ):
-        if WARP_SIZE != 32 or (
-            rank_mode and method == 3 and rows > Int(Int32.max) // 3
+        if widest > SHORT_WINDOW and (
+            WARP_SIZE != 32
+            or (rank_mode and method == 3 and rows > Int(Int32.max) // 3)
         ):
             return None
-        indexed_width = max(widest, 1)
+        order_width = max(widest, 1)
     var cap = max(rows + 1, 65537)
     var min_samples = cap if op.floating >= Float64(cap) else Int(op.floating)
     return RollingByPlan(
@@ -239,7 +240,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         sides[0],
         sides[1],
         rows,
-        indexed_width,
+        order_width,
         tree_width,
         preceding,
         following,

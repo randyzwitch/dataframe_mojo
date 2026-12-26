@@ -321,7 +321,7 @@ The path uses two to six launches, depending on the effective width.
 It has a separate calibration key from the earlier Int32 index.
 
 For Float16, Float32, Float64, decimals and 128-bit integers the
-[segment tree](../../dataframe_metal/extrema_tree.mojo) compares the
+[segment tree](../../dataframe_metal/window_tiles.mojo) compares the
 original values through their integer sort keys. A node records a valid
 count and a winning row position. Equal keys keep the earlier position.
 Any valid NaN in a window makes both minimum and maximum NaN, subject to
@@ -356,12 +356,21 @@ Datetime clock and a fixed duration. Time-based ranks include the current
 timestamp with right or both closure. Weights, unseeded random ties and
 arbitrary expression inputs stay on the CPU.
 
-For values other than Int32 the [device index](../../dataframe_metal/window_index.mojo)
-uses a stable sort to assign positions to the original rows. The sort
-compares full-width values, including both limbs of 128-bit integers.
-A quantile keeps each row's own position, so the device can select a
-specific signed zero. A rank uses the first position of each tie group.
-Both zero signs tie, as do NaNs, which sort above positive infinity.
+For spans up to 32 rows, Metal can select from each window directly.
+The [local kernel](../../dataframe_metal/accelerator/gpu/short_window.mojo)
+keeps row positions in stable order for quantiles and dense ranks.
+Other ranks count smaller and equal observations. A contiguous native
+column needs one launch to encode values and one for selection in each
+tile. Duration windows add a launch to find their bounds. Dedicated
+Int32 kernels still handle eligible small orders.
+
+For wider windows on other numeric types, the
+[device index](../../dataframe_metal/window_index.mojo) uses a stable
+sort to assign positions to the original rows. Both paths compare
+full-width values, including both limbs of 128-bit integers. A quantile
+can select a specific signed zero. Ranks tie the two zero signs and
+all NaNs. NaNs sort above positive infinity.
+
 The host interpolates the selected rows using the CPU quantile code.
 Float32 results use Float32 arithmetic. Decimal interpolation operates
 on unscaled coefficients. Other numeric results use Float64.
@@ -371,8 +380,7 @@ interval in row order using the CPU generator.
 The index is a wavelet matrix. It separates nulls and partitions the
 remaining keys by bit. Each output searches its own window and returns
 a count and two endpoints, 12 bytes per row in total. Int32 values
-can go straight into the index. Local Int32 methods handle short windows
-unless seeded tie breaking requires the index. The basic index alone
+can go straight into the index. The basic index alone
 takes 100 launches. Sorting, dense ranks and duration bounds add work.
 See [memory accounting](metal-memory.md#rolling-order-statistics).
 There is no new automatic placement estimate for these operations.
@@ -384,6 +392,30 @@ runs that expired before the window from runs that started before its end
 counts each smaller value once. The original plane still determines nulls
 and minimum sample counts. These three planes limit wide dense ranks to
 715,827,882 input rows. Their storage and sort scratch share the same budget.
+
+#### Short-window measurements
+
+The [serial benchmark](../../benchmarks/metal/bench_short_windows.mojo)
+uses a nullable Float64 column with repeated values. It alternates
+CPU and explicit Metal collects after warmup, checking every result.
+The table shows median elapsed milliseconds over seven collects per
+engine on an Apple M1 with four workers and Mojo 1.3. It includes
+transfer, synchronization and host finishing. Setup and comparisons
+are outside the timer. The clock has four observations per day. The
+seven-day quantile includes both ends and uses linear interpolation.
+
+| Operation | 8,192 rows CPU / Metal | 65,536 rows CPU / Metal | 262,144 rows CPU / Metal |
+|---|---:|---:|---:|
+| Median, width 8 | 0.68 / 1.27 | 5.96 / 5.01 | 18.54 / 17.41 |
+| Median, width 32 | 0.65 / 1.94 | 6.11 / 10.49 | 17.61 / 30.72 |
+| Seeded random rank, width 32 | 0.95 / 1.31 | 7.80 / 4.71 | 25.05 / 15.79 |
+| Time quantile, at most 32 values | 0.69 / 2.72 | 7.51 / 17.07 | 27.94 / 59.70 |
+
+Metal used two launches for each fixed query and three for the time
+query. CPU was faster for all four small queries and for the wider
+median and time quantile at every size. The timing depends on the
+input distribution and hardware. These observations do not change
+automatic placement.
 
 ## Run the public routing checks
 
