@@ -41,7 +41,11 @@ it by hand with
   -22.9665947). Row order is compared only where the plan fixes it
   (a sort on every column, `maintain_order=True`, head after an ordered
   step); a sort with ties checks its key columns in order and the rest as a
-  multiset.
+  multiset. Columns that agree exactly are settled a whole column at a time
+  in Polars; only the rest are walked cell by cell with the tolerances.
+- A step is not taken when its result would have more than 600,000 rows or
+  12 million cells (a crosstab of two near-unique keys has a cell for every
+  pair of them).
 - A failing case is shrunk (plan steps, list entries, sub-expressions,
   rows, columns and file formats are dropped while it still fails the same
   way) and saved to `build/fuzz/failures/seed<N>/` with the tables as
@@ -115,8 +119,7 @@ the oracle is adjusted, or the error is allowed:
   reduces only integer columns with them.
 - `merge_sorted` keeps the left input's rows first among equal keys, and
   `update` keeps `other`'s order among one row's matches; the oracle passes
-  Polars `maintain_order=True` and `maintain_order="left_right"`. The
-  `update` step writes no list, array or struct column (#1780). `extend` is
+  Polars `maintain_order=True` and `maintain_order="left_right"`. `extend` is
   checked against a vertical concat.
 - `hash_rows(seed)` must give as many distinct hashes as there are distinct
   rows. Polars counts the rows themselves, not their hashes; columns of every

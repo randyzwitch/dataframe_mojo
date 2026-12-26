@@ -1151,7 +1151,13 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         # Compared by value, whatever the widths.
         if left.physical() == right.physical():
             return DataType.BOOL
-    elif not equality and (left.is_nested() or right.is_nested()):
+    elif (
+        not equality
+        and op != FILL_NULL
+        and (left.is_nested() or right.is_nested())
+    ):
+        # A fill only moves whole rows, which any type allows; two nested
+        # types that differ meet the matching-dtypes check below.
         raise Error(
             op_name(op)
             + " does not support list or struct operands, found "
@@ -2465,7 +2471,17 @@ def _bind(
         elif is_reduction(node.op):
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid aggregate input")
-            if shapes[node.left] != ROWS or aggregated[node.left]:
+            # A value that no row gives (a literal, or steps on literals)
+            # is reduced as the one value it is: the reduction of a column
+            # holding only that value, whatever rows the input has.
+            var constant = (
+                shapes[node.left] == SCALAR
+                and not aggregated[node.left]
+                and not is_pair_reduction(node.op)
+            )
+            if not constant and (
+                shapes[node.left] != ROWS or aggregated[node.left]
+            ):
                 raise Error(
                     "Aggregate input must be row-valued without nested aggregates"
                 )
@@ -2511,8 +2527,11 @@ def _bind(
                 ].is_float():
                     # Without NaN values it is max or min.
                     nodes[i].op = MAX if node.op == NAN_MAX else MIN
-            shape = AGGREGATE
-            has_aggregate = True
+            if not constant:
+                # One value per group of rows; a constant's reduction stays
+                # one value that reads none.
+                shape = AGGREGATE
+                has_aggregate = True
         elif is_conditional(node.op):
             if (
                 node.left < 0
@@ -2525,11 +2544,6 @@ def _bind(
             # An untyped branch adopts the other branch's type.
             var then_type = types[node.right]
             var else_type = types[node.extra] if node.extra >= 0 else then_type
-            if then_type.is_nested() or else_type.is_nested():
-                raise Error(
-                    "when/then/otherwise does not support list or struct"
-                    " branches yet"
-                )
             if then_type.is_untyped() and not else_type.is_untyped():
                 _adopt_beside(nodes, types, node.right, else_type)
             elif else_type.is_untyped() and not then_type.is_untyped():
@@ -2560,6 +2574,22 @@ def _bind(
                         casts.append(_Cast(i, 2, pair[1]))
                     dtype = pair[0]
                     else_dtype = pair[1]
+                elif (
+                    dtype.is_list()
+                    and else_dtype.is_list()
+                    and dtype != else_dtype
+                ):
+                    # Lists of different element types take the list type
+                    # whose elements hold both.
+                    var common = DataType.list(
+                        list_concat_inner(dtype.inner(), else_dtype.inner())
+                    )
+                    if common != dtype:
+                        casts.append(_Cast(i, 1, common))
+                    if common != else_dtype:
+                        casts.append(_Cast(i, 2, common))
+                    dtype = common
+                    else_dtype = common
             if dtype.is_decimal() and else_dtype.is_decimal():
                 dtype = common_decimal(dtype, else_dtype)
             var children = List[Int]()

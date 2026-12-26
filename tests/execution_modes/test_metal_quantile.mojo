@@ -1,0 +1,97 @@
+"""One or two sorted tickets determine an exact ungrouped order statistic."""
+# contract-group: execution.backends
+from std.math import nan, isnan
+from std.memory import ArcPointer
+from std.testing import assert_true, assert_equal, assert_raises
+from dataframe import Column, DataFrame, Series, DataType, col
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.quantile import plan_quantile, execute_quantile
+
+
+# requires: metal
+def test_metal_quantile_interpolates_selected_ranks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var x = Series._from_chunks(
+        [
+            Series(
+                "x", Column[Int64]([0, 11, 4, 2], [True, True, False, True])
+            ).slice(1, 3),
+            Series("x", Column[Int64]([5, 7, -1, 9])),
+        ]
+    )
+    var frame = DataFrame([x^])
+    var methods = List[String](
+        ["linear", "lower", "higher", "midpoint", "nearest"]
+    )
+    var expected = List[Float64]([8.5, 7, 9, 8, 9])
+    for i in range(len(methods)):
+        var q = frame.lazy().select(
+            col("x").quantile(0.75, methods[i]).alias("p")
+        )
+        var plan = plan_quantile(q)
+        assert_true(Bool(plan))
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        var answer = execute_quantile(q, plan.value(), i % 2 == 0)[0].copy()
+        assert_equal(answer.column("p").float64().value(0), expected[i])
+        assert_equal(
+            obs[].download_bytes.load(), Int64(8 if i == 0 or i == 3 else 4)
+        )
+    var med = frame.lazy().select(col("x").median())
+    assert_equal(
+        execute_quantile(med, plan_quantile(med).value(), True)[0]
+        .copy()
+        .column("x")
+        .float64()
+        .value(0),
+        Float64(6),
+    )
+    med._plan._device_memory_limit = 1
+    with assert_raises(contains="budget"):
+        _ = execute_quantile(med, plan_quantile(med).value(), False)
+    assert_true(not plan_quantile(frame.lazy().select(col("x").quantile(1.1))))
+    assert_true(
+        not plan_quantile(frame.lazy().select(col("x").quantile(0.5, "bad")))
+    )
+
+
+# requires: metal
+def test_metal_quantile_nan_endpoints_empty_and_multi_tile() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [Series("f", Column[Float32]([nan[DType.float32](), 1, 9, 1]))]
+    )
+    for q in [Float64(0), 0.5, 1]:
+        var query = frame.lazy().select(col("f").quantile(q))
+        var answer = (
+            execute_quantile(query, plan_quantile(query).value(), True)[0]
+            .copy()
+            .column("f")
+            .float32()
+            .value(0)
+        )
+        if q == 1:
+            assert_true(isnan(answer))
+        else:
+            assert_equal(answer, Float32(1 if q == 0 else 5))
+    for size in [0, 3]:
+        var missing = DataFrame([Series.full_null("x", DataType.FLOAT64, size)])
+        var median = missing.lazy().select(col("x").median())
+        var result = execute_quantile(
+            median, plan_quantile(median).value(), True
+        )[0].copy()
+        assert_equal(result.column("x").null_count(), 1)
+    var values = List[Int32]()
+    for i in range(2051):
+        values.append(Int32((i * 17) % 2051))
+    var data = DataFrame([Series("x", Column[Int32](values^))])
+    for q in [Float64(0), 0.125, 0.5, 0.875, 1]:
+        var query = data.lazy().select(col("x").quantile(q))
+        var answer = execute_quantile(
+            query, plan_quantile(query).value(), False
+        )[0].copy()
+        assert_equal(answer.column("x").float64().value(0), q * 2050)

@@ -33,14 +33,25 @@ from .row_filter_plan import (
     row_filter_layout_keys,
 )
 from .row_filter_reduce import execute_row_filter
+from .utf8_literal_predicate import (
+    plan_utf8_filter,
+    execute_utf8_filter,
+    literal_key,
+)
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
+from .materialize_projection import (
+    plan_projection,
+    execute_projection,
+    projection_key,
+)
 from .general_sort_plan import (
     plan_general_sort,
     general_sort_key,
     general_sort_layout_keys,
 )
 from .general_sort_reduce import execute_general_sort
+from .quantile import plan_quantile, execute_quantile, quantile_key
 from .equijoin import (
     plan_equijoin,
     equijoin_key,
@@ -149,13 +160,16 @@ def supports(
     try:
         if (
             Bool(plan_row_filter(region))
+            or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_general_sort(region))
+            or Bool(plan_quantile(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_equijoin(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_rolling(region))
+            or Bool(plan_projection(region))
         ):
             return True
         if (
@@ -229,12 +243,18 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var utf8 = plan_utf8_filter(region)
+    if utf8:
+        return literal_key(utf8.value())
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
+    var quantile = plan_quantile(region)
+    if quantile:
+        return quantile_key(quantile.value())
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
@@ -244,6 +264,9 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    var projection = plan_projection(region)
+    if projection:
+        return projection_key(projection.value())
     var distinct = plan_distinct(region)
     if distinct:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -413,12 +436,19 @@ def _derive_layout_keys(
 ) raises -> Tuple[String, String]:
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
+    if plan_utf8_filter(region):
+        # Payload bytes and match density determine the crossover. Avoid
+        # an automatic estimate until both are represented in calibration.
+        return (String(), String())
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_layout_keys(region, general_sort.value())
+    var quantile = plan_quantile(region)
+    if quantile:
+        return shape_keys(region, quantile_key(quantile.value()))
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
@@ -430,6 +460,9 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    var projection = plan_projection(region)
+    if projection:
+        return shape_keys(region, projection_key(projection.value()))
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
@@ -876,12 +909,21 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region):
             return execute_row_filter(region, zero_copy)
+        var utf8 = plan_utf8_filter(region)
+        if utf8:
+            return execute_utf8_filter(region, utf8.value())
         if plan_topk(region):
             return execute_topk(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
+        var quantile = plan_quantile(region)
+        if quantile:
+            return execute_quantile(region, quantile.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        var projection = plan_projection(region)
+        if projection:
+            return execute_projection(region, projection.value(), zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
         var joined_sum = plan_join_filter_sum(region)

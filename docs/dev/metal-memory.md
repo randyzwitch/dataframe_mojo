@@ -73,3 +73,34 @@ and idle pool bytes explain logical contributors, including shared input
 mappings which can have overlapping host and GPU views. The diagnostics
 cannot decompose physical footprint exactly into mapped, staging, retained,
 and idle bytes.
+
+## Standalone row filters
+
+A standalone filter first tries the whole predicate input, including a packed
+mask when needed. If a checked device reservation exceeds the limit, it
+drains the outstanding work, releases the window and tries an upload instead
+of a whole-page mapping. Further budget refusals halve the row window.
+Completed windows contribute their original row positions in input order.
+The host gathers the projected payload once after the last successful window.
+
+This bounds device reservations. Host input, selected row positions and the
+final result can still grow with the data. An upload that cannot fit even one
+row propagates the budget refusal to the caller. Other execution errors are
+propagated immediately. Explicit mask-format probes keep a single window so
+their reported allocation remains comparable.
+
+## Diagnosing a rejected readback
+
+A live input mapping and a private copy can coexist with the original CPU
+column. At zero `budget_headroom`, a host readback that needs temporary
+storage can still fail even when the process has free memory. The caller can
+keep using the original frame on CPU. A device operator can also synchronize,
+recycle its private scratch and release the reservation before retrying a
+readback. The released bytes become available to the query even when the
+service keeps the allocation idle for a later query.
+
+The [combined pressure test](../../tests/execution_modes/test_mojo_gpu_scratch_pool.mojo)
+checks both limits, a rejected readback and a successful retry with the same
+input owners. It also checks reuse on the next query. Physical footprint
+can fluctuate independently of the query, so the test checks the headroom
+calculation without requiring a particular change in OS-reported bytes.

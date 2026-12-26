@@ -20,6 +20,7 @@ See tests/fuzz/README.md.
 import argparse
 import datetime as dt
 import decimal
+import functools
 import json
 import math
 import os
@@ -54,6 +55,9 @@ RTOL = 1e-6
 # apart; 1e-5 is about 80 ulps.
 F32_RTOL = 1e-5
 MAX_ROWS = 600_000
+# The most cells a step's result may hold: MAX_ROWS rows of a 20 column
+# frame, wider than any table the generator makes.
+MAX_CELLS = 20 * MAX_ROWS
 # What a Polars run can fail with: a panic (raised for some invalid
 # requests, such as an unsorted time window index) is not an Exception.
 ORACLE_FAILURES = (Exception, pl.exceptions.PanicException)
@@ -62,10 +66,8 @@ VALIDATION_ERROR = "join keys did not fulfill"
 ATOL = 1e-8
 
 # Our errors that are documented choices rather than bugs: integer
-# arithmetic raises on overflow where Polars wraps. And one limit still to be
-# lifted: update() fills a column's nulls, which list and struct columns do not
-# support yet (#1780).
-ALLOWED_ERRORS = ["overflow", "fill_null does not support list or struct"]
+# arithmetic raises on overflow where Polars wraps.
+ALLOWED_ERRORS = ["overflow"]
 
 # ---------------------------------------------------------------------------
 # Types. A dtype is a short spec string shared by the generator, the driver
@@ -103,6 +105,7 @@ NESTED_TYPES = [
 UDF_RATE = float(os.environ.get("FUZZ_UDF", "0.04"))
 
 
+@functools.lru_cache(maxsize=None)
 def pl_dtype(spec):
     m = {
         "int8": pl.Int8,
@@ -1288,13 +1291,17 @@ def pd_crosstab(df, p):
     def missing(x):
         return x is None or x is pd.NA or (isinstance(x, float) and x != x)
 
+    # Every label's text from one cast: a result can be thousands of columns
+    # wide, and a cast per label was most of the time spent on such a case.
+    texts = codes[columns].cast(pl.String).to_list()
+
     def name(c):
         if missing(c):
             return "null"
         if c == "All":
             return "All"
-        v = codes[columns][int(c)]
-        return "null" if v is None else str(pl.Series([v]).cast(pl.String)[0])
+        v = texts[int(c)]
+        return "null" if v is None else v
     out = {}
     keys = []
     for r in t.index:
@@ -1310,13 +1317,27 @@ def pd_crosstab(df, p):
         out[index] = pl.Series(index, keys, dtype=pl.String)
     else:
         out[index] = pl.Series(index, keys, dtype=df.schema[index])
-    for c in t.columns:
-        cells = [None if x != x else x for x in t[c].astype("float64").to_list()]
-        out[name(c)] = pl.Series(name(c), cells, dtype=pl.Float64)
-        if not normalize and (not values or whole or aggfunc in ("count", "len")):
-            # Counts are Int64 here, and a sum, min or max of integers
-            # stays an integer (pandas makes it float to hold NaN).
-            out[name(c)] = out[name(c)].cast(pl.Int64)
+    # Counts are Int64 here, and a sum, min or max of integers stays an
+    # integer (pandas makes it float to hold NaN).
+    whole_cells = not normalize and (
+        not values or whole or aggfunc in ("count", "len"))
+    # The table goes to Polars as one float matrix and is converted in one
+    # step: a result can be thousands of columns wide, and building each
+    # column on its own was most of the time spent on such a case.
+    # Column-major, so that each column is one contiguous run of memory.
+    matrix = np.asfortranarray(t.astype("float64").to_numpy())
+    if matrix.size:
+        cells = pl.from_numpy(matrix, orient="row").select(
+            pl.all().fill_nan(None))
+        if whole_cells:
+            cells = cells.cast(pl.Int64)
+        columns_out = cells.get_columns()
+    else:
+        dtype = pl.Int64 if whole_cells else pl.Float64
+        columns_out = [pl.Series("", [], dtype=dtype)] * len(t.columns)
+    for c, cells in zip(t.columns, columns_out):
+        label = name(c)
+        out[label] = cells.alias(label)
     return pl.DataFrame(out)
 
 
@@ -2571,9 +2592,7 @@ class PlanGen:
             on = []
         else:
             on = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
-        # Nested columns cannot be written yet: coalesce and when/then
-        # reject them (#1780).
-        rest = [n for n in schema if n not in on and schema[n] not in NESTED_TYPES]
+        rest = [n for n in schema if n not in on]
         if not rest:
             return None
         written = r.sample(rest, k=r.randint(1, len(rest)))
@@ -3097,8 +3116,12 @@ def gen_case(rng):
                 result = to_pl_plan(new_plan, srcs).collect(engine=ORACLE_ENGINE)
             except ORACLE_FAILURES:
                 continue
-            # Keep results small: joins on low-cardinality keys multiply.
+            # Keep results small: joins on low-cardinality keys multiply,
+            # and a crosstab or pivot of two near-unique keys has a cell for
+            # every pair of them (19,456 by 19,457 in one case, 3 GB).
             if result.width == 0 or result.height > MAX_ROWS:
+                continue
+            if result.height * result.width > MAX_CELLS:
                 continue
             new_schema = {k: spec_of(v) for k, v in result.schema.items()}
             # Counts are UInt32 in Polars and Int64 here (a documented
@@ -3353,29 +3376,57 @@ def wide_decimals(table):
     return table if schema == table.schema else table.cast(schema)
 
 
+# Integer types whose every value a 128-bit integer holds.
+NARROW_INTS = (
+    pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.Int128,
+    pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+)
+
+
+def same_column(e, g):
+    """Whether two columns hold the same values row for row, decided by
+    Polars alone. True only where every cell would also pass values_equal:
+    the same type (nulls equal nulls and NaN equals NaN), or two integer
+    types holding the same numbers. Anything else, such as a float beside a
+    decimal, is left to the cell walk and its tolerances."""
+    if e.dtype != g.dtype:
+        if not (e.dtype in NARROW_INTS and g.dtype in NARROW_INTS):
+            return False
+        e, g = e.cast(pl.Int128), g.cast(pl.Int128)
+    try:
+        return e.equals(g, null_equal=True)
+    except Exception:
+        return False
+
+
 def compare(expected, got, ordered, sort_keys=None, noisy_keys=False,
             declared=None):
     """None when equal, else a short description of the first difference.
     `noisy_keys`: the final sort is on a column from noisy_floats, whose
     last bits can reorder rows; compare as a multiset. `declared`: Polars'
     schema for the plan, which decides the type of a result with no rows."""
-    if expected.columns != got.columns:
-        return f"columns differ: expected {expected.columns}, got {got.columns}"
+    names = expected.columns
+    if names != got.columns:
+        return f"columns differ: expected {names}, got {got.columns}"
+    # A frame builds its schema on every request, so it is asked for once: a
+    # lookup per column made the checks below quadratic in the width, which
+    # took minutes on a crosstab result with thousands of columns.
+    e_schema, g_schema = expected.schema, got.schema
     # Arrow has no 128-bit integer: our Int128 results arrive as
     # decimal[38,0], which holds the same values.
     wide = [
         pl.col(n).cast(pl.Int128)
-        for n in expected.columns
-        if expected.schema[n] == pl.Int128
-        and got.schema[n] == pl.Decimal(38, 0)
+        for n in names
+        if e_schema[n] == pl.Int128 and g_schema[n] == pl.Decimal(38, 0)
     ]
     if wide:
         got = got.with_columns(wide)
-    for name in expected.columns:
-        ce, cg = dtype_class(expected.schema[name]), dtype_class(got.schema[name])
+        g_schema = got.schema
+    for name in names:
+        ce, cg = dtype_class(e_schema[name]), dtype_class(g_schema[name])
         # Polars types a map_batches result over zero rows as Null whatever
         # its return_dtype; the declared type is kept here.
-        if expected.schema[name] == pl.Null and expected.height == 0:
+        if e_schema[name] == pl.Null and expected.height == 0:
             continue
         # Over zero rows some Polars kernels return their input's type
         # instead of the one its schema declares (rolling_rank and
@@ -3389,39 +3440,68 @@ def compare(expected, got, ordered, sort_keys=None, noisy_keys=False,
         ):
             continue
         if ce != cg and {ce, cg} != {"float", "decimal"}:
-            return f"dtype of {name!r}: expected {expected.schema[name]}, got {got.schema[name]}"
+            return f"dtype of {name!r}: expected {e_schema[name]}, got {g_schema[name]}"
     if expected.height != got.height:
         return f"height: expected {expected.height}, got {got.height}"
     rtols = [
-        max(column_rtol(expected.schema[n]), column_rtol(got.schema[n]))
-        for n in expected.columns
+        max(column_rtol(e_schema[n]), column_rtol(g_schema[n])) for n in names
     ]
-    e_rows = [tuple(norm_value(v) for v in r) for r in comparable(expected).rows()]
-    g_rows = [tuple(norm_value(v) for v in r) for r in comparable(got).rows()]
-    if sort_keys and any(
-        dtype_class(expected.schema[k]) == "float" for k in sort_keys
-    ):
+    e_frame, g_frame = comparable(expected), comparable(got)
+    # Most columns of most results agree exactly, and Polars can say so a
+    # whole column at a time. Only the others are walked cell by cell.
+    differing = [
+        j
+        for j, (e, g) in enumerate(
+            zip(e_frame.get_columns(), g_frame.get_columns())
+        )
+        if not same_column(e, g)
+    ]
+    if not differing:
+        # The same rows in the same order: equal under either rule below.
+        return None
+    if sort_keys and any(dtype_class(e_schema[k]) == "float" for k in sort_keys):
         # Float keys from aggregates may differ in their last bits, which
         # can reorder near-ties; compare as a multiset only.
         sort_keys = None
     if noisy_keys:
         ordered = False
+    # A multiset comparison sorts whole rows, so it needs every column. An
+    # ordered one pairs rows by position, and a column that agrees exactly
+    # cannot hold the first difference, so the walk skips it.
+    walked = differing if ordered else list(range(len(names)))
+    full = len(walked) == len(names)
+
+    def rows_of(frame):
+        if not full:
+            frame = frame.select([names[j] for j in walked])
+        return [tuple(norm_value(v) for v in r) for r in frame.rows()]
+
+    def whole_row(frame, i):
+        return tuple(norm_value(v) for v in frame.row(i))
+
+    e_rows, g_rows = rows_of(e_frame), rows_of(g_frame)
     if sort_keys:
         # A sort with ties: the key columns are in a fixed order even when
         # the tied rows are not.
-        idx = [expected.columns.index(k) for k in sort_keys]
+        place = {j: at for at, j in enumerate(walked)}
+        idx = [names.index(k) for k in sort_keys]
         for i, (er, gr) in enumerate(zip(e_rows, g_rows)):
             for j in idx:
-                if not values_equal(er[j], gr[j], rtols[j]):
-                    return f"sort key {expected.columns[j]!r} row {i}: expected {er[j]!r}, got {gr[j]!r}"
+                if j not in place:
+                    continue
+                a, b = er[place[j]], gr[place[j]]
+                if not values_equal(a, b, rtols[j]):
+                    return f"sort key {names[j]!r} row {i}: expected {a!r}, got {b!r}"
     if not ordered:
         e_rows.sort(key=sort_key)
         g_rows.sort(key=sort_key)
     for i, (er, gr) in enumerate(zip(e_rows, g_rows)):
-        for j, (a, b) in enumerate(zip(er, gr)):
+        for j, a, b in zip(walked, er, gr):
             if not values_equal(a, b, rtols[j]):
+                if not full:
+                    er, gr = whole_row(e_frame, i), whole_row(g_frame, i)
                 return (
-                    f"row {i}{'' if ordered else ' (sorted)'} column {expected.columns[j]!r}: "
+                    f"row {i}{'' if ordered else ' (sorted)'} column {names[j]!r}: "
                     f"expected {a!r}, got {b!r}\n  expected row {er!r}\n  got row      {gr!r}"
                 )
     return None
