@@ -34,6 +34,8 @@ from dataframe.expr import (
     IS_UNIQUE,
     IS_FIRST_DISTINCT,
     IS_LAST_DISTINCT,
+    STRUCT_PACK,
+    struct_pack_children,
 )
 from dataframe.planning.model import UNIQUE
 from dataframe.lazy import SCAN_FRAME, SELECT
@@ -55,6 +57,7 @@ struct OrdinalRankPlan(Copyable, Movable):
     var method: String
     var sort: GeneralSort
     var skip_nulls: Bool
+    var packed_keys: Bool
 
 
 def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
@@ -102,11 +105,23 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         expected = source.top_k(k) if descending else source.bottom_k(k)
     else:
         var packed = node.text == "keys"
-        var end = pos - Int(packed)
-        for i in range(1, end):
-            if nodes[i].op != COL:
+        if packed:
+            if node.right != pos - 1 or nodes[node.right].op != STRUCT_PACK:
                 return None
-            keys.append(nodes[i].text.copy())
+            var children = struct_pack_children(nodes[node.right])
+            for child_index in children:
+                if (
+                    child_index < 1
+                    or child_index >= node.right
+                    or nodes[child_index].op != COL
+                ):
+                    return None
+                keys.append(nodes[child_index].text.copy())
+        else:
+            for i in range(1, pos):
+                if nodes[i].op != COL:
+                    return None
+                keys.append(nodes[i].text.copy())
         if not keys:
             return None
         if node.op == EXPR_SORT_BY:
@@ -134,12 +149,15 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         else:
             # A packed struct has its own parent validity. Only use
             # scalar validity for the direct extrema case.
-            if packed:
-                return None
             limit = 1
-            expected = source.max_by(keys[0]) if descending else source.min_by(
-                keys[0]
-            )
+            if packed:
+                expected = source.max_by(keys) if descending else source.min_by(
+                    keys
+                )
+            else:
+                expected = source.max_by(
+                    keys[0]
+                ) if descending else source.min_by(keys[0])
     if not _same_expr(expression, expected.alias(expression._name)):
         return None
     var prefix = region.copy()
@@ -164,8 +182,16 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     )
     if skip:
         method += ":skip"
+    if node.text == "keys":
+        method += ":packed_keys"
     return OrdinalRankPlan(
-        name.copy(), expression._name.copy(), op, method^, plan^, skip
+        name.copy(),
+        expression._name.copy(),
+        op,
+        method^,
+        plan^,
+        skip,
+        node.text == "keys",
     )
 
 
@@ -176,7 +202,7 @@ def _pick_ordered(
     var row = -1
     if tickets:
         if plan.op in [EXPR_MIN_BY, EXPR_MAX_BY]:
-            if (
+            if plan.packed_keys or (
                 frame.column(plan.sort.fields[0].name).null_count()
                 != frame.height()
             ):
@@ -219,6 +245,7 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         EXPR_UNIQUE,
         root.text.copy(),
         offered.take(),
+        False,
         False,
     )
 
@@ -360,6 +387,7 @@ def _plan_partition(
         method^,
         candidate.take(),
         skip,
+        False,
     )
 
 
@@ -467,6 +495,7 @@ def _plan_cardinality(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         String(),
         sort.take(),
         False,
+        False,
     )
 
 
@@ -514,6 +543,7 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             IS_DUPLICATED if op == GT else IS_UNIQUE,
             String(),
             accepted.take(),
+            False,
             False,
         )
     if len(expression._nodes) != 2 or expression._nodes[1].op in [
@@ -578,6 +608,7 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         rank.op,
         rank.text.copy(),
         offered.take(),
+        False,
         False,
     )
 
