@@ -547,6 +547,7 @@ def test_mixed_aggregate_empty_null_min_count_and_integer_overflow() raises:
         [
             Series("i", Column[Int32]([Int32.max, Int32.max])),
             Series("l", Column[Int64]([Int64.min, Int64.max])),
+            Series("w", Column[Int64]([Int64.max, Int64.max])),
         ]
     )
     var means = frame.lazy().select_exprs(
@@ -559,14 +560,26 @@ def test_mixed_aggregate_empty_null_min_count_and_integer_overflow() raises:
         ]
     )
     assert_true(execute_timed(means)[0].equals(means.collect(engine="cpu")))
+    # Two Int32.max values add up past Int32, and their sum is an Int64
+    # value. A total past Int64 raises, and so does Int32 arithmetic that
+    # passes Int32 before anything is added up.
+    var past32 = frame.lazy().select_exprs(
+        [col("i").min().alias("lo"), col("i").sum().alias("s")]
+    )
+    var widened = past32.collect(engine="cpu")
+    assert_equal(widened.item(0, "s").int64(), Int64(Int32.max) * 2)
+    assert_true(execute_timed(past32)[0].equals(widened))
+    same_outcome(past32)
     for query in [
         frame.lazy().select_exprs(
-            [col("i").min().alias("lo"), col("i").sum().alias("s")]
+            [col("w").min().alias("lo"), col("w").sum().alias("s")]
         ),
         frame.lazy().select_exprs(
             [col("i").max().alias("hi"), (col("i") + 1).count().alias("n")]
         ),
     ]:
+        with assert_raises(contains="overflow"):
+            _ = query.collect(engine="cpu")
         with assert_raises():
             _ = execute_timed(query)
         same_outcome(query)

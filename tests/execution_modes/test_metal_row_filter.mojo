@@ -2,13 +2,65 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col, lit
+from dataframe import Column, DataFrame, DataType, Series, col, lit
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.row_filter_plan import (
     plan_row_filter,
     row_filter_layout_keys,
 )
 from dataframe_metal.row_selection import gather_row_tickets
+
+
+def _ticks(dtype: DataType) raises -> DataFrame:
+    return DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3])),
+            Series(
+                "t",
+                Column[Int64](
+                    [99, 0, 3, 2, 1], [True, True, False, True, True]
+                ),
+            )
+            .slice(1, 4)
+            .with_dtype(dtype),
+        ]
+    )
+
+
+def test_metal_row_filter_accepts_only_exactly_typed_temporal_literals() raises:
+    var frame = _ticks(DataType.datetime("ms", "UTC"))
+    for invalid in [
+        lit(Int64(1)),
+        lit(Int64(1), DataType.datetime("us", "UTC")),
+        lit(Int64(1), DataType.datetime("ms", "America/New_York")),
+        lit(Int64(1), DataType.DATE),
+    ]:
+        assert_false(
+            Bool(plan_row_filter(frame.lazy().filter(col("t") >= invalid)))
+        )
+
+
+# requires: metal
+def test_metal_row_filter_executes_typed_temporal_literal_with_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms", "UTC"),
+        DataType.duration("ms"),
+        DataType.TIME,
+    ]:
+        var frame = _ticks(dtype)
+        var bound = lit(Int64(1), dtype)
+        var query = frame.lazy().filter(col("t") >= bound)
+        assert_true(Bool(plan_row_filter(query)))
+        var expected = frame.take([2, 3])
+        for mapped in [True, False]:
+            assert_true(execute_row_filter(query, mapped)[0].equals(expected))
+        var negated = frame.lazy().filter(~(col("t") >= bound))
+        assert_true(execute_row_filter(negated)[0].equals(frame.take([0])))
 
 
 def test_metal_row_filter_admission_and_result_work() raises:
@@ -329,6 +381,42 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
         assert_true(gpu[0].equals(cpu))
         var empty = frame.clear().lazy().filter(expr)
         assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_filter_device_offsets_and_budget() raises:
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.row_selection import compact_row_flags
+
+    # A partial final block, with the first and last row selected.
+    var rows = 65537
+    var flags = List[UInt32](length=rows, fill=0)
+    var expected = List[UInt32]()
+    for i in range(0, rows, 8):
+        flags[i] = UInt32(7)
+        expected.append(UInt32(i))
+    var blocks = (rows + 255) // 256
+    for tight in [False, True]:
+        var stats = ArcPointer(DeviceObservation())
+        var budget = 4 * (blocks + len(expected)) if tight else -1
+        var scope = Scope(budget=budget, observation=stats)
+        var ctx = scope.context()
+        var device = ctx.enqueue_create_buffer[DType.uint32](rows)
+        ctx.enqueue_copy(device, flags.unsafe_ptr())
+        ctx.synchronize()
+        var tickets = compact_row_flags(
+            ctx, scope, device, rows, device_scan=True
+        )
+        assert_equal(tickets, expected)
+        assert_equal(scope.info()[0], 0)
+        assert_equal(stats[].waits.load(), Int64(2))
+        assert_equal(
+            stats[].upload_bytes.load(), Int64(4 * blocks if tight else 0)
+        )
+        assert_equal(
+            stats[].download_bytes.load(),
+            Int64(4 * len(expected) + (4 * blocks if tight else 8)),
+        )
 
 
 # requires: metal

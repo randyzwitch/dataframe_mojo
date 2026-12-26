@@ -364,9 +364,10 @@ def test_metal_dictionary_retained_windows_public_group_terminal() raises:
                     ["y", "x", "x", "", "y"], [True, True, True, False, True]
                 ),
             ),
+            # A sum of Int32 values is Int64.
             Series(
                 "net",
-                Column[Int32](
+                Column[Int64](
                     [3, 0, 0, 0, 0], [True, False, False, False, False]
                 ),
             ),

@@ -3003,7 +3003,7 @@ struct _Finalizer(Movable):
         if self.mode == _F_COUNTS:
             result = Series("", Column[Int64](self.ints^))
         elif self.mode == _F_INT_SUM:
-            result = _sum_typed(self.ints^, bits^, state.input)
+            result = _sum_typed(self.ints^, bits^, state.sum_dtype())
         elif self.mode == _F_DECIMAL_SUM:
             result = Series("", Column[Int128](values=self.wides^, bits=bits^))
             if state.dtype == DataType.UINT128:
@@ -3022,13 +3022,12 @@ struct _Finalizer(Movable):
 
 
 def _sum_typed(
-    var totals: List[Int64], var bits: List[UInt8], input: DataType
+    var totals: List[Int64], var bits: List[UInt8], target: DataType
 ) raises -> Series:
-    """Integer sums as their input's sum type (`Reducer._integer_sum`):
-    Int64 for Int64 and 8- or 16-bit inputs, else the input's own type,
-    which every total must fit."""
-    var target = input.sum_type()
-    if input == DataType.INT64 or target == DataType.INT64:
+    """Integer sums as their reduction's sum type (`Reducer.sum_dtype`):
+    Int64 for integer inputs of up to 64 bits, which the totals already
+    are; a count of true Booleans, UInt32, must fit every total."""
+    if target == DataType.INT64:
         return Series("", Column[Int64](values=totals^, bits=bits^))
     comptime for k in range(len(NUMERIC_DTYPES)):
         comptime D = NUMERIC_DTYPES[k]

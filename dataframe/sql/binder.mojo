@@ -15,6 +15,7 @@ from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
 from dataframe.expr import (
     Expr,
+    reads_no_rows,
     concat_list,
     duration,
     QUOTIENT,
@@ -4411,6 +4412,13 @@ struct _Binder(Movable):
         self.argument_count(node, 2 if two else 1)
         var bound = self.bind(node.args[0], rows)
         var value = bound.expr.copy()
+        if reads_no_rows(value)[len(value._nodes) - 1]:
+            # In SQL a constant has a value at every row, so SUM(1) counts
+            # the rows. An expression's reduction of a literal is of the
+            # one value, which would answer 1.
+            raise self.unsupported(
+                node.start, name.upper() + " of a constant is"
+            )
         var by = value.copy()
         if name.startswith("arg_") or name.endswith("_by"):
             # A row whose value is null is not a candidate.
@@ -4429,10 +4437,7 @@ struct _Binder(Movable):
                 return value.n_unique(ignore_nulls=True)
             return value.count()
         if name == "sum":
-            # Narrower integers already add up as Int64.
-            var dtype = self.dtype(bound, rows)
-            if dtype.is_integer() and dtype.bit_width() == 32:
-                value = value.cast(DataType.INT64)
+            # Integers of up to 32 bits add up as Int64 (`sum_type`).
             var total = value.sum(min_count=1)
             if self.is_condition(node.args[0], rows):
                 return total.cast(DataType.INT64)

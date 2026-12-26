@@ -121,10 +121,10 @@ def test_metal_null_predicates_fused_with_aggregates_and_ieee_values() raises:
                 var answer = execute_timed(query, zero_copy=not copied)[
                     0
                 ].copy()
-                assert_equal(answer.item(0, "s").int32(), sums[mode])
+                assert_equal(answer.item(0, "s").int64(), Int64(sums[mode]))
                 assert_equal(answer.item(0, "n").int64(), counts[mode])
             var public = query.collect(accelerator=runtime)
-            assert_equal(public.item(0, "s").int32(), sums[mode])
+            assert_equal(public.item(0, "s").int64(), Int64(sums[mode]))
             assert_equal(public.item(0, "n").int64(), counts[mode])
 
 
@@ -239,10 +239,10 @@ def test_metal_negation_inequality_nan_zero_and_unknown_selection() raises:
         )
         for copied in [False, True]:
             var answer = execute_timed(query, zero_copy=not copied)[0].copy()
-            assert_equal(answer.item(0, "s").int32(), sums[mode])
+            assert_equal(answer.item(0, "s").int64(), Int64(sums[mode]))
             assert_equal(answer.item(0, "n").int64(), counts[mode])
         var public = query.collect(accelerator=runtime)
-        assert_equal(public.item(0, "s").int32(), sums[mode])
+        assert_equal(public.item(0, "s").int64(), Int64(sums[mode]))
         assert_equal(public.item(0, "n").int64(), counts[mode])
 
 
@@ -461,10 +461,10 @@ def test_metal_column_comparisons_boundaries_masks_chunks_and_ieee() raises:
                     var answer = execute_timed(query, zero_copy=not copied)[
                         0
                     ].copy()
-                    assert_equal(answer.item(0, "s").int32(), sum)
+                    assert_equal(answer.item(0, "s").int64(), Int64(sum))
                     assert_equal(answer.item(0, "n").int64(), count)
                 var public = query.collect(accelerator=runtime)
-                assert_equal(public.item(0, "s").int32(), sum)
+                assert_equal(public.item(0, "s").int64(), Int64(sum))
                 assert_equal(public.item(0, "n").int64(), count)
 
 
@@ -530,3 +530,109 @@ def test_metal_shared_predicate_binding_declines_without_partial_mutation() rais
     assert_equal(program.clauses[0].other_input, -1)
     assert_false(Bool(compile_predicate(col("s") == "x", frame)))
     assert_false(Bool(compile_predicate(col("a") > 0, frame, root=99)))
+
+
+def test_metal_float_classification_predicate_planning_is_float32_only() raises:
+    var nan = bitcast[DType.float32](UInt32(0x7FC0_0017))
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32]([1, 2, 3, 4])),
+            Series(
+                "f",
+                Column[Float32](
+                    [nan, inf[DType.float32](), -inf[DType.float32](), 1]
+                ),
+            ),
+            Series(
+                "d",
+                Column[Float64](
+                    [
+                        Float64(nan),
+                        inf[DType.float64](),
+                        -inf[DType.float64](),
+                        1,
+                    ]
+                ),
+            ),
+        ]
+    )
+    var predicates = List[Expr](
+        [
+            col("f").is_nan(),
+            col("f").is_not_nan(),
+            col("f").is_finite(),
+            col("f").is_infinite(),
+        ]
+    )
+    var keys = List[String]()
+    for predicate in predicates:
+        var plan = plan_predicates(
+            frame.lazy().filter(predicate).select(col("i").sum())
+        )
+        assert_true(Bool(plan))
+        var key = predicate_key(plan.value())
+        assert_false(key in keys)
+        keys.append(key^)
+        assert_equal(plan.value().program.clauses[0].kind, NULL_CLAUSE)
+        assert_true(plan.value().program.clauses[0].comparison != 0)
+    assert_false(
+        Bool(
+            plan_predicates(
+                frame.lazy().filter(col("d").is_nan()).select(col("i").sum())
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_float_classification_predicates_match_cpu_and_keep_null_unknown() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import execute_timed
+
+    var nan = bitcast[DType.float32](UInt32(0x7FC0_0017))
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32]([1, 2, 3, 4, 5, 6, 7])),
+            Series(
+                "f",
+                Column[Float32](
+                    [
+                        nan,
+                        inf[DType.float32](),
+                        -inf[DType.float32](),
+                        1,
+                        2,
+                        -0.0,
+                        bitcast[DType.float32](UInt32(1)),
+                    ],
+                    [True, True, True, True, False, True, True],
+                ),
+            ),
+        ]
+    )
+    var predicates = List[Expr](
+        [
+            col("f").is_nan(),
+            col("f").is_not_nan(),
+            col("f").is_finite(),
+            col("f").is_infinite(),
+            ~col("f").is_nan(),
+            ~col("f").is_finite(),
+            ~col("f").is_infinite() & col("f").is_null(),
+        ]
+    )
+    var sums = List[Int32]([Int32(1), 22, 17, 5, 22, 6, 0])
+    var runtime = require_metal()
+    for i in range(len(predicates)):
+        var query = frame.lazy().filter(predicates[i]).select(col("i").sum())
+        var accelerated = execute_timed(query, zero_copy=True)[0].copy()
+        var public = query.collect(accelerator=runtime)
+        assert_true(public.equals(query.collect(engine="cpu")))
+        var filtered = frame.lazy().filter(predicates[i]).select("i")
+        assert_true(
+            filtered.collect(accelerator=runtime).equals(
+                filtered.collect(engine="cpu")
+            )
+        )
+        assert_equal(accelerated.item(0, "i").int64(), Int64(sums[i]))
+        assert_equal(public.item(0, "i").int64(), Int64(sums[i]))

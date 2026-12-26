@@ -176,7 +176,7 @@ def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
             ]
         )
         var out = q.collect(engine="cpu")
-        comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
         assert_equal(out.item(1, "s").numeric[R](), Scalar[R](15))
         assert_equal(out.item(1, "m").float64(), Float64(7.5))
         _assert_device(q, out, True)
@@ -293,3 +293,35 @@ def test_metal_row_rolling_budgets_only_a_tile_of_result_staging() raises:
         assert_true(actual.equals(expected))
         assert_equal(stats[].download_bytes.load(), Int64(rows * 16 * 2))
         assert_true(stats[].completed_launches.load() > 2)
+
+
+# requires: metal
+def test_metal_rolling_batch_tail_and_single_tile_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame([_part(0, 65539)])
+    var outputs: List[Expr] = [
+        col("x").rolling_sum(2).alias("a"),
+        col("x").rolling_mean(3, 1, center=True).alias("b"),
+        col("x").rolling_sum(4).alias("c"),
+        col("x").rolling_mean(5).alias("d"),
+        col("x").rolling_sum(6).alias("e"),
+    ]
+    var q = frame.lazy().select_exprs(outputs)
+    var expected = q.collect(engine="cpu")
+    comptime if METAL_TARGET:
+        var single = frame.lazy().select_exprs([outputs[0].copy()])
+        var stats = ArcPointer(DeviceObservation())
+        single._plan._device_observation = stats
+        _ = execute_row_rolling(single, False)
+        var budget = Int(stats[].peak_reserved_bytes.load())
+        for tight in [False, True]:
+            var observed = ArcPointer(DeviceObservation())
+            q._plan._device_observation = observed
+            if tight:
+                q._plan._device_memory_limit = budget
+            var result = execute_row_rolling(q, False)
+            assert_true(result[0].equals(expected))
+            # One copy wait, then two tiles for each batch of four or one.
+            assert_equal(observed[].waits.load(), Int64(11 if tight else 5))
