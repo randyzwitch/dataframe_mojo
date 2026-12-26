@@ -1,4 +1,4 @@
-"""Metal binary parent lookup and child gather for Int32 List/Array reverse."""
+"""Metal binary parent lookup and child gather for Int32 list transforms."""
 from std.time import perf_counter_ns
 from std.sys import size_of
 from dataframe import (
@@ -9,9 +9,11 @@ from dataframe import (
     ListColumn,
     Series,
 )
+from dataframe.checked import OVERFLOW
 from dataframe.storage.column import _pack_bits
+from dataframe.kernels.list_transforms import _slice_bounds
 from .accelerator.gpu.target import MetalContext, METAL_TARGET
-from .accelerator.gpu.list_reverse import list_reverse_int32
+from .accelerator.gpu.list_reverse import list_gather_int32
 from .accelerator.gpu.query_scope import (
     Scope,
     checked_add,
@@ -20,17 +22,19 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.typed_storage import _NativeReservation
+from .list_compact import compact_list_children
 from .list_reverse_plan import ListReversePlan, plan_list_reverse
 from .row_selection_layout import row_scan_frame
 
 
-def _reverse_child(
+def _gather_child(
     ctx: MetalContext,
     scope: Scope,
     source: ListColumn,
     child: Series,
     offsets: List[Int64],
     child_rows: Int,
+    plan: ListReversePlan,
     zero_copy: Bool,
     mut timings: HandoffTimings,
 ) raises -> Series:
@@ -77,7 +81,7 @@ def _reverse_child(
         scope.enqueue_upload(ctx, output_offsets, offsets.unsafe_ptr())
         timings.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_reverse_int32](
+        ctx.enqueue_function[list_gather_int32](
             source_offsets,
             output_offsets,
             input.values(),
@@ -87,6 +91,11 @@ def _reverse_child(
             UInt32(input.has_validity()),
             UInt32(len(offsets) - 1),
             UInt32(child_rows),
+            UInt32(plan.step),
+            UInt32(plan.shifted),
+            UInt32(plan.differenced),
+            Int64(plan.offset),
+            Int32(plan.sort_flags),
             output_values,
             output_validity,
             grid_dim=(child_rows + 255) // 256,
@@ -118,8 +127,10 @@ def _reverse_child(
     started = Int(perf_counter_ns())
     var valid = List[Bool](capacity=child_rows)
     for bit in host_validity:
+        if plan.differenced and bit == 2:
+            raise Error(String(DType.int32) + " subtraction" + OVERFLOW)
         if bit > 1:
-            raise Error("Invalid Metal list reverse validity")
+            raise Error("Invalid Metal list gather validity")
         valid.append(bit != 0)
     _ = (
         input^,
@@ -132,21 +143,21 @@ def _reverse_child(
         reservation^,
     )
     timings.finish_ns += Int(perf_counter_ns()) - started
-    return Series("item", Column[Int32](host_values^, valid^))
+    return Series("item", Column[Int32](host_values^, valid))
 
 
 def execute_list_reverse(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     comptime if not METAL_TARGET:
-        raise Error("Metal list reverse requires an Apple compilation target")
+        raise Error("Metal list gather requires an Apple compilation target")
     else:
         if region._plan._device_observation:
             region._plan._device_observation.value()[].provider = "metal"
         var offered = plan_list_reverse(region)
         if not offered:
             raise Error(
-                "Metal unsupported [handoff]: list reverse was not accepted"
+                "Metal unsupported [handoff]: list gather was not accepted"
             )
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
@@ -161,7 +172,21 @@ def execute_list_reverse(
             var valid = lists._valid(row)
             parent_valid.append(valid)
             if valid:
-                child_rows += lists._end(row) - lists._start(row)
+                var count = lists._end(row) - lists._start(row)
+                if plan.sliced:
+                    # The CPU clips the original start and end independently.
+                    # A range starting before zero can therefore be shorter
+                    # than its requested length, even if the row is long.
+                    var bounds = _slice_bounds(plan.offset, plan.length, count)
+                    count = bounds[1] - bounds[0]
+                elif plan.step:
+                    # Count i = offset + j * step with i strictly below count.
+                    # Subtract first so a large step never overflows a sum.
+                    if plan.offset >= count:
+                        count = 0
+                    else:
+                        count = 1 + (count - 1 - plan.offset) // plan.step
+                child_rows = checked_add(child_rows, count)
             offsets.append(Int64(child_rows))
         var timings = HandoffTimings()
         var out_child: Series
@@ -176,16 +201,22 @@ def execute_list_reverse(
             )
             var ctx = scope.context()
             timings.context_ns = Int(perf_counter_ns()) - started
-            out_child = _reverse_child(
-                ctx,
-                scope,
-                lists,
-                child,
-                offsets,
-                child_rows,
-                zero_copy,
-                timings,
-            )
+            if plan.compact:
+                out_child = compact_list_children(
+                    scope, lists, offsets, zero_copy, timings
+                )
+            else:
+                out_child = _gather_child(
+                    ctx,
+                    scope,
+                    lists,
+                    child,
+                    offsets,
+                    child_rows,
+                    plan,
+                    zero_copy,
+                    timings,
+                )
             scope.mark_success()
         var parent_bits = _pack_bits(parent_valid)
         var output = Series(

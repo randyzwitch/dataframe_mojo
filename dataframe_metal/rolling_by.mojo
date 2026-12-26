@@ -1,17 +1,28 @@
 """Bounded direct execution for sorted Int32 temporal rolling windows."""
 from std.time import perf_counter_ns
+from std.math import sqrt
+from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.window_quantile import _positions
 from dataframe.expr import (
     ROLLING_SUM_BY,
     ROLLING_MEAN_BY,
     ROLLING_MIN_BY,
     ROLLING_MAX_BY,
+    ROLLING_STD_BY,
+    ROLLING_VAR_BY,
+    ROLLING_QUANTILE_BY,
+    ROLLING_RANK_BY,
 )
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .accelerator.gpu.rolling_by import rolling_int32_by
+from .accelerator.gpu.rolling_by import (
+    rolling_int32_by,
+    rolling_int32_quantile_by,
+    rolling_int32_rank_by,
+)
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -36,8 +47,20 @@ def execute_rolling_by(
         var min_mode = plan.op == ROLLING_MIN_BY
         var max_mode = plan.op == ROLLING_MAX_BY
         var extrema_mode = min_mode or max_mode
+        var moments_mode = (
+            plan.op == ROLLING_STD_BY or plan.op == ROLLING_VAR_BY
+        )
+        var quantile_mode = plan.op == ROLLING_QUANTILE_BY
+        var rank_mode = plan.op == ROLLING_RANK_BY
         var output_dtype = (
-            DataType.INT32 if extrema_mode else DataType.FLOAT64 if mean_mode else DataType.INT64
+            DataType.INT32 if extrema_mode else DataType.UINT32 if (
+                rank_mode and plan.method != 0
+            ) else DataType.FLOAT64 if (
+                mean_mode
+                or moments_mode
+                or quantile_mode
+                or (rank_mode and plan.method == 0)
+            ) else DataType.INT64
         )
         var times = HandoffTimings()
         if not rows:
@@ -50,9 +73,20 @@ def execute_rolling_by(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var bytes = checked_mul(rows, 12)
+        var words = rows * (3 if moments_mode else 1)
+        var bytes = checked_mul(rows, 28 if moments_mode else 12)
+        var device = bytes + 1
+        var staging = bytes
+        if rank_mode:
+            device = checked_mul(rows, 144) + 1
+            staging = checked_mul(rows, 16)
+        elif quantile_mode:
+            # Scratch, two selected Int32 values, counts, rank table and
+            # dummy validity. Download only the selected pair and counts.
+            device = checked_mul(rows, 140) + 65
+            staging = checked_mul(rows, 12) + 64
         var reservation = _NativeReservation(
-            scope, checked_mul(bytes, 2) + 1, owned=bytes + 1, staging=bytes
+            scope, device + staging, owned=device, staging=staging
         )
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
@@ -60,9 +94,7 @@ def execute_rolling_by(
         started = Int(perf_counter_ns())
         var input = _place[DType.int32](scope, source, zero_copy)
         var ticks = _place[DType.int64](scope, index, zero_copy)
-        var sums = ctx.enqueue_create_buffer[DType.int64](rows)
         var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
-        var totals = List[Int64](length=rows, fill=0)
         var sizes = List[UInt32](length=rows, fill=0)
         var input_bits = input.validity()
         var bitmap = (
@@ -71,6 +103,189 @@ def execute_rolling_by(
             ](1)
         )
         times.upload_ns = Int(perf_counter_ns()) - started
+        if quantile_mode:
+            started = Int(perf_counter_ns())
+            var scratch = ctx.enqueue_create_buffer[DType.int32](rows * 32)
+            var quantile_output = ctx.enqueue_create_buffer[DType.int32](
+                2 * rows
+            )
+            var pairs = List[Int32](length=2 * rows, fill=0)
+            var ranks = List[UInt8](capacity=64)
+            for n in range(1, 33):
+                var rank = _positions(n, plan.quantile, plan.method)
+                ranks.append(UInt8(rank[0]))
+                ranks.append(UInt8(max(rank[0], rank[1])))
+            var lookup = ctx.enqueue_create_buffer[DType.uint8](64)
+            try:
+                ctx.enqueue_copy(lookup, ranks.unsafe_ptr())
+                scope.record_upload(64)
+                times.upload_ns += Int(perf_counter_ns()) - started
+                started = Int(perf_counter_ns())
+                ctx.enqueue_function[rolling_int32_quantile_by](
+                    input.values(),
+                    bitmap,
+                    ticks.values(),
+                    Int64(ticks.value_offset),
+                    plan.offset,
+                    UInt32(plan.closed_left),
+                    UInt32(plan.closed_right),
+                    UInt64(input.value_offset),
+                    UInt64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    UInt32(rows),
+                    lookup,
+                    scratch,
+                    quantile_output,
+                    counts,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches(1)
+                scope.enqueue_download(ctx, quantile_output, pairs.unsafe_ptr())
+                scope.enqueue_download(ctx, counts, sizes.unsafe_ptr())
+                scope.synchronize()
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (
+                    input^,
+                    ticks^,
+                    lookup^,
+                    ranks^,
+                    counts^,
+                    bitmap^,
+                    sizes^,
+                    scratch^,
+                    quantile_output^,
+                    pairs^,
+                    reservation^,
+                )
+                raise error^
+            times.kernel_ns = Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            var valid = List[Bool](capacity=rows)
+            var quantile_values = List[Float64](length=rows, fill=0)
+            for i in range(rows):
+                var n = Int(sizes[i])
+                valid.append(n >= plan.min_samples and n != 0)
+                if valid[i]:
+                    var weight = _positions(n, plan.quantile, plan.method)[2]
+                    var low = Float64(pairs[2 * i])
+                    var high = Float64(pairs[2 * i + 1])
+                    quantile_values[i] = weight * (high - low) + low
+            var result = Series(
+                plan.output, Column[Float64](quantile_values^, valid)
+            )
+            _ = (
+                input^,
+                ticks^,
+                lookup^,
+                ranks^,
+                counts^,
+                bitmap^,
+                sizes^,
+                scratch^,
+                quantile_output^,
+                reservation^,
+            )
+            times.finish_ns += Int(perf_counter_ns()) - started
+            scope.mark_success()
+            return (DataFrame([result^], height=rows), times^)
+        if rank_mode:
+            started = Int(perf_counter_ns())
+            var scratch = ctx.enqueue_create_buffer[DType.int32](rows * 32)
+            var rank_output = ctx.enqueue_create_buffer[DType.int32](rows * 3)
+            var rank_counts = List[Int32](length=rows * 3, fill=0)
+            try:
+                ctx.enqueue_function[rolling_int32_rank_by](
+                    input.values(),
+                    bitmap,
+                    ticks.values(),
+                    Int64(ticks.value_offset),
+                    plan.offset,
+                    UInt32(plan.closed_left),
+                    UInt32(plan.closed_right),
+                    UInt64(input.value_offset),
+                    UInt64(input.validity_bit_offset),
+                    UInt32(input.has_validity()),
+                    UInt32(rows),
+                    scratch,
+                    rank_output,
+                    counts,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches(1)
+                scope.enqueue_download(
+                    ctx, rank_output, rank_counts.unsafe_ptr()
+                )
+                scope.enqueue_download(ctx, counts, sizes.unsafe_ptr())
+                scope.synchronize()
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (
+                    input^,
+                    ticks^,
+                    counts^,
+                    bitmap^,
+                    sizes^,
+                    scratch^,
+                    rank_output^,
+                    rank_counts^,
+                    reservation^,
+                )
+                raise error^
+            times.kernel_ns = Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            var valid = List[Bool](capacity=rows)
+            for row in range(rows):
+                valid.append(
+                    Int(sizes[row]) >= plan.min_samples
+                    and rank_counts[3 * row] >= 0
+                )
+            var result: Series
+            if plan.method == 0:
+                var ranks = List[Float64](length=rows, fill=0)
+                for row in range(rows):
+                    if valid[row]:
+                        var less = rank_counts[3 * row]
+                        var equal = rank_counts[3 * row + 1]
+                        ranks[row] = Float64(less) + Float64(equal + 1) / 2
+                result = Series(plan.output, Column[Float64](ranks^, valid))
+            else:
+                var ranks = List[UInt32](length=rows, fill=0)
+                for row in range(rows):
+                    if valid[row]:
+                        var less = UInt32(rank_counts[3 * row])
+                        var equal = UInt32(rank_counts[3 * row + 1])
+                        var dense_less = UInt32(rank_counts[3 * row + 2])
+                        if plan.method == 1:
+                            ranks[row] = less + 1
+                        elif plan.method == 2:
+                            ranks[row] = less + equal
+                        else:
+                            ranks[row] = dense_less + 1
+                result = Series(plan.output, Column[UInt32](ranks^, valid))
+            _ = (
+                input^,
+                ticks^,
+                counts^,
+                bitmap^,
+                sizes^,
+                scratch^,
+                rank_output^,
+                reservation^,
+            )
+            times.finish_ns += Int(perf_counter_ns()) - started
+            scope.mark_success()
+            return (DataFrame([result^], height=rows), times^)
+        var sums = ctx.enqueue_create_buffer[DType.int64](words)
+        var totals = List[Int64](length=words, fill=0)
         started = Int(perf_counter_ns())
         try:
             ctx.enqueue_function[rolling_int32_by](
@@ -87,6 +302,7 @@ def execute_rolling_by(
                 UInt32(rows),
                 UInt32(extrema_mode),
                 UInt32(max_mode),
+                UInt32(moments_mode),
                 sums,
                 counts,
                 grid_dim=(rows + 255) // 256,
@@ -116,13 +332,12 @@ def execute_rolling_by(
         started = Int(perf_counter_ns())
         var valid = List[Bool](capacity=rows)
         for count in sizes:
-            valid.append(
-                Int(count) >= plan.min_samples
-                and (count != 0 or plan.op == ROLLING_SUM_BY)
-            )
+            var enough = Int(count) >= plan.min_samples
+            var nonempty = count != 0 or plan.op == ROLLING_SUM_BY
+            var degrees = Int(count) > plan.ddof if moments_mode else True
+            valid.append(enough and nonempty and degrees)
         var result: Series
         if mean_mode:
-            # The window cap keeps every Int32 sum exact in Float64.
             var means = List[Float64](length=rows, fill=0)
             for row in range(rows):
                 if valid[row]:
@@ -130,12 +345,43 @@ def execute_rolling_by(
             result = Series(plan.output, Column[Float64](means^, valid))
         elif extrema_mode:
             var extreme_values = List[Int32](capacity=rows)
-            for value in totals:
-                extreme_values.append(Int32(value))
+            for v in totals:
+                extreme_values.append(Int32(v))
             result = Series(plan.output, Column[Int32](extreme_values^, valid))
+        elif moments_mode:
+            var moments = List[Float64](length=rows, fill=0)
+            for row in range(rows):
+                if valid[row]:
+                    var count = Int128(sizes[row])
+                    # With at most 4096 Int32 inputs, even n*sum(x*x)
+                    # is bounded by 2^86. Cancel in Int128 before conversion.
+                    var squares = (
+                        Int128(totals[2 * rows + row]) << 64
+                    ) | Int128(bitcast[DType.uint64](totals[rows + row]))
+                    var centered = count * squares - Int128(
+                        totals[row]
+                    ) * Int128(totals[row])
+                    var denominator = count * (count - Int128(plan.ddof))
+                    var variance = (
+                        centered.cast[DType.float64]()
+                        / denominator.cast[DType.float64]()
+                    )
+                    moments[row] = (
+                        sqrt(variance) if plan.op
+                        == ROLLING_STD_BY else variance
+                    )
+            result = Series(plan.output, Column[Float64](moments^, valid))
         else:
             result = Series(plan.output, Column[Int64](totals^, valid))
-        _ = (input^, ticks^, sums^, counts^, bitmap^, sizes^, reservation^)
+        _ = (
+            input^,
+            ticks^,
+            sums^,
+            counts^,
+            bitmap^,
+            sizes^,
+            reservation^,
+        )
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return (DataFrame([result^], height=rows), times^)

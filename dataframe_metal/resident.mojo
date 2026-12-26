@@ -273,7 +273,8 @@ struct ResidentFrame(Movable):
         Empty columns select all fields. A limit of -1 reads the remainder.
         Filter fields stay available even if absent from the result. Only
         the requested payload between the first and last matching position
-        of each window is read back.
+        of each window is read back. For sparse numeric payloads with few
+        contiguous runs, skip intervening values in the same submission.
         """
         if offset < 0 or limit < -1:
             raise Error("Resident collect requires offset >= 0 and limit >= -1")
@@ -326,9 +327,23 @@ struct ResidentFrame(Movable):
                         selected.append(matches[j] - left)
                 skip = 0
             height += taken
+            # Bound the number of queued copies per column. Fragmented and
+            # dense selections keep the bulk readback and host take.
+            var sparse = span >= 256 and taken <= span // 4 and Bool(selected)
+            if sparse:
+                var runs = 1
+                for j in range(1, len(selected)):
+                    if selected[j] != selected[j - 1] + 1:
+                        runs += 1
+                        if runs > 16:
+                            sparse = False
+                            break
             for i in range(schema.width()):
                 ref field = schema._columns[i]
                 var view = self._columns[field.name()].view(start + left, span)
+                if sparse and not view.is_packed_bool():
+                    pieces[i].append(view.readback_series(field, selected))
+                    continue
                 var part = view.readback_series(field)
                 if selected:
                     part = part.take(selected)

@@ -1,8 +1,22 @@
-"""Admission for direct List/Array reverse with contiguous Int32 children."""
+"""Int32 list and array ordering, shifts, differences, slices and compaction."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, ListColumn, Series
-from dataframe.expr import ARR_FROM_LIST, ARR_TO_LIST, COL, LIST_REVERSE
+from dataframe.expr import (
+    ARR_FROM_LIST,
+    ARR_TO_LIST,
+    COL,
+    LIST_DROP_NULLS,
+    LIST_DIFF,
+    LIST_GATHER_EVERY,
+    LIST_REVERSE,
+    LIST_SHIFT,
+    LIST_SLICE,
+    LIST_SORT,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
+
+
+comptime LIST_SORT_LIMIT = 64
 
 
 @fieldwise_init
@@ -11,6 +25,14 @@ struct ListReversePlan(Copyable, Movable):
     var output: String
     var dtype: DataType
     var rows: Int
+    var compact: Bool
+    var differenced: Bool
+    var shifted: Bool
+    var sliced: Bool
+    var offset: Int
+    var length: Int
+    var step: Int  # slices advance by one
+    var sort_flags: Int  # -1 for positional gathers, otherwise LIST_SORT flags
 
 
 def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
@@ -27,16 +49,63 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref expr = root.exprs[0]
     ref tree = expr._nodes
     var array = False
+    var compact = False
+    var differenced = False
+    var shifted = False
+    var sliced = False
+    var offset = 0
+    var length = -1
+    var step = 0
+    var sort_flags = -1
     if len(tree) == 2:
-        if tree[0].op != COL or tree[1].op != LIST_REVERSE or tree[1].left != 0:
+        ref root_op = tree[1]
+        if (
+            tree[0].op != COL
+            or root_op.op
+            not in [
+                LIST_REVERSE,
+                LIST_SLICE,
+                LIST_GATHER_EVERY,
+                LIST_DROP_NULLS,
+                LIST_SHIFT,
+                LIST_SORT,
+                LIST_DIFF,
+            ]
+            or root_op.left != 0
+            or root_op.right >= 0
+        ):
             return None
+        if root_op.op == LIST_DROP_NULLS:
+            compact = True
+        elif root_op.op in [LIST_SHIFT, LIST_DIFF]:
+            # Both operations use the same signed lag within each parent.
+            shifted = root_op.op == LIST_SHIFT
+            differenced = root_op.op == LIST_DIFF
+            offset = Int(root_op.integer)
+        elif root_op.op == LIST_SORT:
+            sort_flags = Int(root_op.integer)
+        elif root_op.op == LIST_SLICE:
+            # head and tail are lowered to literal LIST_SLICE expressions.
+            sliced = True
+            step = 1
+            offset = Int(root_op.integer)
+            length = root_op.min_count
+            if length < -1:
+                return None
+        elif root_op.op == LIST_GATHER_EVERY:
+            # Keep invalid arguments on CPU for the public diagnostics.
+            step = Int(root_op.integer)
+            offset = root_op.min_count
+            if step <= 0 or step > Int(UInt32.max) or offset < 0:
+                return None
     elif len(tree) == 5:
         if (
             tree[0].op != COL
             or tree[1].op != ARR_TO_LIST
             or tree[1].left != 0
-            or tree[2].op != LIST_REVERSE
+            or tree[2].op not in [LIST_REVERSE, LIST_SORT, LIST_SHIFT]
             or tree[2].left != 1
+            or tree[2].right >= 0
             or tree[3].op != COL
             or tree[3].text != tree[0].text
             or tree[4].op != ARR_FROM_LIST
@@ -45,6 +114,11 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
         ):
             return None
         array = True
+        if tree[2].op == LIST_SORT:
+            sort_flags = Int(tree[2].integer)
+        elif tree[2].op == LIST_SHIFT:
+            shifted = True
+            offset = Int(tree[2].integer)
     else:
         return None
     var frame = row_scan_frame(region, 0)
@@ -75,8 +149,76 @@ def plan_list_reverse(region: LazyFrame) raises -> Optional[ListReversePlan]:
     ref physical = child._data[Column[Int32]]
     if physical._data.repeats() or physical._bits.repeats():
         return None
-    return ListReversePlan(name.copy(), expr._name.copy(), dtype, len(source))
+    if sort_flags >= 0:
+        # Each child ranks itself against the other children of its parent.
+        if array and dtype.width() > LIST_SORT_LIMIT:
+            return None
+        for row in range(len(lists)):
+            if lists._end(row) - lists._start(row) > LIST_SORT_LIMIT:
+                return None
+    if array and shifted:
+        # Null parents may carry hidden children or no physical children.
+        # Only visible rows must retain the declared fixed width.
+        for row in range(len(lists)):
+            if lists._valid(row) and (
+                lists._end(row) - lists._start(row) != dtype.width()
+            ):
+                return None
+    if sliced and length >= 0:
+        # CPU computes end = begin + length before clipping either endpoint.
+        # Reject an overflowing intermediate even on the widest possible row.
+        var largest_begin = offset + len(child) if offset < 0 else offset
+        if largest_begin > Int.max - length:
+            return None
+    return ListReversePlan(
+        name.copy(),
+        expr._name.copy(),
+        dtype,
+        len(source),
+        compact,
+        differenced,
+        shifted,
+        sliced,
+        offset,
+        length,
+        step,
+        sort_flags,
+    )
 
 
 def list_reverse_key(plan: ListReversePlan) -> String:
+    if plan.compact:
+        return String("list_drop_nulls_int32:v1")
+    if plan.differenced:
+        return String("list_diff_int32:v1:period=") + String(plan.offset)
+    if plan.shifted:
+        if plan.dtype.is_array():
+            return (
+                String("array_shift_int32:v1:width=")
+                + String(plan.dtype.width())
+                + ":period="
+                + String(plan.offset)
+            )
+        return String("list_shift_int32:v1:period=") + String(plan.offset)
+    if plan.sort_flags >= 0:
+        return (
+            String("list_sort_int32:v1:")
+            + plan.dtype.name()
+            + ":flags="
+            + String(plan.sort_flags)
+        )
+    if plan.sliced:
+        return (
+            String("list_slice_int32:v1:offset=")
+            + String(plan.offset)
+            + ":length="
+            + String(plan.length)
+        )
+    if plan.step:
+        return (
+            String("list_gather_every_int32:v1:step=")
+            + String(plan.step)
+            + ":offset="
+            + String(plan.offset)
+        )
     return String("list_reverse_int32:v2:") + plan.dtype.name()

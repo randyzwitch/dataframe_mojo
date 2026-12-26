@@ -584,3 +584,177 @@ def test_reporting_filters_read_every_constructor_field() raises:
         (col("d") >= date(2024, col("m"), 1)) & (col("d") < date(2024, 5, 1))
     )
     assert_ticks(actual, "d", DataType.DATE, [19723, 19782, 19783])
+
+
+def test_date_constructor_int32_columns_preserves_calendar_values_and_nulls() raises:
+    var frame = DataFrame(
+        [
+            Series("y", Column[Int32]([2000, 1900, 2024, -1, 2024])),
+            Series(
+                "m",
+                Column[Int32]([2, 3, 2, 1, 2], [True, True, True, True, False]),
+            ),
+            Series("d", Column[Int32]([29, 1, 29, 1, 29])),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "date",
+                Column[Int64](
+                    [
+                        civil_days(2000, 2, 29),
+                        civil_days(1900, 3, 1),
+                        civil_days(2024, 2, 29),
+                        civil_days(-1, 1, 1),
+                        0,
+                    ],
+                    [True, True, True, True, False],
+                ),
+            ).with_dtype(DataType.DATE)
+        ]
+    )
+    var expr = date(col("y"), col("m"), col("d"))
+    assert_true(frame.select(expr).equals(expected))
+    assert_true(
+        frame.lazy().select(expr).collect(engine="cpu").equals(expected)
+    )
+
+
+def test_time_constructor_int32_columns_and_literal_defaults() raises:
+    var frame = DataFrame(
+        [
+            Series("h", Column[Int32]([23, 0, 12, 8, 9])),
+            Series("m", Column[Int32]([59, 0, 30, 15, 0])),
+            Series("s", Column[Int32]([59, 0, 1, 0, 0])),
+            Series(
+                "us",
+                Column[Int32](
+                    [999999, 0, 500001, 42, 7], [True, True, True, True, False]
+                ),
+            ),
+        ]
+    )
+    var expected = DataFrame(
+        [
+            Series(
+                "time",
+                Column[Int64](
+                    [
+                        86399999999000,
+                        0,
+                        45001500001000,
+                        29700000042000,
+                        0,
+                    ],
+                    [True, True, True, True, False],
+                ),
+            ).with_dtype(DataType.TIME)
+        ]
+    )
+    assert_true(
+        frame.select(time(col("h"), col("m"), col("s"), col("us"))).equals(
+            expected
+        )
+    )
+    var defaulted = DataFrame(
+        [
+            Series(
+                "time",
+                Column[Int64](
+                    [
+                        86340000000000,
+                        0,
+                        45000000000000,
+                        29700000000000,
+                        32400000000000,
+                    ]
+                ),
+            ).with_dtype(DataType.TIME)
+        ]
+    )
+    assert_true(frame.select(time(col("h"), col("m"))).equals(defaulted))
+
+
+def test_datetime_constructor_int32_columns_matches_units_and_nulls() raises:
+    var frame = DataFrame(
+        [
+            Series("y", Column[Int32]([1970, 1969, 2024])),
+            Series("m", Column[Int32]([1, 12, 2])),
+            Series("d", Column[Int32]([2, 31, 29])),
+            Series("h", Column[Int32]([12, 23, 0])),
+            Series("minute", Column[Int32]([30, 59, 0])),
+            Series("second", Column[Int32]([1, 59, 0])),
+            Series(
+                "us", Column[Int32]([500001, 999999, 0], [True, True, False])
+            ),
+        ]
+    )
+    var units: List[String] = ["ms", "us", "ns"]
+    var expected_values: List[List[Int64]] = [
+        [131401500, -1, 0],
+        [131401500001, -1, 0],
+        [131401500001000, -1000, 0],
+    ]
+    for i in range(3):
+        var expected = DataFrame(
+            [
+                Series(
+                    "datetime",
+                    Column[Int64](
+                        expected_values[i].copy(), [True, True, False]
+                    ),
+                ).with_dtype(DataType.datetime(units[i]))
+            ]
+        )
+        assert_true(
+            frame.select(
+                datetime(
+                    col("y"),
+                    col("m"),
+                    col("d"),
+                    col("h"),
+                    col("minute"),
+                    col("second"),
+                    col("us"),
+                    time_unit=units[i],
+                )
+            ).equals(expected),
+        )
+
+
+def test_duration_constructor_int32_components_and_negative_truncation() raises:
+    var frame = DataFrame(
+        [
+            Series("d", Column[Int32]([1, 0, 0])),
+            Series("us", Column[Int32]([-1501, 1501, 0], [True, True, False])),
+            Series("ns", Column[Int32]([-999999, 999999, 1])),
+        ]
+    )
+    var units: List[String] = ["ms", "us", "ns"]
+    var expected_values: List[List[Int64]] = [
+        [86399999, 1, 0],
+        [86399997500, 2500, 0],
+        [86399997499001, 2500999, 0],
+    ]
+    for i in range(3):
+        var expected = DataFrame(
+            [
+                Series(
+                    "duration",
+                    Column[Int64](
+                        expected_values[i].copy(), [True, True, False]
+                    ),
+                ).with_dtype(DataType.duration(units[i]))
+            ]
+        )
+        assert_true(
+            frame.select(
+                duration(
+                    days=col("d"),
+                    microseconds=col("us"),
+                    nanoseconds=col("ns"),
+                    time_unit=units[i],
+                )
+            ).equals(expected),
+        )

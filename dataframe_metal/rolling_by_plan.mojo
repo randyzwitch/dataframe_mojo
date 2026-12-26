@@ -1,4 +1,4 @@
-"""Admission for direct sorted Int32 rolling duration sums, means and extrema."""
+"""Admission for direct sorted Int32 rolling temporal reductions."""
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
     COL,
@@ -6,7 +6,13 @@ from dataframe.expr import (
     ROLLING_MEAN_BY,
     ROLLING_MIN_BY,
     ROLLING_MAX_BY,
+    ROLLING_STD_BY,
+    ROLLING_VAR_BY,
+    ROLLING_QUANTILE_BY,
+    ROLLING_RANK_BY,
+    rolling_options,
 )
+from dataframe.window_quantile import _method_code, rank_method_code
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.kernels.temporal import Offset
 from dataframe.time.windows import positive_period, closed_sides, negate_period
@@ -17,6 +23,8 @@ from .row_selection_layout import row_scan_frame
 
 comptime _MAX_ROLLING_BY_WINDOW = 4096
 comptime _MAX_ROLLING_BY_SCAN_PAIRS = 32_000_000
+comptime _MAX_ROLLING_QUANTILE_WINDOW = 32
+comptime _MAX_ROLLING_RANK_WINDOW = 32
 
 
 @fieldwise_init
@@ -27,6 +35,9 @@ struct RollingByPlan(Copyable, Movable):
     var op: Int
     var offset: Int64
     var min_samples: Int
+    var ddof: Int
+    var quantile: Float64
+    var method: Int
     var closed_left: Bool
     var closed_right: Bool
     var rows: Int
@@ -56,10 +67,20 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         value.op != COL
         or by.op != COL
         or op.op
-        not in [ROLLING_SUM_BY, ROLLING_MEAN_BY, ROLLING_MIN_BY, ROLLING_MAX_BY]
+        not in [
+            ROLLING_SUM_BY,
+            ROLLING_MEAN_BY,
+            ROLLING_MIN_BY,
+            ROLLING_MAX_BY,
+            ROLLING_STD_BY,
+            ROLLING_VAR_BY,
+            ROLLING_QUANTILE_BY,
+            ROLLING_RANK_BY,
+        ]
         or op.left != 0
         or op.right != 1
         or op.floating < 0
+        or op.min_count < 0
     ):
         return None
     var frame = row_scan_frame(region, 0)
@@ -79,7 +100,13 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     ):
         return None
     positive_period(op.text)
-    var sides = closed_sides(op.text2)
+    var quantile_mode = op.op == ROLLING_QUANTILE_BY
+    var rank_mode = op.op == ROLLING_RANK_BY
+    var sides = closed_sides(
+        rolling_options(op).closed if quantile_mode or rank_mode else op.text2
+    )
+    if rank_mode and not sides[1]:
+        return None
     if len(index) and index.null_count() != 0:
         return None
     var times = index.with_dtype(DataType.INT64)
@@ -114,11 +141,28 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         var span = hi - lo
         if span > _MAX_ROLLING_BY_WINDOW:
             return None
+        if quantile_mode and span > _MAX_ROLLING_QUANTILE_WINDOW:
+            return None
+        if rank_mode and span > _MAX_ROLLING_RANK_WINDOW:
+            return None
         scan_pairs += span
         if scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS:
             return None
     if len(source) and not _physical_predicate_buffers(source):
         return None
+    var quantile = Float64(0.5)
+    var method = 0
+    if quantile_mode:
+        var options = rolling_options(op)
+        quantile = options.quantile
+        if not (quantile >= 0.0 and quantile <= 1.0):
+            return None
+        method = _method_code(options.method)
+    elif rank_mode:
+        var options = rolling_options(op)
+        method = rank_method_code(options.rank_method)
+        if method == 4:
+            return None
     var min_samples = 65537 if op.floating >= 65537 else Int(op.floating)
     return RollingByPlan(
         value.text.copy(),
@@ -127,6 +171,9 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         op.op,
         shifted.ticks,
         min_samples,
+        op.min_count,
+        quantile,
+        method,
         sides[0],
         sides[1],
         rows,

@@ -1,0 +1,90 @@
+"""Stable run merges for Metal sorts with a finite device allocation."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from std.testing import assert_true, assert_equal, assert_raises
+from dataframe import Column, DataFrame, Series
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.general_sort_reduce import execute_general_sort
+
+
+# requires: metal
+def test_metal_sort_runs_nulls_stability_and_prefix() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var keys = List[Int32]()
+    var ids = List[Int64]()
+    var valid = List[Bool]()
+    for row in range(1033):
+        keys.append(Int32(row % 7))
+        ids.append(Int64(row))
+        valid.append(row % 11 != 0)
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^, valid)),
+            Series("id", Column[Int64](ids^)),
+        ]
+    ).slice(3, 1027)
+    for descending in [False, True]:
+        for last in [False, True]:
+            var order = List[Int]()
+            for group in range(8):
+                for row in range(frame.height()):
+                    var k = (row + 3) % 7
+                    var rank = (6 - k if descending else k) + Int(not last)
+                    if (row + 3) % 11 == 0:
+                        rank = 7 if last else 0
+                    if rank == group:
+                        order.append(row)
+            var expected = frame.take(order)
+            for limit in [17, frame.height()]:
+                var q = frame.lazy().sort(
+                    ["k"],
+                    descending=descending,
+                    nulls_last=last,
+                    maintain_order=True,
+                )
+                q._plan._nodes[1].set_sort_limit(limit)
+                q._plan._device_memory_limit = 4096
+                var obs = ArcPointer(DeviceObservation())
+                q._plan._device_observation = obs
+                var actual = execute_general_sort(q, True)[0].copy()
+                assert_true(actual.equals(expected.slice(0, limit)))
+                assert_true(actual.equals(q.collect(engine="cpu")))
+                assert_true(obs[].completed_launches.load() > 8)
+                assert_true(obs[].peak_reserved_bytes.load() <= 4096)
+                assert_equal(
+                    obs[].launches.load(), obs[].completed_launches.load()
+                )
+
+
+# requires: metal
+def test_metal_sort_runs_float_nan_zero_and_tiny_preflight() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var nan = Float64(0) / Float64(0)
+    var frame = DataFrame(
+        [
+            Series(
+                "f",
+                Column[Float64](
+                    [nan, 0.0, 2.0, -0.0, -1.0, nan, 0.0, 2.0, -5.0]
+                ),
+            ),
+            Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7, 8])),
+        ]
+    )
+    var q = frame.lazy().sort(["f"], maintain_order=True)
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    q._plan._device_memory_limit = 1
+    with assert_raises(contains="memory budget before submission"):
+        _ = execute_general_sort(q, True)
+    assert_equal(obs[].launches.load(), Int64(0))
+    q._plan._device_memory_limit = 96
+    var actual = execute_general_sort(q, False)[0].copy()
+    var order: List[Int] = [8, 4, 1, 3, 6, 2, 7, 0, 5]
+    assert_true(actual.equals(frame.take(order)))
+    assert_true(actual.equals(q.collect(engine="cpu")))
+    assert_true(obs[].peak_reserved_bytes.load() <= 96)

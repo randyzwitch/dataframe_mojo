@@ -187,6 +187,17 @@ def test_shift_fill_values() raises:
     var text = source().select(["s"])
     var strings = text.lazy().shift(1, fill_value=lit("z")).collect()
     assert_strings(strings, "s", ["z", "a", "b", "<null>", "d", "e", "f"])
+    var sliced_text = text.slice(1, 5)
+    for period in [-100, -2, 2, 100]:
+        var shifted_text = sliced_text.lazy().select_exprs(
+            [col("s").shift(period, "fill🙂").alias("moved")]
+        )
+        check(
+            shifted_text,
+            sliced_text.select_exprs(
+                [col("s").shift(period, "fill🙂").alias("moved")]
+            ),
+        )
     # A fill that cannot take a column's type, or that is not one value.
     check_fails(numeric.lazy().shift(1, fill_value=lit("z")))
     check_fails(keys.lazy().shift(1, fill_value=col("k")))

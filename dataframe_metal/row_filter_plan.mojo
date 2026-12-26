@@ -2,6 +2,7 @@
 from std.memory import bitcast
 from std.random.philox import Random
 from dataframe import (
+    col,
     Column,
     DataFrame,
     DataType,
@@ -14,6 +15,11 @@ from dataframe.storage.buffer import _Buffer
 from dataframe.storage.boolean import BoolColumn
 from dataframe.expr import (
     COL,
+    DROP_NANS,
+    DROP_NULLS,
+    EXPR_FILTER,
+    EXPR_SLICE,
+    subtree,
     LIT_BOOL,
     CAST,
     NOT,
@@ -23,7 +29,15 @@ from dataframe.expr import (
 )
 from .filter_plan import FilterSum
 from .membership_plan import integer_key, MAX_MEMBERS
-from dataframe.lazy import FILTER, SCAN_FRAME, SELECT, SLICE, TAIL, GATHER_EVERY
+from dataframe.lazy import (
+    DROP,
+    FILTER,
+    SCAN_FRAME,
+    SELECT,
+    SLICE,
+    TAIL,
+    GATHER_EVERY,
+)
 from .predicate_program import (
     MAX_CLAUSES,
     MEMBERSHIP_CLAUSE,
@@ -243,11 +257,41 @@ def plan_row_filter(
     var terminal = n - 1
     ref root = plan._nodes[terminal]
     var project = root.kind == SELECT
+    var dropping = allow_page and root.kind == DROP
     # Predicate consumers such as Top-K and paired reductions cannot
     # discard a row limit when borrowing only the predicate program.
     var paged = allow_page and root.kind in [SLICE, TAIL, GATHER_EVERY]
-    var end = terminal if project or paged else n
-    if end < 2 or ((project or paged) and root.left != terminal - 1):
+    # A single sequence projection may change height. Its predicate
+    # uses the same input coordinates as any preceding row filters.
+    var sequence = Optional[Expr]()
+    var direct_page = False
+    if project and allow_page and len(root.exprs) == 1:
+        ref expr = root.exprs[0]
+        ref tree = expr._nodes
+        if len(tree) >= 2 and tree[0].op == COL:
+            ref last = tree[len(tree) - 1]
+            if last.left == 0:
+                if (
+                    last.op == EXPR_FILTER
+                    and last.right == len(tree) - 2
+                    and last.right > 0
+                ):
+                    sequence = subtree(expr, last.right)
+                elif len(tree) == 2 and last.op == DROP_NULLS:
+                    sequence = col(tree[0].text).is_not_null()
+                elif len(tree) == 2 and last.op == DROP_NANS:
+                    var field = col(tree[0].text)
+                    sequence = field.is_not_nan() | field.is_null()
+                elif len(tree) == 2 and last.op == EXPR_SLICE:
+                    direct_page = True
+    var end = (
+        terminal if (project and (not sequence or direct_page))
+        or paged
+        or dropping else n
+    )
+    if (end < 2 and not direct_page) or (
+        (project or paged or dropping) and root.left != terminal - 1
+    ):
         return None
     var frame = row_scan_frame(region, 0)
     if frame.height() >= Int(Int32.max):
@@ -290,6 +334,33 @@ def plan_row_filter(
                     min(rows, -offset),
                     1,
                 )
+    elif direct_page:
+        ref slice_node = root.exprs[0]._nodes[1]
+        var offset = Int(slice_node.integer)
+        var length = slice_node.min_count
+        var rows = frame.height()
+        if length < -1 or (slice_node.text != "" and length < 0):
+            return None
+        elif offset >= 0:
+            if length >= 0 and offset > Int.max - length:
+                return None
+            page = FilterPage(
+                False,
+                offset,
+                rows if length == -1 else min(rows, offset + length),
+                1,
+            )
+        elif length == 0:
+            page = FilterPage(False, 0, 0, 1)
+        else:
+            var back = -Int128(offset)
+            var stop = rows if back >= Int128(rows) else Int(back)
+            if length == -1:
+                page = FilterPage(True, 0, stop, 1)
+            else:
+                var skip_wide = max(Int128(0), back - Int128(length))
+                var skip = rows if skip_wide >= Int128(rows) else Int(skip_wide)
+                page = FilterPage(True, skip, stop, 1)
     var names = frame.columns()
     var clauses = List[PredicateClause]()
     var code = List[Int]()
@@ -297,9 +368,25 @@ def plan_row_filter(
     var always_empty = False
     for i in range(1, end):
         ref node = plan._nodes[i]
-        if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
+        var projected = i == terminal and Bool(sequence)
+        if (
+            (not projected and node.kind != FILTER)
+            or node.left != i - 1
+            or len(node.exprs) != 1
+        ):
             return None
-        ref expr = node.exprs[0]
+        var expr = (
+            sequence.value().copy() if projected else node.exprs[0].copy()
+        )
+        if projected:
+            ref field = root.exprs[0]._nodes[0]
+            if field.text not in names:
+                return None
+            if (
+                root.exprs[0]._nodes[1].op == DROP_NANS
+                and frame.column(field.text).dtype() != DataType.FLOAT32
+            ):
+                return None
         if not expr._nodes:
             return None
         var at = len(expr._nodes) - 1
@@ -341,14 +428,35 @@ def plan_row_filter(
     var outputs = List[String]()
     if project:
         for expr in root.exprs:
+            var direct_sequence = (
+                direct_page
+                and len(expr._nodes) == 2
+                and expr._nodes[0].op == COL
+                and expr._nodes[1].op == EXPR_SLICE
+                and expr._nodes[1].left == 0
+            )
             if (
-                len(expr._nodes) != 1
+                (len(expr._nodes) != 1 and not sequence and not direct_sequence)
                 or expr._nodes[0].op != COL
                 or expr._name in outputs
             ):
                 return None
             sources.append(expr._nodes[0].text.copy())
             outputs.append(expr._name.copy())
+    elif dropping:
+        # Retain predicate inputs until selection, but never gather
+        # columns the caller drops. Leave invalid schemas to the CPU.
+        var seen = List[String]()
+        for name in root.names:
+            if name not in names or name in seen:
+                return None
+            seen.append(name.copy())
+        for name in names:
+            if name not in seen:
+                sources.append(name.copy())
+        if not sources:
+            return None
+        outputs = sources.copy()
     else:
         sources = names^
         outputs = sources.copy()

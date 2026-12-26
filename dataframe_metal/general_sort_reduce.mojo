@@ -4,6 +4,7 @@ from std.sys import size_of
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.storage.boolean import BoolColumn
+from dataframe.kernels.search_sorted import _less
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.lexicographic_sort import SORT_TILE
 from .accelerator.gpu.query_scope import (
@@ -316,6 +317,135 @@ def _sorted_rows[
     return tickets^
 
 
+def _merge_runs[
+    D: DType
+](
+    keys: Column[Scalar[D]],
+    field: SortField,
+    left: List[UInt32],
+    right: List[UInt32],
+    limit: Int,
+) -> List[UInt32]:
+    # The earlier source run wins ties. Null placement is independent
+    # of direction, and _less orders NaNs after all other valid values.
+    var count = min(limit, len(left) + len(right))
+    var output = List[UInt32](capacity=count)
+    var i = 0
+    var j = 0
+    while len(output) < count:
+        var take_right = i == len(left)
+        if not take_right and j < len(right):
+            var a = Int(left[i])
+            var b = Int(right[j])
+            var va = keys._valid(a)
+            var vb = keys._valid(b)
+            if va != vb:
+                take_right = vb == field.nulls_last
+            elif va:
+                take_right = _less[D](
+                    keys._get(a), keys._get(b)
+                ) if field.descending else _less[D](keys._get(b), keys._get(a))
+        if take_right:
+            output.append(right[j])
+            j += 1
+        else:
+            output.append(left[i])
+            i += 1
+    return output^
+
+
+def _merge_key_runs(
+    source: Series,
+    field: SortField,
+    left: List[UInt32],
+    right: List[UInt32],
+    limit: Int,
+) raises -> List[UInt32]:
+    comptime for i in range(len(SORT_DTYPES)):
+        comptime D = SORT_DTYPES[i]
+        if source._data.isa[Column[Scalar[D]]]():
+            return _merge_runs[D](
+                source._data[Column[Scalar[D]]], field, left, right, limit
+            )
+    raise Error("Metal sort run merge requires one physical key")
+
+
+def _bounded_tickets[
+    C: DType
+](
+    scope: Scope,
+    frame: DataFrame,
+    plan: GeneralSort,
+    limit: Int,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> List[UInt32]:
+    var info = scope.info()
+    if (
+        info[2] < 0
+        or len(plan.fields) != 1
+        or plan.fields[0].dtype == DataType.BOOL
+    ):
+        return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
+    ref field = plan.fields[0]
+    var source = frame.column(field.name)
+    if source.n_chunks() != 1 or source.is_chunked():
+        return _sorted_rows[C](scope, frame, plan, limit, zero_copy, times)
+    # Copy the exact span instead of mapping the backing allocation.
+    # Include the code planes, two ticket buffers, download staging,
+    # physical value and up to two bitmap bytes for an unaligned slice.
+    var row_bytes = (
+        plan.planes * size_of[Scalar[C]]()
+        + 12
+        + field.dtype.bit_width() // 8
+        + 2
+    )
+    var window = (info[2] - info[0] - 1) // row_bytes
+    if window < 1:
+        _ = scope.check(1 + row_bytes)
+        raise Error("Invalid Metal sort window")
+    var runs = List[List[UInt32]]()
+    for start in range(0, frame.height(), min(window, frame.height())):
+        var count = min(window, frame.height() - start)
+        var retained = min(limit, count)
+        var piece = DataFrame([source.slice(start, count)])
+        var bytes = checked_mul(retained, 4)
+        var staging = _NativeReservation(scope, bytes, staging=bytes)
+        var tickets = _sorted_rows[C](
+            scope, piece, plan, retained, False, times
+        )
+        _ = staging^
+        var began = Int(perf_counter_ns())
+        for i in range(len(tickets)):
+            tickets[i] += UInt32(start)
+        # Binary carry keeps just one merged prefix per level. A ticket
+        # outside a run's first K positions cannot make the global top K.
+        var level = 0
+        while level < len(runs) and runs[level]:
+            tickets = _merge_key_runs(
+                source, field, runs[level], tickets, limit
+            )
+            runs[level] = List[UInt32]()
+            level += 1
+        if level == len(runs):
+            runs.append(tickets^)
+        else:
+            runs[level] = tickets^
+        times.finish_ns += Int(perf_counter_ns()) - began
+    var began = Int(perf_counter_ns())
+    var result = List[UInt32]()
+    for level in range(len(runs)):
+        if runs[level]:
+            if result:
+                result = _merge_key_runs(
+                    source, field, runs[level], result, limit
+                )
+            else:
+                swap(result, runs[level])
+    times.finish_ns += Int(perf_counter_ns()) - began
+    return result^
+
+
 def execute_general_sort(
     region: LazyFrame, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -341,15 +471,15 @@ def execute_general_sort(
     times.context_ns = Int(perf_counter_ns()) - started
     var tickets: List[UInt32]
     if plan.compact:
-        tickets = _sorted_rows[DType.uint32](
+        tickets = _bounded_tickets[DType.uint32](
             scope, frame, plan, limit, zero_copy, times
         )
     else:
-        tickets = _sorted_rows[DType.uint64](
+        tickets = _bounded_tickets[DType.uint64](
             scope, frame, plan, limit, zero_copy, times
         )
     started = Int(perf_counter_ns())
     var result = gather_row_tickets(frame, tickets, ordered=False)
-    times.finish_ns = Int(perf_counter_ns()) - started
+    times.finish_ns += Int(perf_counter_ns()) - started
     scope.mark_success()
     return (result^, times^)
