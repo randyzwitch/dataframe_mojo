@@ -1,0 +1,76 @@
+"""Restricted standalone fixed-row integer rolling extrema admission."""
+from dataframe import DataType, LazyFrame
+from .row_rolling_plan import _native_input
+from dataframe.expr import COL, ROLLING_MIN, ROLLING_MAX, rolling_options
+from dataframe.lazy import SCAN_FRAME, SELECT
+from .row_selection_layout import row_scan_frame
+
+
+@fieldwise_init
+struct RollingExtremaPlan(Copyable, Movable):
+    var column: String
+    var output: String
+    var width: Int
+    var needed: Int
+    var center: Bool
+    var minimum: Bool
+
+
+def plan_rolling_extrema(
+    region: LazyFrame,
+) raises -> Optional[RollingExtremaPlan]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref root = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or root.kind != SELECT
+        or root.left != 0
+        or len(root.exprs) != 1
+    ):
+        return None
+    ref expression = root.exprs[0]
+    if len(expression._nodes) != 2:
+        return None
+    ref source = expression._nodes[0]
+    ref window = expression._nodes[1]
+    if (
+        source.op != COL
+        or window.left != 0
+        or window.op not in [ROLLING_MIN, ROLLING_MAX]
+        or window.integer < 1
+        or window.integer > 128
+        or window.floating < -1
+        or window.floating > 128
+        or Float64(Int(window.floating)) != window.floating
+    ):
+        return None
+    var frame = row_scan_frame(region, 0)
+    if frame.height() >= Int(Int32.max) or source.text not in frame.columns():
+        return None
+    var series = frame.column(source.text)
+    if series.dtype() not in [DataType.INT32, DataType.INT64]:
+        return None
+    comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
+    comptime for i in range(len(widths)):
+        comptime D = widths[i]
+        if series.dtype() == DataType.of(D) and not _native_input[D](series):
+            return None
+    var options = rolling_options(window)
+    if options.weights:
+        return None
+    var needed = Int(window.integer)
+    if window.floating >= 0:
+        needed = Int(window.floating)
+        if Float64(needed) != window.floating or needed > Int(window.integer):
+            return None
+    return RollingExtremaPlan(
+        source.text.copy(),
+        expression._name.copy(),
+        Int(window.integer),
+        needed,
+        options.center,
+        window.op == ROLLING_MIN,
+    )

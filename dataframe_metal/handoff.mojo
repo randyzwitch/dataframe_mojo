@@ -71,6 +71,8 @@ from .selection_labels import has_fragmented_selection_inputs
 from .ordered_plan import plan_ordered, ordered_key
 from .mixed_ordered_plan import plan_mixed_ordered, mixed_ordered_key
 from .ordered_segments import segmented_ordered_supported
+from .rolling_extrema_plan import plan_rolling_extrema
+from .rolling_extrema_reduce import execute_rolling_extrema
 from .ordered_reduce import execute_ordered
 from .distinct_plan import plan_distinct, distinct_key, chunked_distinct
 from .distinct_properties import cardinality_key
@@ -161,6 +163,7 @@ def supports(
         if (
             Bool(plan_distinct(region))
             or Bool(plan_ordered(region))
+            or Bool(plan_rolling_extrema(region))
             or Bool(plan_mixed_ordered(region))
         ):
             return True
@@ -226,6 +229,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if plan_rolling_extrema(region):
+        return String("rolling_integer_extrema:v1")
     var row_filter = plan_row_filter(region)
     if row_filter:
         return row_filter_key(row_filter.value())
@@ -397,6 +402,8 @@ def layout_keys(
     region: LazyFrame, *, require_calibration: Bool = False
 ) raises -> Tuple[String, String]:
     """One operator/layout key for placement, capture and execution traces."""
+    if plan_rolling_extrema(region):
+        return (String(), String())
     var layout = region._resident_layout(True)
     if layout:
         var cached = layout.value()[].lookup()
@@ -920,6 +927,8 @@ def _impl_execute_timed(
             )
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
+        if plan_rolling_extrema(region):
+            return execute_rolling_extrema(region, zero_copy)
         if plan_distinct(region):
             return execute_distinct(region, zero_copy)
         if Bool(plan_ordered(region)) or Bool(plan_mixed_ordered(region)):
