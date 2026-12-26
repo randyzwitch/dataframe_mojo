@@ -70,12 +70,19 @@ def enqueue_filter_mask[
     segments: List[List[NumericView]],
     empty: DeviceBuffer[DType.uint8],
     rows: Int,
+    *,
+    reuse: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> FilterMask:
     var width = 2 + predicate_words(plan.predicate)
     var size = checked_mul(len(segments), width)
     var flag_words = (rows + 31) // 32 if packed else rows
+    if reuse and (len(reuse.value()) != flag_words or len(segments) != 1):
+        raise Error("Invalid resident filter slot")
     var reservation = _NativeReservation(
-        scope, checked_add(checked_mul(8, size), checked_mul(4, flag_words))
+        scope,
+        checked_add(
+            checked_mul(8, size), 0 if reuse else checked_mul(4, flag_words)
+        ),
     )
     var words = List[UInt64](capacity=size)
     var base = 0
@@ -104,7 +111,9 @@ def enqueue_filter_mask[
     if base != rows:
         raise Error("Metal filter input windows do not cover their frame")
     var descriptor = ctx.enqueue_create_buffer[DType.uint64](size)
-    var flags = ctx.enqueue_create_buffer[DType.uint32](flag_words)
+    var flags = reuse.value().copy() if reuse else ctx.enqueue_create_buffer[
+        DType.uint32
+    ](flag_words)
     try:
         ctx.enqueue_copy(descriptor, words.unsafe_ptr())
         scope.record_upload(8 * len(words))

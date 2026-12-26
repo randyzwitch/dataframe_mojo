@@ -65,3 +65,17 @@ def resident_text_flags[
             if intersect:
                 keep = keep and flags[unsafe_offset=i] != 0
             flags[unsafe_offset=i] = UInt32(keep)
+
+
+def combine_resident_flags(
+    left: Pointer[UInt32, MutUntrackedOrigin],
+    right: ReadWords,
+    length: UInt32,
+    disjunction: UInt32,
+):
+    # Both packed page bitmaps and word-per-row masks use the same combiner.
+    var i = global_idx.x
+    if i < Int(length):
+        var a = left[unsafe_offset=i]
+        var b = right[unsafe_offset=i]
+        left[unsafe_offset=i] = (a | b) if disjunction else (a & b)
