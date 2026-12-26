@@ -1,6 +1,12 @@
-"""Direct integer search_sorted plans for bounded Metal binary search."""
-from dataframe import Column, DataType, LazyFrame, Series
-from dataframe.expr import COL, LIT_INT, LIT_NULL, EXPR_SEARCH_SORTED
+"""Direct integer and UTF-8 search_sorted plans for bounded Metal binary search."""
+from dataframe import StringColumn, Column, DataType, LazyFrame, Series
+from dataframe.expr import (
+    COL,
+    LIT_STRING,
+    LIT_INT,
+    LIT_NULL,
+    EXPR_SEARCH_SORTED,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .row_selection_layout import row_scan_frame
 
@@ -17,6 +23,8 @@ struct SearchSortedPlan(Copyable, Movable):
     var side: Int
     var descending: Bool
     var target_rows: Int
+    var text: String
+    var arena_bytes: Int
 
 
 def _native_integer(column: Series) raises -> Bool:
@@ -40,6 +48,33 @@ def _native_integer(column: Series) raises -> Bool:
             if physical64._data.repeats() or physical64._bits.repeats():
                 return False
     return True
+
+
+comptime MAX_TEXT_SEARCH_BYTES = 64 * 1024 * 1024
+
+
+def _text_search_size(column: Series) raises -> Int:
+    var total = len(column)
+    for part in column.chunks():
+        if not len(part):
+            continue
+        if not part._data.isa[StringColumn]():
+            return -1
+        ref text = part._data[StringColumn]
+        if (
+            text._codes
+            or text._bytes.repeats()
+            or text._bits.repeats()
+            or text._offsets.repeats()
+        ):
+            return -1
+        for row in range(len(part)):
+            if text._valid(row):
+                var size = text._byte_length(row)
+                if size < 0 or size > MAX_TEXT_SEARCH_BYTES - total:
+                    return -1
+                total += size
+    return total
 
 
 def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
@@ -73,8 +108,9 @@ def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
         return None
     var source = frame.column(source_node.text)
     var dtype = source.dtype()
-    if dtype not in [DataType.INT32, DataType.INT64] or not _native_integer(
-        source
+    if dtype != DataType.STRING and (
+        dtype not in [DataType.INT32, DataType.INT64]
+        or not _native_integer(source)
     ):
         return None
     var target = String()
@@ -82,6 +118,8 @@ def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
     var literal_null = False
     var has_literal = False
     var target_rows: Int
+    if dtype == DataType.STRING and len(source) > 1_048_576:
+        return None
     if len(source) > Int(UInt32.max):
         return None
     if target_node.op in [LIT_INT, LIT_NULL] and target_node.dtypes:
@@ -94,10 +132,17 @@ def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
         if target_node.text not in frame.columns():
             return None
         var target_series = frame.column(target_node.text)
-        if target_series.dtype() != dtype or not _native_integer(target_series):
+        if target_series.dtype() != dtype or (
+            dtype != DataType.STRING and not _native_integer(target_series)
+        ):
             return None
         target = target_node.text.copy()
         target_rows = len(target_series)
+    elif target_node.op == LIT_STRING and dtype == DataType.STRING:
+        has_literal = True
+        target_rows = 1
+    elif dtype == DataType.STRING:
+        return None
     elif target_node.op == LIT_INT:
         literal = target_node.integer
         if dtype == DataType.INT32 and (
@@ -112,6 +157,21 @@ def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
         target_rows = 1
     else:
         return None
+    var arena = 0
+    if dtype == DataType.STRING:
+        var left = _text_search_size(source)
+        var right = (
+            target_node.text.byte_length()
+            + 1 if has_literal else _text_search_size(frame.column(target))
+        )
+        if (
+            left < 0
+            or right < 0
+            or left + right + 4 * (len(source) + 2 * target_rows + 1)
+            > MAX_TEXT_SEARCH_BYTES
+        ):
+            return None
+        arena = left + right
     return SearchSortedPlan(
         source_node.text.copy(),
         target^,
@@ -123,12 +183,17 @@ def plan_search_sorted(region: LazyFrame) raises -> Optional[SearchSortedPlan]:
         Int(op.integer),
         op.min_count != 0,
         target_rows,
+        target_node.text.copy(),
+        arena,
     )
 
 
 def search_sorted_key(plan: SearchSortedPlan) -> String:
     return (
-        String("search_sorted_int:v1:type=")
+        String(
+            "search_sorted_utf8:v1:type=" if plan.dtype
+            == DataType.STRING else "search_sorted_int:v1:type="
+        )
         + plan.dtype.name()
         + ":side="
         + String(plan.side)

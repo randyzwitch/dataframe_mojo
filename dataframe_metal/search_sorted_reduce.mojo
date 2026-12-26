@@ -2,12 +2,20 @@
 from std.time import perf_counter_ns
 from std.sys import size_of
 from .accelerator.gpu.target import MetalContext, METAL_TARGET
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import (
+    StringColumn,
+    Column,
+    DataFrame,
+    DataType,
+    LazyFrame,
+    Series,
+)
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.search_sorted import search_sorted_int
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .search_sorted_plan import SearchSortedPlan, plan_search_sorted
+from .text_insertion import search_text
 from .row_selection_layout import row_scan_frame
 
 
@@ -118,12 +126,16 @@ def execute_search_sorted(
             raise Error(
                 "Metal unsupported [handoff]: search_sorted was not accepted"
             )
+        if region._plan._device_observation:
+            region._plan._device_observation.value()[].provider = "metal"
         var plan = offered.take()
         var frame = row_scan_frame(region, 0)
         var source = frame.column(plan.source)
         var targets: Series
         if plan.has_literal:
-            if plan.literal_null:
+            if plan.dtype == DataType.STRING:
+                targets = Series("", StringColumn([plan.text.copy()]))
+            elif plan.literal_null:
                 if plan.dtype == DataType.INT32:
                     targets = Series("", Column[Int32]([0], [False]))
                 else:
@@ -150,7 +162,9 @@ def execute_search_sorted(
         var ctx = scope.context()
         timings.context_ns = Int(perf_counter_ns()) - started
         var result: Series
-        if plan.dtype == DataType.INT32:
+        if plan.dtype == DataType.STRING:
+            result = search_text(ctx, scope, source, targets, plan, timings)
+        elif plan.dtype == DataType.INT32:
             result = _search_column[DType.int32](
                 ctx, scope, source, targets, plan, zero_copy, timings
             )
