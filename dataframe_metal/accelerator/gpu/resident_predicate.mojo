@@ -20,6 +20,7 @@ def resident_text_flags[
     start: UInt32,
     rows: UInt32,
     size: UInt32,
+    intersect: UInt32,
     flags: Pointer[UInt32, MutUntrackedOrigin],
 ):
     var i = global_idx.x
@@ -55,7 +56,12 @@ def resident_text_flags[
         # Keep tail lanes active through the vote, contributing zero bits.
         var bits = warp.vote[DType.uint32](keep)
         if i % 32 == 0 and i < Int(rows):
+            # Stages share a queue. One lane owns each complete mask word.
+            if intersect:
+                bits &= flags[unsafe_offset=i // 32]
             flags[unsafe_offset=i // 32] = bits
     else:
         if i < Int(rows):
+            if intersect:
+                keep = keep and flags[unsafe_offset=i] != 0
             flags[unsafe_offset=i] = UInt32(keep)
