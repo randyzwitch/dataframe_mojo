@@ -37,8 +37,8 @@ literals are named `literal`, and reductions retain their input expression name.
 The binder resolves names to column indices, validates operand dtypes, records
 scalar/row-valued/aggregate shape, and tracks aggregate dependencies. Every
 expression in an operation is bound before any expression kernel executes.
-Duplicate output names, unknown columns, invalid types, negative `min_count`,
-and nested aggregates raise even on empty dataframes.
+Duplicate output names, unknown columns, invalid types and negative `min_count`
+raise even on empty dataframes.
 
 A bare `col("category")` retains its categorical dtype and dictionary. An
 expression that operates on categorical values reads their decoded String
@@ -980,12 +980,25 @@ all-null input gives `any` false and `all` true. With `ignore_nulls=False` they
 follow Kleene logic: `any` is null when nothing is true and some value is null,
 and `all` is null when nothing is false and some value is null. Their states
 (`LogicState`) merge in any order.
-Aggregate inputs must be row-valued and contain no aggregates, except that a
-literal (or steps on literals) can be reduced: `lit(1).sum()` is the reduction
-of a column holding that one value, so it is one value whatever rows the input
-has, repeated for every group in `group_by().agg()` (`sum` gives 1, `count`
-and `len` 1, `mean` 1.0). Arithmetic on aggregate outputs is supported, as is
-broadcasting aggregates against ordinary columns outside grouping.
+A reduction's input is usually a value per row. Three other inputs are reduced
+over the rows they have:
+
+- A literal (or steps on literals): `lit(1).sum()` is the reduction of a column
+  holding that one value, so it is one value whatever rows the input has,
+  repeated for every group in `group_by().agg()` (`sum` gives 1, `count` and
+  `len` 1, `mean` 1.0).
+- Rows that read an aggregate: in `(col("x") - col("x").mean()).abs().sum()`
+  the mean is its group's value at each of the group's rows (the whole frame's
+  in a `select`), as inside `over()`, and the outer reduction is over those
+  rows. Left unreduced in `group_by().agg()`, such an expression is a list per
+  group.
+- Another reduction's result: `col("x").sum().max()` reduces the one value each
+  group has, a column of one row.
+
+`corr` and `cov` take two plain row-valued inputs. Arithmetic on aggregate
+outputs is supported, as is broadcasting aggregates against ordinary columns
+outside grouping. Reductions of the last two kinds run in the materializing
+evaluator, not in the streamed aggregate states.
 
 | Reduction | Input | Result | Empty or all-null | Mergeable state |
 |---|---|---|---|---|
