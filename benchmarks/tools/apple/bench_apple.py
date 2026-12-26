@@ -1669,6 +1669,58 @@ def worker_environment(threads, inherited=None):
     return env
 
 
+def parse_join_holdout(stdout, identity, reps):
+    lines = stdout.splitlines()
+    times = [int(line) for line in lines[:reps + 1]]
+    if len(times) != reps + 1 or min(times) <= 0:
+        raise ValueError("Incomplete holdout timings")
+    records = [json.loads(line) for line in lines[reps + 1:]]
+    if len(records) < 2 or records[-1] != {
+        "identity": identity, "calibration_status": "Metal calibration identity matches"
+    }:
+        raise ValueError("Missing join observations or mismatched calibration")
+    pipelines = records[:-1]
+    if not all(isinstance(row, dict) for row in pipelines) or not any(
+        row["used"] for row in pipelines
+    ):
+        raise ValueError("No used holdout result")
+    for row in pipelines:
+        for field in ("completed", "waits", "upload", "download", "peak"):
+            if type(row.get(field)) is not int or row[field] < 0:
+                raise ValueError(f"Invalid holdout counter {field}")
+        if row["used"] not in (0, 1) or row["device"] not in ("cpu", "metal", "host"):
+            raise ValueError("Unknown holdout placement")
+        if not all(isinstance(row[field], str) for field in ("operator", "reason", "status")):
+            raise ValueError("Missing pipeline observation")
+        if row["used"] and row["device"] == "metal" and (
+            row["status"] != "completed" or row["completed"] <= 0
+        ):
+            raise ValueError("Unverified holdout Metal result")
+    return dict(cold_ns=times[0], warm_ns=times[1:], pipelines=pipelines)
+
+
+def join_holdouts(binary, args, identity):
+    # Separate from profile fitting, external suite admission and headline ratios.
+    env = worker_environment(args.threads)
+    env["DATAFRAME_HANDOFF_CALIBRATION"] = str(args.calibration.resolve())
+    cases = [dict(rows=65539, fanout=1), dict(rows=65539, fanout=16)]
+    runs = []
+    for case in schedule(cases, args.rounds, CALIBRATED_ENGINES):
+        engine = "accel" if case["engine"] == "metal" else case["engine"]
+        raw = execute([str(binary), engine, str(case["rows"]), str(case["fanout"]),
+                       str(args.reps)], env, args.timeout)
+        entry = dict(case, status=raw["status"], peak_rss_bytes=raw.get("peak_rss_bytes"))
+        if raw["status"] == "completed":
+            try:
+                entry.update(parse_join_holdout(raw["stdout"], identity, args.reps))
+            except (ValueError, KeyError, TypeError) as exc:
+                entry.update(status="invalid", reason=str(exc))
+        else:
+            entry["reason"] = raw.get("reason") or raw["stderr"][-2000:]
+        runs.append(entry)
+    return runs
+
+
 def timing_main(argv):
     parser = argparse.ArgumentParser(prog="bench_apple.py timing")
     parser.add_argument("--engine-tree", type=Path, required=True)
@@ -1737,6 +1789,11 @@ def timing_main(argv):
     directory.mkdir(parents=True, exist_ok=True)
     sources = directory / "performance-sources"
     staged = stage(sources, engines)
+    if profile:
+        holdout = METAL / "bench_apple_holdout.mojo"
+        (sources / holdout.name).write_bytes(holdout.read_bytes())
+        staged["original_source_sha256"][str(holdout.relative_to(ROOT))] = sha(holdout)
+        staged["derived_source_sha256"][holdout.name] = sha(holdout)
     engine = engine_identity(tree)
     if args.packages:
         manifest = json.loads((args.packages / "provider.json").read_text())
@@ -1749,6 +1806,8 @@ def timing_main(argv):
         parser.error("Engine dataframe working tree must be clean")
     runners = sorted({suites.SUITES[s]["runner"] for s in selected})
     binaries = {name: directory / ("performance_" + name) for name in runners}
+    if profile:
+        binaries["join_holdout"] = directory / "performance_join_holdout"
     if args.prepare_inputs:
         (directory / "performance-inputs.json").write_text(
             json.dumps(input_plan(selected, wanted, args.scale), indent=2)
@@ -1766,6 +1825,7 @@ def timing_main(argv):
         except ValueError as error:
             parser.error(str(error))
         for name, binary in binaries.items():
+            source = "bench_apple_holdout.mojo" if name == "join_holdout" else f"performance_{name}.mojo"
             subprocess.run(
                 [
                     *compiler,
@@ -1773,7 +1833,7 @@ def timing_main(argv):
                     str(args.packages.resolve() if args.packages else tree),
                     "-I",
                     str(sources),
-                    str(sources / ("performance_" + name + ".mojo")),
+                    str(sources / source),
                     "-o",
                     str(binary),
                 ],
@@ -2065,6 +2125,8 @@ def timing_main(argv):
     result["all_scheduled_workers_attempted"] = (
         len(result["runs"]) == len(cases) * args.rounds * len(engines)
     )
+    if profile and not result.get("aborted"):
+        result["join_holdouts"] = join_holdouts(binaries["join_holdout"], args, profile["identity"])
     result["engine_unchanged_after"] = engine_identity(tree) == engine
     if args.packages:
         result["engine_unchanged_after"] &= (
