@@ -117,6 +117,29 @@ compact offsets and staging buffers must fit the remaining snapshot
 budget. The final host dataframe has its own storage. Text fields support direct counts. They cannot
 serve as numeric ranking keys or arithmetic operands.
 
+### Filtering on missing values
+
+Use `col("reading").is_null()` and `col("reading").is_not_null()` on
+any stored column. For example,
+
+```mojo
+var gaps = snapshot.filter(col("reading").is_null() | col("station").is_null())
+var missing = gaps.select(col("reading").len().alias("rows"))
+var preview = gaps.collect(columns=["timestamp"], limit=10)
+```
+
+The [validity kernel](../../dataframe_metal/accelerator/gpu/resident_predicate.mojo)
+reads the high bit of each String or Binary offset or the validity bitmap
+for a fixed-width field. A missing bitmap means all values are present.
+Empty strings, NaNs and zero values are present unless explicitly marked
+null. The kernel needs no descriptor upload. A numeric filter can instead
+fuse a validity test into the existing numeric expression.
+
+These tests work in mixed Boolean expressions and support paged collection,
+row positions, summaries and numeric Top-K. A filtered summary or ranking
+using a separate mask still needs space for that mask across all rows.
+Testing a computed expression for nulls has separate planner limits.
+
 ### Filtering resident text
 
 Deferred text predicates can feed `selected_indices()`, projected
@@ -127,8 +150,8 @@ The filter reads the snapshot's packed directory and payload on Metal.
 The [kernel](../../dataframe_metal/accelerator/gpu/resident_predicate.mojo)
 uses the same literal, membership, comparison and bounded regex rules as
 [direct text filters](metal-api.md#compiled-regex-programs). Binary fields
-support literal prefix, suffix and containment tests. Nulls are excluded
-unless null-safe equality and its inversion select them.
+support literal prefix, suffix and containment tests. Use explicit null tests or
+null-safe comparisons to select missing rows.
 
 Each window uploads a predicate descriptor padded to whole eight-byte
 words, with a minimum of one word. A host copy and a device copy remain

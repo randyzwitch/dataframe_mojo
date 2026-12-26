@@ -5,6 +5,7 @@ from std.memory import Pointer
 from dataframe.expr import STR_CONTAINS
 from .resident_text import BYTE_POSITION, MISSING_BYTE_RANGE
 from .row_selection import ReadWords
+from .filter_sum import _valid
 from .utf8_literal_predicate import Bytes, literal_result
 from .regex_program import _run
 
@@ -79,3 +80,38 @@ def combine_resident_flags(
         var a = left[unsafe_offset=i]
         var b = right[unsafe_offset=i]
         left[unsafe_offset=i] = (a | b) if disjunction else (a & b)
+
+
+def resident_validity_flags[
+    packed: Bool, dtype: DType
+](
+    source: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
+    offset: UInt32,
+    rows: UInt32,
+    nullable: UInt32,
+    present: UInt32,
+    flags: Pointer[UInt32, MutUntrackedOrigin],
+):
+    comptime assert dtype == DType.uint8 or dtype == DType.uint32
+    # A text offset carries its own null bit. A fixed-width field can
+    # omit the bitmap entirely. Never dereference its placeholder then.
+    var i = global_idx.x
+    var keep = False
+    if i < Int(rows):
+        var valid = True
+        comptime if dtype == DType.uint32:
+            var directory = source.unsafe_bitcast[UInt32]()
+            valid = (
+                directory[unsafe_offset=Int(offset) + i] & MISSING_BYTE_RANGE
+            ) == 0
+        else:
+            if nullable:
+                valid = _valid(source.unsafe_bitcast[UInt8](), offset, i)
+        keep = valid == Bool(present)
+    comptime if packed:
+        var mask = warp.vote[DType.uint32](keep)
+        if i % 32 == 0 and i < Int(rows):
+            flags[unsafe_offset=i // 32] = mask
+    else:
+        if i < Int(rows):
+            flags[unsafe_offset=i] = UInt32(keep)
