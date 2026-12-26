@@ -13,7 +13,13 @@ from max.gpu.host import DeviceBuffer
 from max.gpu.globals import WARP_SIZE
 from std.memory import ArcPointer
 from .resident_text import ResidentText
-from .resident_counts import direct_count, separate_counts, resident_counts
+from .resident_counts import (
+    direct_count,
+    separate_counts,
+    resident_counts,
+    accumulate_counts,
+    COUNT_MIN_BYTES,
+)
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
@@ -641,11 +647,86 @@ struct ResidentFrame(Movable):
                     return self._summaries(
                         resident_region(self._schema), expressions, True, None
                     )
+                var only_counts = WARP_SIZE == 32 and Bool(expressions)
+                for expr in expressions:
+                    if not direct_count(expr):
+                        only_counts = False
+                        break
+                if only_counts:
+                    return self._count_windows(plan.value(), expressions)
                 return self._masked_summaries(plan.value(), expressions)
         var region = self._region()
         if predicate:
             region = region.filter(predicate.value())
         return self._summaries(region^, expressions, filtered, None)
+
+    def _count_windows(
+        self, plan: ResidentPredicate, expressions: List[Expr]
+    ) raises -> DataFrame:
+        # Each window owns its packed masks until all distinct validity
+        # scans finish. Leave room for at least one partial and its copy.
+        var totals = Dict[String, Int]()
+        for expr in expressions:
+            if expr._name in totals:
+                raise Error("Duplicate resident output name")
+            totals[expr._name] = 0
+        var live, _, budget = self._scope.info()
+        var window = min(self._rows, 4194304)
+        if budget >= 0:
+            var fixed = 1 + plan.metadata() + COUNT_MIN_BYTES
+            var per_word = 4 * plan.masks
+            _ = self._scope.check(fixed + per_word)
+            window = min(
+                window, 32 * min((budget - live - fixed) // per_word, 131072)
+            )
+        var dummy = _NativeReservation(self._scope, 1, owned=1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        for start in range(0, self._rows, window):
+            var rows = min(window, self._rows - start)
+            var inputs = List[NumericView]()
+            for name in plan.inputs:
+                inputs.append(
+                    resident_view(self._columns[name].view(start, rows), bits)
+                )
+            var mask = enqueue_resident_mask[True](
+                ctx,
+                self._scope,
+                plan,
+                inputs,
+                bits,
+                self._columns,
+                self._text,
+                start,
+                rows,
+            )
+            try:
+                accumulate_counts(
+                    self._scope,
+                    rows,
+                    self._columns,
+                    self._text,
+                    expressions,
+                    Optional(mask.flags.copy()),
+                    totals,
+                    start=start,
+                    packed=True,
+                )
+            except error:
+                try:
+                    self._scope.synchronize()
+                except:
+                    pass
+                _ = (mask^, inputs^, dummy^, bits^)
+                raise error^
+            _ = (mask^, inputs^)
+        _ = (dummy^, bits^)
+        var columns = List[Series]()
+        for expr in expressions:
+            columns.append(
+                Series(expr._name, Column[Int64]([Int64(totals[expr._name])]))
+            )
+        return DataFrame(columns^)
 
     def _masked_summaries(
         self, plan: ResidentPredicate, expressions: List[Expr]

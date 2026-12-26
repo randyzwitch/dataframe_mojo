@@ -2176,3 +2176,100 @@ def test_metal_resident_validity_pages_and_transfers() raises:
     )
     assert_equal(result.item(0, "total").int64(), Int64(105987))
     assert_equal(tight.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_count_windows() raises:
+    from dataframe import StringColumn, Expr
+
+    var ids = List[Int32]()
+    var values = List[UInt64]()
+    var valid = List[Bool]()
+    var present = List[Bool]()
+    var labels = List[String]()
+    for i in range(1034):
+        ids.append(Int32(i))
+        values.append(UInt64(i))
+        valid.append(i % 5 != 2)
+        present.append(i % 7 != 3)
+        labels.append("a" if i % 3 else "b")
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^, present)),
+            Series("x", Column[UInt64](values^, valid)),
+            Series("i", Column[Int32](ids^)),
+        ]
+    ).slice(3, 1031)
+    var base = ResidentFrame(frame)
+    var live = base.memory_info().live_reserved
+    var expressions: List[Expr] = [
+        col("i").len().alias("n"),
+        col("x").count().alias("x_present"),
+        col("s").null_count().alias("s_missing"),
+        col("x").null_count().alias("x_missing"),
+        col("s").count().alias("s_present"),
+        col("i").count().alias("i_present"),
+    ]
+    var predicate = col("s").is_null() | col("x").is_null()
+    var expected = (
+        frame.lazy()
+        .filter(predicate)
+        .select_exprs(expressions)
+        .collect(engine="cpu")
+    )
+    # With 102 bytes free, two ten-word masks leave room for just
+    # one partial. Three 320-row windows and a 71-row tail suffice.
+    var tight = ResidentFrame(frame, memory_limit_bytes=live + 102)
+    var before = tight.transfers()
+    var result = tight.filter(predicate).select(expressions)
+    var after = tight.transfers()
+    assert_true(result.equals(expected))
+    assert_equal(after[0], before[0])
+    assert_equal(after[1] - before[1], 4 * 2 * 8)
+    assert_equal(after[2] - before[2], 4 * 5)
+    assert_equal(tight.memory_info().live_reserved, live)
+    assert_equal(tight.memory_info().peak_reserved, live + 102)
+    var text = col("s").str().starts_with("b") | col("x").is_null()
+    assert_true(
+        tight.filter(text)
+        .select(expressions)
+        .equals(
+            frame.lazy()
+            .filter(text)
+            .select_exprs(expressions)
+            .collect(engine="cpu")
+        )
+    )
+    var normal = ResidentFrame(frame, memory_limit_bytes=live + 512)
+    var condition = (col("i") > 650) & col("s").is_not_null()
+    assert_true(
+        normal.select(expressions, predicate=condition.copy()).equals(
+            frame.lazy()
+            .filter(condition)
+            .select_exprs(expressions)
+            .collect(engine="cpu")
+        )
+    )
+    # Without a filter the grid can stride over the entire column
+    # with just one block. Read back both totals for each input once.
+    var small = ResidentFrame(frame, memory_limit_bytes=live + 21)
+    var prior = small.transfers()
+    assert_true(
+        small.select(expressions).equals(
+            frame.lazy().select_exprs(expressions).collect(engine="cpu")
+        )
+    )
+    assert_equal(small.transfers()[1] - prior[1], 16)
+    assert_equal(small.transfers()[2] - prior[2], 2)
+    var refused = ResidentFrame(frame, memory_limit_bytes=live + 29)
+    var start = refused.transfers()
+    with assert_raises(contains="memory budget"):
+        _ = refused.filter(predicate).select(expressions)
+    assert_equal(refused.transfers()[0], start[0])
+    assert_equal(refused.transfers()[2], start[2])
+    assert_equal(refused.memory_info().live_reserved, live)
+    with assert_raises(contains="Duplicate"):
+        _ = refused.filter(predicate).select(
+            [col("s").len().alias("v"), col("x").count().alias("v")]
+        )
+    assert_equal(refused.transfers()[2], start[2])

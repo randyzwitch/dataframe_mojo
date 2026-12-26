@@ -136,8 +136,8 @@ null. The kernel needs no descriptor upload. A numeric filter can instead
 fuse a validity test into the existing numeric expression.
 
 These tests work in mixed Boolean expressions and support paged collection,
-row positions, summaries and numeric Top-K. A filtered summary or ranking
-using a separate mask still needs space for that mask across all rows.
+row positions, summaries and numeric Top-K. Filtered arithmetic summaries and rankings
+using a separate mask still need space for it across all rows.
 Testing a computed expression for nulls has separate planner limits.
 
 ### Filtering resident text
@@ -217,6 +217,69 @@ a fixed-width column has as many valid values as selected rows.
 A scan returns eight bytes per block for at most 1,024 blocks. Device
 and staging buffers are charged together and released between columns.
 Neither the string bytes nor the numeric values need to be read back.
+
+### Counting under a memory limit
+
+A filter followed only by direct counts can use packed selection windows
+on Apple silicon. The dedicated count path caps each window at 4,194,304
+rows and reduces it to fit the available memory. Each live mask takes
+four bytes per 32 rows, rounded up. Alongside the predicate descriptors,
+the minimum scratch allocation includes a one-byte placeholder and 21
+bytes for the reduction. If even one word per live mask cannot fit, the
+request fails before the first predicate upload.
+
+For example, with 102 bytes free after the snapshot upload, a filter
+such as `col("s").is_null() | col("x").is_null()` uses two ten-word
+masks. One block can count all 320 rows of the window by striding over
+the input. The last window can be shorter. The host adds the partial
+totals across windows. This limit applies to the dedicated count path.
+Small fused numeric summaries and counts mixed with arithmetic still
+use their own reduction limits.
+
+### Measuring filtered counts
+
+The [count benchmark](../../benchmarks/metal/bench_resident_counts.mojo)
+filters rows with a missing String label or UInt64 reading. It counts rows,
+present labels and missing readings. Each answer is checked against CPU.
+Run one size at a time with the Metal package on the import path.
+
+```sh
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I build/placement-package benchmarks/metal/bench_resident_counts.mojo -o build/bench-counts
+for n in 16384 262144 1048576; do
+    DATAFRAME_THREADS=4 build/bench-counts "$n" 9
+done
+```
+
+On an M1 Mac mini running macOS 26.5.2 and Mojo 1.3.0 with four CPU
+workers, median milliseconds over nine serial rounds were as follows.
+One warmup round was excluded and the first route rotated each round.
+All routes start with an existing host frame or snapshot and return a
+three-column, one-row host frame. Fresh includes snapshot construction.
+Gather downloads both selected fields from a reused snapshot before CPU
+aggregation. Bounded allows 8 KiB of scratch above the retained inputs.
+
+| Rows | CPU | Gather | Reused snapshot | Bounded | Fresh |
+|---:|---:|---:|---:|---:|---:|
+| 16,384 | 0.209 | 2.390 | 0.880 | 0.888 | 2.644 |
+| 262,144 | 1.413 | 14.201 | 1.118 | 9.717 | 8.199 |
+| 1,048,576 | 4.681 | 56.408 | 1.484 | 35.771 | 24.749 |
+
+For 329,553 matches in the largest input, the snapshot held 16,309,104
+bytes. The following counters cover a single query per reused snapshot.
+Peak is the maximum logical reservation in that snapshot's scope, including
+setup. It does not measure process RSS or the final host result.
+
+| Route | Downloaded bytes | Launches | Waits | Peak bytes |
+|---|---:|---:|---:|---:|
+| Gather | 5,003,405 | 144 | 64 | 16,943,053 |
+| Reused snapshot | 16,384 | 5 | 2 | 16,587,638 |
+| Bounded | 704 | 165 | 66 | 16,317,294 |
+
+All three reused routes uploaded zero bytes during the query. Packing
+smaller windows saved memory but required more waits. CPU was faster
+than constructing a new snapshot at all three sizes. Reusing the snapshot
+paid off on the two larger inputs with the default budget. These specific
+measurements do not set an automatic placement threshold.
 
 ### Sharing a selection across summaries
 
