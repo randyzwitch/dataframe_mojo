@@ -543,6 +543,39 @@ def auto_section(rows):
             + "".join(body) + "</tbody></table></div>" + fallback_summary(observations) + "</section>")
 
 
+def join_holdout_section(runs):
+    if not runs:
+        return ""
+    body = []
+    for run in runs:
+        cold = warm = "—"
+        evidence = run.get("reason", run["status"])
+        if run["status"] == "completed":
+            cold = f"{run['cold_ns'] / 1e6:.3f}"
+            warm = f"{min(run['warm_ns']) / 1e6:.3f}"
+            evidence = ", ".join(
+                f"{row['operator']} {row['device']} ({row['completed']} launches, "
+                f"{row['waits']} waits, {row['upload']} B up, {row['download']} B down, "
+                f"{row['peak']} B peak reserved) {row['reason']}"
+                for row in run["pipelines"] if row["used"]
+            )
+        body.append(
+            f"<tr><td>{e(run['engine'])}</td><td>{e(run['round'])}</td>"
+            f"<td>{e(run['fanout'])}</td><td>{cold}</td><td>{warm}</td>"
+            f"<td>{e(run.get('peak_rss_bytes') or '—')}</td><td>{e(evidence)}</td></tr>"
+        )
+    return (
+        "<section><h2>Skewed join holdouts</h2>"
+        "<p>65,539 probe rows, every fourth key forced to zero, every 97th key null, "
+        "independently sliced columns on both sides. Each valid probe has one or 16 matches. "
+        "A ticket oracle checks every pair outside timing. Placement is a separate profile replay. "
+        "These diagnostics are excluded from fitting and suite ratios.</p>"
+        "<table><thead><tr><th>Engine</th><th>Round</th><th>Fanout</th><th>Cold ms</th>"
+        "<th>Warm minimum ms</th><th>Peak RSS (B)</th><th>Used pipelines or failure</th></tr></thead><tbody>"
+        + "".join(body) + "</tbody></table></section>"
+    )
+
+
 def render(data, analysis, receipt_path="", receipt_sha="", timing_coverage=()):
     p = data["provenance"]
     rows = analysis["rows"]
@@ -648,6 +681,7 @@ td.status small{{display:block}} p.status{{color:var(--muted);font-size:0.8rem;o
 <div class="scroll"><table><thead><tr><th>Suite</th><th>Role</th><th class="num">Cases</th><th>Outcome</th><th>Metal / CPU</th><th>Worst variant</th></tr></thead><tbody>{''.join(summary_rows)}</tbody></table></div></section>
 {''.join(_suite_section(s, [r for r in rows if r['suite'] == s]) for s in present)}
 {auto_section(rows)}
+{join_holdout_section(data.get("join_holdouts", []))}
 <section id="excluded"><h2>Excluded cases</h2><p class="muted">Cases without a ratio, grouped by status and reason. Their raw timings are in <code>performance.json</code>.</p>{excluded}</section>
 <section id="provenance"><h2>Provenance and audit detail</h2>
 <p>{e(data.get('aborted', 'No collector abort recorded.'))} All scheduled workers attempted: {e(data.get('all_scheduled_workers_attempted', 'unavailable'))}. Catalog: {analysis['catalog_query_ids']} query IDs / {analysis['catalog_cases']} cases; planned here {analysis['planned_query_ids']} / {analysis['planned_cases']}.</p>

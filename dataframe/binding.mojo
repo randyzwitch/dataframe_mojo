@@ -2445,7 +2445,17 @@ def _bind(
         elif is_reduction(node.op):
             if node.left < 0 or node.left >= i:
                 raise Error("Invalid aggregate input")
-            if shapes[node.left] != ROWS or aggregated[node.left]:
+            # A value that no row gives (a literal, or steps on literals)
+            # is reduced as the one value it is: the reduction of a column
+            # holding only that value, whatever rows the input has.
+            var constant = (
+                shapes[node.left] == SCALAR
+                and not aggregated[node.left]
+                and not is_pair_reduction(node.op)
+            )
+            if not constant and (
+                shapes[node.left] != ROWS or aggregated[node.left]
+            ):
                 raise Error(
                     "Aggregate input must be row-valued without nested aggregates"
                 )
@@ -2491,8 +2501,11 @@ def _bind(
                 ].is_float():
                     # Without NaN values it is max or min.
                     nodes[i].op = MAX if node.op == NAN_MAX else MIN
-            shape = AGGREGATE
-            has_aggregate = True
+            if not constant:
+                # One value per group of rows; a constant's reduction stays
+                # one value that reads none.
+                shape = AGGREGATE
+                has_aggregate = True
         elif is_conditional(node.op):
             if (
                 node.left < 0

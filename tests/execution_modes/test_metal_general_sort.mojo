@@ -388,3 +388,41 @@ def test_metal_general_sort_packed_boolean_offsets_classes_and_repeat_owners() r
             assert_true(not hybrid._data[].repeat.value()[].is_filled())
         if mode != 0:
             assert_true(not hybrid._bits[].repeat.value()[].is_filled())
+
+
+# requires: metal
+def test_metal_sort_compact_rank_boundaries() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame(
+        [
+            Series("k", Column[UInt32]([UInt32.max, 0, 1, UInt32.max])),
+            Series(
+                "v", Column[Int16]([1, 0, 2, -1], [True, False, True, True])
+            ),
+        ]
+    )
+    var q = frame.lazy().sort(["k", "v"], maintain_order=True)
+    var plan = plan_general_sort(q)
+    assert_true(plan.value().compact)
+    _ = _rank(q, frame.take([1, 2, 3, 0]))
+    var prefix = q.copy()
+    prefix._plan._nodes[1].set_sort_limit(3)
+    _ = _rank(prefix, frame.take([1, 2, 3]), False)
+    var descending = frame.lazy().sort(
+        ["k", "v"], descending=True, maintain_order=True
+    )
+    _ = _rank(descending, frame.take([0, 3, 2, 1]))
+    var nullable = DataFrame(
+        [
+            Series(
+                "k", Column[UInt32]([UInt32.max, 0, 1], [True, True, False])
+            ),
+            Series("v", Column[Int16]([1, 0, 2])),
+        ]
+    )
+    var wide = nullable.lazy().sort(["v", "k"], maintain_order=True)
+    var fallback = plan_general_sort(wide)
+    assert_true(not fallback.value().compact)
+    _ = _rank(wide, nullable.take([1, 0, 2]))
