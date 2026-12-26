@@ -33,6 +33,11 @@ from .row_filter_plan import (
     row_filter_layout_keys,
 )
 from .row_filter_reduce import execute_row_filter
+from .utf8_literal_predicate import (
+    plan_utf8_filter,
+    execute_utf8_filter,
+    literal_key,
+)
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
 from .general_sort_plan import (
@@ -149,6 +154,7 @@ def supports(
     try:
         if (
             Bool(plan_row_filter(region))
+            or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_semijoin(region))
@@ -229,6 +235,9 @@ def region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var utf8 = plan_utf8_filter(region)
+    if utf8:
+        return literal_key(utf8.value())
     var topk = plan_topk(region)
     if topk:
         return topk_key(region, topk.value())
@@ -413,6 +422,10 @@ def _derive_layout_keys(
 ) raises -> Tuple[String, String]:
     if plan_row_filter(region):
         return row_filter_layout_keys(region)
+    if plan_utf8_filter(region):
+        # Payload bytes and match density determine the crossover. Avoid
+        # an automatic estimate until both are represented in calibration.
+        return (String(), String())
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
@@ -876,6 +889,9 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region):
             return execute_row_filter(region, zero_copy)
+        var utf8 = plan_utf8_filter(region)
+        if utf8:
+            return execute_utf8_filter(region, utf8.value())
         if plan_topk(region):
             return execute_topk(region, zero_copy)
         if plan_general_sort(region):
