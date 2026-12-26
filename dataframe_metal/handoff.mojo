@@ -200,6 +200,7 @@ from .rolling_by import execute_rolling_by
 from .clock_ewm import plan_clock_ewm, execute_clock_ewm
 from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
+from .double_chain import plan_double_chain, execute_double_chain
 from .double_reduce import (
     plan_double_reductions,
     double_reduction_key,
@@ -386,6 +387,7 @@ def supports(
             or Bool(plan_list_gather(region))
             or Bool(plan_peak(region))
             or Bool(plan_double_reductions(region))
+            or Bool(plan_double_chain(region))
             or plan_double_projection(region)
             or plan_angles(region)
             or Bool(plan_close(region))
@@ -943,6 +945,9 @@ def region_key(region: LazyFrame) raises -> String:
     var totals = plan_double_reductions(region)
     if totals:
         return double_reduction_key(totals.value())
+    var chain = plan_double_chain(region)
+    if chain:
+        return chain.value().key.copy()
     if plan_double_projection(region):
         return double_projection_key(region)
     if plan_angles(region):
@@ -1391,6 +1396,7 @@ def _derive_layout_keys(
         or plan_entropy(region)
         or plan_peak(region)
         or Bool(plan_double_reductions(region))
+        or Bool(plan_double_chain(region))
         or plan_double_projection(region)
         or plan_angles(region)
         or plan_close(region)
@@ -2139,6 +2145,9 @@ def _impl_execute_timed(
         var totals = plan_double_reductions(region)
         if totals:
             return execute_double_reductions(region, totals.value(), zero_copy)
+        var chain = plan_double_chain(region)
+        if chain:
+            return execute_double_chain(region, chain.value())
         if plan_double_projection(region):
             return execute_double_projection(region, zero_copy)
         if plan_angles(region):

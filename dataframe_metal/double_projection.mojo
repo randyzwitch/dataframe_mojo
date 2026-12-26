@@ -62,7 +62,9 @@ struct _Projection(Copyable, Movable):
     var comparison: Bool
 
 
-def _projection(region: LazyFrame) raises -> Optional[_Projection]:
+def _projection(
+    region: LazyFrame, *, reduction: Bool = False
+) raises -> Optional[_Projection]:
     ref nodes = region._plan._nodes
     if (
         len(nodes) != 2
@@ -75,7 +77,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
         return None
     ref expr = nodes[1].exprs[0]
     ref tree = expr._nodes
-    if len(tree) < 2 or len(tree) > 31:
+    if len(tree) < (1 if reduction else 2) or len(tree) > 31:
         return None
     var root = tree[len(tree) - 1].op
     var classification = IS_NAN <= root <= IS_INFINITE
@@ -89,7 +91,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
         IS_CLOSE,
     ]
     # Leave simple comparisons to the existing predicate routes.
-    if root in [GT, GE, LT, LE, EQ, NE] and len(tree) <= 3:
+    if not reduction and root in [GT, GE, LT, LE, EQ, NE] and len(tree) <= 3:
         return None
     var frame = row_scan_frame(region, 0)
     if nodes[1].kind == FILTER and (
@@ -112,7 +114,7 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
         elif node.op == LOG:
             # Keep approximate transcendental results out of predicates
             # and arithmetic programs that can amplify rounding error.
-            if len(tree) != 2 or root != LOG:
+            if reduction or len(tree) != 2 or root != LOG:
                 return None
         elif node.op not in [
             IS_NAN,
@@ -221,7 +223,11 @@ def _projection(region: LazyFrame) raises -> Optional[_Projection]:
     if len(stack) != 1:
         return None
     # A direct unary or two-column operation needs no uploaded program.
-    if not comparison and (len(tree) == 2 or (len(tree) == 3 and columns == 2)):
+    if (
+        not reduction
+        and not comparison
+        and (len(tree) == 2 or (len(tree) == 3 and columns == 2))
+    ):
         key = (
             String("binary64_projection:v1:op=")
             + String(tree[len(tree) - 1].op)

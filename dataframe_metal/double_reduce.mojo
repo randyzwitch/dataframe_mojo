@@ -99,7 +99,7 @@ struct _State(Copyable, Movable):
         self.low = NONFINITE
         self.high = 0
 
-    def merge(mut self, words: List[UInt64]):
+    def merge(mut self, words: Span[UInt64, _]):
         for i in range(0, len(words), 2):
             self.total += bitcast[DType.float64](words[i])
             var info = words[i + 1]
@@ -173,8 +173,26 @@ def _window(
     _ = (output^, bits^, values^, input^, hold^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
-    state.merge(words)
+    state.merge(Span(words))
     times.finish_ns += Int(perf_counter_ns()) - started
+
+
+def finish_double_reductions(
+    outputs: List[ReductionOutput], states: List[_State]
+) raises -> DataFrame:
+    var results = List[Series]()
+    for output in outputs:
+        ref s = states[output.field]
+        if output.op == COUNT:
+            results.append(Series(output.name, Column[Int64]([Int64(s.valid)])))
+            continue
+        var mean = output.op == MEAN
+        var valid = s.valid > 0 if mean else s.valid >= output.min_count
+        if valid and not s.safe():
+            raise data_fault("Float64 aggregate needs CPU accumulation order")
+        var value = s.total / Float64(s.valid) if mean and valid else s.total
+        results.append(Series(output.name, Column[Float64]([value], [valid])))
+    return DataFrame(results^)
 
 
 def execute_double_reductions(
@@ -214,27 +232,7 @@ def execute_double_reductions(
                     )
             states.append(state^)
         started = Int(perf_counter_ns())
-        var results = List[Series]()
-        for output in plan.outputs:
-            ref s = states[output.field]
-            if output.op == COUNT:
-                results.append(
-                    Series(output.name, Column[Int64]([Int64(s.valid)]))
-                )
-                continue
-            var mean = output.op == MEAN
-            var valid = s.valid > 0 if mean else s.valid >= output.min_count
-            if valid and not s.safe():
-                raise data_fault(
-                    "Float64 aggregate needs CPU accumulation order"
-                )
-            var value = (
-                s.total / Float64(s.valid) if mean and valid else s.total
-            )
-            results.append(
-                Series(output.name, Column[Float64]([value], [valid]))
-            )
-        var result = DataFrame(results^)
+        var result = finish_double_reductions(plan.outputs, states)
         times.finish_ns += Int(perf_counter_ns()) - started
         scope.mark_success()
         return (result^, times^)

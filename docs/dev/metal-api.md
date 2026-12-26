@@ -72,7 +72,7 @@ The tests linked below are representative contracts for each family.
 | Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two dictionary-backed string keys, at most 65,536 groups | Raw text keys, grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
 | Float64 natural log | Direct log of a native column. | Approximate result. Tests check two units in the last place and IEEE special cases. | [Exponent sweep](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One expression over at most two columns and Float64 literals. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
-| Float64 totals | [Direct sums and means](#float64-sums-and-means) with optional counts | Mixed dtypes, computed inputs or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
+| Float64 totals | [Sums and means](#float64-sums-and-means) with optional counts, including bounded arithmetic and filters | Mixed dtypes, unsupported expressions or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
 | Float64 and ordering | Direct binary64 comparisons, ordered positions, exact distinct and supported grouped means | Float64 aggregation over an arithmetic expression and general casts | [Ordered](../../dataframe_metal/ordered_plan.mojo) · [tests](../../tests/execution_modes/test_metal_float64_selection.mojo) |
 | Statistics | Native variance and standard deviation with checked CPU finishing where needed | Unsupported grouped quantile shapes, general covariance and correlation expressions, nonfinite or unstable inputs | [Moments](../../dataframe_metal/moment_plan.mojo) · [tests](../../tests/execution_modes/test_metal_moments.mojo) |
 | Cardinality | Exact distinct counts with bounded group/value tables and explicit null policy | Unsupported duplicate keys, other sketch types and excess capacity | [Distinct](../../dataframe_metal/distinct_plan.mojo) · [tests](../../tests/execution_modes/test_metal_distinct.mojo) |
@@ -403,6 +403,36 @@ windows, including their sliced bitmaps, and reserves both the partials
 and their readback. The host combines those partials, checks each sum's
 minimum count and divides once for each requested mean. Empty means
 are null. The default sum of no values is zero.
+
+A [filtered or computed summary](../../dataframe_metal/double_chain.mojo)
+can reference up to two native Float64 columns across the predicate and
+up to four distinct measures. For example, the following query returns
+the numerator and denominator of a weighted average for complete rows
+when the price column has no nulls.
+
+```mojo
+var price = col("price")
+var units = col("units")
+var query = frame.lazy().filter(units > 0.0).select_exprs([
+    (price * units).sum().alias("revenue"),
+    units.sum().alias("units_sold"),
+])
+```
+
+A missing price excludes that row from revenue. Its positive units still
+contribute to units sold. Each measure combines the validity of its own
+inputs with the filter's inputs. Identical measures share a reduction even
+when requested as a sum, mean and count. Each arithmetic expression or
+predicate can use up to 31 nodes and eight stack slots. The binary64
+arithmetic, comparisons, classification and proximity checks use the same
+evaluator as the projection path. Approximate logarithms are excluded.
+
+Each tile uploads each input once, keeps the predicate mask and reuses
+one computed column buffer on the device. Only 16 bytes per partial per
+distinct measure return to the host, with up to 128 rows per partial.
+The tile budget covers values, validity, the program, scratch and readback.
+The route has no automatic timing estimate. The timing table below
+measures direct reductions only.
 
 The CPU can add values in different orders depending on vectorization
 and worker assignment. Alongside each partial, the GPU reports the

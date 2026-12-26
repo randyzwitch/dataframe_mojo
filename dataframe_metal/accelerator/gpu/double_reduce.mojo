@@ -21,6 +21,48 @@ def double_partials(
     parts: UInt32,
     result: Pointer[UInt64, MutUntrackedOrigin],
 ):
+    _partials(source, bits, bits, bits, nullable, offset, 0, n, parts, result)
+
+
+def chain_partials(
+    source: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    left: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    right: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    keep: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    flags: UInt32,
+    left_offset: UInt32,
+    right_offset: UInt32,
+    n: UInt32,
+    parts: UInt32,
+    result: Pointer[UInt64, MutUntrackedOrigin],
+):
+    _partials(
+        source,
+        left,
+        right,
+        keep,
+        flags,
+        left_offset,
+        right_offset,
+        n,
+        parts,
+        result,
+    )
+
+
+@always_inline
+def _partials(
+    source: Pointer[UInt64, UntrackedOrigin[mut=False]],
+    left: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    right: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    keep: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    flags: UInt32,
+    left_offset: UInt32,
+    right_offset: UInt32,
+    n: UInt32,
+    parts: UInt32,
+    result: Pointer[UInt64, MutUntrackedOrigin],
+):
     var i = global_idx.x
     if i >= Int(parts):
         return
@@ -31,7 +73,11 @@ def double_partials(
     var high = 0
     var row = i
     while row < Int(n):
-        if not nullable or _valid(bits, offset, row):
+        if (
+            (not (flags & 1) or _valid(left, left_offset, row))
+            and (not (flags & 2) or _valid(right, right_offset, row))
+            and (not (flags & 4) or keep[unsafe_offset=row] != 0)
+        ):
             valid += 1
             var raw = source[unsafe_offset=row]
             var exponent = Int((raw >> 52) & 2047)
