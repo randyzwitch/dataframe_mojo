@@ -575,3 +575,166 @@ def test_metal_wide_extrema_tile_carries_and_clipped_edges() raises:
         _ = execute_rolling_extrema(query, False)
     query._plan._device_memory_limit = peak
     assert_true(execute_rolling_extrema(query, False)[0].equals(expected))
+
+
+# requires: metal
+def test_metal_window_order_float_bits_ties_and_limits() raises:
+    from std.memory import ArcPointer, bitcast
+    from std.testing import assert_equal, assert_raises
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import region_key
+    from tests.support.metal_outcomes import require_metal
+    from .test_metal_double_projection import _check_binary64
+
+    var runtime = require_metal()
+    var cases: List[UInt64] = [
+        0x8000000000000000,
+        0,
+        0x7FF8000000000001,
+        0xFFF8000000001111,
+        0x7FF0000000000000,
+        0xFFF0000000000000,
+        0x3FF0000000000000,
+        0x3FF0000000000001,
+        1,
+        0x8000000000000001,
+        0xBFF0000000000000,
+    ]
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(1059):
+        values.append(bitcast[DType.float64](cases[i % len(cases)]))
+        valid.append(i % 17 != 3 and (i < 110 or i > 420))
+    var all_values = Series("x", Column[Float64](values^, valid))
+    var fragmented = all_values.slice(3, 237).append(all_values.slice(240, 791))
+    var frame = DataFrame([fragmented^])
+    var x = col("x")
+    for center in [False, True]:
+        for method in [
+            "linear",
+            "nearest",
+            "higher",
+            "lower",
+            "midpoint",
+            "equiprobable",
+        ]:
+            var query = frame.lazy().select(
+                x.rolling_quantile(
+                    0.375, method, 260 if center else 6, 1, center=center
+                ).alias("answer")
+            )
+            assert_true(Bool(plan_rolling_extrema(query)))
+            var expected = query.collect(engine="cpu")
+            _check_binary64(execute_rolling_extrema(query, center)[0], expected)
+        for rank in ["average", "min", "max", "dense", "random"]:
+            var query = frame.lazy().select(
+                x.rolling_rank(
+                    271 if center else 12,
+                    rank,
+                    seed=241,
+                    min_samples=2,
+                    center=center,
+                ).alias("r")
+            )
+            var actual = execute_rolling_extrema(query, center)
+            assert_true(
+                actual[0].equals(query.collect(engine="cpu")),
+                String("rank ", rank, " center ", center),
+            )
+    var median = frame.lazy().select(x.rolling_median(39, 1).alias("answer"))
+    assert_true(Bool(region_key(median).find(":ordinal=")))
+    var profile = median.profile(accelerator=runtime)
+    _check_binary64(profile[0], median.collect(engine="cpu"))
+    var last = profile[1].height() - 1
+    assert_equal(profile[1].item(last, "result_device").string(), "metal")
+    assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 100)
+    assert_equal(
+        profile[1].item(last, "download_bytes").int64(),
+        Int64(12 * frame.height()),
+    )
+    var obs = ArcPointer(DeviceObservation())
+    median._plan._device_observation = obs
+    median._plan._device_memory_limit = 4096
+    with assert_raises(contains="budget"):
+        _ = execute_rolling_extrema(median)
+    assert_equal(obs[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_window_order_native_precision_and_rank_domains() raises:
+    from dataframe import DataType, BoolColumn
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var high = UInt64(1) << 62
+    var wide = Int128(1) << 100
+    var x = col("x")
+    for input in [
+        Series("x", Column[Float32]([1.25, 1.25, 0.125, -9, 2.375, 0.000001])),
+        Series("x", Column[Float16]([1, 2, -1, 2, 1, 0])),
+        Series("x", Column[Int8]([-128, 127, -1, 0, -128, 7])),
+        Series("x", Column[UInt32]([0, UInt32.max, 0, 1, 2, 3])),
+        Series("x", Column[Int64]([Int64.max, Int64.min, 2, 3, 2, 3])),
+        Series(
+            "x",
+            Column[UInt64](
+                [high + 3, high + 2, high + 1, high, high + 1, UInt64.max]
+            ),
+        ),
+        Series(
+            "x", Column[Int128]([wide + 2, -wide, wide + 1, wide, -wide, 0])
+        ),
+        Series("x", Column[Int128]([101, 102, -103, 104, 0, -103])).with_dtype(
+            DataType.decimal(10, 2)
+        ),
+    ]:
+        var frame = DataFrame([input.copy()])
+        for expr in [
+            x.rolling_quantile(0.237, "linear", 4, 1),
+            x.rolling_median(3, 1),
+            x.rolling_rank(5, "average", min_samples=1),
+            x.rolling_rank(2, "dense", min_samples=1),
+        ]:
+            var q = frame.lazy().select(expr.alias("r"))
+            var expected = q.collect(engine="cpu")
+            var answer = execute_rolling_extrema(q)
+            assert_true(
+                answer[0].equals(expected),
+                String(
+                    input.dtype().name(),
+                    " actual ",
+                    answer[0],
+                    " expected ",
+                    expected,
+                ),
+            )
+        var empty = frame.clear().lazy().select(x.rolling_median(5, 1))
+        assert_true(
+            execute_rolling_extrema(empty)[0].equals(
+                empty.collect(engine="cpu")
+            )
+        )
+    for input in [
+        Series(
+            "x",
+            BoolColumn(
+                [True, False, False, True, True, False],
+                [True, True, False, True, True, True],
+            ),
+        ),
+        Series("x", Column[Int64]([2, 1, 1, -2, 5, 2])).with_dtype(
+            DataType.DATE
+        ),
+        Series("x", Column[Int32]([1, 2, 2, 1, 2, 1])),
+    ]:
+        var frame = DataFrame([input.copy()])
+        for method in ["average", "dense", "random"]:
+            var q = frame.lazy().select(
+                x.rolling_rank(4, method, seed=3, min_samples=1)
+            )
+            var report = q.profile(accelerator=runtime)
+            assert_true(report[0].equals(q.collect(engine="cpu")))
+            assert_true(
+                report[1].item(report[1].height() - 1, "result_device").string()
+                == "metal"
+            )

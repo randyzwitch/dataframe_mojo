@@ -1567,6 +1567,59 @@ def check_partitions() raises -> Int:
             times.column("x"),
         ]
     )
+    var quotes_window = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "x",
+                Column[Float64](
+                    [0.125, 1.5, 1.5, -2, 7], [True, True, True, False, True]
+                ),
+            ),
+            Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
+            Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
+        ]
+    )
+    fails += check(
+        "double_window_median",
+        quotes_window.lazy().select(x.rolling_median(3, 1)),
+    )
+    fails += check(
+        "float_window_quantile",
+        quotes_window.lazy().select(
+            col("z").rolling_quantile(0.35, "linear", 4, 1, center=True)
+        ),
+    )
+    fails += check(
+        "wide_window_rank",
+        quotes_window.lazy().select(
+            col("y").rolling_rank(4, "dense", min_samples=1)
+        ),
+    )
+    fails += check(
+        "seeded_window_rank",
+        quotes_window.lazy().select(
+            x.rolling_rank(5, "random", seed=42, min_samples=1)
+        ),
+    )
+    fails += check(
+        "double_clock_quantile",
+        quotes_window.lazy().select(
+            x.rolling_quantile_by("t", "3d", 0.75, "midpoint")
+        ),
+    )
+    fails += check(
+        "float_clock_rank",
+        quotes_window.lazy().select(
+            col("z").rolling_rank_by("t", "3d", "average")
+        ),
+    )
+    fails += check(
+        "seeded_clock_rank",
+        observations.lazy().select(
+            x.rolling_rank_by("t", "2d", "random", seed=42)
+        ),
+    )
     fails += check(
         "time_sum", observations.lazy().select(x.rolling_sum_by("t", "2d"))
     )

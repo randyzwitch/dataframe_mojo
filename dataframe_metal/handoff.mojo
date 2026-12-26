@@ -519,6 +519,11 @@ def region_key(region: LazyFrame) raises -> String:
                 + String(Int(window.value().center))
                 + ":needed="
                 + String(window.value().needed)
+                + (
+                    ":ordinal="
+                    + window.value().dtype.name() if window.value().uses_index()
+                    and window.value().dtype != DataType.INT32 else String()
+                )
             )
         if window.value().rank:
             return String("rolling_integer_rank:v1")
@@ -985,6 +990,15 @@ def region_key(region: LazyFrame) raises -> String:
             + ":closed="
             + String(Int(plan.closed_left))
             + String(Int(plan.closed_right))
+            + (
+                ":ordinal="
+                + row_scan_frame(region, 0)
+                .column(plan.source)
+                .dtype()
+                .name() if plan.indexed_width
+                and row_scan_frame(region, 0).column(plan.source).dtype()
+                != DataType.INT32 else String()
+            )
         )
     var clock = plan_clock_ewm(region)
     if clock:

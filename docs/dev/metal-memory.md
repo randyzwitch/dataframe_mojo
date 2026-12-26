@@ -173,6 +173,26 @@ inputs must fit. This route charges the translation table separately.
 A single Int32 or Int64 key keeps the existing hash path, including
 its capacity checks. No membership path spills to disk.
 
+## Rolling order statistics
+
+[Indexed rolling windows](metal-api.md#rolling-medians-quantiles-and-ranks)
+keep one wavelet matrix for the query. Its 33 levels each use two UInt32
+words per 32 indexed rows and one total. Two UInt32 partition buffers
+and block counts support construction. Dense ranks index three times
+the source row count for the values and the two occurrence planes.
+Time windows reserve two more UInt32 words per source row for bounds.
+
+For non-Int32 inputs, the query reserves another eight bytes per row for
+the sorted permutation and the position assigned to each row. A temporary
+sort buffer adds four bytes per row, plus eight bytes per comparison
+plane per row and the mapped or uploaded inputs. The sort releases its
+temporary buffers before the index partitions the keys. The permutation
+stays on Metal. The provider downloads three UInt32 words per output row
+and accounts for both the device result and its staging buffer. The host
+can also rechunk or convert the original column for interpolation. That
+host work and the final result need memory outside the device budget.
+There is no spill path.
+
 ## As-of joins
 
 For example, find the last quote for each trade on the same venue.

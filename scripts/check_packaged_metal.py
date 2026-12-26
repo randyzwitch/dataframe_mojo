@@ -43,6 +43,12 @@ def contracts():
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_nearest_nulls_interrupt_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_window_order_float_bits_ties_and_limits":
+            "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_window_order_native_precision_and_rank_domains":
+            "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_window_order_sorted_clock_mixed_values":
+            "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
         "test_metal_membership_tuple_preserves_positions_and_bounds":
             "tests.execution_modes.test_metal_semijoin",

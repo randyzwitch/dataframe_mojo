@@ -1,4 +1,4 @@
-"""Admission for direct sorted Int32 rolling temporal reductions."""
+"""Admission for temporal reductions and indexed order statistics."""
 from max.gpu.globals import WARP_SIZE
 from dataframe import DataType, LazyFrame, Series
 from dataframe.expr import (
@@ -18,6 +18,7 @@ from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.kernels.temporal import Offset
 from dataframe.time.windows import positive_period, closed_sides, negate_period
 from dataframe.storage.column import Column
+from .rolling_extrema_plan import order_values_supported
 from .row_filter_plan import _physical_predicate_buffers
 from .row_selection_layout import row_scan_frame
 
@@ -90,20 +91,23 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     var source = frame.column(value.text)
     var index = frame.column(by.text)
     var dtype = index.dtype()
+    var quantile_mode = op.op == ROLLING_QUANTILE_BY
+    var rank_mode = op.op == ROLLING_RANK_BY
+    var ordered = quantile_mode or rank_mode
+    if ordered:
+        if not order_values_supported(source, rank_mode):
+            return None
+    elif source.dtype() != DataType.INT32 or source.is_chunked():
+        return None
     if (
-        source.dtype() != DataType.INT32
-        or not (dtype.is_date() or dtype.is_datetime())
+        not (dtype.is_date() or dtype.is_datetime())
         or (dtype.is_datetime() and dtype.time_zone().byte_length())
         or len(source) != len(index)
         or len(source) >= Int(Int32.max)
-        or source.is_chunked()
         or index.is_chunked()
     ):
         return None
     positive_period(op.text)
-    var quantile_mode = op.op == ROLLING_QUANTILE_BY
-    var rank_mode = op.op == ROLLING_RANK_BY
-    var ordered = quantile_mode or rank_mode
     if len(source) > 65536 and not ordered:
         return None
     var sides = closed_sides(
@@ -164,7 +168,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         scan_pairs += span
         if scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS:
             return None
-    if len(source) and not _physical_predicate_buffers(source):
+    if not ordered and len(source) and not _physical_predicate_buffers(source):
         return None
     var quantile = Float64(0.5)
     var method = 0
@@ -177,12 +181,18 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     elif rank_mode:
         var options = rolling_options(op)
         method = rank_method_code(options.rank_method)
-        if method == 4:
+        if method == 4 and not options.seed:
             return None
     # The indexed path does not visit every row in every frame. Its
     # quantile table only needs entries up to the largest observed span.
     var indexed_width = 0
-    if ordered and (widest > _LOCAL_ORDER_WIDTH or rows > 65536):
+    if ordered and (
+        widest > _LOCAL_ORDER_WIDTH
+        or rows > 65536
+        or source.dtype() != DataType.INT32
+        or source.is_chunked()
+        or (rank_mode and method == 4)
+    ):
         if WARP_SIZE != 32 or (
             rank_mode and method == 3 and rows > Int(Int32.max) // 3
         ):
