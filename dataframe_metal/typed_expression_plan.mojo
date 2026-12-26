@@ -27,6 +27,10 @@ from dataframe.expr import (
     FILL_NAN,
     SIN,
     COS,
+    TAN,
+    ARCSIN,
+    ARCCOS,
+    ARCTAN,
     TANH,
     LOG1P,
     SQRT,
@@ -56,6 +60,25 @@ def numeric_tag(dtype: DataType) -> Int:
     )
 
 
+def _projection_math(op: Int) -> Bool:
+    return op in [
+        SQRT,
+        EXP,
+        LOG,
+        SIN,
+        COS,
+        TAN,
+        ARCSIN,
+        ARCCOS,
+        ARCTAN,
+        TANH,
+        LOG1P,
+        LOG_BASE,
+        DEGREES,
+        RADIANS,
+    ]
+
+
 def compile_typed_expression(
     expression: Expr,
     frame: DataFrame,
@@ -73,18 +96,7 @@ def compile_typed_expression(
     var standalone_math = False
     var has_native_program = False
     for i in range(last + 1):
-        if expression._nodes[i].op in [
-            SQRT,
-            EXP,
-            LOG,
-            SIN,
-            COS,
-            TANH,
-            LOG1P,
-            LOG_BASE,
-            DEGREES,
-            RADIANS,
-        ]:
+        if _projection_math(expression._nodes[i].op):
             if (
                 not projection_math
                 or i != 1
@@ -97,6 +109,8 @@ def compile_typed_expression(
             ):
                 return None
             standalone_math = True
+            has_native_program = True
+            continue
         has_native_program = has_native_program or expression._nodes[i].op in [
             CAST,
             DIV,
@@ -113,16 +127,6 @@ def compile_typed_expression(
             CLIP_HIGH,
             FILL_NULL,
             FILL_NAN,
-            SIN,
-            COS,
-            TANH,
-            LOG1P,
-            SQRT,
-            EXP,
-            LOG,
-            LOG_BASE,
-            DEGREES,
-            RADIANS,
         ]
     if not has_native_program:
         return None
@@ -199,17 +203,7 @@ def compile_typed_expression(
             CEIL,
             TRUNCATE,
             ROUND,
-            SIN,
-            COS,
-            TANH,
-            LOG1P,
-            SQRT,
-            EXP,
-            LOG,
-            LOG_BASE,
-            DEGREES,
-            RADIANS,
-        ]:
+        ] or _projection_math(node.op):
             if not stack or node.right >= 0 or original.left != stack.pop():
                 return None
             # Decimal scaling currently requires CPU Float64 arithmetic.

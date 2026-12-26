@@ -11,6 +11,10 @@ from dataframe.expr import (
     FILL_NAN,
     SIN,
     COS,
+    TAN,
+    ARCSIN,
+    ARCCOS,
+    ARCTAN,
     TANH,
     LOG1P,
     SQRT,
@@ -168,6 +172,10 @@ def typed_expression_value(
             or op == UInt32(LOG)
             or op == UInt32(SIN)
             or op == UInt32(COS)
+            or op == UInt32(TAN)
+            or op == UInt32(ARCSIN)
+            or op == UInt32(ARCCOS)
+            or op == UInt32(ARCTAN)
             or op == UInt32(TANH)
             or op == UInt32(LOG1P)
             or op == UInt32(LOG_BASE)
