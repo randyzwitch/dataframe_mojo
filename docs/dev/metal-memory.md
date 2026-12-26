@@ -173,6 +173,24 @@ inputs must fit. This route charges the translation table separately.
 A single Int32 or Int64 key keeps the existing hash path, including
 its capacity checks. No membership path spills to disk.
 
+## Rolling extrema
+
+The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)
+handles up to 262,144 output rows in a tile. It includes the surrounding
+input rows needed for complete windows. For duration windows the planner
+measures the largest backward and forward reach, including duplicate
+timestamps. Both sides can contain values at the current timestamp.
+
+Each input row needs one to three eight-byte comparison words, space for
+two eight-byte tree nodes, the native value and its validity. Duration
+windows add the clock and two bounds. Each output needs a four-byte
+ticket on the device and another in the readback buffer. The reported
+download is four bytes per output row. With a device budget the provider
+uses copied slices, shortens the output tile, and checks that at least one
+output plus its surrounding rows fits before submission. The conservative
+bound can include the longest reaches from two different clock windows.
+Host positions and gathered output still scale with the result.
+
 ## Rolling order statistics
 
 [Indexed rolling windows](metal-api.md#rolling-medians-quantiles-and-ranks)

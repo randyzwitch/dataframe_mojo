@@ -159,9 +159,9 @@ def test_metal_rolling_extrema_all_integer_widths_and_extremes() raises:
 
 
 # requires: metal
-def test_metal_rolling_extrema_declines_int128_and_invalid_min_samples() raises:
+def test_metal_rolling_extrema_wide_inputs_and_invalid_min_samples() raises:
     var wide = DataFrame([Series("x", Column[Int128]([1, 2, 3]))])
-    assert_false(
+    assert_true(
         Bool(plan_rolling_extrema(wide.lazy().select(col("x").rolling_min(2))))
     )
     var frame = DataFrame([Series("x", Column[Int64]([1, 2, 3]))])
@@ -736,5 +736,127 @@ def test_metal_window_order_native_precision_and_rank_domains() raises:
             assert_true(report[0].equals(q.collect(engine="cpu")))
             assert_true(
                 report[1].item(report[1].height() - 1, "result_device").string()
+                == "metal"
+            )
+
+
+# requires: metal
+def test_metal_tree_fixed_extrema_nan_ties_and_memory() raises:
+    from std.memory import ArcPointer, bitcast
+    from std.testing import assert_equal, assert_raises
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+    from .test_metal_double_projection import _check_binary64
+
+    var runtime = require_metal()
+    var x = col("x")
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(566):
+        var value = Float64((i * 17) % 53 - 21)
+        if i % 97 == 6:
+            value = bitcast[DType.float64](UInt64(0xFFF8000000001345))
+        elif i % 41 == 7:
+            value = bitcast[DType.float64](UInt64(0x7FF0000000000000))
+        elif i % 43 == 4:
+            value = bitcast[DType.float64](UInt64(0xFFF0000000000000))
+        if 36 <= i and i < 59:
+            value = bitcast[DType.float64](UInt64(i % 2) << 63)
+        values.append(value)
+        valid.append(i % 19 != 2 and (i < 202 or i >= 272))
+    var raw = Series("x", Column[Float64](values^, valid))
+    var frame = DataFrame([raw.slice(3, 103).append(raw.slice(106, 447))])
+    for center in [True, False]:
+        for width in [1, 2, 7, 34, 129, 257, 800]:
+            for expr in [
+                x.rolling_min(width, 1, center=center),
+                x.rolling_max(width, 0, center=center),
+            ]:
+                var q = frame.lazy().select(expr.alias("answer"))
+                assert_true(plan_rolling_extrema(q).value().uses_tree())
+                _check_binary64(
+                    execute_rolling_extrema(q, center)[0],
+                    q.collect(engine="cpu"),
+                )
+        for expr in [
+            x.rolling_min(34, 10, center=center),
+            x.rolling_max(34, 10, center=center),
+        ]:
+            var q = frame.lazy().select(expr.alias("answer"))
+            var expected = q.collect(engine="cpu")
+            var report = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=4096)
+            )
+            _check_binary64(report[0], expected)
+            var last = report[1].height() - 1
+            assert_true(
+                report[1].item(last, "result_device").string() == "metal"
+            )
+            assert_true(
+                report[1].item(last, "gpu_completed_launches").int64() > 24
+            )
+            assert_true(
+                report[1].item(last, "peak_reserved_bytes").int64() <= 4096
+            )
+            assert_equal(
+                report[1].item(last, "download_bytes").int64(),
+                Int64(4 * frame.height()),
+            )
+            var obs = ArcPointer(DeviceObservation())
+            q._plan._device_observation = obs
+            q._plan._device_memory_limit = 256
+            with assert_raises(contains="budget"):
+                _ = execute_rolling_extrema(q)
+            assert_equal(obs[].launches.load(), Int64(0))
+    var empty = frame.clear().lazy().select(x.rolling_min(2))
+    assert_true(
+        execute_rolling_extrema(empty)[0].equals(empty.collect(engine="cpu"))
+    )
+    var fallback = frame.lazy().select(
+        x.rolling_min(3, weights=[1.0, 2.0, 3.0])
+    )
+    assert_false(Bool(plan_rolling_extrema(fallback)))
+
+
+# requires: metal
+def test_metal_tree_extrema_exact_wide_and_narrow_values() raises:
+    from dataframe import DataType
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import bitcast
+
+    var runtime = require_metal()
+    var high = Int128(1) << 100
+    var top = UInt128(1) << 127
+    var nan = bitcast[DType.float32](UInt32(0xFFC0000A))
+    var x = col("x")
+    for field in [
+        Series("x", Column[Float16]([1, 2, -3, 1, 2])),
+        Series("x", Column[Float32]([1, nan, 2, 3, -1])),
+        Series("x", Column[Int128]([-high, high + 1, high, -high - 1, 0])),
+        Series("x", Column[UInt128]([top + 2, top + 1, top, 0, UInt128.max])),
+        Series("x", Column[Int128]([-101, 209, 208, -102, 301])).with_dtype(
+            DataType.decimal(12, 2)
+        ),
+    ]:
+        var data = DataFrame([field.copy()])
+        for expr in [x.rolling_min(3, 1), x.rolling_max(2, 2, center=True)]:
+            var q = data.lazy().select(expr.alias("best"))
+            var profile = q.profile(accelerator=runtime)
+            var expected = q.collect(engine="cpu")
+            assert_true(
+                profile[0].equals(expected),
+                String(
+                    field.dtype().name(),
+                    " actual ",
+                    profile[0],
+                    " expected ",
+                    expected,
+                ),
+            )
+            assert_true(
+                profile[1]
+                .item(profile[1].height() - 1, "result_device")
+                .string()
                 == "metal"
             )

@@ -26,6 +26,7 @@ from .accelerator.gpu.rolling_by import (
 )
 from .rolling_extrema_plan import RollingExtremaPlan, order_output
 from .window_index import indexed_window
+from .extrema_tree import tree_extrema
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -56,7 +57,7 @@ def execute_rolling_by(
         var quantile_mode = plan.op == ROLLING_QUANTILE_BY
         var rank_mode = plan.op == ROLLING_RANK_BY
         var output_dtype = (
-            DataType.INT32 if extrema_mode else DataType.UINT32 if (
+            source.dtype() if extrema_mode else DataType.UINT32 if (
                 rank_mode and plan.method != 0
             ) else DataType.FLOAT64 if (
                 mean_mode
@@ -78,6 +79,28 @@ def execute_rolling_by(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
+        if plan.tree_width:
+            var began = Int(perf_counter_ns())
+            _ = scope.context()
+            times.context_ns = Int(perf_counter_ns()) - began
+            var result = tree_extrema(
+                scope,
+                source,
+                plan.output,
+                min_mode,
+                plan.min_samples,
+                plan.tree_width,
+                plan.preceding,
+                plan.following,
+                zero_copy,
+                times,
+                clock=index^,
+                offset=plan.offset,
+                closed_left=plan.closed_left,
+                closed_right=plan.closed_right,
+            )
+            scope.mark_success()
+            return (DataFrame([result^]), times^)
         if plan.indexed_width:
             var options = rolling_options(
                 region._plan._nodes[1].exprs[0]._nodes[2]

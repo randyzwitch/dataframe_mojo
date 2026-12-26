@@ -43,6 +43,9 @@ struct RollingByPlan(Copyable, Movable):
     var closed_right: Bool
     var rows: Int
     var indexed_width: Int
+    var tree_width: Int
+    var preceding: Int
+    var following: Int
 
 
 def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
@@ -94,7 +97,8 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     var quantile_mode = op.op == ROLLING_QUANTILE_BY
     var rank_mode = op.op == ROLLING_RANK_BY
     var ordered = quantile_mode or rank_mode
-    if ordered:
+    var extrema = op.op in [ROLLING_MIN_BY, ROLLING_MAX_BY]
+    if ordered or extrema:
         if not order_values_supported(source, rank_mode):
             return None
     elif source.dtype() != DataType.INT32 or source.is_chunked():
@@ -108,7 +112,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     ):
         return None
     positive_period(op.text)
-    if len(source) > 65536 and not ordered:
+    if len(source) > 65536 and not ordered and not extrema:
         return None
     var sides = closed_sides(
         rolling_options(op).closed if quantile_mode or rank_mode else op.text2
@@ -137,6 +141,8 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     var hi = 0
     var scan_pairs = 0
     var widest = 0
+    var preceding = 0
+    var following = 0
     for row in range(rows):
         var tick = clock._get(row)
         var start_wide: Int128
@@ -160,15 +166,35 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         while hi < rows and clock._get(hi) < until:
             hi += 1
         var span = hi - lo
-        if ordered:
+        if ordered or extrema:
             widest = max(widest, span)
+            if extrema and span:
+                # Equal timestamps can put the last required value to
+                # the right of the output row even for trailing windows.
+                preceding = max(preceding, row - lo)
+                following = max(following, hi - row - 1)
+                scan_pairs += span
             continue
         if span > _MAX_ROLLING_BY_WINDOW:
             return None
         scan_pairs += span
         if scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS:
             return None
-    if not ordered and len(source) and not _physical_predicate_buffers(source):
+    var tree_width = 0
+    if extrema and (
+        source.dtype() != DataType.INT32
+        or source.is_chunked()
+        or rows > 65536
+        or widest > _MAX_ROLLING_BY_WINDOW
+        or scan_pairs > _MAX_ROLLING_BY_SCAN_PAIRS
+    ):
+        tree_width = max(widest, 1)
+    if (
+        not ordered
+        and not tree_width
+        and len(source)
+        and not _physical_predicate_buffers(source)
+    ):
         return None
     var quantile = Float64(0.5)
     var method = 0
@@ -214,4 +240,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         sides[1],
         rows,
         indexed_width,
+        tree_width,
+        preceding,
+        following,
     )
