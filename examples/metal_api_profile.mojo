@@ -3078,6 +3078,53 @@ def check_public_forms() raises -> Int:
     return fails
 
 
+def check_validity() raises -> Int:
+    var validity: List[Bool] = [True, False, True, True, False]
+    var frame = DataFrame(
+        [
+            Series("item", StringColumn(["aa", "", "bb", "", "x"], validity)),
+            Series(
+                "code",
+                Column[UInt64](
+                    [1, 0, UInt64.max, 3, 5], [True, True, False, True, False]
+                ),
+            ),
+        ]
+    )
+    var counts: List[Expr] = [
+        col("code").len().alias("n"),
+        col("item").count().alias("present"),
+        col("code").null_count().alias("missing"),
+        col("item").has_nulls().alias("gap"),
+    ]
+    var fails = check("validity_direct", frame.lazy().select_exprs(counts))
+    var a = col("item").is_null()
+    var b = col("code").is_not_null()
+    fails += check(
+        "validity_mixed", frame.lazy().filter(a | ~b).select_exprs(counts)
+    )
+    fails += check(
+        "validity_chained",
+        frame.lazy().filter(~(a & b)).filter(a | b).select_exprs(counts),
+    )
+    var nested = DataFrame(
+        [
+            Series("detail", StructColumn([frame.column("code")], [19])),
+            Series(
+                "items",
+                ListColumn([0, 1, 2, 3, 4, 5], frame.column("item"), [13]),
+            ),
+        ]
+    )
+    fails += check(
+        "validity_parents",
+        nested.lazy()
+        .filter(col("detail").is_null())
+        .select(col("items").null_count()),
+    )
+    return fails
+
+
 def run_audit() raises:
     var args = argv()
     if len(args) > 2 or (len(args) == 2 and String(args[1]) != "--strict"):
@@ -3086,6 +3133,7 @@ def run_audit() raises:
         "case parity auto_launches forced_device status submitted completed fallback_reason"
     )
     var failures = check_features()
+    failures += check_validity()
     failures += check_analytics()
     failures += check_more()
     failures += check_ordered_rows()

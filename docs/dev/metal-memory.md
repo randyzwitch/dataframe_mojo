@@ -89,6 +89,56 @@ row propagates the budget refusal to the caller. Other execution errors are
 propagated immediately. Explicit mask-format probes keep a single window so
 their reported allocation remains comparable.
 
+## Counting missing values
+
+Use a lazy query to count missing values without copying text, wide
+numbers or nested children to the device. For example,
+
+```mojo
+var missing = col("label").is_null() | col("reading").is_null()
+var query = frame.lazy().filter(missing).select_exprs([
+    col("reading").len().alias("rows"),
+    col("label").count().alias("present"),
+    col("reading").null_count().alias("gaps"),
+    col("label").has_nulls().alias("any_missing"),
+])
+var report = query.profile(accelerator=MetalRuntime())
+```
+
+The [planner](../../dataframe_metal/validity_summary.mojo) accepts a
+frame scan, optional filters on direct columns using `is_null()`,
+`is_not_null()`, `&`, `|` and `~`, and a final selection of direct
+counts. The filter operations have two possible outcomes per row. This
+rule does not extend to comparisons that can also return null.
+A null list or struct is missing. A valid parent with a null child is
+present. Empty strings, NaNs and infinities are present unless their
+validity bit is clear.
+
+The [kernel](../../dataframe_metal/accelerator/gpu/validity_summary.mojo)
+combines 32 rows per lane and returns one selected count plus one valid
+count per distinct measure per block of up to 8,192 rows. Aliases reuse
+the same counts. The host packs the source validity bits across slices
+and chunk boundaries and fills in any omitted all-valid bitmaps. It adds
+the block totals and computes missing counts by subtraction.
+
+The route allows up to 16 distinct validity inputs, 64 instructions and
+16 simultaneous operands. It requires at least one bitmap input. Small
+native numeric and Boolean queries and specialized Float64 summaries
+keep their existing routes. A length with no predicate or other measures
+does not require a bitmap. More general expressions can use another
+plan or execute on CPU.
+
+A window covers at most 1,048,576 rows. Let W be the number of 32-row
+words rounded up, B the number of 256-word blocks rounded up, F the
+number of bitmap inputs, M the number of distinct counted fields and
+P the number of filter instructions. The combined input, partials and
+host staging reserve `8 * (P + M + W * F + B * (M + 1))` bytes.
+The planner reduces the window under a memory limit. If one word per
+field cannot fit, forced Metal raises a budget error before launching.
+Automatic placement can replay a budget failure on CPU. This route has
+no automatic calibration entry yet. Check the last operator's device and completed launches
+in the [routing example](../../examples/metal_api_profile.mojo).
+
 ## Text-filtered summaries
 
 To calculate sales for product codes ending in digits, use a filter and

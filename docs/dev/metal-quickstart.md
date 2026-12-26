@@ -88,6 +88,7 @@ CPU replay because snapshots reject unsupported requests.
 | Query or operation | Candidate for Metal | Common reason to stay on CPU |
 |---|---|---|
 | `filter(col("p") > 0).select(col("i").sum())` | Native Int32, Int64 and Float32 columns, including nullable and chunked inputs. Int32 and Int64 sums return Int64 | String predicates, unsupported casts or general Float64 arithmetic |
+| [Missing values](metal-memory.md#counting-missing-values) | Count rows, valid values and nulls across mixed types. Combine direct null checks with AND, OR and NOT. | More than 16 bitmap inputs, arbitrary expressions or insufficient memory |
 | Count, mean and extrema in one projection | Up to four compatible value fields, including arithmetic on supported native inputs | Extra fields, median or percentile expressions |
 | Float64 projections | One expression over up to two columns and literals using addition, subtraction, multiplication, division, square root, negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding. Device arithmetic uses UInt64 encodings. | Mixed dtypes, decimal places other than zero and general Float64 arithmetic |
 | Float64 logarithms | `log()`, `log(base)`, `log10()` and `log1p()` on a native column, including negation and absolute value on either side. See [accuracy checks](metal-api.md#float64-projection-boundaries). | Logarithms inside predicates, arithmetic or reductions |
