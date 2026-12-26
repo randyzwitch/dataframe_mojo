@@ -3199,6 +3199,27 @@ def check_validity() raises -> Int:
         .filter(prefix | col("item").str().contains("^bb$"))
         .select_exprs(measures),
     )
+    var pairs = frame.with_column(
+        Series("x", Column[Int32]([1, 2, 3, 4, 5]))
+    ).with_column(Series("y", Column[Int32]([10, 8, 6, 4, 2])))
+    var stats: List[Expr] = [
+        corr(col("x"), col("y")).alias("r"),
+        cov(col("x"), col("y"), ddof=0).alias("c"),
+    ]
+    fails += check(
+        "pair_text",
+        pairs.lazy()
+        .filter(col("item").str().contains("^(aa|bb)$"))
+        .select_exprs(stats),
+    )
+    fails += check(
+        "pair_mixed",
+        pairs.lazy().filter(prefix | (col("x") == 5)).select_exprs(stats),
+    )
+    fails += check(
+        "pair_chained",
+        pairs.lazy().filter(~b).filter(col("x") > 1).select_exprs(stats),
+    )
     return fails
 
 

@@ -137,18 +137,34 @@ def resident_pairs(
     for name in pair:
         if name not in columns or columns[name].logical != DataType.INT32:
             raise Error("Expected one pair of resident Int32 columns")
+    var totals = List[Int128](length=PAIR_WORDS, fill=0)
+    accumulate_pair(scope, columns, region, pair, selection, totals)
+    return finish_pair(totals, exprs)
+
+
+def accumulate_pair(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    pair: List[String],
+    selection: Optional[DeviceBuffer[DType.uint32]],
+    mut totals: List[Int128],
+) raises:
+    """Accumulate uncentered sums so a window boundary cannot affect results."""
     var parts = _partials_on_device(
         scope,
         columns,
         region,
-        columns[exprs[0]._nodes[0].text]._storage[NativeColumn[DType.int32]],
-        columns[exprs[0]._nodes[1].text]._storage[NativeColumn[DType.int32]],
+        columns[pair[0]]._storage[NativeColumn[DType.int32]],
+        columns[pair[1]]._storage[NativeColumn[DType.int32]],
         selection,
     )
-    var totals = List[Int128](length=PAIR_WORDS, fill=0)
     for at in range(0, len(parts), PAIR_WORDS):
         for i in range(PAIR_WORDS):
             totals[i] += Int128(parts[at + i])
+
+
+def finish_pair(totals: List[Int128], exprs: List[Expr]) raises -> DataFrame:
     # With fewer than 2**31 rows the centered numerators require at most
     # 126 signed bits. Center exactly before converting to Float64.
     var n = totals[0]

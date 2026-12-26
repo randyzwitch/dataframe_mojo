@@ -906,8 +906,9 @@ def region_key(region: LazyFrame) raises -> String:
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
-    if plan_pair_select(region):
-        return String("paired_int32:v1")
+    var pair_select = plan_pair_select(region)
+    if pair_select:
+        return pair_select.value().key.copy()
     if plan_pivot(region):
         return String("pivot:v1:first:int32")
     var unpivot = plan_unpivot(region)
