@@ -28,6 +28,7 @@ from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
 from .feature_columns import supports_features, execute_features
+from dataframe.expr import LIST_CONTAINS
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_dot_plan import plan_array_dot
@@ -571,6 +572,9 @@ def region_key(region: LazyFrame) raises -> String:
     var position = plan_list_position(region)
     if position:
         if position.value().membership:
+
+            if position.value().membership == LIST_CONTAINS:
+                return String("list_float64_contains:v1")
             return (
                 String("list_int32_membership:v1:")
                 + String(position.value().membership)

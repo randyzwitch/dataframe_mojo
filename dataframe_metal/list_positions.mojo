@@ -27,12 +27,14 @@ from dataframe.expr import (
     LIST_STD,
     LIST_VAR,
     LIST_HAS,
+    LIST_CONTAINS,
     LIST_COUNT_MATCHES,
     LIT_INT,
     LIT_NULL,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.storage.column import _copy_validity
+from .accelerator.gpu.list_float_contains import list_float_contains
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -116,7 +118,19 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         ):
             return None
     var membership = op.op == LIST_HAS or op.op == LIST_COUNT_MATCHES
-    if membership:
+    var floating = op.op == LIST_CONTAINS
+    if floating:
+        if (
+            len(nodes) != list_index + 2
+            or op.left != list_index
+            or op.right >= 0
+            or op.extra >= 0
+            or op.min_count != 2
+            or dtype.inner() != DataType.FLOAT64
+        ):
+            return None
+        membership = True
+    elif membership:
         if (
             len(nodes) != list_index + 3
             or op.left != list_index
@@ -151,7 +165,9 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     var target = Int64(0)
     var target_null = False
-    if membership:
+    if floating:
+        target = bitcast[DType.int64](op.floating)
+    elif membership:
         ref item = nodes[op.right]
         if item.op == LIT_NULL:
             target_null = True
@@ -204,12 +220,19 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
             if len(child) >= Int(UInt32.max):
                 return None
             if reduction or membership:
-                if child.dtype() != DataType.INT32:
+                if child.dtype() != dtype.inner():
                     return None
                 for row in range(len(lists)):
                     if lists._end(row) - lists._start(row) > 65536:
                         return None
                 for child_part in child.chunks():
+                    if floating:
+                        if not child_part._data.isa[Column[Float64]]():
+                            return None
+                        ref floats = child_part._data[Column[Float64]]
+                        if floats._data.repeats() or floats._bits.repeats():
+                            return None
+                        continue
                     if not child_part._data.isa[Column[Int32]]():
                         return None
                     ref values = child_part._data[Column[Int32]]
@@ -315,7 +338,7 @@ comptime _EXTREMA_PARENT_LIMIT = 4096
 
 
 def _int32_reduction_rows(
-    lists: ListColumn, start: Int, budget: Int, moments: Bool
+    lists: ListColumn, start: Int, budget: Int, moments: Bool, floating: Bool
 ) raises -> Int:
     var first = lists._start(start)
     var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
@@ -328,7 +351,9 @@ def _int32_reduction_rows(
         # Allow a staging bitmap for a fragmented child, or a nonzero
         # first bit for a single source bitmap. Inputs under a budget use
         # compact copies so that page-aligned mappings cannot exceed it.
-        var child_bytes = 4 * count + 2 * ((count + 7) // 8)
+        var child_bytes = (8 if floating else 4) * count + 2 * (
+            (count + 7) // 8
+        )
         var peak = (64 if moments else 32) * candidate + 9 + child_bytes
         if budget >= 0 and peak > budget:
             break
@@ -516,7 +541,9 @@ def _int32_reduction_window(
     return result^
 
 
-def _int32_membership_window(
+def _membership_window[
+    D: DType
+](
     scope: Scope,
     lists: ListColumn,
     plan: ListPositionPlan,
@@ -531,7 +558,7 @@ def _int32_membership_window(
     if child_count == 0:
         for row in range(rows):
             valid[row] = lists._valid(start + row)
-        if plan.membership == LIST_HAS:
+        if plan.membership in [LIST_HAS, LIST_CONTAINS]:
             var found = List[Bool](length=rows, fill=False)
             return Series(plan.output.copy(), Column[Bool](found^, valid))
         return Series(plan.output.copy(), Column[UInt32](output_values^, valid))
@@ -547,7 +574,17 @@ def _int32_membership_window(
         staging=staging,
     )
     var child = lists.child().slice(first, child_count).rechunk()
-    var input = _place[DType.int32](scope, child, False)
+    comptime if D == DType.int64:
+        ref floats = child._data[Column[Float64]]
+        var words = List[Int64](capacity=child_count)
+        var present = List[Bool](capacity=child_count)
+        for i in range(child_count):
+            present.append(floats._valid(i))
+            words.append(
+                bitcast[DType.int64](floats._get(i)) if present[i] else Int64(0)
+            )
+        child = Series("", Column[Int64](words^, present))
+    var input = _place[D](scope, child, False)
     var ctx = scope.context()
     var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
     var output = ctx.enqueue_create_buffer[DType.uint32](rows)
@@ -566,23 +603,40 @@ def _int32_membership_window(
         )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        ctx.enqueue_function[list_int32_membership](
-            offsets,
-            input.values(),
-            bits,
-            UInt32(rows),
-            UInt32(child_count),
-            Int64(first),
-            UInt64(input.value_offset),
-            UInt64(input.validity_bit_offset),
-            UInt32(input.has_validity()),
-            plan.target,
-            UInt32(plan.target_null),
-            UInt32(plan.membership == LIST_COUNT_MATCHES),
-            output,
-            grid_dim=(rows + 255) // 256,
-            block_dim=256,
-        )
+        comptime if D == DType.int64:
+            ctx.enqueue_function[list_float_contains](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                plan.target,
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+        else:
+            ctx.enqueue_function[list_int32_membership](
+                offsets,
+                input.values(),
+                bits,
+                UInt32(rows),
+                UInt32(child_count),
+                Int64(first),
+                UInt64(input.value_offset),
+                UInt64(input.validity_bit_offset),
+                UInt32(input.has_validity()),
+                plan.target,
+                UInt32(plan.target_null),
+                UInt32(plan.membership == LIST_COUNT_MATCHES),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
         scope.record_launches()
         scope.enqueue_download(ctx, output, host.unsafe_ptr())
         scope.synchronize()
@@ -606,7 +660,7 @@ def _int32_membership_window(
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     var result: Series
-    if plan.membership == LIST_HAS:
+    if plan.membership in [LIST_HAS, LIST_CONTAINS]:
         var found = List[Bool](length=rows, fill=False)
         for row in range(rows):
             if host[row] == UInt32.max:
@@ -754,7 +808,7 @@ def execute_list_position(
             )
         var dtype = (
             DataType.BOOL if plan.membership
-            == LIST_HAS else DataType.UINT32 if plan.membership
+            in [LIST_HAS, LIST_CONTAINS] else DataType.UINT32 if plan.membership
             == LIST_COUNT_MATCHES else DataType.INT64 if plan.lengths else DataType.INT32 if plan.reduction
             in [LIST_MIN, LIST_MAX] else DataType.UINT32 if plan.reduction
             in [
@@ -781,7 +835,11 @@ def execute_list_position(
             var cursor = 0
             while cursor < len(part):
                 cursor += _int32_reduction_rows(
-                    part._data[ListColumn], cursor, budget, moments
+                    part._data[ListColumn],
+                    cursor,
+                    budget,
+                    moments,
+                    plan.membership == LIST_CONTAINS,
                 )
     elif plan.truth and budget >= 0:
         # Reject even a late oversized list before submitting any work.
@@ -802,10 +860,27 @@ def execute_list_position(
             var window = min(rows, len(part) - start)
             if plan.membership:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget, moments
+                    part._data[ListColumn],
+                    start,
+                    budget,
+                    moments,
+                    plan.membership == LIST_CONTAINS,
                 )
+                if plan.membership == LIST_CONTAINS:
+                    parts.append(
+                        _membership_window[DType.int64](
+                            scope,
+                            part._data[ListColumn],
+                            plan,
+                            start,
+                            window,
+                            times,
+                        )
+                    )
+                    start += window
+                    continue
                 parts.append(
-                    _int32_membership_window(
+                    _membership_window[DType.int32](
                         scope,
                         part._data[ListColumn],
                         plan,
@@ -816,7 +891,11 @@ def execute_list_position(
                 )
             elif plan.reduction:
                 window = _int32_reduction_rows(
-                    part._data[ListColumn], start, budget, moments
+                    part._data[ListColumn],
+                    start,
+                    budget,
+                    moments,
+                    plan.membership == LIST_CONTAINS,
                 )
                 parts.append(
                     _int32_reduction_window(
