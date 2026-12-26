@@ -154,9 +154,11 @@ CI also passes `--compiler scripts/ci_mojo_public.sh` for these public shards
 to cap compiler workers at two. Optimization remains at the compiler's default
 `-O3`; the cap limits compilation concurrency, not runtime test threads.
 The `interchange` job then validates the actual writer artifacts with
-`pixi run -e oracle test-interchange-oracles`. On pull requests macOS runs the
-`public` and `interchange` areas; pushes to main, the nightly schedule and
-manual runs cover every area there. Runner failure handling, formatting,
+`pixi run -e oracle test-interchange-oracles`. macOS runs every area on
+pushes to main, the nightly schedule and manual runs, and not on pull
+requests: GitHub runs few macOS jobs at once, and queued pull request jobs
+expired. CI, Package and Fuzz run only on pull requests into main; a stacked
+pull request is checked once it is retargeted to main. Runner failure handling, formatting,
 version consistency, public docstrings and Python production-tool checks run
 separately. Compilation cost does not constrain semantic coverage.
 
@@ -171,14 +173,14 @@ from performance results. Normal benchmark commands keep their existing behavior
 
 ### Independent required jobs
 
-Fast checks, one Linux job per contract area, one macOS job per selected
-area, and two query-answer jobs run independently. One Linux job
+Fast checks, one Linux job per contract area, one macOS job per area off
+pull requests, and two query-answer jobs run independently. One Linux job
 checks the exported `libdfparquet` ABI. Each job that needs the native
 wrapper builds it against conda-forge Arrow in its own environment.
 
 `test (ubuntu-latest)` aggregates every Linux job and `test (macos-latest)`
 every macOS area job; both fail for failed, cancelled, or skipped
-dependencies, so those two names are the ones to require. Timing artifacts
+dependencies. `test (macos-latest)` is itself skipped on pull requests. Timing artifacts
 have unique names for every job, including the area.
 
 Hosted runners cannot execute Metal contracts (their virtual GPU gives Metal
