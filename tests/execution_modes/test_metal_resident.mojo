@@ -1496,12 +1496,18 @@ def test_metal_resident_intersects_text_and_numeric_masks() raises:
     )
     assert_true(mixed.collect().equals(expected))
     assert_equal(snapshot.memory_info().live_reserved, live)
-    var before = snapshot.transfers()
-    with assert_raises(contains="Unsupported"):
-        _ = snapshot.filter(prefix | key).collect()
-    with assert_raises(contains="Unsupported"):
-        _ = snapshot.filter(~(prefix & key)).selected_indices()
-    assert_equal(snapshot.transfers()[2], before[2])
+    for mixed_predicate in [
+        prefix | key,
+        ~(prefix & key),
+        (raw | key) & (prefix | ending),
+        ~(raw | (key & prefix)),
+    ]:
+        var actual = snapshot.filter(mixed_predicate).collect()
+        assert_true(
+            actual.equals(
+                frame.lazy().filter(mixed_predicate).collect(engine="cpu")
+            )
+        )
 
 
 # requires: metal
@@ -1718,3 +1724,140 @@ def test_metal_resident_filtered_summary_moments_nulls_and_budget() raises:
         bounded.filter(s.starts_with("a")).selected_indices(),
         List[Int]([0, 1, 2, 5]),
     )
+
+
+# requires: metal
+def test_metal_resident_boolean_truth_tables() raises:
+    from dataframe import StringColumn
+
+    # All 27 combinations of true, false and missing for three independent
+    # leaves, repeated across SIMD groups and a partial last block.
+    var names = List[String]()
+    var valid_names = List[Bool]()
+    var numbers = List[Int32]()
+    var valid_numbers = List[Bool]()
+    var flags = List[Bool]()
+    var valid_flags = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(1037):
+        var x = i % 3
+        var y = (i // 3) % 3
+        var z = (i // 9) % 3
+        names.append("aé" if x == 1 else "b")
+        valid_names.append(x != 2)
+        numbers.append(Int32(y))
+        valid_numbers.append(y != 2)
+        flags.append(z == 1)
+        valid_flags.append(z != 2)
+        ids.append(Int32(i - 3))
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(names^, valid_names)),
+            Series("x", Column[Int32](numbers^, valid_numbers)),
+            Series("ok", BoolColumn(flags, valid_flags)),
+            Series("id", Column[Int32](ids^)),
+        ]
+    ).slice(3, 1031)
+    var base = ResidentFrame(frame)
+    var live = base.memory_info().live_reserved
+    var a = col("s").str().contains("^(aé|猫)$")
+    var b = col("x") > 0
+    var c = col("ok")
+    var d = col("s").str().ends_with("b")
+    var missing = col("s").eq_missing("aé")
+    for condition in [
+        a | b,
+        b | a,
+        ~(a | b),
+        ~(a & b),
+        ~(~a | ~b),
+        ~~(a | b),
+        a | ~b,
+        ~a | b,
+        (a | b) & c,
+        a | (b & c),
+        ~((a | b) & c),
+        ~(a & (b | c)),
+        (a & b) | (c & d),
+        (a | b) & (c | d),
+        ~((a | ~c) & (b | ~d)),
+        (a | d) | b,
+        (a | b) | c,
+        (a | b) | d,
+        ~(missing & b),
+        missing | col("x").is_null(),
+        col("s").ne_missing("aé") | c,
+        ~(col("s").ne_missing("aé") | ~b),
+    ]:
+        var expected = frame.lazy().filter(condition).collect(engine="cpu")
+        var rows = List[Int]()
+        for i in range(expected.height()):
+            rows.append(Int(expected.item(i, "id").int32()))
+        var view = base.filter(condition)
+        assert_equal(view.selected_indices(), rows)
+        assert_true(view.collect().equals(expected))
+        assert_true(
+            view.collect(columns=["s"], offset=2, limit=7)
+            .column("s")
+            .equals(expected.slice(2, 7).column("s"))
+        )
+        var want = List[Int]()
+        for i in range(min(4, len(rows))):
+            want.append(rows[len(rows) - 1 - i])
+        assert_equal(view.topk_indices("id", 4), want)
+        var result = view.select(col("id").count().alias("n"))
+        assert_equal(result.item(0, "n").int64(), Int64(expected.height()))
+        assert_equal(base.memory_info().live_reserved, live)
+    var expected = frame.lazy().filter((a | b) & (d | c)).collect(engine="cpu")
+    assert_true(base.filter(a | b).filter(d | c).collect().equals(expected))
+    var empty = ResidentFrame(frame.slice(0, 0), memory_limit_bytes=0)
+    assert_equal(empty.filter(a | b).collect().height(), 0)
+    assert_equal(empty.transfers()[2], 0)
+    var before = base.transfers()
+    with assert_raises(contains="Unsupported"):
+        _ = base.filter(a | col("s").str().contains("(a?)*")).collect()
+    var large = a.copy()
+    for _ in range(16):
+        large = large | d
+    with assert_raises(contains="Unsupported"):
+        _ = base.filter(large).selected_indices()
+    assert_equal(base.transfers()[2], before[2])
+
+
+# requires: metal
+def test_metal_resident_boolean_reuses_slots_within_budget() raises:
+    from dataframe import StringColumn
+
+    var labels = List[String]()
+    var ids = List[Int]()
+    for i in range(1025):
+        labels.append(["a", "b", "c", "d", "e"][i % 5])
+        if i % 5 != 4:
+            ids.append(i)
+    var frame = DataFrame([Series("s", StringColumn(labels^))])
+    var base = ResidentFrame(frame, memory_limit_bytes=10300)
+    var live = base.memory_info().live_reserved
+    var s = col("s").str()
+    var a = s.starts_with("a")
+    var b = s.starts_with("b")
+    var c = s.ends_with("c")
+    var d = s.ends_with("d")
+    var before = base.transfers()
+    var left = base.filter(((a | b) | c) | d)
+    assert_equal(left.selected_indices(), ids)
+    # Two live slots give 319-row windows. Four descriptors per window
+    # and seven block prefixes, with no re-upload of snapshot data.
+    assert_equal(base.transfers()[0] - before[0], 4 * 4 * 8 + 7 * 4)
+    var nested = base.filter(a | (b | (c | d)))
+    assert_equal(nested.selected_indices(), ids)
+    var expected = frame.take(ids).slice(160, 88)
+    assert_true(nested.collect(offset=160, limit=88).equals(expected))
+    assert_equal(base.memory_info().live_reserved, live)
+    var tiny = ResidentFrame(frame.slice(0, 2), memory_limit_bytes=54)
+    before = tiny.transfers()
+    with assert_raises(contains="memory budget"):
+        _ = tiny.filter(a | b).selected_indices()
+    assert_equal(tiny.transfers()[2], before[2])
+    assert_equal(tiny.transfers()[0], before[0])
+    assert_equal(tiny.memory_info().live_reserved, 14)
+    assert_equal(tiny.filter(a).selected_indices(), List[Int]([0]))

@@ -136,24 +136,32 @@ charged until the mask is consumed. Small selections may additionally
 upload one four-byte prefix per 256 rows during ticket compaction.
 The source text and offsets are never uploaded again.
 
-Chain filters or combine them with `&` to intersect text, binary and
-numeric conditions. For example, the following expressions select the
-same original positions, including when a score or label is null.
+Combine text, binary, Boolean and numeric conditions with `&`, `|`
+and `~`. Chaining two filters intersects their results. For example,
 
 ```mojo
 var region = col("label").str().starts_with("EU-")
 var positive = col("score") > 0
-var a = snapshot.filter(region).filter(positive).selected_indices()
-var b = snapshot.filter(region & positive).selected_indices()
+var a = snapshot.filter(region | positive).selected_indices()
+var b = snapshot.filter(~(region & positive)).collect()
 ```
 
-A mixed plan accepts up to 16 terms after splitting top-level conjunctions.
-The existing numeric predicate limits also apply. Metal evaluates the numeric
-terms together and intersects each text condition with the same selection
-buffer. A paged device gather uses one bit per row. Index selection, summaries and
-Top-K use one word per row. Preflight includes every descriptor and one
-mask before the first launch. An OR or negation spanning text and numeric
-terms remains unsupported. An unsupported resident request raises an error
+In the first query a missing label can pass if the score is positive.
+In the second query a missing label with a positive score is excluded.
+The [planner](../../dataframe_metal/resident_predicate.mojo) applies
+negation to individual tests before combining their true rows, so that
+negating an unknown result cannot select it. Null-safe comparisons such as
+`eq_missing` follow their own two-valued rules.
+
+The mixed planner accepts up to 16 terms. Existing numeric and regex
+limits apply to the underlying tests. Simple conjunctions intersect
+each text result with one selection buffer. A nested Boolean expression
+reuses buffers when a subexpression has been consumed. For instance,
+`(a | b) | c` needs two buffers, and `a | (b | c)` needs three.
+Each live buffer uses one bit per row for a packed page gather or
+four bytes per row for index selection, summaries and Top-K. Preflight
+counts all descriptors and the maximum number of live buffers before
+the first launch. An unsupported resident request raises an error
 because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
@@ -184,7 +192,7 @@ The [snapshot](../../dataframe_metal/resident.mojo) builds one device
 selection for the entire call. Ordinary reductions read it as a zero-or-one
 input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
 use the same buffer directly. Each distinct ordered pair adds one reduction
-launch. Only partial results are read back. The selection needs four bytes
+launch. Only partial results are read back. Each live mask needs four bytes
 per snapshot row in addition to the predicate descriptors and reduction
 scratch. It must fit the budget for the whole call. There is no row gather
 or transfer of the mask. Text can filter the numeric fields but cannot be

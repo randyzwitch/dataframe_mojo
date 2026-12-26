@@ -228,13 +228,15 @@ struct ResidentFrame(Movable):
         var memory = self._scope.info()
         if memory[2] >= 0:
             var overhead = 0
+            var masks = 1
             if plan:
+                masks = plan.value().masks
                 overhead = 1 + plan.value().metadata()
-            # One flag, one ticket and at most one block count per row.
+            # One flag per live mask plus one ticket and at most one block count per row.
             # Payload reads occur separately and need at most eight value
             # bytes, two source bitmap bytes and a repack per row.
             var available = memory[2] - memory[0] - overhead
-            window = min(window, max(1, available // 12))
+            window = min(window, max(1, available // (8 + 4 * masks)))
         return window
 
     def _selected_window(
@@ -299,7 +301,7 @@ struct ResidentFrame(Movable):
         # Dummy bitmap, packed flags, prefix directory and two host words.
         # Charge one ticket and both copies of the widest field plus
         # validity for each requested row. Fields are read one at a time.
-        var fixed = 1 + metadata + 4 * (words + blocks + 2) + 8
+        var fixed = 1 + metadata + 4 * (words * plan.masks + blocks + 2) + 8
         return fixed + 22 * min(rows, limit) <= budget - live
 
     def _filtered_page(
