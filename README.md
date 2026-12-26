@@ -164,6 +164,7 @@ The public API is experimental and may change between minor releases.
 - **Using Python?** Try the [PyArrow and SQL notebook](examples/notebook/arrow_sql.ipynb) with the [bridge setup instructions](docs/dev/arrow.md).
 - **Coming from pandas or Polars?** Start with equivalent operations, dtype rules, and ordering guarantees in the [migration guide](docs/dev/migration.md).
 - **Looking for working code?** Run `pixi run example` for the [sales report](examples/sales.mojo), [expression examples](examples/expressions.mojo), [CSV reader](examples/read_csv.mojo), and [SQL query](examples/sql.mojo).
+- **Exploring a new dataset?** The [exploratory analysis walkthrough](docs/dev/eda.md) checks, cleans, joins and summarizes a small orders table, first step by step and then as one lazy query.
 - **Evaluating a workload?** Use the repository’s benchmark suites and result checks to measure the operations you care about. [Benchmark guide](docs/dev/design/benchmarks.md)
 - **Contributing?** The testing guide covers native dependencies, the CPU suite, and interchange checks. [Testing guide](docs/dev/testing.md) · [Architecture](docs/dev/architecture.md)
 

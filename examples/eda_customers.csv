@@ -1,0 +1,6 @@
+customer_id,region,segment
+101,east,retail
+102,west,retail
+103,east,wholesale
+104,west,wholesale
+106,north,retail
