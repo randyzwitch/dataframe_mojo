@@ -1276,6 +1276,8 @@ zero vector has cosine similarity NaN. `list_inner_product`,
 `list_cosine_similarity` and `list_distance` take lists (or arrays) of any
 numeric elements, computed as Float64 unless a side is Float32; the two lists
 of a row must be equally long, and empty lists give 0 (null for the cosine).
+Either argument of these six may be one row, such as `col(q).first()`: that
+vector is compared with every row of the other argument.
 
 `col(s).field(name)` reads one field of a struct column; rows where the
 struct itself is null are null. `DataFrame.pack_struct(name, columns)` builds

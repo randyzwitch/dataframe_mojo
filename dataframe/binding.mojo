@@ -3498,7 +3498,14 @@ def _bind(
                     dtype = inner.sum_type() if node.op == LIST_SUM else inner
             shape = shapes[node.left]
             has_aggregate = aggregated[node.left]
-            if is_list_transform(node.op) and node.right >= 0:
+            # A second input gives the result its rows as much as the
+            # first does: one vector on the left meets every row on the
+            # right.
+            if (
+                is_list_transform(node.op)
+                or node.op == LIST_PRODUCT
+                or node.op == VECTOR_FOLD
+            ) and node.right >= 0:
                 has_aggregate = has_aggregate or aggregated[node.right]
                 if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                     shape = ROWS

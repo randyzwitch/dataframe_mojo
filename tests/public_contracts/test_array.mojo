@@ -760,6 +760,85 @@ def test_array_vector_functions_match_duckdb() raises:
         _close(Float64(small.item(1, "dist").numeric[DType.float32]()), 0.0)
 
 
+def test_vector_functions_take_a_one_row_query() raises:
+    # duckdb 2.0.0: array_inner_product(a, [4,5,6]::DOUBLE[3]),
+    # array_cosine_similarity and array_distance over these rows give
+    # (32, 0.9746318461970762, 5.196152422706632), (0, nan,
+    # 8.774964387392123), nulls, (32, 0.7293476893416829,
+    # 6.164414002968976), (-4, -0.4558423058385518, 9.273618495495704).
+    var a = _float_arrays(
+        "a",
+        [1, 2, 3, 0, 0, 0, 9, 9, 9, 3, 4, 0, -1, 0, 0],
+        [True, True, False, True, True],
+        DataType.FLOAT64,
+    )
+    var q = _float_arrays(
+        "q",
+        [4, 5, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7],
+        [True, True, True, True, True],
+        DataType.FLOAT64,
+    )
+    var frame = DataFrame([a^, q^])
+    var dots: List[Float64] = [32.0, 0.0, 0.0, 32.0, -4.0]
+    var coss: List[Float64] = [
+        0.9746318461970762,
+        0,
+        0,
+        0.7293476893416829,
+        -0.4558423058385518,
+    ]
+    var dists: List[Float64] = [
+        5.196152422706632,
+        8.774964387392123,
+        0,
+        6.164414002968976,
+        9.273618495495704,
+    ]
+    for lazy in [False, True]:
+        # The first row of q meets every row of a, from either side.
+        var query = col("q").first()
+        var out = _run(
+            frame,
+            [
+                array_inner_product(col("a"), query).alias("dot"),
+                array_cosine_similarity(query, col("a")).alias("cos"),
+                array_distance(col("a"), query).alias("dist"),
+                list_inner_product(query, col("a")).alias("ldot"),
+                list_cosine_similarity(col("a"), query).alias("lcos"),
+                list_distance(query, col("a")).alias("ldist"),
+            ],
+            lazy,
+        )
+        assert_equal(out.height(), 5)
+        for name in ["dot", "cos", "dist", "ldot", "lcos", "ldist"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+            assert_true(out.item(2, name).is_null(), name)
+        for i in [0, 1, 3, 4]:
+            _close(out.item(i, "dot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "ldot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "dist").numeric[DType.float64](), dists[i])
+            _close(out.item(i, "ldist").numeric[DType.float64](), dists[i])
+            if i != 1:
+                _close(out.item(i, "cos").numeric[DType.float64](), coss[i])
+                _close(out.item(i, "lcos").numeric[DType.float64](), coss[i])
+        assert_true(isnan(out.item(1, "cos").numeric[DType.float64]()))
+        assert_true(isnan(out.item(1, "lcos").numeric[DType.float64]()))
+        # A query of another length fails at the first row it meets.
+        with assert_raises(
+            contains="list lengths must be equal, found 3 and 2 in row 0"
+        ):
+            _ = _run(
+                frame,
+                [
+                    list_distance(
+                        col("a"),
+                        col("q").arr().to_list().list().head(2).first(),
+                    )
+                ],
+                lazy,
+            )
+
+
 def test_array_vector_function_errors() raises:
     var frame = _frame()
     var floats = frame.with_columns(
