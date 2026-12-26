@@ -266,7 +266,7 @@ key buffers remain on the CPU.
 | Quantiles and logs | [#2230](https://github.com/randyzwitch/dataframe_mojo/pull/2230), [#2238](https://github.com/randyzwitch/dataframe_mojo/pull/2238), [#2242](https://github.com/randyzwitch/dataframe_mojo/pull/2242), [#2245](https://github.com/randyzwitch/dataframe_mojo/pull/2245) | Metal sorts 800-value buffers for Int32 t-digests up to 65,536 rows. Float32 binary logarithms, Int32 rolling order, trailing covariance and correlation, and raw entropy have separate paths. |
 | String operations | [#2234](https://github.com/randyzwitch/dataframe_mojo/pull/2234), [#2237](https://github.com/randyzwitch/dataframe_mojo/pull/2237), [#2240](https://github.com/randyzwitch/dataframe_mojo/pull/2240), [#2241](https://github.com/randyzwitch/dataframe_mojo/pull/2241) | One literal capture, Latin-1 and unified ideograph NFD, bounded Base64 encoding, and stable first-row selection on one UTF-8 key. Host dictionary assignment resolves collisions by comparing complete strings. |
 | Missing values | [#2246](https://github.com/randyzwitch/dataframe_mojo/pull/2246), [#2247](https://github.com/randyzwitch/dataframe_mojo/pull/2247) | Compute a selected Int32 column mean from an exact sum and count. Shift Int32, Int64 or Float32 by a nonzero number of valid observations in either direction. |
-| Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | NFD accepts ASCII, Latin-1, U+0130 and U+4E00 through U+9FFF. The dotted I expands to an ASCII letter followed by a combining dot. NFC accepts an ASCII letter and mark composing to Latin-1 or U+0130. A decomposable Latin-1 character or one of these pairs may be followed by U+0300 through U+0314 marks. Metal handles a second composition and preserves equal-class ordering. Other combining sequences can require CPU normalization. Find, count and containment accept a literal regex with at most one wildcard dot, one greedy plus on a literal scalar or a final repeated literal group such as (ab)+ or (?:ab)+ (256 pattern bytes maximum). Dot excludes LF. Find returns a UTF-8 byte offset and counts use non-overlapping matches. Group repetitions with a suffix and arbitrary combinations of operators stay on CPU. |
+| Text and regular expressions | [#2249](https://github.com/randyzwitch/dataframe_mojo/pull/2249), [#2250](https://github.com/randyzwitch/dataframe_mojo/pull/2250), [#2263](https://github.com/randyzwitch/dataframe_mojo/pull/2263) | NFD accepts ASCII, Latin-1, U+0130 and U+4E00 through U+9FFF. The dotted I expands to an ASCII letter followed by a combining dot. NFC accepts an ASCII letter and mark composing to Latin-1 or U+0130. A decomposable Latin-1 character or one of these pairs may be followed by U+0300 through U+0314 marks. Metal handles a second composition and preserves equal-class ordering. Other combining sequences can require CPU normalization. Find, count and containment accept a literal regex with at most one wildcard dot, one greedy plus on a literal scalar or a final repeated literal group such as (ab)+ or (?:ab)+ (256 pattern bytes maximum). Dot excludes LF. Find returns a UTF-8 byte offset and counts use non-overlapping matches. More complex patterns may use the [compiled regex program](#compiled-regex-programs). |
 | Unicode character classes | [Planner](../../dataframe_metal/utf8_literal_predicate.mojo) and [tests](../../tests/execution_modes/test_metal_utf8_literal_predicate.mojo) | One class with a literal prefix or suffix and optional row anchors. Supports negation, set operations, Unicode properties and positive greedy or lazy repetitions. See [class matching](#unicode-character-classes). |
 | Reusing results and bounded sorting | [#2251](https://github.com/randyzwitch/dataframe_mojo/pull/2251), [#2252](https://github.com/randyzwitch/dataframe_mojo/pull/2252) | Sort runs with separate null ordering and direction per key. See [device-limited ordering](metal-memory.md#device-limited-ordering) for mixed and fragmented keys. On an explicit resident snapshot, ResidentFrame.topk gathers projected fields for up to 128 winners on the device and downloads their values and validity. |
 | Grouped as-of search | [Initial Int32 pairs](https://github.com/randyzwitch/dataframe_mojo/pull/2254) and [mixed groups](../../tests/execution_modes/test_metal_asof_search.mojo) | The host groups scalar keys including strings and categoricals and orders right rows when needed. Metal searches each group. A missing group component never matches. |
@@ -438,8 +438,40 @@ The pattern can contain up to 256 UTF-8 bytes and the class can
 have up to 4,096 intervals. A single occurrence, `+`, `+?`, `{n}`,
 `{n,}` and `{n,m}` are supported, including lazy forms. Explicit
 bounds must be between 1 and 256. Optional row anchors match the
-whole text boundary. Multiple classes, repetitions allowing zero
-occurrences and multiline anchors use the CPU.
+whole text boundary. More complex patterns use the compiled program
+when they meet its limits.
+
+### Compiled regex programs
+
+A log analysis query can keep matching and aggregation together.
+For example, count matching records or total a numeric field with
+`logs.lazy().filter(col("message").str().contains("^(ERROR|WARN)\\b")).select(col("bytes").sum())`.
+The [planner](../../dataframe_metal/regex_program.mojo) uses the
+same regex_mojo compiler as the CPU. Literal and single-class patterns
+keep their specialized paths. More complex patterns can use one
+[device program](../../dataframe_metal/accelerator/gpu/regex_program.mojo)
+for `contains`, `find` and `count_matches`. This includes alternation,
+groups, optional parts, character classes, word boundaries, multiline
+anchors and greedy or lazy repetition. Group contents are ignored when
+returning whole-match results.
+
+The kernel reads each row from right to left. Each instruction records
+whether it can finish at the current position and how many matches would
+follow. At a branch it uses the first successful alternative, preserving
+the original priority. For example, on `ab`, `a|ab|b` yields two matches
+and `ab|a|b` yields one. An empty match at the end of the preceding
+match is suppressed. The earliest successful boundary gives the byte
+offset returned by `find`. A supported filtered summary consumes the
+device flags without downloading a row mask.
+
+The general path accepts patterns up to 256 UTF-8 bytes, up to 64
+compiled instructions including compiler bookkeeping, and up to 8,192
+Unicode intervals. The planner checks repetition expansion before
+compiling. A cycle consisting only of zero-width steps, such as the
+loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
+patterns retain CPU behavior. Regex extraction with captures, splitting
+and replacement have separate eligibility rules. There is no new
+automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
 
 ## Run the public routing checks
 
@@ -483,7 +515,7 @@ Use the example source and executable from the same checkout.
 Strict mode requires a used Metal result with a positive, matching number of
 submitted and completed launches for each candidate. Three controls use
 the CPU. They cover the floor of a Float64 logarithm, a
-regex that can match an empty string and a metadata-only time unit change.
+regex exceeding the instruction limit and a metadata-only time unit change.
 Float32 math projections compare
 finite answers within `3e-6 * max(1, abs(expected))` and require matching
 infinities. Empty-input checks require CPU parity with zero launches.

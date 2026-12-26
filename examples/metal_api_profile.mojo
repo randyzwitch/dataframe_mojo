@@ -2805,8 +2805,28 @@ def check_partitions() raises -> Int:
         text.lazy().filter(s.contains("[é]+")).select(x.sum()),
     )
     fails += check(
-        "regex_nullable_repeat_cpu",
+        "regex_nullable_repeat",
         text.lazy().select(s.contains("[éa]*")),
+    )
+    fails += check(
+        "regex_word_boundary", text.lazy().select(s.find("\\b[a-z]+\\b"))
+    )
+    fails += check(
+        "regex_empty_count", text.lazy().select(s.count_matches("a*"))
+    )
+    fails += check(
+        "regex_priority", text.lazy().select(s.count_matches("ab|a"))
+    )
+    fails += check(
+        "regex_capture_filter", text.lazy().filter(s.contains("^(é|a).*b$"))
+    )
+    fails += check(
+        "regex_program_summary",
+        text.lazy().filter(s.contains("^(é|a).*b$")).select(x.sum()),
+    )
+    fails += check(
+        "regex_large_program_cpu",
+        text.lazy().select(s.contains("(ab){40}")),
         False,
     )
     fails += check(
