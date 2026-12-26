@@ -74,11 +74,15 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_replays_order_sensitive_and_nonfinite_outputs":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_text_validity_summary_counts":
+            "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_binary_validity_windows":
+            "tests.execution_modes.test_metal_validity_summary",
         "test_metal_validity_summary_mixed_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_validity_summary_parent_bits_and_constants":
             "tests.execution_modes.test_metal_validity_summary",
-        "test_metal_validity_summary_declines_and_replay":
+        "test_metal_validity_summary_budget_and_placement":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_text_summary_reuses_device_flags_for_all_fields":
             "tests.execution_modes.test_metal_text_summary",

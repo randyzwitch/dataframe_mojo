@@ -1,6 +1,8 @@
 """Count missing and present rows from Arrow validity alone."""
 from std.time import perf_counter_ns
+from max.gpu.host import DeviceBuffer
 from dataframe import (
+    col,
     Column,
     DataFrame,
     DataType,
@@ -10,6 +12,7 @@ from dataframe import (
     StringColumn,
 )
 from dataframe.expr import (
+    subtree,
     AND,
     OR,
     NOT,
@@ -36,10 +39,18 @@ from .accelerator.gpu.validity_summary import (
     INTERSECTION,
     UNION,
     INVERT,
+    MATCH_FLAGS,
     validity_partials,
 )
 from .logical_plan import _is_has_nulls, HAS_NULLS_OUTPUT
 from .row_selection_layout import row_scan_frame
+from .utf8_literal_predicate import (
+    LiteralFilter,
+    plan_utf8_filter,
+    literal_key,
+    _enqueue_flags,
+)
+from .text_windows import TextWindow, text_windows, TEXT_SUMMARY_WINDOW
 
 
 @fieldwise_init
@@ -54,12 +65,14 @@ struct ValiditySummary(Copyable, Movable):
     var code: List[UInt32]
     var measures: List[UInt32]
     var outputs: List[_Output]
+    var text: Optional[LiteralFilter]
 
     def __init__(out self):
         self.inputs = List[String]()
         self.code = List[UInt32]()
         self.measures = List[UInt32]()
         self.outputs = List[_Output]()
+        self.text = None
 
     def slot(mut self, name: String) -> Int:
         for i in range(len(self.inputs)):
@@ -70,24 +83,25 @@ struct ValiditySummary(Copyable, Movable):
         self.inputs.append(name.copy())
         return len(self.inputs) - 1
 
-    def condition(mut self, expr: Expr, names: List[String]) -> Bool:
-        # Compile only total Boolean leaves. Inverting the resulting
-        # words would be incorrect for nullable value comparisons.
+    def condition(
+        mut self, expr: Expr, names: List[String], frame: DataFrame
+    ) raises -> Bool:
+        # Negate text tests at the leaf. Inverting a finished truth mask
+        # would accidentally keep missing strings under ordinary NOT.
         ref nodes = expr._nodes
         if not nodes or len(nodes) > 96:
             return False
-        var pending = List[Int]()
-        pending.append(len(nodes) - 1)
+        var pending = List[Tuple[Int, Bool]]()
+        pending.append((len(nodes) - 1, False))
         var prior = Int(Bool(self.code))
         var depth = prior
         while pending:
             if len(self.code) >= 64 or len(pending) > 96:
                 return False
-            var at = pending.pop()
+            var at, inverted = pending.pop()
             if at < 0:
                 self.code.append(UInt32(-at))
-                if -at != INVERT:
-                    depth -= 1
+                depth -= 1
                 continue
             ref node = nodes[at]
             if node.left < 0 or node.left >= at:
@@ -95,29 +109,55 @@ struct ValiditySummary(Copyable, Movable):
             if node.op == AND or node.op == OR:
                 if node.right < 0 or node.right >= at:
                     return False
-                pending.append(-INTERSECTION if node.op == AND else -UNION)
-                pending.append(node.right)
-                pending.append(node.left)
-            elif node.op == NOT:
-                pending.append(-INVERT)
-                pending.append(node.left)
-            elif node.op == IS_NULL or node.op == IS_NOT_NULL:
+                var combine = (
+                    INTERSECTION if (node.op == AND) != inverted else UNION
+                )
+                pending.append((-combine, False))
+                pending.append((node.right, inverted))
+                pending.append((node.left, inverted))
+                continue
+            if node.op == NOT:
+                pending.append((node.left, not inverted))
+                continue
+            if depth >= MAX_INPUTS:
+                return False
+            if node.op == IS_NULL or node.op == IS_NOT_NULL:
                 ref source = nodes[node.left]
                 if source.op != COL or source.text not in names:
                     return False
                 var slot = self.slot(source.text)
-                if slot < 0 or depth >= MAX_INPUTS:
+                if slot < 0:
                     return False
                 self.code.append(UInt32(slot))
-                if node.op == IS_NULL:
+                if (node.op == IS_NULL) != inverted:
                     self.code.append(UInt32(INVERT))
-                depth += 1
             else:
-                return False
+                if self.text:
+                    return False
+                var term = subtree(expr, at)
+                if not term._nodes or term._nodes[0].op != COL:
+                    return False
+                var name = term._nodes[0].text.copy()
+                if name not in names or frame.column(name).dtype() not in [
+                    DataType.STRING,
+                    DataType.BINARY,
+                ]:
+                    return False
+                if inverted:
+                    term = ~term
+                self.text = plan_utf8_filter(
+                    frame.lazy().filter(term).select(col(name))
+                )
+                if not self.text:
+                    return False
+                self.code.append(UInt32(MATCH_FLAGS))
+            depth += 1
         return depth == prior + 1
 
     def key(self, frame: DataFrame) raises -> String:
         var value = String("validity_summary:v1")
+        if self.text:
+            value = String("text_validity:v1:") + literal_key(self.text.value())
         for name in self.inputs:
             value += ":" + frame.column(name).dtype().name()
         value += ":where"
@@ -156,7 +196,7 @@ def plan_validity_summary(
         ref node = nodes[i]
         if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
             return None
-        if not plan.condition(node.exprs[0], names):
+        if not plan.condition(node.exprs[0], names, frame):
             return None
         if i > 1:
             plan.code.append(UInt32(INTERSECTION))
@@ -178,7 +218,7 @@ def plan_validity_summary(
                 plan.measures.append(UInt32(slot))
             field = plan.measures.index(UInt32(slot))
         plan.outputs.append(_Output(expr._name.copy(), op, field))
-    if not plan.inputs:
+    if not plan.inputs and not plan.text:
         return None
     # Keep existing narrow numeric and Boolean reductions on their
     # current kernels, including their placement and calibration keys.
@@ -191,7 +231,7 @@ def plan_validity_summary(
             DataType.BOOL,
         ]:
             wider = True
-    if not wider:
+    if not wider and not plan.text:
         return None
     return plan^
 
@@ -268,8 +308,11 @@ def _run_window(
     rows: Int,
     mut totals: List[Int],
     mut times: HandoffTimings,
+    flags: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises:
     var begin = Int(perf_counter_ns())
+    if Bool(flags) != Bool(plan.text) or (flags and len(flags.value()) != rows):
+        raise Error("Invalid text validity selection")
     var words = (rows + 31) // 32
     var blocks = (words + BLOCK_SIZE - 1) // BLOCK_SIZE
     var fields = len(plan.measures)
@@ -304,6 +347,7 @@ def _run_window(
         begin = Int(perf_counter_ns())
         ctx.enqueue_function[validity_partials](
             packed,
+            flags.value() if flags else packed,
             UInt32(rows),
             UInt32(words),
             UInt32(len(plan.code)),
@@ -331,6 +375,71 @@ def _run_window(
     times.finish_ns += Int(perf_counter_ns()) - begin
 
 
+def _text_counts(
+    scope: Scope,
+    frame: DataFrame,
+    plan: ValiditySummary,
+    mut totals: List[Int],
+    mut times: HandoffTimings,
+) raises:
+    ref spec = plan.text.value()
+    var parts = frame.column(spec.column).chunks()
+    var windows = List[List[TextWindow]]()
+    var live, _, budget = scope.info()
+    var available = -1
+    if budget >= 0:
+        var header = 8 * (len(plan.code) + len(plan.measures))
+        _ = scope.check(header)
+        available = budget - live - header
+    # Preflight every span before submitting the first match. The text
+    # summary allowance covers the 4-byte flags, plus 10 bytes per row
+    # and 320 per 1,024 rows. With at most 16 inputs the packed planes
+    # use at most 4 bytes per row plus 128 for rounding. Each output
+    # block needs at most 136 bytes for device and host partials together.
+    for part in parts:
+        windows.append(
+            text_windows(
+                part._data[StringColumn],
+                available,
+                TEXT_SUMMARY_WINDOW,
+                len(spec.literal),
+            )
+        )
+    var init = Int(perf_counter_ns())
+    _ = scope.context()
+    times.context_ns = Int(perf_counter_ns()) - init
+    var base = 0
+    for i in range(len(parts)):
+        ref column = parts[i]._data[StringColumn]
+        for span in windows[i]:
+            for offset in range(0, span.rows, 1048576):
+                var start = span.start + offset
+                var rows = min(1048576, span.rows - offset)
+                var owner = _enqueue_flags(
+                    scope, column, spec, times, start, rows
+                )
+                try:
+                    _run_window(
+                        scope,
+                        frame,
+                        plan,
+                        base + start,
+                        rows,
+                        totals,
+                        times,
+                        Optional(owner.flags.copy()),
+                    )
+                except error:
+                    try:
+                        scope.synchronize()
+                    except:
+                        pass
+                    _ = owner^
+                    raise error^
+                _ = owner^
+        base += len(parts[i])
+
+
 def execute_validity_summary(
     region: LazyFrame, plan: ValiditySummary
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -347,7 +456,9 @@ def execute_validity_summary(
             observation=region._plan._device_observation,
         )
         var totals = List[Int](length=len(plan.measures) + 1, fill=0)
-        if frame.height():
+        if frame.height() and plan.text:
+            _text_counts(scope, frame, plan, totals, times)
+        elif frame.height():
             var words = min(32768, (frame.height() - 1) // 32 + 1)
             var live, _, budget = scope.info()
             if budget >= 0:

@@ -3122,6 +3122,20 @@ def check_validity() raises -> Int:
         .filter(col("detail").is_null())
         .select(col("items").null_count()),
     )
+    var match = col("item").str().starts_with("a")
+    fails += check(
+        "text_validity", frame.lazy().filter(match).select_exprs(counts)
+    )
+    fails += check(
+        "text_validity_or",
+        frame.lazy().filter(~(match & b)).select_exprs(counts),
+    )
+    fails += check(
+        "text_validity_regex",
+        frame.lazy()
+        .filter(a | col("item").str().contains("^(aa|bb)$"))
+        .select_exprs(counts),
+    )
     return fails
 
 
