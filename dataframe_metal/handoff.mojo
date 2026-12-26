@@ -40,6 +40,11 @@ from .utf8_literal_predicate import (
 )
 from .topk_plan import plan_topk, topk_key, topk_layout_keys
 from .topk_reduce import execute_topk
+from .materialize_projection import (
+    plan_projection,
+    execute_projection,
+    projection_key,
+)
 from .general_sort_plan import (
     plan_general_sort,
     general_sort_key,
@@ -164,6 +169,7 @@ def supports(
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_rolling(region))
+            or Bool(plan_projection(region))
         ):
             return True
         if (
@@ -258,6 +264,9 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
+    var projection = plan_projection(region)
+    if projection:
+        return projection_key(projection.value())
     var distinct = plan_distinct(region)
     if distinct:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
@@ -451,6 +460,9 @@ def _derive_layout_keys(
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_layout_keys(region, rolling.value())
+    var projection = plan_projection(region)
+    if projection:
+        return shape_keys(region, projection_key(projection.value()))
     var moments = plan_moments(region)
     if moments:
         return shape_keys(moments.value().matching_region, region_key(region))
@@ -909,6 +921,9 @@ def _impl_execute_timed(
             return execute_quantile(region, quantile.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
+        var projection = plan_projection(region)
+        if projection:
+            return execute_projection(region, projection.value(), zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
         var joined_sum = plan_join_filter_sum(region)

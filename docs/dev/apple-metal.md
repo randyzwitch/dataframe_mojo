@@ -41,6 +41,7 @@ Accepted expressions and predicates run within the reduction scan.
 | --- | --- |
 | Numeric reductions | SUM, COUNT, MEAN, MIN, MAX, VAR and STD |
 | Values | Native numeric columns and casts, bounded arithmetic trees, unary numeric operations, zero-decimal rounding, clipping, supported division and remainder |
+| Standalone projections | One compiled Float32 arithmetic or typed expression from one Float32 source in a contiguous span. Returns the computed column with validity. Unsupported trees stay on CPU. |
 | Null-aware expressions | `fill_null`, Float32 `fill_nan`, `eq_missing` and `ne_missing` |
 | Boolean and count reductions | ANY/ALL, global LEN, NULL_COUNT and Bool COUNT |
 | Exact distinct counts | Native N_UNIQUE globally or within bounded native tuple groups or by one or two dictionary-backed string keys |
